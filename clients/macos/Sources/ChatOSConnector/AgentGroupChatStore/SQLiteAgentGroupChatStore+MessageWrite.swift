@@ -73,8 +73,9 @@ extension SQLiteAgentGroupChatStore {
         try draft.validate()
         try limits.validate()
         var attachmentDirectoryToRemove: URL?
+        let voiceRoute = voiceRoute(owner: ownerUserID, room: roomID, draft: draft)
         do {
-            return try transaction {
+            let result: AgentGroupChatPostResult = try transaction {
             if let identity = draft.sendIdentity, let replay = try replayAgentSend(ownerUserID: ownerUserID, identity: identity) {
                 return replay
             }
@@ -135,8 +136,8 @@ extension SQLiteAgentGroupChatStore {
                 INSERT INTO project_agent_messages (
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
-                    hop_count, created_at_unix_ms, project_selection_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    hop_count, created_at_unix_ms, project_selection_json, voice_call_id, voice_task_reference
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(messageID), .text(roomID),
@@ -144,8 +145,18 @@ extension SQLiteAgentGroupChatStore {
                     .optionalText(draft.replyToMessageID), .optionalText(draft.sourceRunID),
                     .optionalText(draft.causationID), .text(rootMessageID),
                     .integer(Int64(draft.hopCount)), .integer(now), .optionalText(selectionJSON),
+                    .optionalText(draft.attachmentItems.isEmpty ? voiceRoute?.id.uuidString : nil),
+                    .optionalText(draft.senderKind == .human ? voiceRoute?.reference : nil),
                 ]
             )
+            if draft.selectedProjects != nil, voiceRoute == nil, draft.senderKind != .system,
+               !draft.content.isEmpty, !VoicePrivacy.sensitive(draft.content),
+               draft.causationID?.hasPrefix("voice-task-") != true,
+               draft.causationID?.hasPrefix("agent-direct-graph-") != true {
+                try execute("""
+                    INSERT INTO local_agent_direct_memory_queue(owner_user_id, message_id) VALUES (?, ?)
+                    """, [.text(ownerUserID), .text(messageID)])
+            }
             try AgentMessageRepository.insertMentions(
                 database,
                 ownerUserID: ownerUserID,
@@ -249,6 +260,8 @@ extension SQLiteAgentGroupChatStore {
                 routingStopReason: stopReason
             )
             }
+            if draft.senderKind == .agent { voiceRoute?.replies.yield(result.message) }
+            return result
         } catch {
             if let attachmentDirectoryToRemove {
                 try? FileManager.default.removeItem(at: attachmentDirectoryToRemove)

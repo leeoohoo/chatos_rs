@@ -216,9 +216,9 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(deliveries.count, 12)
         XCTAssertEqual(Set(deliveries.map(\.targetAgentID)).count, 12)
         XCTAssertEqual(Set(deliveries.map { String($0.deduplicationKey.dropFirst("todo:".count)) }), todoIDs)
-        // BEGIN + one candidate query + one Delivery read + three batch writes + COMMIT.
+        // BEGIN + one candidate query + one Delivery read + four batch writes (including snapshots) + COMMIT.
 #if DEBUG
-        XCTAssertEqual(statementCount, 7)
+        XCTAssertEqual(statementCount, 8)
 #endif
     }
 

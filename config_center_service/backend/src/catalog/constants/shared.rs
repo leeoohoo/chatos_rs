@@ -1,6 +1,9 @@
+pub const CONFIGURATION_CENTER_PLUGIN_MANAGEMENT_BASE_URL_CONFIG_KEY: &str =
+    "configuration_center.downstream.plugin_management_base_url";
 pub const USER_PREFERENCE_CONFIG_KEYS: &[&str] =
     &["shared.ui.locale", "shared.ai.internal_context_locale"];
 pub const RETIRED_CONFIG_KEYS: &[&str] = &[
+    "configuration_center.downstream.memory_engine_base_url",
     "local_connector.relay.plugin_hook_request_timeout_ms",
     "local_connector.runtime.internal_mtls_port",
     "local_connector.security.chatos_internal_api_secret",
@@ -126,10 +129,14 @@ pub const RETIRED_CONFIG_KEY_PREFIXES: &[&str] = &[
     "task_runner.",
     "chatos.",
     "mcp_management.",
-    "memory_engine.policy.",
+    "memory_engine.",
 ];
-pub const RETIRED_CONFIG_SERVICES: &[&str] =
-    &["task-runner", "chatos-backend", "mcp-management-service"];
+pub const RETIRED_CONFIG_SERVICES: &[&str] = &[
+    "task-runner",
+    "chatos-backend",
+    "mcp-management-service",
+    "memory-engine",
+];
 pub const PLATFORM_PRESSURE_LEVEL_CONFIG_KEY: &str = "platform.pressure.level";
 pub const PLATFORM_PRESSURE_CONTROLLER_ENABLED_CONFIG_KEY: &str =
     "platform.pressure.controller.enabled";

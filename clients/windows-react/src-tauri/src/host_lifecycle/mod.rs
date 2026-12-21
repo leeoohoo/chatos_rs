@@ -1,5 +1,6 @@
 mod diagnostics;
 mod process;
+mod scheduler;
 pub(crate) mod transport;
 
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
     },
     app_data_transaction::ensure_owned_directory,
     attachment_tool_worker::AttachmentToolWorker,
-    authentication::{runtime_api_base_url, AuthenticationManager},
+    authentication::AuthenticationManager,
     connector_state, control_plane,
     local_terminal::LocalTerminalRegistry,
     machine_resource_governor::MachineResourceGovernor,
@@ -17,13 +18,13 @@ use crate::{
     tool_approval::session::ApprovalSessionAllowlist,
 };
 use chatos_local_agent_protocol::{
-    HostCommand, HostResult, LocalAgentHostSchedulerSnapshot, LocalAgentResourcePressureLevel,
-    SetSchedulerPressureCommand, LOCAL_AGENT_PROTOCOL_VERSION,
+    HostCommand, HostResult, LocalAgentResourcePressureLevel, LOCAL_AGENT_PROTOCOL_VERSION,
 };
 use diagnostics::{
     classify_authentication_error, classify_error, HostDiagnostics, HostDiagnosticsSnapshot,
 };
 use process::{spawn, spawn_with_memory, HostConcurrencyConfiguration, MemoryLaunchConfig};
+use scheduler::apply_scheduler_pressure;
 use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf};
 use tauri::{AppHandle, Manager, State};
@@ -63,6 +64,7 @@ impl HostLifecycleSnapshot {
 }
 
 pub struct HostManager {
+    device_refresh: Mutex<()>,
     process: Mutex<Option<ManagedHost>>,
     model_catalog: Mutex<Option<(String, Vec<control_plane::ControlPlaneModelOption>)>>,
     scheduler_pressure: Mutex<LocalAgentResourcePressureLevel>,
@@ -73,6 +75,7 @@ pub struct HostManager {
 impl Default for HostManager {
     fn default() -> Self {
         Self {
+            device_refresh: Mutex::new(()),
             process: Mutex::new(None),
             model_catalog: Mutex::new(None),
             scheduler_pressure: Mutex::new(LocalAgentResourcePressureLevel::Normal),
@@ -103,87 +106,6 @@ impl HostManager {
         self.diagnostics.record("host_shutdown", "requested").await;
         self.terminate_process().await;
         self.diagnostics.record("host_shutdown", "stopped").await;
-    }
-
-    async fn current_scheduler_pressure(&self) -> LocalAgentResourcePressureLevel {
-        *self.scheduler_pressure.lock().await
-    }
-
-    pub(crate) async fn update_scheduler_pressure(
-        &self,
-        pressure_level: LocalAgentResourcePressureLevel,
-    ) -> Result<(), String> {
-        *self.scheduler_pressure.lock().await = pressure_level;
-        self.apply_scheduler_update(pressure_level, None)
-            .await
-            .map(|_| ())
-    }
-
-    pub(crate) async fn update_scheduler_target(&self, target: usize) -> Result<bool, String> {
-        let pressure = self.current_scheduler_pressure().await;
-        self.apply_scheduler_update(pressure, Some(target)).await
-    }
-
-    async fn apply_scheduler_update(
-        &self,
-        pressure_level: LocalAgentResourcePressureLevel,
-        requested_target: Option<usize>,
-    ) -> Result<bool, String> {
-        let mut process = self.process.lock().await;
-        let Some(host) = process.as_mut() else {
-            return Ok(false);
-        };
-        let Some(current) = host.scheduler.clone() else {
-            terminate(host).await;
-            *process = None;
-            drop(process);
-            *self.model_catalog.lock().await = None;
-            self.approval_sessions.reset();
-            return Err("Local Agent Host scheduler snapshot is unavailable.".to_string());
-        };
-        let target = requested_target.unwrap_or(current.target_concurrent_work_items);
-        if !(1..=current.maximum_concurrent_work_items).contains(&target) {
-            return Ok(false);
-        }
-        let response = request(
-            host,
-            HostCommand::SetSchedulerPressure(SetSchedulerPressureCommand {
-                pressure_level,
-                target_concurrent_work_items: target,
-            }),
-        )
-        .await;
-        let valid = match response {
-            Ok(HostResult::SchedulerPressureUpdated {
-                pressure_level: applied,
-                target_concurrent_work_items: applied_target,
-                effective_maximum_concurrent_work_items,
-            }) if applied == pressure_level
-                && applied_target == target
-                && (1..=current.maximum_concurrent_work_items)
-                    .contains(&effective_maximum_concurrent_work_items)
-                && effective_maximum_concurrent_work_items <= applied_target =>
-            {
-                if let Some(scheduler) = host.scheduler.as_mut() {
-                    scheduler.pressure_level = applied;
-                    scheduler.target_concurrent_work_items = applied_target;
-                    scheduler.effective_maximum_concurrent_work_items =
-                        effective_maximum_concurrent_work_items;
-                }
-                return Ok(true);
-            }
-            Ok(_) => "Local Agent Host scheduler pressure response is invalid.".to_string(),
-            Err(error) => error.message,
-        };
-        terminate(host).await;
-        *process = None;
-        drop(process);
-        *self.model_catalog.lock().await = None;
-        self.approval_sessions.reset();
-        self.diagnostics
-            .record("host_scheduler_update", classify_error(&valid))
-            .await;
-        Err(valid)
     }
 
     pub(crate) async fn execute(&self, command: HostCommand) -> Result<HostResult, String> {
@@ -270,23 +192,6 @@ impl HostManager {
             self.approval_sessions.reset();
         }
         running
-    }
-
-    pub(crate) async fn scheduler_snapshot(&self) -> Option<LocalAgentHostSchedulerSnapshot> {
-        let mut process = self.process.lock().await;
-        let host = process.as_mut()?;
-        if let Err(error) = health_check(host).await {
-            terminate(host).await;
-            *process = None;
-            drop(process);
-            *self.model_catalog.lock().await = None;
-            self.approval_sessions.reset();
-            self.diagnostics
-                .record("host_scheduler_snapshot", classify_error(&error))
-                .await;
-            return None;
-        }
-        host.scheduler.clone()
     }
 }
 
@@ -382,16 +287,16 @@ pub async fn start_local_agent_host(
             .await;
         return Err(error);
     }
-    let access_token = match authentication.access_token_for_owner(&owner_user_id).await {
-        Ok(token) => token,
-        Err(error) => {
-            manager
-                .diagnostics
-                .record("host_authentication", classify_authentication_error(&error))
-                .await;
-            return Err(error);
-        }
-    };
+    if let Err(error) = authentication
+        .session_generation_for_owner(&owner_user_id)
+        .await
+    {
+        manager
+            .diagnostics
+            .record("host_authentication", classify_authentication_error(&error))
+            .await;
+        return Err(error);
+    }
     manager.diagnostics.record("host_start", "requested").await;
     let mut process = manager.process.lock().await;
     if let Some(host) = process.as_mut() {
@@ -452,7 +357,7 @@ pub async fn start_local_agent_host(
     })
     .await
     .map_err(|_| "本地工作区状态准备任务异常退出。".to_owned())??;
-    let database = data_dir.join("local-agent").join("agent.sqlite3");
+    let database = local_agent_database(&data_dir).map_err(|error| error.to_string())?;
     if let Some(parent) = database.parent() {
         ensure_owned_directory(parent).map_err(|error| error.to_string())?;
     }
@@ -525,15 +430,24 @@ pub async fn start_local_agent_host(
 
     let model_options = prepared.model_options;
     let mut credential_environment = prepared.credential_environment;
-    let memory_base_url = match memory_base_url() {
-        Ok(url) => url,
-        Err(error) => {
-            manager
-                .diagnostics
-                .record("host_memory_configuration", "invalid")
-                .await;
-            return Err(error);
-        }
+    let settings = authentication
+        .model_settings_for_owner(&owner_user_id)
+        .await
+        .map_err(|err| err.message)?;
+    let summary = settings
+        .memory_summary_model_config_id
+        .as_ref()
+        .and_then(|id| {
+            let option = model_options.iter().find(|m| m.id == *id)?;
+            Some((
+                option.id.as_str(),
+                option.model_config_revision.as_str(),
+                settings.memory_summary_thinking_level.as_deref(),
+            ))
+        });
+    let memory = MemoryLaunchConfig {
+        source_id: MEMORY_SOURCE_ID,
+        summary,
     };
     let spawn_result = spawn_with_memory(
         &executable,
@@ -542,11 +456,7 @@ pub async fn start_local_agent_host(
         &credential_environment,
         true,
         host_concurrency,
-        Some(MemoryLaunchConfig {
-            base_url: &memory_base_url,
-            source_id: MEMORY_SOURCE_ID,
-            access_token: &access_token,
-        }),
+        Some(memory),
     )
     .await;
     for credential in credential_environment.values_mut() {
@@ -619,79 +529,81 @@ pub async fn start_local_agent_host(
 
 const MEMORY_SOURCE_ID: &str = "chatos";
 
-fn memory_base_url() -> Result<String, String> {
-    let configured = std::env::var("CHATOS_MEMORY_BASE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(runtime_api_base_url);
-    let mut url =
-        reqwest::Url::parse(&configured).map_err(|_| "剧情规划历史服务地址无效。".to_string())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("剧情规划历史服务地址无效。".to_string());
-    }
-    if std::env::var("CHATOS_MEMORY_BASE_URL")
-        .ok()
-        .is_none_or(|value| value.trim().is_empty())
-    {
-        let prefix = url.path().trim_matches('/').to_owned();
-        let path = if prefix.is_empty() {
-            "/api/memory".to_owned()
-        } else {
-            format!("/{prefix}/api/memory")
-        };
-        url.set_path(&path);
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
-}
-
-async fn apply_scheduler_pressure(
-    host: &mut ManagedHost,
-    pressure_level: LocalAgentResourcePressureLevel,
-) -> Result<(), String> {
-    let target_concurrent_work_items = host
-        .scheduler
-        .as_ref()
-        .map(|scheduler| scheduler.target_concurrent_work_items)
-        .unwrap_or(1);
-    match request(
-        host,
-        HostCommand::SetSchedulerPressure(SetSchedulerPressureCommand {
-            pressure_level,
-            target_concurrent_work_items,
-        }),
-    )
-    .await
-    .map_err(|error| error.message)?
-    {
-        HostResult::SchedulerPressureUpdated {
-            pressure_level: applied,
-            target_concurrent_work_items: applied_target,
-            effective_maximum_concurrent_work_items,
-        } if applied == pressure_level
-            && applied_target == target_concurrent_work_items
-            && (1..=16).contains(&effective_maximum_concurrent_work_items) =>
-        {
-            if let Some(scheduler) = host.scheduler.as_mut() {
-                scheduler.pressure_level = applied;
-                scheduler.target_concurrent_work_items = applied_target;
-                scheduler.effective_maximum_concurrent_work_items =
-                    effective_maximum_concurrent_work_items;
-            }
-            Ok(())
-        }
-        _ => Err("Local Agent Host scheduler pressure response is invalid.".to_string()),
-    }
-}
-
 async fn host_owner_for_recovery(manager: &HostManager) -> Option<String> {
     let process = manager.process.lock().await;
     process.as_ref().map(|host| host.owner_user_id.clone())
+}
+
+/// Switch a device catalog only after the old Host has stopped accepting work.
+/// Release the process mutex between checks so active tools can post their results.
+#[tauri::command]
+pub async fn reload_device_model_host(app: AppHandle, owner_user_id: String) -> Result<(), String> {
+    let auth = app.state::<AuthenticationManager>();
+    let generation = auth.session_generation_for_owner(&owner_user_id).await?;
+    let manager = app.state::<HostManager>();
+    let _refresh = manager.device_refresh.lock().await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        auth.require_session_generation(&owner_user_id, generation)
+            .await?;
+        let mut process = manager.process.lock().await;
+        let Some(host) = process.as_mut() else { break };
+        if host.owner_user_id != owner_user_id {
+            return Err("账号已切换。".into());
+        }
+        let admission = |accepting_new_work| {
+            HostCommand::SetSchedulerAdmission(
+                chatos_local_agent_protocol::SetSchedulerAdmissionCommand { accepting_new_work },
+            )
+        };
+        request(host, admission(false))
+            .await
+            .map_err(|e| e.message)?;
+        if let Err(err) = health_check(host).await {
+            let _ = request(host, admission(true)).await;
+            return Err(err);
+        }
+        if host.scheduler.as_ref().is_some_and(|s| {
+            !s.accepting_new_work
+                && s.active_work_items == 0
+                && s.active_memory_sync_items == 0
+                && s.admission_in_flight_work_items == 0
+        }) {
+            terminate(host).await;
+            *process = None;
+            *manager.model_catalog.lock().await = None;
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = request(host, admission(true)).await;
+            return Err("正在运行的任务尚未结束，请在任务结束后刷新。".into());
+        }
+        drop(process);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    if !auth
+        .model_catalog_for_owner(&owner_user_id)
+        .await
+        .map_err(|e| e.message)?
+        .iter()
+        .any(|m| m.enabled && m.has_api_key)
+    {
+        return Ok(());
+    }
+    start_local_agent_host(
+        app.clone(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        app.state(),
+        owner_user_id,
+    )
+    .await
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -713,6 +625,18 @@ pub async fn stop_local_agent_host(
         "Local Agent Host 已停止。",
         false,
     ))
+}
+
+// Reuse the existing conversation store in place, including its WAL and artifacts.
+// The location never changes the Host's device-only memory configuration.
+fn local_agent_database(data_dir: &std::path::Path) -> std::io::Result<PathBuf> {
+    let device = data_dir.join("device-agent").join("agent.sqlite3");
+    let existing = data_dir.join("local-agent").join("agent.sqlite3");
+    if device.try_exists()? || !existing.try_exists()? {
+        Ok(device)
+    } else {
+        Ok(existing)
+    }
 }
 
 pub(crate) fn validate_owner(owner: &str) -> Result<(), String> {
@@ -759,17 +683,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrades_keep_conversations_and_never_replace_a_device_store() {
+        let root = tempfile::tempdir().unwrap();
+        let device = root.path().join("device-agent").join("agent.sqlite3");
+        let existing = root.path().join("local-agent").join("agent.sqlite3");
+        assert_eq!(local_agent_database(root.path()).unwrap(), device);
+        std::fs::create_dir(device.parent().unwrap()).unwrap();
+        std::fs::create_dir(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, b"original").unwrap();
+        assert_eq!(local_agent_database(root.path()).unwrap(), existing);
+        std::fs::write(&device, b"device").unwrap();
+        assert_eq!(local_agent_database(root.path()).unwrap(), device);
+        assert_eq!(std::fs::read(existing).unwrap(), b"original");
+    }
+
+    #[test]
     fn owner_validation_rejects_unscoped_or_control_values() {
         assert!(validate_owner("").is_err());
         assert!(validate_owner("user\nother").is_err());
         assert!(validate_owner("user-1").is_ok());
-    }
-
-    #[test]
-    fn memory_base_url_derives_from_runtime_api_without_credentials() {
-        let url = memory_base_url().expect("runtime memory URL");
-        assert!(url.ends_with("/api/memory"));
-        assert!(!url.contains('@'));
     }
 
     #[tokio::test]

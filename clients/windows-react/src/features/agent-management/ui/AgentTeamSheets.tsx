@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentTeamMemberMutation } from "../application/agentTeamStore";
 import {
-  agentProfessionLabels,
   type AgentProfileSummary,
   type AgentTeamDetail,
   type AgentTeamSummary,
@@ -30,7 +29,6 @@ export function AgentTeamMemberSheet({
   const [confirmingRemoval, setConfirmingRemoval] = useState(false);
   const isDefault = detail.team.defaultAgentId === member.agentId;
   const isProjectManager = detail.team.projectManagerAgentId === member.agentId;
-  const canManageProject = profile?.professionKey === "project_manager";
   const normalizedRole = role.trim();
   const normalizedResponsibility = responsibility.trim();
   const canSave = normalizedRole.length > 0 && normalizedRole.length <= 160
@@ -58,11 +56,9 @@ export function AgentTeamMemberSheet({
             </div>
             <div>
               <strong>项目经理</strong>
-              <small>{canManageProject
-                ? "负责团队任务板的创建、分配、优先级和依赖管理。"
-                : "只有职业为“项目经理”的 Agent 才能担任此角色。"}</small>
+            <small>负责团队任务板的创建、分配、优先级和依赖管理。</small>
               <button
-                disabled={isMutating || isProjectManager || !canManageProject}
+                disabled={isMutating || isProjectManager || !profile}
                 onClick={() => void onMutate({ kind: "setProjectManager" })}
                 type="button"
               >{isProjectManager ? "当前项目经理" : "设为项目经理"}</button>
@@ -154,7 +150,7 @@ export function InviteAgentToTeamSheet({
                   type="button"
                 >
                   <span aria-hidden="true">{profile.name.slice(0, 1).toUpperCase()}</span>
-                  <div><strong>{profile.name}</strong><small>{agentProfessionLabels[profile.professionKey]}</small></div>
+                  <div><strong>{profile.name}</strong>{profile.description && <small>{profile.description}</small>}</div>
                   {profile.id === agentId && <em aria-hidden="true">✓</em>}
                 </button>
               ))}

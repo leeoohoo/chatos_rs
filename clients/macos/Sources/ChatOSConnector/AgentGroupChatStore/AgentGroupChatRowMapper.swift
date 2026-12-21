@@ -4,7 +4,7 @@ import SQLite3
 
 enum AgentGroupChatRowMapper {
     static func agent(_ statement: OpaquePointer) throws -> LocalAgentProfile {
-        guard let status = LocalAgentProfileStatus(rawValue: string(statement, 15)) else {
+        guard let status = LocalAgentProfileStatus(rawValue: string(statement, 14)) else {
             throw AgentGroupChatError.storage("invalid agent status")
         }
         let profile = LocalAgentProfile(
@@ -12,23 +12,22 @@ enum AgentGroupChatRowMapper {
             ownerUserID: string(statement, 0),
             draft: .init(
                 name: string(statement, 2),
-                avatarData: optionalData(statement, 18),
+                avatarData: optionalData(statement, 17),
                 description: string(statement, 3),
                 rolePrompt: string(statement, 4),
                 modelConfigID: string(statement, 5),
                 thinkingLevel: optionalString(statement, 6),
-                professionKey: string(statement, 7),
-                defaultPluginIDs: try decodeStrings(string(statement, 8)),
-                defaultSkillIDs: try decodeStrings(string(statement, 9)),
-                heartbeatEnabled: sqlite3_column_int64(statement, 10) != 0,
-                heartbeatIntervalSeconds: Int(sqlite3_column_int64(statement, 11)),
-                heartbeatPrompt: string(statement, 12)
+                defaultPluginIDs: try decodeStrings(string(statement, 7)),
+                defaultSkillIDs: try decodeStrings(string(statement, 8)),
+                heartbeatEnabled: sqlite3_column_int64(statement, 9) != 0,
+                heartbeatIntervalSeconds: Int(sqlite3_column_int64(statement, 10)),
+                heartbeatPrompt: string(statement, 11)
             ),
             status: status,
-            createdAtUnixMs: sqlite3_column_int64(statement, 16),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 17),
-            lastHeartbeatAtUnixMs: optionalInt64(statement, 13),
-            nextHeartbeatAtUnixMs: optionalInt64(statement, 14)
+            createdAtUnixMs: sqlite3_column_int64(statement, 15),
+            updatedAtUnixMs: sqlite3_column_int64(statement, 16),
+            lastHeartbeatAtUnixMs: optionalInt64(statement, 12),
+            nextHeartbeatAtUnixMs: optionalInt64(statement, 13)
         )
         try profile.validate()
         return profile

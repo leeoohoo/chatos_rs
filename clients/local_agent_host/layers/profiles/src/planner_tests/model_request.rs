@@ -158,6 +158,15 @@ fn conversation_runtime_settings_override_the_snapshot_thinking_level_per_run() 
     )
     .expect("disabled override");
     assert_eq!(config.thinking_level.as_deref(), Some("none"));
+    config.thinking_level = None;
+    apply_run_thinking_level(
+        &mut config,
+        &json!({"runtime_settings":{
+            "reasoning_enabled":false, "selected_thinking_level":"none"
+        }}),
+    )
+    .unwrap();
+    assert!(config.thinking_level.is_none());
 }
 
 #[test]

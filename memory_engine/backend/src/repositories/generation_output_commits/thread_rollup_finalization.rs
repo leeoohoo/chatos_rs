@@ -147,6 +147,17 @@ pub(super) async fn finalize_thread_l0_generation(
     if partition.rows_affected() != 1 {
         return Err("thread L0 partition claim was lost before final commit".to_string());
     }
+    if let Some(version) = finalization.dispatch_version {
+        crate::repositories::thread_partitions::consume_thread_summary_request(
+            &mut **tx,
+            &generation.tenant_id,
+            &generation.source_id,
+            &summary.thread_id,
+            project_partition_key,
+            version,
+        )
+        .await?;
+    }
 
     finish_generation_job(
         tx,

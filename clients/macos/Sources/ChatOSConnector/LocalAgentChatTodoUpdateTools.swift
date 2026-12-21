@@ -136,103 +136,58 @@ extension LocalAgentChatToolProvider {
             dependencyDrafts = parsed
         }
         let timestamp = now()
+        let title = try Self.optionalString(arguments, key: "title")
+        let detail = try Self.optionalString(arguments, key: "detail")
         let contractKeys = [
             "objective", "scope", "expected_outputs", "acceptance_criteria", "constraints",
         ]
         let executionContract: LocalAgentTodoExecutionContract?
         if contractKeys.contains(where: { arguments[$0] != nil }) {
+            let current = existingTodo.contractForEdit(
+                title: title ?? existingTodo.title, detail: detail ?? existingTodo.detail
+            )
             executionContract = .init(
                 objective: try Self.optionalString(arguments, key: "objective")
-                    ?? existingTodo.executionContract.objective,
+                    ?? current.objective,
                 scope: try Self.optionalString(arguments, key: "scope")
-                    ?? existingTodo.executionContract.scope,
+                    ?? current.scope,
                 expectedOutputs: arguments["expected_outputs"] == nil
-                    ? existingTodo.executionContract.expectedOutputs
+                    ? current.expectedOutputs
                     : try Self.optionalStringArray(arguments, key: "expected_outputs"),
                 acceptanceCriteria: arguments["acceptance_criteria"] == nil
-                    ? existingTodo.executionContract.acceptanceCriteria
+                    ? current.acceptanceCriteria
                     : try Self.optionalStringArray(arguments, key: "acceptance_criteria"),
                 constraints: arguments["constraints"] == nil
-                    ? existingTodo.executionContract.constraints
+                    ? current.constraints
                     : try Self.optionalStringArray(arguments, key: "constraints")
             )
         } else {
             executionContract = nil
         }
-        let todo = try await store.updateAgentTodo(
-            ownerUserID: context.ownerUserID,
-            agentID: authority.agentID,
-            todoID: authority.todoID,
-            update: .init(
-                title: try Self.optionalString(arguments, key: "title"),
-                detail: try Self.optionalString(arguments, key: "detail"),
-                priority: try Self.optionalInteger(arguments, key: "priority").map(Int.init),
-                status: status,
-                blockedReason: status == .pending ? "" : nil,
-                result: nil,
-                executionContract: executionContract
-            ),
-            nowUnixMs: timestamp
-        )
+        let todo: LocalAgentTodo
+        do {
+            todo = try await store.applyManagerTodoUpdate(
+                expected: existingTodo, manager: context.agentID, runID: context.runID,
+                update: .init(
+                    title: title, detail: detail,
+                    priority: try Self.optionalInteger(arguments, key: "priority").map(Int.init),
+                    status: status, blockedReason: status == .pending ? "" : nil,
+                    result: nil, executionContract: executionContract
+                ),
+                sources: linkedSources, dependencies: dependencyDrafts, nowUnixMs: timestamp
+            )
+        } catch let error as AgentGroupChatError where error == .invalidField("todoDependencyCycle")
+                || error == .invalidField("todoDependencies") {
+            return Self.structuredFailure(
+                code: error == .invalidField("todoDependencyCycle") ? "dependency_cycle" : Self.errorCode(error),
+                field: Self.errorField(error) ?? "depends_on_todo_refs",
+                message: error == .invalidField("todoDependencyCycle")
+                    ? "这些前置关系会形成依赖环，请重新拆分或调整依赖。" : error.localizedDescription,
+                retryable: true, nextTool: Self.todoDependencyOptionsToolName
+            )
+        }
         if status == .cancelled, existingTodo.status != .cancelled {
             await todoCancellationHandler(todo.id)
-            _ = try await store.appendAgentTodoProgress(
-                ownerUserID: context.ownerUserID,
-                agentID: authority.agentID,
-                todoID: authority.todoID,
-                kind: .cancelled,
-                runID: context.runID,
-                stage: "cancelled",
-                detail: "项目经理已停止该任务。",
-                assetUpdateSuggestions: [],
-                nowUnixMs: timestamp
-            )
-            _ = try await store.enqueueAgentTodoStatus(
-                ownerUserID: context.ownerUserID,
-                agentID: authority.agentID,
-                todoID: authority.todoID,
-                excludingAgentID: context.agentID,
-                nowUnixMs: timestamp
-            )
-        }
-        if !linkedSources.isEmpty {
-            _ = try await store.linkAgentTodoSources(
-                ownerUserID: context.ownerUserID,
-                agentID: authority.agentID,
-                todoID: authority.todoID,
-                sources: linkedSources,
-                nowUnixMs: timestamp
-            )
-        }
-        if let dependencyDrafts {
-            do {
-                _ = try await store.setAgentTodoDependencies(
-                    ownerUserID: context.ownerUserID,
-                    agentID: authority.agentID,
-                    todoID: authority.todoID,
-                    dependencies: dependencyDrafts,
-                    nowUnixMs: timestamp
-                )
-            } catch let error as AgentGroupChatError {
-                return Self.structuredFailure(
-                    code: error == .invalidField("todoDependencyCycle")
-                        ? "dependency_cycle" : Self.errorCode(error),
-                    field: Self.errorField(error) ?? "depends_on_todo_refs",
-                    message: error == .invalidField("todoDependencyCycle")
-                        ? "这些前置关系会形成依赖环，请重新拆分或调整依赖。"
-                        : error.localizedDescription,
-                    retryable: true,
-                    nextTool: Self.todoDependencyOptionsToolName
-                )
-            }
-        }
-        if todo.status == .pending, authority.agentID != context.agentID {
-            _ = try await store.enqueueAgentTodoReady(
-                ownerUserID: context.ownerUserID,
-                agentID: authority.agentID,
-                todoID: authority.todoID,
-                nowUnixMs: timestamp
-            )
         }
         return try Self.outcome(try await todoResponse(todo))
     }

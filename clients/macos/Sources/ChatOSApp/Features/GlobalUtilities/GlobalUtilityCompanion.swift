@@ -21,6 +21,10 @@ private enum GlobalUtilityIPC {
     static let actionKey = "action"
     static let payloadKey = "payload"
 
+    static func sessionURL(_ id: String) -> URL {
+        snapshotURL.deletingLastPathComponent().appendingPathComponent("context-\(id).json")
+    }
+
     static var snapshotURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ChatOS", isDirectory: true)
@@ -53,6 +57,10 @@ private enum GlobalUtilityIPC {
 }
 
 private enum GlobalUtilityHostCommand: Codable, Sendable {
+    case searchExtras
+    case openConversation(String)
+    case openAgent(String, String)
+    case openRoom(String, String)
     case openProject(String)
     case openContact(String)
     case openSettings(runtimePermissions: Bool)
@@ -74,6 +82,8 @@ final class GlobalUtilityCompanionClient: NSObject {
     private var hasStarted = false
     private var isCompanionReady = false
     private var pendingAction: GlobalUtilityAction?
+    private var cachedExtras: SearchExtras?
+    private var extrasTask: Task<Void, Never>?
     private var contextSnapshotPersistence: GlobalUtilityContextSnapshotPersistence?
 
     init(model: AppModel, preferences: GlobalUtilityPreferencesStore) {
@@ -102,7 +112,7 @@ final class GlobalUtilityCompanionClient: NSObject {
 
         guard let model else { return }
         let persistence = GlobalUtilityContextSnapshotPersistence(
-            url: GlobalUtilityIPC.snapshotURL
+            url: GlobalUtilityIPC.sessionURL(sessionID)
         ) { [sessionID] in
             GlobalUtilityIPC.post(GlobalUtilityIPC.reloadContext, sessionID: sessionID)
         }
@@ -119,8 +129,12 @@ final class GlobalUtilityCompanionClient: NSObject {
             .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
             .receive(on: RunLoop.main)
             .sink { [weak self, persistence] snapshot in
-                guard self?.hasStarted == true else { return }
-                Task { await persistence.submit(snapshot) }
+                guard let self, self.hasStarted, self.process?.isRunning == true else { return }
+                var current = snapshot
+                if let extras = self.cachedExtras, extras.owner == self.model?.authenticatedUserID {
+                    current.extras = extras
+                }
+                Task { await persistence.submit(current) }
             }
             .store(in: &cancellables)
         preferences.$configurationRevision
@@ -128,6 +142,7 @@ final class GlobalUtilityCompanionClient: NSObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
+                if self.preferences.isEnabled { self.launchCompanionIfNeeded() }
                 GlobalUtilityIPC.post(
                     GlobalUtilityIPC.reloadPreferences,
                     sessionID: self.sessionID
@@ -135,18 +150,29 @@ final class GlobalUtilityCompanionClient: NSObject {
             }
             .store(in: &cancellables)
 
-        launchCompanionIfNeeded()
+        if preferences.isEnabled { launchCompanionIfNeeded() }
+    }
+
+    func resetAccountSearch() {
+        cachedExtras = nil
+        extrasTask?.cancel()
+        guard let persistence = contextSnapshotPersistence, let model else { return }
+        let empty = GlobalUtilityContextSnapshotInput(isEnglish: model.globalUtilityIsEnglish, projects: [], contacts: [])
+        Task { await persistence.submit(empty) }
     }
 
     func stop() {
         guard hasStarted else { return }
         GlobalUtilityIPC.post(GlobalUtilityIPC.shutdown, sessionID: sessionID)
-        process?.terminate()
         process = nil
+        extrasTask?.cancel()
         cancellables.removeAll()
         let persistence = contextSnapshotPersistence
         contextSnapshotPersistence = nil
-        Task { await persistence?.stop() }
+        Task { [sessionID] in
+            await persistence?.stop()
+            try? FileManager.default.removeItem(at: GlobalUtilityIPC.sessionURL(sessionID))
+        }
         DistributedNotificationCenter.default().removeObserver(self)
         hotKeys.stop()
         isCompanionReady = false
@@ -194,7 +220,7 @@ final class GlobalUtilityCompanionClient: NSObject {
                 self.hotKeys.replaceStatesFromCompanion(Dictionary(
                     uniqueKeysWithValues: GlobalUtilityAction.allCases.map { ($0, .disabled) }
                 ))
-                guard self.hasStarted else { return }
+                guard self.hasStarted, self.preferences.isEnabled else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                     self?.launchCompanionIfNeeded()
                 }
@@ -204,6 +230,11 @@ final class GlobalUtilityCompanionClient: NSObject {
             try child.run()
             process = child
             isCompanionReady = false
+            if let model, let persistence = contextSnapshotPersistence {
+                let input = GlobalUtilityContextSnapshotInput(isEnglish: model.globalUtilityIsEnglish,
+                                                              projects: model.projects, contacts: model.contacts)
+                Task { await persistence.submit(input) }
+            }
         } catch {
             hotKeys.replaceStatesFromCompanion(Dictionary(
                 uniqueKeysWithValues: GlobalUtilityAction.allCases.map {
@@ -232,6 +263,18 @@ final class GlobalUtilityCompanionClient: NSObject {
             from: notification.userInfo?[GlobalUtilityIPC.payloadKey]
         ), let model else { return }
         switch command {
+        case .searchExtras:
+            extrasTask?.cancel()
+            extrasTask = Task { [weak self] in
+                let extras = await model.loadSearchExtras()
+                guard !Task.isCancelled, let persistence = self?.contextSnapshotPersistence else { return }
+                self?.cachedExtras = extras
+                await persistence.submit(.init(extras: extras, isEnglish: model.globalUtilityIsEnglish,
+                                               projects: model.projects, contacts: model.contacts))
+            }
+        case let .openConversation(id): model.openSearchDestination(.openConversation(id))
+        case let .openAgent(owner, id): model.openSearchDestination(.openAgent(owner: owner, id: id))
+        case let .openRoom(owner, id): model.openSearchDestination(.openRoom(owner: owner, id: id))
         case let .openProject(projectID):
             model.globalUtilityOpenProject(projectID)
         case let .openContact(contactID):
@@ -260,6 +303,18 @@ final class GlobalUtilityCompanionClient: NSObject {
 
 @MainActor
 private final class GlobalUtilityCompanionContext: GlobalUtilityContext {
+    private(set) var searchExtras: SearchExtras?
+    func requestSearchExtras() { send(.searchExtras) }
+
+    func openSearchDestination(_ action: QuickSearchAction) {
+        switch action {
+        case let .openConversation(id): send(.openConversation(id))
+        case let .openAgent(owner, id): send(.openAgent(owner, id))
+        case let .openRoom(owner, id): send(.openRoom(owner, id))
+        default: break
+        }
+    }
+
     private(set) var globalUtilityIsEnglish = false
     private(set) var globalUtilityProjects: [GlobalUtilitySearchItem] = []
     private(set) var globalUtilityContacts: [GlobalUtilitySearchItem] = []
@@ -273,13 +328,15 @@ private final class GlobalUtilityCompanionContext: GlobalUtilityContext {
 
     func reload() {
         reloadTask?.cancel()
-        reloadTask = Task { [weak self] in
+        reloadTask = Task { [weak self, sessionID] in
             guard let snapshot = await GlobalUtilityContextSnapshotStore.read(
-                from: GlobalUtilityIPC.snapshotURL
+                from: GlobalUtilityIPC.sessionURL(sessionID)
             ), !Task.isCancelled, let self else { return }
             globalUtilityIsEnglish = snapshot.isEnglish
             globalUtilityProjects = snapshot.projects
             globalUtilityContacts = snapshot.contacts
+            searchExtras = snapshot.extras
+            NotificationCenter.default.post(name: .searchContextUpdated, object: nil)
         }
     }
 
@@ -405,6 +462,9 @@ private final class GlobalUtilityCompanionDelegate: NSObject, NSApplicationDeleg
     func applicationWillTerminate(_ notification: Notification) {
         parentMonitor?.invalidate()
         context.stop()
+        if kill(parentPID, 0) == -1, errno == ESRCH {
+            try? FileManager.default.removeItem(at: GlobalUtilityIPC.sessionURL(sessionID))
+        }
         coordinator.stop()
         DistributedNotificationCenter.default().removeObserver(self)
     }
@@ -421,6 +481,14 @@ private final class GlobalUtilityCompanionDelegate: NSObject, NSApplicationDeleg
         guard let rawValue = notification.userInfo?[GlobalUtilityIPC.actionKey] as? String,
               let action = GlobalUtilityAction(rawValue: rawValue) else { return }
         coordinator.trigger(action)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if coordinator.finishBeforeExit({ sender.reply(toApplicationShouldTerminate: true) }) {
+            parentMonitor?.invalidate()
+            return .terminateLater
+        }
+        return .terminateNow
     }
 
     @objc private func shutdown(_ notification: Notification) {

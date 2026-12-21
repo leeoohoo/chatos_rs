@@ -47,13 +47,13 @@ describe("workspace index application state", () => {
     const alice = deferred<LocalProject[]>();
     port.localResults.set("alice", alice.promise);
     port.localResults.set("bob", Promise.resolve([
-      { id: "bob-project", name: "Bob", revision: 1, projectTypeKey: "software_development" },
+      { id: "bob-project", name: "Bob", revision: 1 },
     ]));
 
     const oldLoad = useWorkspaceIndexStore.getState().load(port, "alice", false);
     const newLoad = useWorkspaceIndexStore.getState().load(port, "bob", false);
     await newLoad;
-    alice.resolve([{ id: "alice-project", name: "Alice", revision: 1, projectTypeKey: "software_development" }]);
+    alice.resolve([{ id: "alice-project", name: "Alice", revision: 1 }]);
     await oldLoad;
 
     expect(useWorkspaceIndexStore.getState().ownerUserId).toBe("bob");
@@ -67,14 +67,12 @@ describe("workspace index application state", () => {
       id: "wrong-owner",
       name: "Wrong",
       revision: 1,
-      projectTypeKey: "software_development",
     });
     expect(useWorkspaceIndexStore.getState().snapshot.projects).toHaveLength(1);
     useWorkspaceIndexStore.getState().acceptCreatedProject("alice", {
       id: "new-project",
       name: "New",
       revision: 1,
-      projectTypeKey: "desktop_application",
     });
     expect(useWorkspaceIndexStore.getState().snapshot.projects.map((item) => item.id)).toEqual([
       "local",
@@ -99,7 +97,7 @@ class TestWorkspaceIndexPort implements WorkspaceIndexPort {
 
   listLocalProjects(ownerUserId: string): Promise<LocalProject[]> {
     return this.localResults.get(ownerUserId) ?? Promise.resolve([
-      { id: "local", name: "Local", revision: 1, projectTypeKey: "software_development" },
+      { id: "local", name: "Local", revision: 1 },
     ]);
   }
 

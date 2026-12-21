@@ -110,6 +110,44 @@ final class AgentGroupChatHistoricalMigrationTests: XCTestCase {
         return sqlite3_column_int64(statement, 0)
     }
 
+    func testV11ProfileSurvivesUpgradeRenameAndReopen() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try installV11Fixture(at: url)
+        try execute(url, sql: """
+            UPDATE local_agent_profiles SET default_plugin_ids_json = '["document"]',
+                default_skill_ids_json = '["custom.skill"]' WHERE owner_user_id = 'fixture-owner'
+            """)
+        let owner = "fixture-owner"
+        do {
+            let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+            let profiles = try await store.listAgents(ownerUserID: owner)
+            let profile = try XCTUnwrap(profiles.first)
+            let draft = profile.draft
+            XCTAssertEqual(profile.updatedAtUnixMs, 100)
+            XCTAssertEqual(draft.thinkingLevel, "medium")
+            XCTAssertFalse(draft.heartbeatEnabled)
+            XCTAssertEqual(draft.heartbeatIntervalSeconds, 900)
+            XCTAssertNil(draft.avatarData)
+            let other = try await store.listAgents(ownerUserID: "other")
+            XCTAssertTrue(other.isEmpty)
+            _ = try await store.updateAgentProfile(
+                ownerUserID: owner, agentID: profile.id,
+                draft: .init(
+                    name: "Renamed", description: draft.description, rolePrompt: draft.rolePrompt,
+                    modelConfigID: draft.modelConfigID, thinkingLevel: draft.thinkingLevel,
+                    defaultPluginIDs: draft.defaultPluginIDs, defaultSkillIDs: draft.defaultSkillIDs
+                )
+            )
+        }
+        let reopened = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let saved = try await reopened.listAgents(ownerUserID: owner)
+        XCTAssertEqual(saved.map(\.draft.name), ["Renamed"])
+        XCTAssertEqual(saved.first?.draft.rolePrompt, "Preserve this role.")
+        XCTAssertEqual(saved.first?.draft.defaultPluginIDs, ["document"])
+        XCTAssertEqual(saved.first?.draft.defaultSkillIDs, ["custom.skill"])
+    }
+
     func testV11FixtureUpgradesToCurrentSchemaWithoutChangingHistoricalRows() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -164,7 +202,7 @@ final class AgentGroupChatHistoricalMigrationTests: XCTestCase {
                 url,
                 sql: "SELECT CAST(version AS TEXT) FROM local_agent_group_chat_schema_migrations ORDER BY version"
             ),
-            (1...38).map(String.init)
+            (1...39).map(String.init)
         )
         XCTAssertEqual(
             try strings(url, sql: """
@@ -212,6 +250,7 @@ final class AgentGroupChatHistoricalMigrationTests: XCTestCase {
             1
         )
         XCTAssertEqual(try integer(url, sql: "SELECT COUNT(*) FROM pragma_foreign_key_check"), 0)
+        XCTAssertEqual(try integer(url, sql: "SELECT COUNT(voice_task_reference) FROM project_agent_messages"), 0)
 
         let reopened = try SQLiteAgentGroupChatStore(databaseURL: url)
         let reopenedMessages = try await reopened.listMessages(

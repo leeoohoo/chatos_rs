@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentManagementStore } from "../application/agentManagementStore";
-import { useAgentSkillManagementStore } from "../application/agentSkillManagementStore";
 import { useAgentTeamConversationStore } from "../application/agentTeamConversationStore";
 import { useAgentTeamRunStore } from "../application/agentTeamRunStore";
 import { useAgentTeamStore } from "../application/agentTeamStore";
@@ -19,7 +18,6 @@ vi.mock("../../conversation-history/ui/ConversationHistoryView", () => ({
 
 describe("AgentManagementView", () => {
   beforeEach(() => useAgentManagementStore.getState().reset());
-  beforeEach(() => useAgentSkillManagementStore.getState().reset());
   beforeEach(() => useAgentTeamStore.getState().reset());
   beforeEach(() => useAgentTeamConversationStore.getState().reset());
   beforeEach(() => useAgentTeamRunStore.getState().reset());
@@ -157,7 +155,7 @@ describe("AgentManagementView", () => {
       pendingApprovalCount: 1,
     }));
     const port = stubPort({
-      listProfiles: vi.fn(async () => [{ ...profile(), name: "项目经理", professionKey: "project_manager" as const }]),
+      listProfiles: vi.fn(async () => [{ ...profile(), name: "项目经理" }]),
       listTeams: vi.fn(async () => [team]), loadTeam: vi.fn(async () => detail), loadTeamDashboard,
       listTeamTodos: vi.fn(async () => []),
       loadTeamRuns: vi.fn(async () => ({
@@ -190,7 +188,7 @@ describe("AgentManagementView", () => {
     };
     const longSummary = "历史技术记录".repeat(161);
     const port = stubPort({
-      listProfiles: vi.fn(async () => [{ ...profile(), name: "项目经理", professionKey: "project_manager" as const }]),
+      listProfiles: vi.fn(async () => [{ ...profile(), name: "项目经理" }]),
       listTeams: vi.fn(async () => [team]),
       loadTeam: vi.fn(async () => detail),
       loadTeamDashboard: vi.fn(async () => ({

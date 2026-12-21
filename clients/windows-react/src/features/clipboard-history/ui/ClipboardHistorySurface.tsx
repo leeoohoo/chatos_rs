@@ -1,10 +1,11 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { selectFilteredEntries, useClipboardHistoryStore } from "../application/clipboardHistoryStore";
 import type { ClipboardEntry } from "../domain/clipboardHistory";
 import type { ClipboardHistoryPort } from "../ports/ClipboardHistoryPort";
 import "./clipboardHistory.css";
 
 export function ClipboardHistorySurface({ port }: { port: ClipboardHistoryPort }) {
+  const [confirmClear, setConfirmClear] = useState(false);
   const state = useClipboardHistoryStore();
   const english = state.language === "en-US";
   const entries = useMemo(() => selectFilteredEntries(state), [state.entries, state.query]);
@@ -18,24 +19,31 @@ export function ClipboardHistorySurface({ port }: { port: ClipboardHistoryPort }
 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (confirmClear) {
+        if (event.key === "Escape") setConfirmClear(false);
+        return;
+      }
       if (event.key === "Escape") { event.preventDefault(); void port.close(); }
       else if (event.key === "ArrowDown") { event.preventDefault(); state.moveSelection(1); }
       else if (event.key === "ArrowUp") { event.preventDefault(); state.moveSelection(-1); }
       else if (event.key === "Enter" && selected) { event.preventDefault(); void state.restore(port, selected); }
-      else if (event.key === "Delete" && selected) { event.preventDefault(); void state.delete(port, selected); }
+      else if (event.key === "Delete" && !state.query && !event.repeat && selected) { event.preventDefault(); void state.delete(port, selected); }
       else if (event.key.toLocaleLowerCase() === "p" && event.ctrlKey && selected) { event.preventDefault(); void state.setPinned(port, selected); }
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [port, selected, state]);
+  }, [port, selected, state, confirmClear]);
 
   return <main className="clipboard-surface">
     <header data-tauri-drag-region>
       <span aria-hidden="true">▤</span>
       <input autoFocus aria-label={english ? "Search clipboard history" : "搜索剪贴板历史"} onChange={(event) => state.setQuery(event.target.value)} placeholder={english ? "Search clipboard history" : "搜索剪贴板历史"} value={state.query} />
       {state.isLoading && <span className="mini-spinner" />}
-      <button aria-label={english ? "Clear history" : "清空历史"} disabled={state.entries.length === 0 || state.isMutating} onClick={() => void state.clear(port)} type="button">⌫</button>
-      <button aria-label={english ? "Close" : "关闭"} onClick={() => void port.close()} type="button">×</button>
+      {confirmClear ? <>
+        <button onClick={() => { setConfirmClear(false); void state.clear(port); }} type="button">{english ? "Clear unpinned" : "确认清空未固定项"}</button>
+        <button onClick={() => setConfirmClear(false)} type="button">{english ? "Cancel" : "取消"}</button>
+      </> : <button aria-label={english ? "Clear history" : "清空历史"} disabled={!state.entries.some((entry) => !entry.isPinned) || state.isMutating} onClick={() => setConfirmClear(true)} type="button">⌫</button>}
     </header>
     {state.error && <div className="clipboard-surface__error" role="alert"><span>!</span><p>{state.error}</p><button aria-label={english ? "Dismiss error" : "关闭错误"} onClick={state.clearError} type="button">×</button></div>}
     <section className="clipboard-surface__content">

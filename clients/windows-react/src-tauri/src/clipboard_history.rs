@@ -24,7 +24,6 @@ use crate::{
     global_utilities::GlobalUtilityPreferencesStore,
 };
 
-#[cfg(any(target_os = "windows", test))]
 use chrono::Utc;
 #[cfg(any(target_os = "windows", test))]
 use sha2::{Digest, Sha256};
@@ -196,7 +195,7 @@ impl ClipboardHistoryManager {
         #[cfg(target_os = "windows")]
         self.ignore_sequence
             .store(clipboard_sequence(), Ordering::Release);
-        Ok(())
+        store.record_use(id).map(|_| ())
     }
 
     fn protocol_response(&self, request: http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
@@ -314,15 +313,7 @@ impl ClipboardHistoryStore {
         let hash = format!("{:x}", hasher.finalize());
         let now = Utc::now().timestamp_millis();
         if let Some(mut existing) = self.entry_by_hash(&hash)? {
-            self.connection
-                .lock()
-                .map_err(|_| clipboard_error())?
-                .execute(
-                    "UPDATE clipboard_entries SET updated_at_unix_ms = ?1 WHERE content_hash = ?2",
-                    params![now, hash],
-                )
-                .map_err(|_| clipboard_error())?;
-            existing.updated_at_unix_ms = now;
+            existing.updated_at_unix_ms = self.record_use(existing.id)?;
             return Ok(existing);
         }
 
@@ -337,7 +328,7 @@ impl ClipboardHistoryStore {
             .execute(
                 "INSERT INTO clipboard_entries
                  (id,kind,created_at_unix_ms,updated_at_unix_ms,content_hash,preview,payload_reference,byte_count,is_pinned)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0)",
+                 VALUES (?1,?2,?3,MAX(?4,COALESCE((SELECT MAX(updated_at_unix_ms)+1 FROM clipboard_entries),?4)),?5,?6,?7,?8,0)",
                 params![
                     id.to_string(),
                     captured.kind.as_str(),
@@ -355,6 +346,18 @@ impl ClipboardHistoryStore {
         }
         self.cleanup()?;
         self.entry(id)?.ok_or_else(clipboard_error)
+    }
+
+    fn record_use(&self, id: Uuid) -> Result<i64, String> {
+        self.connection.lock().map_err(|_| clipboard_error())?
+            .query_row(
+                "UPDATE clipboard_entries
+                 SET updated_at_unix_ms = MAX(?1, (SELECT MAX(updated_at_unix_ms) + 1 FROM clipboard_entries))
+                 WHERE id = ?2 RETURNING updated_at_unix_ms",
+                params![Utc::now().timestamp_millis(), id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|_| clipboard_error())
     }
 
     fn entries(&self, limit: usize) -> Result<Vec<ClipboardEntry>, String> {
@@ -431,14 +434,33 @@ impl ClipboardHistoryStore {
     }
 
     fn clear(&self) -> Result<(), String> {
-        let entries = self.entries(2_000)?;
-        self.connection
-            .lock()
-            .map_err(|_| clipboard_error())?
-            .execute("DELETE FROM clipboard_entries", [])
-            .map_err(|_| clipboard_error())?;
-        for entry in entries {
-            let _ = fs::remove_file(self.root.join(entry.payload_reference));
+        self.prune(0, 0)
+    }
+
+    fn prune(&self, cutoff: i64, keep: usize) -> Result<(), String> {
+        let references = {
+            let connection = self.connection.lock().map_err(|_| clipboard_error())?;
+            let mut statement = connection
+                .prepare(
+                    "DELETE FROM clipboard_entries WHERE is_pinned = 0 AND
+                 (updated_at_unix_ms < ?1 OR id IN (
+                     SELECT id FROM clipboard_entries WHERE is_pinned = 0
+                     ORDER BY updated_at_unix_ms DESC LIMIT -1 OFFSET ?2
+                 )) RETURNING payload_reference",
+                )
+                .map_err(|_| clipboard_error())?;
+            let rows = statement
+                .query_map(params![cutoff, keep as i64], |row| row.get::<_, String>(0))
+                .map_err(|_| clipboard_error())?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| clipboard_error())?
+        };
+        let payloads = self.root.join("Payloads");
+        for reference in references {
+            let file = self.root.join(reference);
+            if file.parent() == Some(payloads.as_path()) {
+                let _ = fs::remove_file(file);
+            }
         }
         Ok(())
     }
@@ -469,17 +491,7 @@ impl ClipboardHistoryStore {
     #[cfg(any(target_os = "windows", test))]
     fn cleanup(&self) -> Result<(), String> {
         let cutoff = Utc::now().timestamp_millis() - THIRTY_DAYS_MILLISECONDS;
-        let mut unpinned = 0;
-        for entry in self.entries(2_000)? {
-            if entry.is_pinned {
-                continue;
-            }
-            unpinned += 1;
-            if unpinned > MAXIMUM_ENTRIES || entry.updated_at_unix_ms < cutoff {
-                self.delete(entry.id)?;
-            }
-        }
-        Ok(())
+        self.prune(cutoff, MAXIMUM_ENTRIES)
     }
 }
 

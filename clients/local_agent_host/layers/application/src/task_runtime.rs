@@ -54,6 +54,18 @@ impl LocalAgentRuntime {
                     .await?
                     .ok_or(ClientStorageError::NotFound(command.task_id))?,
             }),
+            HostCommand::LocateTaskMessage(command) => Ok(HostResult::TaskMessageLocation {
+                location: self.store.locate_task_message(&command).await?,
+            }),
+            HostCommand::ListTaskReviews(command) => Ok(HostResult::TaskReviews {
+                page: self.store.list_task_reviews(&command).await?,
+            }),
+            HostCommand::ReviewTaskDelivery(command) => Ok(HostResult::TaskDeliveryReviewed {
+                review: self
+                    .store
+                    .review_task_delivery(idempotency, &command, self.now()?)
+                    .await?,
+            }),
             HostCommand::GetMessageTaskGraph(command) => {
                 let summary_owner = command.summary_only.then(|| command.owner_user_id.clone());
                 let graph = self.message_task_graph(command).await?;
@@ -227,6 +239,7 @@ impl LocalAgentRuntime {
                 .list_task_graphs(
                     owner_user_id,
                     chatos_local_agent_protocol::LocalTaskGraphListScope::Active,
+                    None,
                     Some(source_entity_type),
                     Some(source_entity_id),
                     before_updated_at,
@@ -293,6 +306,7 @@ impl LocalAgentRuntime {
             .list_task_graphs(
                 &command.owner_user_id,
                 command.scope,
+                command.project_id.as_deref(),
                 command.source_entity_type.as_deref(),
                 command.source_entity_id.as_deref(),
                 command.before_updated_at_unix_ms,

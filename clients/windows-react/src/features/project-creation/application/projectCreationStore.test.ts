@@ -11,13 +11,6 @@ function deferred<T>() {
 
 function port(overrides: Partial<ProjectCreationPort> = {}): ProjectCreationPort {
   return {
-    listProjectTypes: vi.fn().mockResolvedValue([{
-      key: "software_development",
-      label: "通用软件开发",
-      description: "通用项目",
-      categoryKey: "software_product",
-      categoryLabel: "软件与数字产品",
-    }]),
     pickProjectDirectory: vi.fn().mockResolvedValue({
       selectionId: "selection-1",
       directoryName: "repo",
@@ -27,7 +20,6 @@ function port(overrides: Partial<ProjectCreationPort> = {}): ProjectCreationPort
       id: "project-1",
       name: "repo",
       revision: 1,
-      projectTypeKey: "software_development",
     }),
     ...overrides,
   };
@@ -40,16 +32,12 @@ describe("project creation store", () => {
       presentationId: null,
       generation: 0,
       requestSequence: 0,
-      typeRequestId: null,
       pickerRequestId: null,
       saveRequestId: null,
-      projectTypes: [],
       selection: null,
       projectName: "",
       projectDescription: "",
-      projectTypeKey: "software_development",
       nameWasEdited: false,
-      isLoadingTypes: false,
       isPicking: false,
       isSaving: false,
       errorMessage: null,
@@ -58,7 +46,7 @@ describe("project creation store", () => {
 
   it("derives the untouched project name from the native directory display name", async () => {
     const adapter = port();
-    await useProjectCreationStore.getState().open(adapter, "alice");
+    useProjectCreationStore.getState().open("alice");
     await useProjectCreationStore.getState().pickDirectory(adapter);
     expect(useProjectCreationStore.getState().projectName).toBe("repo");
     useProjectCreationStore.getState().setProjectName("Custom");
@@ -69,7 +57,7 @@ describe("project creation store", () => {
   it("rejects picker results after the sheet closes and discards the native ticket", async () => {
     const picker = deferred<{ selectionId: string; directoryName: string } | null>();
     const adapter = port({ pickProjectDirectory: vi.fn(() => picker.promise) });
-    await useProjectCreationStore.getState().open(adapter, "alice");
+    useProjectCreationStore.getState().open("alice");
     const presentationId = useProjectCreationStore.getState().presentationId!;
     const selecting = useProjectCreationStore.getState().pickDirectory(adapter);
     useProjectCreationStore.getState().close(adapter);
@@ -82,18 +70,18 @@ describe("project creation store", () => {
   it("rejects an old owner save after a new sheet replaces it", async () => {
     const save = deferred<CreatedLocalProject>();
     const adapter = port({ createLocalProject: vi.fn(() => save.promise) });
-    await useProjectCreationStore.getState().open(adapter, "alice");
+    useProjectCreationStore.getState().open("alice");
     await useProjectCreationStore.getState().pickDirectory(adapter);
     const saving = useProjectCreationStore.getState().save(adapter);
-    await useProjectCreationStore.getState().open(adapter, "bob");
-    save.resolve({ id: "alice-project", name: "Alice", revision: 1, projectTypeKey: "software_development" });
+    useProjectCreationStore.getState().open("bob");
+    save.resolve({ id: "alice-project", name: "Alice", revision: 1 });
     expect(await saving).toBeNull();
     expect(useProjectCreationStore.getState().ownerUserId).toBe("bob");
   });
 
   it("submits only the opaque selection identity and normalized metadata", async () => {
     const adapter = port();
-    await useProjectCreationStore.getState().open(adapter, "alice");
+    useProjectCreationStore.getState().open("alice");
     await useProjectCreationStore.getState().pickDirectory(adapter);
     useProjectCreationStore.getState().setProjectName("  Local  ");
     useProjectCreationStore.getState().setProjectDescription("  Notes  ");

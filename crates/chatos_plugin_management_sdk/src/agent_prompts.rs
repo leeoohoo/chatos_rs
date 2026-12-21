@@ -25,10 +25,28 @@ pub enum AgentPromptVendor {
     Deepseek,
     Gpt,
     Kimi,
+    Claude,
+    Gemini,
 }
 
 impl AgentPromptVendor {
-    pub const ALL: [Self; 4] = [Self::Glm, Self::Deepseek, Self::Gpt, Self::Kimi];
+    pub const ALL: [Self; 6] = [
+        Self::Glm,
+        Self::Deepseek,
+        Self::Gpt,
+        Self::Kimi,
+        Self::Claude,
+        Self::Gemini,
+    ];
+
+    // Older SDKs decode a closed enum. Only include new values on opt-in.
+    pub fn bundle_vendors(include_native: bool) -> &'static [Self] {
+        if include_native {
+            &Self::ALL
+        } else {
+            &[Self::Glm, Self::Deepseek, Self::Gpt, Self::Kimi]
+        }
+    }
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -36,6 +54,8 @@ impl AgentPromptVendor {
             Self::Deepseek => "deepseek",
             Self::Gpt => "gpt",
             Self::Kimi => "kimi",
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -50,11 +70,21 @@ impl FromStr for AgentPromptVendor {
     type Err = AgentPromptResolutionError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "glm" => Ok(Self::Glm),
-            "deepseek" => Ok(Self::Deepseek),
-            "gpt" => Ok(Self::Gpt),
-            "kimi" => Ok(Self::Kimi),
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "glm" | "glm_chat" | "glm_responses" | "zhipu" | "zhipuai" | "zai" | "chatglm" => {
+                Ok(Self::Glm)
+            }
+            "deepseek" | "deepseek_chat" | "deepseek_responses" => Ok(Self::Deepseek),
+            "gpt"
+            | "openai"
+            | "auto_responses"
+            | "openai_responses"
+            | "chat_compatible"
+            | "openai_compatible"
+            | "responses_compatible" => Ok(Self::Gpt),
+            "kimi" | "kimi_chat" | "kimi_responses" | "kimik2" | "moonshot" => Ok(Self::Kimi),
+            "claude" | "anthropic" | "anthropic_messages" => Ok(Self::Claude),
+            "gemini" | "gemini_generate_content" => Ok(Self::Gemini),
             other => Err(AgentPromptResolutionError::UnsupportedModelVendor(
                 other.to_string(),
             )),
@@ -66,26 +96,12 @@ pub fn normalize_agent_prompt_vendor(
     explicit_prompt_vendor: Option<&str>,
     model_provider: &str,
 ) -> Option<AgentPromptVendor> {
-    if let Some(explicit) = explicit_prompt_vendor
+    explicit_prompt_vendor
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return AgentPromptVendor::from_str(explicit).ok();
-    }
-    match model_provider.trim().to_ascii_lowercase().as_str() {
-        "glm" | "glm_chat" | "zhipu" | "zai" | "chatglm" => Some(AgentPromptVendor::Glm),
-        "deepseek" | "deepseek_chat" | "deepseek_responses" => Some(AgentPromptVendor::Deepseek),
-        "gpt"
-        | "openai"
-        | "anthropic_messages"
-        | "gemini_generate_content"
-        | "openai_responses"
-        | "chat_compatible"
-        | "openai_compatible"
-        | "responses_compatible" => Some(AgentPromptVendor::Gpt),
-        "kimi" | "kimi_chat" | "kimik2" | "moonshot" => Some(AgentPromptVendor::Kimi),
-        _ => None,
-    }
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+        .unwrap_or(model_provider)
+        .parse()
+        .ok()
 }
 
 pub fn required_agent_prompt_vendor(
@@ -144,12 +160,46 @@ mod tests {
             ("deepseek", AgentPromptVendor::Deepseek),
             ("openai", AgentPromptVendor::Gpt),
             ("moonshot", AgentPromptVendor::Kimi),
+            ("anthropic_messages", AgentPromptVendor::Claude),
+            ("anthropic", AgentPromptVendor::Claude),
+            ("gemini_generate_content", AgentPromptVendor::Gemini),
         ] {
             assert_eq!(
                 required_agent_prompt_vendor(None, provider).expect("vendor"),
                 expected
             );
         }
+    }
+
+    #[test]
+    fn native_templates_round_trip_without_changing_legacy_bundles() {
+        for vendor in AgentPromptVendor::ALL {
+            let json = serde_json::to_string(&vendor).unwrap();
+            assert_eq!(
+                serde_json::from_str::<AgentPromptVendor>(&json).unwrap(),
+                vendor
+            );
+            assert_eq!(vendor.as_str().parse(), Ok(vendor));
+        }
+        assert_eq!(AgentPromptVendor::bundle_vendors(false).len(), 4);
+        assert!(!AgentPromptVendor::bundle_vendors(false).contains(&AgentPromptVendor::Claude));
+        assert_eq!(
+            AgentPromptVendor::bundle_vendors(true),
+            AgentPromptVendor::ALL
+        );
+        assert_eq!(
+            normalize_agent_prompt_vendor(Some("auto"), "gemini_generate_content"),
+            Some(AgentPromptVendor::Gemini)
+        );
+        assert_eq!(
+            normalize_agent_prompt_vendor(Some("Claude"), "chat_compatible"),
+            Some(AgentPromptVendor::Claude)
+        );
+        assert_eq!(
+            normalize_agent_prompt_vendor(Some("gpt"), "anthropic_messages"),
+            Some(AgentPromptVendor::Gpt)
+        );
+        assert_eq!(normalize_agent_prompt_vendor(Some("unknown"), "gpt"), None);
     }
 
     #[test]

@@ -112,34 +112,89 @@ where
             .await?;
     iteration_request.previous_response_id = None;
     before_dispatch().await?;
-    let compaction_usage = match super::compaction::prepare(
-        &runtime.request_handler,
-        &mut iteration_request,
-        &runtime_options,
-    )
-    .await
-    {
-        _ if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
-        Ok(usage) => usage,
-        Err(error) => return Ok(retry_or_fail(error, &iteration_request, model_attempt)),
+    let mut route = crate::request::automatic::Route::new(
+        &iteration_request.provider,
+        &iteration_request.base_url,
+        &iteration_request.model,
+        &iteration_request.api_key,
+        iteration_request.responses_compaction_threshold,
+    );
+    let mut compaction_usage = None;
+    let response = loop {
+        iteration_request.provider.clone_from(&route.provider);
+        // An upstream rejection may switch compaction to ChatOS on this very
+        // request. Preserve a completed summary across subsequent wire changes.
+        if compaction_usage.is_none() {
+            compaction_usage = match super::compaction::prepare(
+                &runtime.request_handler,
+                &mut iteration_request,
+                &runtime_options,
+                false,
+            )
+            .await
+            {
+                _ if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+                Ok(usage) => usage,
+                Err(error) => return Ok(retry_or_fail(error, &iteration_request, model_attempt)),
+            };
+        }
+        let result = dispatch_model_request(
+            &runtime.request_handler,
+            &iteration_request,
+            &runtime_options,
+            iteration,
+            reason.as_str(),
+            input_item_count(&iteration_request.input),
+            json_value_size_bytes(&iteration_request.input),
+            iteration_request.tools.len(),
+            model_attempt,
+            lifecycle_before.stream_output,
+            true,
+            force_identity_encoding,
+        )
+        .await;
+        match result {
+            Ok(response) => {
+                route.remember(&response, iteration_request.responses_compaction_threshold);
+                break Ok(response);
+            }
+            Err(_) if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+            Err(error)
+                if iteration_request.provider_managed_limits
+                    && compaction_usage.is_none()
+                    && error.rejected_context() =>
+            {
+                // Retry the rejected inference once, and only with a complete,
+                // smaller history. No tool is invoked or replayed here.
+                match super::compaction::prepare(
+                    &runtime.request_handler,
+                    &mut iteration_request,
+                    &runtime_options,
+                    true,
+                )
+                .await
+                {
+                    _ if runtime_options.is_aborted() => return Ok(AiSingleStepOutcome::Cancelled),
+                    Ok(Some(usage)) if usage["skipped"] != true => {
+                        compaction_usage = Some(usage);
+                        continue;
+                    }
+                    _ => break Err(error.message()),
+                }
+            }
+            Err(error)
+                if route.advance(
+                    &error,
+                    iteration_request.responses_compaction_threshold.is_some(),
+                ) =>
+            {
+                continue
+            }
+            Err(error) => break Err(error.message()),
+        }
     };
     // Checkpoint the effective history, never the discarded prefix.
     let request_input_items = crate::turn::input_value_to_items(iteration_request.input.clone());
-    let response = dispatch_model_request(
-        &runtime.request_handler,
-        &iteration_request,
-        &runtime_options,
-        iteration,
-        reason.as_str(),
-        input_item_count(&iteration_request.input),
-        json_value_size_bytes(&iteration_request.input),
-        iteration_request.tools.len(),
-        model_attempt,
-        lifecycle_before.stream_output,
-        true,
-        force_identity_encoding,
-    )
-    .await;
     let response = match response {
         Ok(mut response) => {
             if let Some(usage) = compaction_usage {

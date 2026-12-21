@@ -3,8 +3,6 @@ mod agent_artifacts;
 mod agent_conversation;
 mod agent_management;
 mod agent_plugin_runtime;
-mod agent_professions;
-mod agent_skill_management;
 mod ai_model_settings;
 mod app_data_maintenance;
 mod app_data_transaction;
@@ -96,10 +94,6 @@ use agent_management::{
     agent_avatar_protocol, list_agent_profiles, load_agent_profile_editor,
     load_agent_profile_editor_catalog, save_agent_profile, AgentProfileStore,
 };
-use agent_skill_management::{
-    load_agent_skill_catalog, reset_agent_skill_override, save_agent_skill_override,
-    AgentSkillStore,
-};
 use ai_model_settings::{
     create_ai_model_provider, delete_ai_model_provider, load_ai_model_settings,
     refresh_ai_model_provider, save_ai_model_configuration, update_ai_model_provider,
@@ -184,8 +178,8 @@ use plugin_settings::{
 };
 use project_conversation::prepare_project_conversation;
 use project_creation::{
-    create_local_project, discard_project_directory_selection, list_project_types,
-    pick_project_directory, ProjectCreationManager,
+    create_local_project, discard_project_directory_selection, pick_project_directory,
+    ProjectCreationManager,
 };
 use project_favorite::{load_project_favorites, set_project_favorite, ProjectFavoriteStore};
 use project_filesystem::{
@@ -267,8 +261,6 @@ fn build_app() -> Result<tauri::App, String> {
     let story_studio_manager = StoryStudioManager::from_runtime()?;
     let agent_profile_store = AgentProfileStore::from_runtime()?;
     let agent_conversation_store = AgentConversationStore::from_runtime()?;
-    let agent_skill_store = AgentSkillStore::from_runtime()?;
-    let agent_skill_cleanup_root = agent_skill_store.temporary_cleanup_root();
     let protocol_attachment_manager = attachment_manager.clone();
     let protocol_media_studio_manager = media_studio_manager.clone();
     let protocol_story_studio_manager = story_studio_manager.clone();
@@ -298,7 +290,6 @@ fn build_app() -> Result<tauri::App, String> {
         .manage(story_studio_manager)
         .manage(agent_profile_store)
         .manage(agent_conversation_store)
-        .manage(agent_skill_store)
         .manage(wechat_companion_manager)
         .manage(pet_asset_store)
         .manage(clipboard_history_manager)
@@ -320,6 +311,7 @@ fn build_app() -> Result<tauri::App, String> {
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            authentication::replication::start(app.handle().clone());
             let journal = ApprovalDecisionJournal::open(
                 data_dir.join("local-agent").join("approval-decisions"),
             )
@@ -383,9 +375,6 @@ fn build_app() -> Result<tauri::App, String> {
                     .await;
                 let _ = app_data_maintenance::cleanup_stale_temporaries(app_data_maintenance_root)
                     .await;
-                let _ =
-                    app_data_maintenance::cleanup_agent_skill_temporaries(agent_skill_cleanup_root)
-                        .await;
             });
             resource_pressure::start_monitor(app.handle().clone());
             machine_concurrency_allocator::start_allocator(app.handle().clone());
@@ -529,10 +518,6 @@ fn build_app() -> Result<tauri::App, String> {
             load_agent_profile_editor_catalog,
             load_agent_profile_editor,
             save_agent_profile,
-            load_agent_skill_catalog,
-            save_agent_skill_override,
-            reset_agent_skill_override,
-            list_project_types,
             pick_project_directory,
             discard_project_directory_selection,
             create_local_project,
@@ -587,6 +572,9 @@ fn build_app() -> Result<tauri::App, String> {
             adopt_requirement_survey_plan,
             load_general_settings,
             update_general_settings,
+            host_lifecycle::reload_device_model_host,
+            authentication::replication::device_history,
+            authentication::replication::device_memory_sync,
             load_ai_model_settings,
             create_ai_model_provider,
             update_ai_model_provider,

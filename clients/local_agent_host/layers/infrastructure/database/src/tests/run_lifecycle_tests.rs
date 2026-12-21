@@ -226,6 +226,12 @@ async fn transport_events_only_attach_to_the_current_model_claim() {
         .record_model_transport_phase(&(&claim).into(), "body-ended", &body_ended, 2_007)
         .await
         .unwrap();
+    let compact =
+        serde_json::json!({"phase":"compaction_started", "diagnostic":{"threshold":922000}});
+    storage
+        .record_model_transport_phase(&(&claim).into(), "compaction", &compact, 2_008)
+        .await
+        .unwrap();
     let mut stale = claim.clone();
     stale.claim_token = "old-token".to_string();
     storage
@@ -245,7 +251,8 @@ async fn transport_events_only_attach_to_the_current_model_claim() {
         .iter()
         .filter(|event| event.event_type == "model_transport_phase")
         .collect::<Vec<_>>();
-    assert_eq!(model_events.len(), 1);
+    assert_eq!(model_events.len(), 2);
+    assert_eq!(model_events[1].payload, compact);
     assert_eq!(model_events[0].created_at_unix_ms, 2_006);
     assert_eq!(model_events[0].payload, phase);
     let diagnostic = events
@@ -624,3 +631,109 @@ async fn tool_recovery_is_owner_scoped() {
 }
 
 mod receipts;
+
+#[tokio::test]
+async fn exclusive_restart_recovers_only_model_claims_without_open_tools() {
+    for (saved, open_tool) in [(false, false), (true, false), (false, true)] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("client.sqlite");
+        let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+        storage
+            .create_run(&command("create", "create"), &run(1000), "created")
+            .await
+            .unwrap();
+        let claim = storage
+            .claim_next_run(
+                &command("claim-1", "claim"),
+                "user-1",
+                "worker-1",
+                "token-1",
+                2000,
+                302000,
+                "claimed-1",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(storage
+            .register_model_dispatch(&claim, 2, 2001)
+            .await
+            .unwrap());
+        let response = serde_json::json!({"stage":"response","data":{"content":"already saved"}});
+        if saved {
+            storage
+                .save_model_step(&claim, &response, 2002)
+                .await
+                .unwrap();
+        }
+        if open_tool {
+            sqlx::query(
+                "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,requires_approval,approval_status,status,version,created_at_unix_ms,updated_at_unix_ms)
+                 VALUES('write','run-1','batch','call','write_file','{}',1,0,'not_required','pending',1,2002,2002)"
+            ).execute(&storage.pool).await.unwrap();
+        }
+        storage.pool.close().await;
+        drop(storage);
+        let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+        assert_eq!(
+            storage
+                .recover_expired_claims("user-1", 3000)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            storage
+                .expire_previous_host_model_claims("different-owner", 3000)
+                .await
+                .unwrap(),
+            0
+        );
+        let expected = u64::from(!open_tool);
+        assert_eq!(
+            storage
+                .expire_previous_host_model_claims("user-1", 3000)
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            storage
+                .recover_expired_claims("user-1", 3001)
+                .await
+                .unwrap(),
+            expected
+        );
+        if open_tool {
+            assert_eq!(
+                storage
+                    .get_run("run-1")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .claim_until_unix_ms,
+                Some(302000)
+            );
+            continue;
+        }
+        let next = storage
+            .claim_next_run(
+                &command("claim-2", "claim"),
+                "user-1",
+                "worker-2",
+                "token-2",
+                3002,
+                303002,
+                "claimed-2",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.run.iteration, 1);
+        assert_eq!(next.run.model_attempt, if saved { 1 } else { 2 });
+        assert_eq!(
+            storage.load_model_step(&next).await.unwrap(),
+            saved.then_some(response)
+        );
+    }
+}

@@ -52,8 +52,9 @@ export function ConversationRuntimeControls({
             aria-label="模型"
             disabled={disabled}
             onChange={(event) => void selectModel(port, event.target.value)}
-            value={snapshot.settings.selectedModelId}
+            value={model?.id ?? ""}
           >
+            {!model && <option disabled value="">请重新选择模型</option>}
             {snapshot.models.map((option) => (
               <option key={option.id} value={option.id}>{option.displayName}</option>
             ))}

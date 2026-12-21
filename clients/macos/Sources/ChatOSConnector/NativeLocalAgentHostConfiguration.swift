@@ -43,6 +43,7 @@ public struct NativeLocalAgentHostResourceSnapshot: Sendable, Equatable {
     public let queuedReadyWorkItems: Int
     public let acceptingNewWork: Bool
     public let activeMemorySyncItems: Int
+    public let memoryWorkerErrors: UInt64
     public let admissionInFlightWorkItems: Int
 
     public init(
@@ -55,6 +56,7 @@ public struct NativeLocalAgentHostResourceSnapshot: Sendable, Equatable {
         queuedReadyWorkItems: Int,
         acceptingNewWork: Bool = true,
         activeMemorySyncItems: Int = 0,
+        memoryWorkerErrors: UInt64 = 0,
         admissionInFlightWorkItems: Int = 0
     ) {
         self.maximumConcurrentWorkItems = maximumConcurrentWorkItems
@@ -67,6 +69,7 @@ public struct NativeLocalAgentHostResourceSnapshot: Sendable, Equatable {
         self.queuedReadyWorkItems = queuedReadyWorkItems
         self.acceptingNewWork = acceptingNewWork
         self.activeMemorySyncItems = activeMemorySyncItems
+        self.memoryWorkerErrors = memoryWorkerErrors
         self.admissionInFlightWorkItems = admissionInFlightWorkItems
     }
 }
@@ -181,9 +184,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
     public let requestTimeoutMilliseconds: Int
     public let readOnlyToolNames: [String]
     public let approvalExemptToolNames: [String]
-    public let memoryBaseURL: URL?
-    public let memorySourceID: String?
-    public let memoryTimeoutMilliseconds: Int
+    public let memorySourceID: String
     public let maximumConcurrentWorkItems: Int
     public let initialConcurrentWorkItems: Int
     public let isolatedProjectTerminals: Bool
@@ -199,9 +200,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
         readOnlyToolNames: [String] = NativeLocalAgentPlatformToolCatalog.readOnlyToolNames,
         approvalExemptToolNames: [String] =
             NativeLocalAgentPlatformToolCatalog.approvalExemptToolNames,
-        memoryBaseURL: URL? = nil,
-        memorySourceID: String? = nil,
-        memoryTimeoutMilliseconds: Int = 30_000,
+        memorySourceID: String = "chatos",
         maximumConcurrentWorkItems: Int = NativeLocalAgentConcurrencyPolicy.adaptiveDefault,
         initialConcurrentWorkItems: Int? = nil,
         isolatedProjectTerminals: Bool = false
@@ -212,9 +211,7 @@ public struct NativeLocalAgentHostConfiguration: Sendable, Equatable {
         self.requestTimeoutMilliseconds = requestTimeoutMilliseconds
         self.readOnlyToolNames = readOnlyToolNames
         self.approvalExemptToolNames = approvalExemptToolNames
-        self.memoryBaseURL = memoryBaseURL
         self.memorySourceID = memorySourceID
-        self.memoryTimeoutMilliseconds = memoryTimeoutMilliseconds
         self.maximumConcurrentWorkItems = maximumConcurrentWorkItems
         self.initialConcurrentWorkItems = initialConcurrentWorkItems
             ?? maximumConcurrentWorkItems

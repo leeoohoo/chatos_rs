@@ -261,6 +261,7 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
     current.model_capability_revision = "current-shared-capacity".into();
     current.context_window_tokens = 913_777;
     current.output_reserve_tokens = 3_777;
+    current.responses_compaction_threshold = None;
     current.max_output_tokens = None;
     current.tokenizer_id = None;
     current.model = "other-model-settings".into();
@@ -285,6 +286,7 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
             current.output_reserve_tokens
         );
         assert_eq!(runtime.model_config.tokenizer_id, None);
+        assert_eq!(runtime.model_config.responses_compaction_threshold, None);
     }
     let restarted = LocalControlPlaneSnapshot::new().with_model_store(storage, runner, credentials);
     let runtime = restarted
@@ -296,4 +298,36 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
         current.model_capability_revision
     );
     assert_eq!(runtime.model_config.model, old.model);
+}
+
+#[tokio::test]
+async fn device_model_preserves_explicit_output_even_above_the_recall_reserve() {
+    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let runner = Arc::new(ContextualTurnRunner::new(AiRuntime::default(), None));
+    let credentials = Arc::new(Credentials {
+        resolutions: AtomicUsize::new(0),
+    });
+    let control = LocalControlPlaneSnapshot::new().with_model_store(storage, runner, credentials);
+    let mut snapshot = model_snapshot();
+    snapshot.provider = "chat_compatible".into();
+    snapshot.context_window_tokens = 32_768;
+    snapshot.output_reserve_tokens = 4096;
+    snapshot.responses_compaction_threshold = None;
+    snapshot.max_output_tokens = Some(12_000);
+    snapshot.model_capability_revision = "device-32768-4096".into();
+    control.publish_model_config(&snapshot).await.unwrap();
+    let runtime = control
+        .resolve_model_runtime(OWNER, "default", "revision-1")
+        .await
+        .unwrap();
+    let request = runtime
+        .model_config
+        .to_model_request(serde_json::Value::Null, vec![]);
+    assert!(request.provider_managed_limits);
+    assert_eq!(request.max_output_tokens, Some(12_000));
+    assert_eq!(
+        (request.context_window_tokens, request.output_reserve_tokens),
+        (0, 0)
+    );
+    assert_eq!(request.responses_compaction_threshold, None);
 }

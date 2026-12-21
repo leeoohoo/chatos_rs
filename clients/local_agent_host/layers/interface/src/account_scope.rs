@@ -10,6 +10,8 @@ impl HostCommand {
     pub fn owner_user_id(&self) -> Option<&str> {
         match self {
             Self::Health | Self::SetSchedulerPressure(_) | Self::SetSchedulerAdmission(_) => None,
+            Self::DeviceTransfer(command) => Some(&command.tenant_id),
+            Self::DeviceAgentMemory(command) => Some(&command.tenant_id),
             Self::GetMemorySyncStatus(command) => Some(&command.tenant_id),
             Self::PutModelConfigSnapshot(command) => Some(&command.snapshot.owner_user_id),
             Self::GetModelConfigSnapshot(command) => Some(&command.owner_user_id),
@@ -42,6 +44,9 @@ impl HostCommand {
             }
             Self::ListTaskGraphs(command) => Some(&command.owner_user_id),
             Self::GetTaskGraph(command) => Some(&command.owner_user_id),
+            Self::LocateTaskMessage(command) => Some(&command.owner_user_id),
+            Self::ListTaskReviews(command) => Some(&command.owner_user_id),
+            Self::ReviewTaskDelivery(command) => Some(&command.owner_user_id),
             Self::GetTaskGraphForTask(command) => Some(&command.owner_user_id),
             Self::GetMessageTaskGraph(command) => Some(&command.owner_user_id),
             Self::GetTaskRuns(command) => Some(&command.owner_user_id),
@@ -63,6 +68,7 @@ impl HostCommand {
             Self::ResolveAgentTeamHookContext(command) => Some(&command.owner_user_id),
             Self::CreateConversation(command) => Some(&command.owner_user_id),
             Self::GetConversation(command) => Some(&command.owner_user_id),
+            Self::GetConversationSnapshot(command) => Some(&command.owner_user_id),
             Self::GetConversationContext(command) => Some(&command.owner_user_id),
             Self::GetConversationAttachment(command) => Some(&command.owner_user_id),
             Self::GetConversationHistory(command) => Some(&command.owner_user_id),

@@ -30,6 +30,10 @@ impl Serialize for TextBudgetInput<'_> {
                 );
                 let mut map = serializer.serialize_map(Some(values.len()))?;
                 for (key, value) in values {
+                    if key == "_meta" && values.contains_key("role") {
+                        // Private Run checkpoint, stripped before transport.
+                        continue;
+                    }
                     if is_image && key == "image_url" {
                         map.serialize_entry(key, "[image]")?;
                     } else {
@@ -45,16 +49,17 @@ impl Serialize for TextBudgetInput<'_> {
 
 pub(crate) fn runtime_compaction(request: &ModelRequest) -> bool {
     use chatos_service_runtime::model_transport::{Compaction, ModelTransport};
-    request.responses_compaction_threshold.is_some()
-        && ModelTransport::resolve(&request.provider).compaction == Compaction::Runtime
+    (request.provider_managed_limits && request.context_window_tokens > 0)
+        || (request.responses_compaction_threshold.is_some()
+            && ModelTransport::resolve(&request.provider).compaction == Compaction::Runtime)
 }
 
 pub(crate) fn estimated_input_tokens(request: &ModelRequest) -> Result<usize, String> {
     if request.model_capability_revision.trim().is_empty()
         || request.protocol_overhead_estimator_id.trim().is_empty()
-        || request.context_window_tokens == 0
-        || request.output_reserve_tokens == 0
-        || request.output_reserve_tokens >= request.context_window_tokens
+        || (!request.provider_managed_limits && request.output_reserve_tokens == 0)
+        || (request.output_reserve_tokens > 0
+            && request.output_reserve_tokens >= request.context_window_tokens)
     {
         return Err("published model capability snapshot is required".to_string());
     }
@@ -97,6 +102,11 @@ pub(super) fn restrict_memory_scope(
     if scope.model_capability_revision != baseline.model_capability_revision {
         return Err("Memory scope capability revision differs from the model request".into());
     }
+    if baseline.provider_managed_limits && baseline.context_window_tokens == 0 {
+        // There is no model budget to subtract from. Retain the caller's
+        // memory transport policy, independently of the current turn size.
+        return Ok(true);
+    }
     let fixed_input = estimated_input_tokens(baseline)?;
     let remaining = baseline
         .context_window_tokens
@@ -107,7 +117,8 @@ pub(super) fn restrict_memory_scope(
         // Omit optional Memory at the soft limit. Local compaction may split
         // the prefix into bounded chunks. Upstream compaction still has to
         // receive the entire history within its hard window.
-        if runtime_compaction(baseline)
+        if baseline.provider_managed_limits
+            || runtime_compaction(baseline)
             || baseline.supports_responses
                 && baseline.responses_compaction_threshold.is_some()
                 && fixed_input <= baseline.context_window_tokens
@@ -135,14 +146,28 @@ pub(super) fn restrict_memory_scope(
     Ok(true)
 }
 
-pub(crate) fn validate_complete_request_budget(request: &ModelRequest) -> Result<(), String> {
-    let estimated_input_tokens = estimated_input_tokens(request)?;
-    if request
-        .max_output_tokens
-        .is_some_and(|output| output <= 0 || output as u128 > request.output_reserve_tokens as u128)
-    {
-        return Err("max_output_tokens must not exceed the published output reserve".into());
+pub(crate) fn validate_output_limit(request: &ModelRequest) -> Result<(), String> {
+    if let Some(output) = request.max_output_tokens {
+        if output <= 0 {
+            return Err("max_output_tokens must be positive".into());
+        }
+        if !request.provider_managed_limits
+            && output as u128 > request.output_reserve_tokens as u128
+        {
+            return Err("max_output_tokens must not exceed the published output reserve".into());
+        }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_complete_request_budget(request: &ModelRequest) -> Result<(), String> {
+    validate_output_limit(request)?;
+    if request.provider_managed_limits {
+        // This estimate includes JSON escaping and per-tool overhead. In
+        // particular, a catalog listing only model IDs cannot define a limit.
+        return Ok(());
+    }
+    let estimated_input_tokens = estimated_input_tokens(request)?;
     // Responses compaction runs at the published soft input limit and makes
     // room for the reserved output before inference. The client must still
     // reject a raw request that already exceeds the real model window, but it
@@ -186,6 +211,16 @@ mod tests {
                 Value::Null,
             )
         }
+    }
+
+    #[test]
+    fn private_message_metadata_is_not_part_of_the_wire_budget() {
+        let mut req = request(json!([{"role":"system","content":"active"}]));
+        let base = estimated_input_tokens(&req).unwrap();
+        req.input[0]["_meta"] = json!({"checkpoint":"x".repeat(50_000)});
+        assert_eq!(estimated_input_tokens(&req).unwrap(), base);
+        req.input[0]["content"] = json!("x".repeat(50_000));
+        assert!(estimated_input_tokens(&req).unwrap() > base);
     }
 
     #[test]
@@ -295,6 +330,12 @@ mod tests {
 
         baseline.input = json!("x".repeat(400_000));
         assert!(restrict_memory_scope(&mut scope, &baseline).is_err());
+        baseline.provider_managed_limits = true;
+        assert!(!restrict_memory_scope(&mut scope, &baseline).unwrap());
+        validate_complete_request_budget(&baseline).unwrap();
+        baseline.responses_compaction_threshold = None;
+        assert!(!restrict_memory_scope(&mut scope, &baseline).unwrap());
+        validate_complete_request_budget(&baseline).unwrap();
     }
 
     #[test]

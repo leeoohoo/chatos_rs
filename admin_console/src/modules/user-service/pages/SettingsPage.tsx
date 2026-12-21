@@ -29,7 +29,7 @@ export function SettingsPage() {
         type="info"
         showIcon
         message="当前实现说明"
-        description="用户微服务负责统一用户、Agent 账号和共享模型配置；任务执行由桌面客户端内置的 Local Agent Host 负责。"
+        description="用户服务管理用户和 Agent 账号。模型配置和任务执行由桌面客户端负责。"
       />
 
       <Card title="当前登录用户">

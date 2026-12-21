@@ -194,10 +194,45 @@ extension NativeLocalConnectorService {
         return result
     }
 
-    func modelRevision(_ model: GatewayModelConfigDTO) -> String {
+    static func deviceModelSnapshot(
+        _ resolved: GatewayModelConfigDTO, ownerUserID: String, variable: String, retries: Int?,
+        baseURL: String, modelCapabilityRevision: String, contextWindowTokens: UInt64,
+        outputReserveTokens: UInt64, protocolOverheadEstimatorID: String
+    ) -> LocalAgentModelConfigSnapshot {
+        let template = ModelPromptTemplate.resolve(resolved.promptVendor, provider: resolved.provider)
+        return LocalAgentModelConfigSnapshot(
+            ownerUserID: ownerUserID,
+            modelConfigRef: resolved.id,
+            modelConfigRevision: modelRevision(resolved, template: template) + "-retry-\(retries ?? 5)",
+            modelCapabilityRevision: modelCapabilityRevision,
+            contextWindowTokens: contextWindowTokens,
+            outputReserveTokens: outputReserveTokens,
+            protocolOverheadEstimatorID: protocolOverheadEstimatorID,
+            tokenizerID: resolved.tokenizerID?.trimmedNonEmpty,
+            credentialRef: "env:\(variable)",
+            baseURL: baseURL,
+            model: resolved.model,
+            provider: resolved.provider,
+            supportsResponses: resolved.supportsResponses ?? false,
+            supportsImages: resolved.supportsImages,
+            instructions: template?.instructions,
+            temperature: resolved.temperature,
+            maxOutputTokens: resolved.maxOutputTokens.map(Int64.init),
+            thinkingLevel: resolved.taskThinkingLevel,
+            maxTransientRetries: retries.flatMap {
+                UInt32(exactly: min(20, max(0, $0)))
+            },
+            responsesCompactionThreshold: resolved.responsesCompactionThreshold
+                .flatMap(UInt64.init(exactly:))
+        )
+    }
+
+    private static func modelRevision(_ model: GatewayModelConfigDTO, template: ModelPromptTemplate?) -> String {
         let identityFields: [String] = [
             model.id,
             model.provider,
+            template?.id ?? "",
+            template?.instructions ?? "",
             model.model,
             model.baseURL ?? "",
             model.taskThinkingLevel ?? "",
@@ -223,20 +258,20 @@ extension NativeLocalConnectorService {
 
     static func modelThinkingLevel(_ level: String?, model: String) -> String? {
         if let capability = ModelReasoningCapabilities.forModel(model) {
-            return capability.normalized(level) ?? capability.defaultLevel
+            return capability.normalized(level) ?? "auto"
         }
         return level?.trimmedNonEmpty
     }
 
     static func thinkingLevels(provider: String, model: String) -> [String] {
-        if let capability = ModelReasoningCapabilities.forModel(model) { return capability.levels }
+        if let capability = ModelReasoningCapabilities.forModel(model) { return capability.selectableLevels }
         return switch provider.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased().replacingOccurrences(of: "-", with: "_") {
         case "gpt", "openai", "openai_responses":
             ["none", "minimal", "low", "medium", "high", "xhigh"]
         case "deepseek", "deepseek_chat", "deepseek_responses":
             ["none", "low", "medium", "high", "max"]
-        case "kimi", "kimik2", "moonshot", "kimi_chat":
+        case "kimi", "kimik2", "moonshot", "kimi_chat", "kimi_responses":
             ["none", "auto", "low", "medium", "high", "xhigh"]
         default:
             ["none", "low", "medium", "high", "xhigh"]

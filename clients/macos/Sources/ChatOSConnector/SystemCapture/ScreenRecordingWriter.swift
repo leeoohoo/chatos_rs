@@ -15,20 +15,29 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     private var lastVideoTime: CMTime?
     private var latestScreenTime: CMTime?
     private var isFinishing = false
-    private var terminalError: Error?
+    private let microphoneInput: AVAssetWriterInput?
+    private let onError: @Sendable (String) -> Void
+    private var timeline = RecordingTimeline()
+    private var terminalError: Error? {
+        didSet { if let terminalError { onError(terminalError.localizedDescription) } }
+    }
 
     init(
         outputURL: URL,
         width: Int,
         height: Int,
         capturesAudio: Bool,
+        microphone: Bool = false,
+        quality: RecordingQuality = .standard,
+        onError: @escaping @Sendable (String) -> Void = { _ in },
         processingQueue: DispatchQueue
     ) throws {
+        self.onError = onError
         self.outputURL = outputURL
         self.processingQueue = processingQueue
         self.writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         let pixelCount = max(1, width * height)
-        let bitRate = min(28_000_000, max(5_000_000, pixelCount * 5))
+        let bitRate = quality.bitRate(pixels: pixelCount)
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: [
@@ -59,14 +68,14 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         }
         writer.add(videoInput)
 
-        if capturesAudio {
+        func makeAudioInput(_ writer: AVAssetWriter, channels: Int) throws -> AVAssetWriterInput {
             let input = AVAssetWriterInput(
                 mediaType: .audio,
                 outputSettings: [
                     AVFormatIDKey: kAudioFormatMPEG4AAC,
                     AVSampleRateKey: 48_000,
-                    AVNumberOfChannelsKey: 2,
-                    AVEncoderBitRateKey: 192_000,
+                    AVNumberOfChannelsKey: channels,
+                    AVEncoderBitRateKey: 96_000 * channels,
                 ]
             )
             input.expectsMediaDataInRealTime = true
@@ -74,11 +83,17 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
                 throw NativeScreenRecordingError.writer("The system audio encoder could not be configured.")
             }
             writer.add(input)
-            self.audioInput = input
-        } else {
-            self.audioInput = nil
+            return input
         }
+        self.audioInput = capturesAudio ? try makeAudioInput(writer, channels: 2) : nil
+        self.microphoneInput = microphone ? try makeAudioInput(writer, channels: 1) : nil
         super.init()
+    }
+
+    func setPaused(_ paused: Bool) {
+        processingQueue.async { [self] in
+            timeline.setPaused(paused, at: CMClockGetTime(CMClockGetHostTimeClock()))
+        }
     }
 
     func stream(
@@ -88,6 +103,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     ) {
         guard !isFinishing,
               terminalError == nil,
+              timeline.accepts(sampleBuffer.presentationTimeStamp),
               sampleBuffer.isValid,
               CMSampleBufferDataIsReady(sampleBuffer) else { return }
 
@@ -95,9 +111,9 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         case .screen:
             appendVideo(sampleBuffer)
         case .audio:
-            appendAudio(sampleBuffer)
+            appendAudio(sampleBuffer, to: audioInput)
         case .microphone:
-            break
+            appendAudio(sampleBuffer, to: microphoneInput)
         @unknown default:
             break
         }
@@ -111,8 +127,8 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
                     return
                 }
                 isFinishing = true
-                if let terminalError {
-                    writer.cancelWriting()
+                if let terminalError, writer.status != .writing || lastVideoTime == nil {
+                    if writer.status == .writing { writer.cancelWriting() }
                     continuation.resume(throwing: terminalError)
                     return
                 }
@@ -130,6 +146,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
                 }
                 videoInput.markAsFinished()
                 audioInput?.markAsFinished()
+                microphoneInput?.markAsFinished()
                 writer.finishWriting { [self] in
                     if writer.status == .completed {
                         continuation.resume(returning: outputURL)
@@ -142,7 +159,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     }
 
     private func appendVideo(_ sampleBuffer: CMSampleBuffer) {
-        let presentationTime = sampleBuffer.presentationTimeStamp
+        let presentationTime = sampleBuffer.presentationTimeStamp - timeline.offset
         latestScreenTime = presentationTime
         guard Self.isCompleteScreenFrame(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
@@ -164,7 +181,18 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         }
     }
 
-    private func appendAudio(_ sampleBuffer: CMSampleBuffer) {
+    private func appendAudio(_ original: CMSampleBuffer, to audioInput: AVAssetWriterInput?) {
+        var sampleBuffer = original
+        if timeline.offset > .zero {
+            var timing = CMSampleTimingInfo(duration: CMTimeMultiplyByRatio(original.duration, multiplier: 1, divisor: Int32(max(1, original.numSamples))),
+                                            presentationTimeStamp: original.presentationTimeStamp - timeline.offset,
+                                            decodeTimeStamp: .invalid)
+            var copy: CMSampleBuffer?
+            guard CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: original,
+                    sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &copy) == noErr,
+                  let copy else { return }
+            sampleBuffer = copy
+        }
         guard let sessionStartTime,
               sampleBuffer.presentationTimeStamp >= sessionStartTime,
               let audioInput,

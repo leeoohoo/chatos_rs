@@ -113,3 +113,9 @@
 .process-time { margin: 4rpx 0 6rpx; color: #98989d; font-size: 17rpx; }
 .process-detail { color: #48484a; font-size: 21rpx; line-height: 1.55; word-break: break-word; }
 .task-empty-process { margin-top: 17rpx; padding: 16rpx; border-radius: 14rpx; background: #f2f2f7; color: #8e8e93; font-size: 20rpx; text-align: center; }
+
+.handoff-status { padding: 8rpx 14rpx; font-size: 22rpx; color: #42596c; }
+
+.revision-target { display: flex; align-items: center; gap: 14rpx; color: #315369; font-size: 23rpx; margin: 6rpx 0; }
+.revision-target text { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.revise-task, .revision-target button { margin: 8rpx 0; width: auto; color: #1266ae; background: #e7f2fc; font-weight: 600; font-size: 23rpx; line-height: 54rpx; border-radius: 12rpx; padding: 0 18rpx; }

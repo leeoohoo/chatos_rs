@@ -15,6 +15,9 @@ pub(super) trait Codec {
     fn call(id: &str, name: &str, args: Value, state: &Value) -> Result<Value, String>;
     fn result(id: &str, name: &str, output: &Value, has_native_id: bool) -> Result<Value, String>;
     fn reasoning(state: &Value) -> Result<Value, String>;
+    fn compaction(_: &Value) -> Result<Value, String> {
+        Err("cannot resume a foreign compaction block".into())
+    }
 }
 
 pub(super) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -98,6 +101,7 @@ pub(super) fn history<C: Codec>(source: &Value) -> Result<(String, Vec<Value>), 
                 )
             }
             "reasoning" => (C::ASSISTANT, vec![C::reasoning(state)?]),
+            "compaction" => (C::ASSISTANT, vec![C::compaction(state)?]),
             "function_call" => {
                 let id = field(item, "call_id")?;
                 let name = field(item, "name")?;
@@ -128,9 +132,11 @@ pub(super) fn history<C: Codec>(source: &Value) -> Result<(String, Vec<Value>), 
         if messages.last().is_none_or(|m| m["role"] != role) {
             messages.push(json!({"role":role,(C::PARTS):[]}));
         }
-        messages.last_mut().unwrap()[C::PARTS]
-            .as_array_mut()
-            .unwrap()
+        messages
+            .last_mut()
+            .and_then(|message| message.get_mut(C::PARTS))
+            .and_then(Value::as_array_mut)
+            .ok_or("invalid native message parts")?
             .extend(parts);
     }
     if !pending.is_empty() {

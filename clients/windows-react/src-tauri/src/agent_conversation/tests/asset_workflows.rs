@@ -4,14 +4,6 @@ use super::*;
 fn manager_asset_run_resolves_and_loads_every_active_member_team() {
     let (_directory, store) = store();
     insert_agent(&store, "alice", "manager", "active");
-    Connection::open(store.database())
-        .unwrap()
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
     let first = store
         .create_project_team("alice", "project-one", "第一团队", "维护第一组知识")
         .unwrap();
@@ -110,15 +102,6 @@ fn team_asset_suggestions_require_durable_manager_review_before_cycle_completion
     let (_directory, store) = store();
     insert_agent(&store, "alice", "manager", "active");
     insert_agent(&store, "alice", "member", "active");
-    let connection = Connection::open(store.database()).unwrap();
-    connection
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
-    drop(connection);
     let team = store
         .create_project_team("alice", "project-review", "审核团队", "维护共享知识")
         .unwrap();

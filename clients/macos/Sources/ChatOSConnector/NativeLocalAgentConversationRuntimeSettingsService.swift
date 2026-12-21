@@ -18,10 +18,12 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
     }
 
     private let client: NativeLocalAgentConversationRuntimeSettingsClient
+    private let controlPlane: NativeLocalAgentControlPlaneClient
     private var context: Context?
 
     public init(host: any LocalAgentHostClientServicing) {
         client = NativeLocalAgentConversationRuntimeSettingsClient(host: host)
+        controlPlane = NativeLocalAgentControlPlaneClient(host: host)
     }
 
     public func configure(
@@ -52,7 +54,14 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
     }
 
     public func fetchSettings(sessionID: String) async throws -> ConversationRuntimeSettings {
-        try domainSettings(from: await ensureSettings(sessionID: sessionID))
+        let stored = try await storedOrDefault(sessionID: sessionID)
+        do {
+            return try domainSettings(from: await reconcileModelReasoning(stored))
+        } catch NativeLocalAgentConversationRuntimeSettingsError.staleModelRevision {
+            // Keep the picker available even when no safe replacement exists.
+            // resolveSelection still rejects a send until a model has been selected.
+            return .init(remoteConnectionID: stored.remoteConnectionID)
+        }
     }
 
     public func fetchAvailableModels() async throws -> [ConversationModelOption] {
@@ -69,7 +78,11 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
         }) else {
             throw NativeLocalAgentConversationRuntimeSettingsError.unknownModel
         }
-        let current = try await ensureSettings(sessionID: sessionID)
+        let current = try await storedOrDefault(sessionID: sessionID)
+        guard current.ownerUserID == context.ownerUserID,
+              try requireContext().modelSnapshots.contains(snapshot) else {
+            throw NativeLocalAgentConversationRuntimeSettingsError.notConfigured
+        }
         let level = defaultLevel(for: snapshot)
         return try domainSettings(from: await put(
             current: current,
@@ -146,13 +159,23 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
     private func ensureSettings(
         sessionID: String
     ) async throws -> LocalAgentConversationRuntimeSettings {
+        try await reconcileModelReasoning(storedOrDefault(sessionID: sessionID))
+    }
+
+    private func storedOrDefault(
+        sessionID: String
+    ) async throws -> LocalAgentConversationRuntimeSettings {
         let context = try requireContext()
         do {
             let stored = try await client.get(
                 ownerUserID: context.ownerUserID,
                 conversationID: sessionID
             )
-            return try await reconcileModelReasoning(stored)
+            guard stored.ownerUserID == context.ownerUserID, stored.conversationID == sessionID,
+                  try requireContext().ownerUserID == context.ownerUserID else {
+                throw NativeLocalAgentConversationRuntimeSettingsError.notConfigured
+            }
+            return stored
         } catch let error as NativeLocalAgentHostError {
             guard case let .hostError(code, _, _) = error, code == "not_found" else {
                 throw error
@@ -194,7 +217,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
         reasoningEnabled: Bool
     ) async throws -> LocalAgentConversationRuntimeSettings {
         let capability = ModelReasoningCapabilities.forModel(snapshot.model)
-        let level = capability.map { $0.normalized(selectedThinkingLevel) ?? $0.defaultLevel }
+        let level = capability.map { $0.normalized(selectedThinkingLevel) ?? "auto" }
             ?? selectedThinkingLevel
         return try await client.put(.init(
             ownerUserID: current.ownerUserID,
@@ -208,16 +231,54 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
         ))
     }
 
+    private func activeModel(
+        _ stored: LocalAgentConversationRuntimeSettings
+    ) async throws -> LocalAgentModelConfigSnapshot {
+        let context = try requireContext()
+        guard stored.ownerUserID == context.ownerUserID else {
+            throw NativeLocalAgentConversationRuntimeSettingsError.notConfigured
+        }
+        if let snapshot = context.modelSnapshots.first(where: {
+            $0.modelConfigRef == stored.selectedModelConfigRef
+        }) { return snapshot }
+        // A pre-upgrade selection has a different ID. Only rebind to the same
+        // account, endpoint and model. Never route history to another provider.
+        guard !stored.selectedModelConfigRef.hasPrefix("device-") else {
+            throw NativeLocalAgentConversationRuntimeSettingsError.staleModelRevision
+        }
+        let previous: LocalAgentModelConfigSnapshot
+        do {
+            previous = try await controlPlane.model(
+                ownerUserID: stored.ownerUserID,
+                modelConfigRef: stored.selectedModelConfigRef,
+                modelConfigRevision: stored.selectedModelConfigRevision
+            )
+        } catch NativeLocalAgentHostError.hostError(code: "not_found", message: _, retryable: _) {
+            throw NativeLocalAgentConversationRuntimeSettingsError.staleModelRevision
+        }
+        let active = try requireContext()
+        guard active.ownerUserID == stored.ownerUserID, previous.ownerUserID == stored.ownerUserID,
+              previous.modelConfigRef == stored.selectedModelConfigRef,
+              previous.modelConfigRevision == stored.selectedModelConfigRevision else {
+            throw NativeLocalAgentConversationRuntimeSettingsError.notConfigured
+        }
+        let matches = active.modelSnapshots.filter {
+            $0.modelConfigRef.hasPrefix("device-") && $0.model == previous.model
+                && $0.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    == previous.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        guard matches.count == 1, let match = matches.first else {
+            throw NativeLocalAgentConversationRuntimeSettingsError.staleModelRevision
+        }
+        return match
+    }
+
     private func reconcileModelReasoning(
         _ stored: LocalAgentConversationRuntimeSettings
     ) async throws -> LocalAgentConversationRuntimeSettings {
-        let context = try requireContext()
-        guard let snapshot = context.modelSnapshots.first(where: {
-            $0.modelConfigRef == stored.selectedModelConfigRef
-        }) else {
-            throw NativeLocalAgentConversationRuntimeSettingsError.staleModelRevision
-        }
-        let revisionChanged = snapshot.modelConfigRevision != stored.selectedModelConfigRevision
+        let snapshot = try await activeModel(stored)
+        let revisionChanged = snapshot.modelConfigRef != stored.selectedModelConfigRef
+            || snapshot.modelConfigRevision != stored.selectedModelConfigRevision
         guard let capability = ModelReasoningCapabilities.forModel(snapshot.model) else {
             guard revisionChanged else { return stored }
             return try await put(
@@ -229,7 +290,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
             )
         }
         let level = capability.normalized(stored.reasoningEnabled ? stored.selectedThinkingLevel : "none")
-            ?? capability.defaultLevel
+            ?? "auto"
         guard revisionChanged || stored.selectedThinkingLevel != level || !stored.reasoningEnabled else {
             return stored
         }
@@ -279,7 +340,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
 
     private func defaultLevel(for snapshot: LocalAgentModelConfigSnapshot) -> String {
         if let capability = ModelReasoningCapabilities.forModel(snapshot.model) {
-            return capability.normalized(snapshot.thinkingLevel) ?? capability.defaultLevel
+            return capability.normalized(snapshot.thinkingLevel) ?? "auto"
         }
         guard let level = snapshot.thinkingLevel else { return "none" }
         return normalizedThinkingLevel(level, snapshot: snapshot)
@@ -296,7 +357,7 @@ public actor NativeLocalAgentConversationRuntimeSettingsService:
         case "off", "disabled", "none":
             return "none"
         case "max", "xhigh":
-            return provider == "deepseek" ? "max" : "xhigh"
+            return ["deepseek", "deepseek_chat", "deepseek_responses"].contains(provider) ? "max" : "xhigh"
         case "minimal" where provider == "openai_compatible" || provider == "compatible":
             return "low"
         default:
@@ -338,7 +399,7 @@ public enum NativeLocalAgentConversationRuntimeSettingsError: LocalizedError {
         case .unknownModel:
             "The selected model is unavailable."
         case .staleModelRevision:
-            "The selected model revision is no longer available."
+            "原模型已不可用，请在输入框上方重新选择模型。"
         case .unsupportedThinkingLevel:
             "The selected reasoning level is not supported by this model."
         }

@@ -69,14 +69,17 @@ pub(crate) use queries::{
     find_first_pending_terminal_record,
     list_pending_records_for_partition_conversation_through_record,
 };
-#[allow(unused_imports)]
-pub use status::{
-    claim_records_for_summary, release_records_from_summary,
-    release_records_from_terminal_summary_jobs, restore_record_pending_in_tx, RestorePendingResult,
-};
+#[cfg(test)]
+pub use status::claim_records_for_summary;
+pub(crate) use status::claim_records_for_summary_in_partition;
 #[cfg(test)]
 pub use status::{
     mark_claimed_records_summarized, mark_records_summarized, restore_record_pending,
+};
+#[allow(unused_imports)]
+pub use status::{
+    release_records_from_summary, release_records_from_terminal_summary_jobs,
+    restore_record_pending_in_tx, RestorePendingResult,
 };
 #[cfg(test)]
 pub use writes::batch_sync_records;

@@ -20,6 +20,8 @@ pub struct PostgresConfig {
 }
 
 impl PostgresConfig {
+    pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+
     pub fn new(database_url: impl Into<String>) -> Result<Self, PostgresError> {
         let database_url = database_url.into();
         let trimmed = database_url.trim();
@@ -31,7 +33,7 @@ impl PostgresConfig {
         Ok(Self {
             database_url: trimmed.to_string(),
             application_name: "chatos".to_string(),
-            max_connections: 10,
+            max_connections: Self::DEFAULT_MAX_CONNECTIONS,
             min_connections: 1,
             acquire_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(10 * 60),

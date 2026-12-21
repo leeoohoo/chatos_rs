@@ -204,21 +204,14 @@ extension SQLiteAgentGroupChatStore {
                 )
                 member = created
             }
-            let shouldAssignManager = targetRoom.projectManagerAgentID == nil
-                && targetAgent.draft.professionKey == "project_manager"
             try execute(
                 """
                 UPDATE project_agent_rooms
                 SET default_agent_id = COALESCE(default_agent_id, ?),
-                    project_manager_agent_id = CASE
-                        WHEN project_manager_agent_id IS NULL AND ? = 1 THEN ?
-                        ELSE project_manager_agent_id
-                    END,
                     updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND id = ? AND status = 'active'
                 """,
                 [
-                    .text(targetAgent.id), .integer(shouldAssignManager ? 1 : 0),
                     .text(targetAgent.id), .integer(nowUnixMs), .text(ownerUserID),
                     .text(targetRoom.id),
                 ]
@@ -245,14 +238,6 @@ extension SQLiteAgentGroupChatStore {
                     ownerUserID: ownerUserID,
                     roomID: targetRoom.id
                   ) else { throw AgentGroupChatError.conflict }
-            if shouldAssignManager {
-                try enqueueTeamAssetMaintenanceNotification(
-                    ownerUserID: ownerUserID,
-                    roomID: targetRoom.id,
-                    projectManagerAgentID: targetAgent.id,
-                    nowUnixMs: nowUnixMs
-                )
-            }
             if sendResolutionNotification {
                 try enqueueProposalResolutionNotification(
                     ownerUserID: ownerUserID,

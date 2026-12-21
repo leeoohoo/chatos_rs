@@ -21,7 +21,6 @@ type ConversationView = CompanionAgentConversationSummary & {
 
 type AgentView = CompanionAgentSummary & {
   initial: string
-  professionLabel: string
   activityLabel: string
 }
 
@@ -55,7 +54,6 @@ function agentView(item: CompanionAgentSummary): AgentView {
   return {
     ...item,
     initial: item.name.trim().slice(0, 1).toUpperCase() || 'A',
-    professionLabel: item.profession_key.replace(/_/g, ' '),
     activityLabel: item.heartbeat_enabled
       ? `定时工作已开启${item.last_heartbeat_at_unix_ms ? ` · ${relativeUnixTime(item.last_heartbeat_at_unix_ms)}` : ''}`
       : '按需唤醒',

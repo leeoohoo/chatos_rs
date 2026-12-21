@@ -53,7 +53,6 @@
         <view class="conversation-main">
           <view class="agent-heading">
             <view class="conversation-title">{{item.name}}</view>
-            <view class="profession-pill">{{item.professionLabel}}</view>
           </view>
           <view class="agent-description">{{item.description || '暂无职责说明'}}</view>
           <view class="conversation-meta">{{item.activityLabel}}</view>

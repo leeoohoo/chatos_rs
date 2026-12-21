@@ -1,11 +1,9 @@
 use crate::conversation_history::ConversationContext;
 use chatos_local_agent_protocol::{
-    GetCapabilityPolicySnapshotCommand, GetConversationRuntimeSettingsCommand,
-    GetLatestCapabilityPolicySnapshotCommand, GuideConversationTurnCommand, HostCommand,
-    HostResult, ListLatestModelConfigSnapshotsCommand, LocalConversationAttachmentSpec,
+    GetCapabilityPolicySnapshotCommand, GetLatestCapabilityPolicySnapshotCommand,
+    GuideConversationTurnCommand, HostCommand, HostResult, LocalConversationAttachmentSpec,
     LocalConversationDetail, LocalConversationResourceBinding, LocalConversationResourceKind,
-    LocalConversationRuntimeSettings, LocalConversationTurnStatus, LocalModelConfigSnapshot,
-    PutConversationRuntimeSettingsCommand, StartConversationTurnCommand,
+    LocalConversationRuntimeSettings, LocalConversationTurnStatus, StartConversationTurnCommand,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -15,7 +13,6 @@ use crate::{
     attachment_tool_worker::AttachmentToolWorker,
     conversation_attachments::{AttachmentManager, AttachmentScope},
     host_lifecycle::{HostExecutionError, HostManager},
-    model_selection::is_generation_only_model,
     plugin_installer_tool_worker::{
         plugin_installer_revision, plugin_installer_tool_schemas, PLUGIN_INSTALLER_CONTACT_ID,
         PLUGIN_INSTALLER_INSTRUCTIONS,
@@ -303,61 +300,14 @@ async fn ensure_runtime_settings(
     owner_user_id: &str,
     conversation_id: &str,
 ) -> Result<LocalConversationRuntimeSettings, String> {
-    match manager
-        .execute_detailed(HostCommand::GetConversationRuntimeSettings(
-            GetConversationRuntimeSettingsCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-            },
-        ))
-        .await
-    {
-        Ok(HostResult::ConversationRuntimeSettings { settings }) => return Ok(settings),
-        Ok(_) => return Err("Local Agent Host 返回了错误的运行配置响应。".into()),
-        Err(error) if error.code.as_deref() != Some("not_found") => return Err(error.message),
-        Err(_) => {}
-    }
-    let snapshots = latest_models(manager, owner_user_id).await?;
-    let snapshot = default_conversation_model(&snapshots)
-        .ok_or_else(|| "尚未配置可用于会话的模型，请先完成本地服务配置。".to_owned())?;
-    let thinking_level = snapshot.thinking_level.clone();
-    let result = manager
-        .execute(HostCommand::PutConversationRuntimeSettings(
-            PutConversationRuntimeSettingsCommand {
-                owner_user_id: owner_user_id.to_owned(),
-                conversation_id: conversation_id.to_owned(),
-                selected_model_config_ref: snapshot.model_config_ref.clone(),
-                selected_model_config_revision: snapshot.model_config_revision.clone(),
-                selected_thinking_level: thinking_level.clone(),
-                remote_connection_id: None,
-                reasoning_enabled: thinking_level
-                    .as_deref()
-                    .is_some_and(|level| level != "none"),
-                expected_version: None,
-            },
-        ))
-        .await?;
-    let HostResult::ConversationRuntimeSettings { settings } = result else {
-        return Err("Local Agent Host 返回了错误的运行配置响应。".into());
-    };
-    Ok(settings)
-}
-
-async fn latest_models(
-    manager: &HostManager,
-    owner_user_id: &str,
-) -> Result<Vec<LocalModelConfigSnapshot>, String> {
-    let result = manager
-        .execute(HostCommand::ListLatestModelConfigSnapshots(
-            ListLatestModelConfigSnapshotsCommand {
-                owner_user_id: owner_user_id.to_owned(),
-            },
-        ))
-        .await?;
-    let HostResult::ModelConfigSnapshots { snapshots } = result else {
-        return Err("Local Agent Host 返回了错误的模型配置响应。".into());
-    };
-    Ok(snapshots)
+    let models = manager.model_options(owner_user_id).await?;
+    crate::conversation_runtime_settings::settings_for_send(
+        manager,
+        owner_user_id,
+        conversation_id,
+        &models,
+    )
+    .await
 }
 
 async fn latest_main_chat_capability(
@@ -417,15 +367,6 @@ async fn latest_capability_for_resource(
     Ok(snapshot.capability_policy_revision)
 }
 
-fn default_conversation_model(
-    snapshots: &[LocalModelConfigSnapshot],
-) -> Option<&LocalModelConfigSnapshot> {
-    snapshots
-        .iter()
-        .find(|snapshot| !is_generation_only_model(&snapshot.model))
-        .or_else(|| snapshots.first())
-}
-
 fn explicit_capability_json(selection: &ExplicitCapabilitySelection) -> Result<Value, String> {
     if !matches!(selection.kind.as_str(), "requirement_survey" | "plugin")
         || selection.display_name.trim().is_empty()
@@ -477,43 +418,6 @@ fn unexpected(operation: &str) -> HostExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn model(name: &str) -> LocalModelConfigSnapshot {
-        LocalModelConfigSnapshot {
-            owner_user_id: "owner-1".into(),
-            model_config_ref: name.into(),
-            model_config_revision: "revision-1".into(),
-            model_capability_revision: "test-capability-v1".into(),
-            credential_ref: "env:MODEL_KEY".into(),
-            base_url: "https://example.test/v1".into(),
-            model: name.into(),
-            provider: "openai".into(),
-            supports_responses: true,
-            supports_images: None,
-            instructions: None,
-            temperature: None,
-            max_output_tokens: None,
-            context_window_tokens: 200_000,
-            output_reserve_tokens: 30_000,
-            protocol_overhead_estimator_id: "responses-json-v1".into(),
-            tokenizer_id: Some("o200k_base".into()),
-            thinking_level: None,
-            include_prompt_cache_retention: false,
-            request_body_limit_bytes: None,
-            max_transient_retries: None,
-            responses_compaction_threshold: Some(170_000),
-            output_format: None,
-        }
-    }
-
-    #[test]
-    fn default_model_skips_generation_only_models_like_macos() {
-        let snapshots = [model("gpt-image-1"), model("gpt-5")];
-        assert_eq!(
-            default_conversation_model(&snapshots).map(|snapshot| snapshot.model.as_str()),
-            Some("gpt-5")
-        );
-    }
 
     #[test]
     fn capability_selection_requires_the_macos_domain_values() {

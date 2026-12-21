@@ -42,8 +42,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "管理任务。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
+                modelConfigID: "model"
             )
         )
         let room = try await initialStore!.createManagedRoom(
@@ -87,6 +86,8 @@ extension SQLiteAgentGroupChatStoreTests {
             CREATE UNIQUE INDEX one_active_direct_conversation_per_pair
                 ON project_agent_rooms(owner_user_id, direct_key)
                 WHERE status = 'active' AND direct_key IS NOT NULL;
+            ALTER TABLE local_agent_profiles ADD COLUMN profession_key TEXT NOT NULL DEFAULT 'general_member';
+            UPDATE local_agent_profiles SET profession_key = 'project_manager';
             DELETE FROM local_agent_group_chat_schema_migrations WHERE version = 17;
             COMMIT;
             PRAGMA foreign_keys = ON;
@@ -98,7 +99,11 @@ extension SQLiteAgentGroupChatStoreTests {
             ownerUserID: "alice",
             roomID: room.id
         )
-        XCTAssertEqual(migratedRoom?.projectManagerAgentID, manager.id)
+        XCTAssertNil(migratedRoom?.projectManagerAgentID)
+        let assigned = try await migratedStore.setProjectManager(
+            ownerUserID: "alice", roomID: room.id, agentID: manager.id
+        )
+        XCTAssertEqual(assigned.projectManagerAgentID, manager.id)
         try executeSQLite(url, sql: "PRAGMA foreign_key_check;")
     }
 
@@ -111,8 +116,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "维护迁移任务板。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
+                modelConfigID: "model"
             )
         )
         let worker = try await makeAgent(initialStore!, name: "迁移执行者")

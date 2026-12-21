@@ -258,6 +258,7 @@ mod tests {
             queued_ready_work_items: 0,
             accepting_new_work: true,
             active_memory_sync_items: 0,
+            memory_worker_errors: 0,
             admission_in_flight_work_items: 0,
         }
     }

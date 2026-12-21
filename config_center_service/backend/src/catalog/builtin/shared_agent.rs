@@ -5,7 +5,7 @@ pub(super) fn definitions(now: &str) -> Vec<ConfigDefinitionRecord> {
         definition(
             chatos_service_runtime::model_capability::MODEL_CAPABILITIES_CONFIG_KEY,
             "已发布模型请求预算",
-            "根据厂商官方规格确定的请求预算版本；必须正式配置，不提供默认 token 数值。",
+            "供服务端兼容模型接口使用，桌面直连模型按本机目录确定预算。",
             "AI / Model Capabilities",
             "shared",
             None,
@@ -22,7 +22,7 @@ pub(super) fn definitions(now: &str) -> Vec<ConfigDefinitionRecord> {
         definition(
             chatos_service_runtime::model_capability::ACTIVE_MODEL_CAPABILITY_CONFIG_KEY,
             "当前模型请求预算版本",
-            "选择已发布的共同预算版本，空值表示尚未配置，不能调用聊天模型。",
+            "为服务端兼容模型选择已发布的共同预算版本。桌面直连不读取此版本。",
             "AI / Model Capabilities",
             "shared",
             None,
@@ -39,7 +39,7 @@ pub(super) fn definitions(now: &str) -> Vec<ConfigDefinitionRecord> {
         definition(
             chatos_service_runtime::model_capability::MODEL_CAPABILITY_BINDINGS_CONFIG_KEY,
             "模型预算版本绑定",
-            "按 id:<模型配置ID> 或 <连接类型>/<模型名> 选择已发布的预算版本，例如 deepseek_chat/deepseek-v4-pro。配置 ID 优先，未绑定时使用共同版本。ChatOS 压缩最迟在预计输入达到可用输入预算的 85% 时触发。",
+            "服务端兼容模型按 id:<模型配置ID> 或 <连接类型>/<模型名> 选择已发布的预算版本，例如 deepseek_chat/deepseek-v4-pro。配置 ID 优先，未绑定时使用共同版本。ChatOS 压缩最迟在预计输入达到可用输入预算的 85% 时触发。",
             "AI / Model Capabilities",
             "shared",
             None,

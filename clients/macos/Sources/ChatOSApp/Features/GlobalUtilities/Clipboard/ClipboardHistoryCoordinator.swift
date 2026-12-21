@@ -29,9 +29,7 @@ final class ClipboardHistoryCoordinator {
                 viewModel?.showAutomaticPastePermissionNotice()
                 return
             }
-            panelController?.closeAndRestorePreviousApplication {
-                NativePasteService.postPasteShortcut()
-            }
+            panelController?.restoreAndPaste()
         }
         viewModel.onCancel = { [weak panelController] in
             panelController?.closeAndRestorePreviousApplication()
@@ -45,6 +43,17 @@ final class ClipboardHistoryCoordinator {
             .store(in: &cancellables)
     }
 
+    func configure(_ preferences: GlobalUtilityPreferencesStore) {
+        monitor.excludedApplications = Set(preferences.excludedApplications)
+        let days = min(365, max(1, preferences.clipboardDays))
+        viewModel.retentionDays = days
+        Task { [weak self, store] in
+            try? await store.setRetention(days: days)
+            if self?.panelController.isPresented == true { self?.viewModel.refresh() }
+        }
+        setMonitoringEnabled(preferences.isEnabled && preferences.clipboardEnabled)
+    }
+
     func setMonitoringEnabled(_ enabled: Bool) {
         enabled ? monitor.start() : monitor.stop()
     }
@@ -54,6 +63,7 @@ final class ClipboardHistoryCoordinator {
             panelController.closeAndRestorePreviousApplication()
             return
         }
+        panelController.rememberPasteTarget()
         viewModel.prepareForPresentation()
         panelController.setRootView(ClipboardHistoryView(
             viewModel: viewModel,

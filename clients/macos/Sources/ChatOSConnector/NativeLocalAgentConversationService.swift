@@ -94,7 +94,7 @@ public actor NativeLocalAgentConversationService:
         guard let capability = capabilityMap[runtimeSelection.modelSnapshot.modelConfigRef] else {
             throw NativeLocalAgentConversationServiceError.notConfigured
         }
-        let messageID = "message_\(UUID().uuidString.lowercased())"
+        let messageID = command.localMessageID
         let attachments = try await attachmentVault.authorizeInWorker(
             command.attachments,
             ownerUserID: context.ownerUserID,
@@ -109,6 +109,9 @@ public actor NativeLocalAgentConversationService:
             "reasoning_enabled": .bool(command.reasoningEnabled ?? false),
             "agent_id": .string(agentIdentity.id),
         ]
+        if let taskID = command.companionReviewTaskID {
+            messageMetadata["companion_review_task_id"] = .string(taskID)
+        }
         if let name = agentIdentity.name {
             messageMetadata["agent_name"] = .string(name)
         }
@@ -234,12 +237,14 @@ public actor NativeLocalAgentConversationService:
         }) else {
             throw ConversationCommandError.guidanceTargetInactive
         }
-        let messageID = "message_\(UUID().uuidString.lowercased())"
+        let messageID = command.localMessageID
         let attachments = try await attachmentVault.authorizeInWorker(
             command.attachments,
             ownerUserID: context.ownerUserID,
             conversationID: command.sessionID
         )
+        var metadata: [String: LocalAgentJSONValue] = ["source": .string("native_guidance")]
+        if let taskID = command.companionReviewTaskID { metadata["companion_review_task_id"] = .string(taskID) }
         let result = try await client.guideTurn(.init(
             ownerUserID: context.ownerUserID,
             conversationID: command.sessionID,
@@ -248,7 +253,7 @@ public actor NativeLocalAgentConversationService:
             expectedRunVersion: nil,
             messageID: messageID,
             message: command.content,
-            messageMetadata: .object(["source": .string("native_guidance")]),
+            messageMetadata: .object(metadata),
             attachments: attachments
         ))
         await platformToolWorker?.wake()

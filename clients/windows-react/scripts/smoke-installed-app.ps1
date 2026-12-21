@@ -197,7 +197,6 @@ try {
     $applicationPath = $applications[0].FullName
 
     $requiredResources = @(
-        (Join-Path $InstallDirectory "agent-skill-examples.json"),
         (Join-Path $InstallDirectory "Pets\fengtuan\spritesheet.webp")
     )
     foreach ($resource in $requiredResources) {

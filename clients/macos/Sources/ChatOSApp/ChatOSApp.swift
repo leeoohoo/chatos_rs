@@ -94,6 +94,9 @@ private struct ChatOSGlobalUtilityCommands: Commands {
             Button(model.localized("区域截图", english: "Region Screenshot")) {
                 model.globalUtilityCoordinator.trigger(.screenshot)
             }
+            Button(model.localized("开始或停止录屏", english: "Start or Stop Recording")) {
+                model.globalUtilityCoordinator.trigger(.screenRecording)
+            }
             Divider()
             Button(model.localized("剪贴板历史", english: "Clipboard History")) {
                 model.globalUtilityCoordinator.trigger(.clipboardHistory)

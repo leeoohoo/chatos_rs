@@ -18,7 +18,6 @@ fn store() -> (tempfile::TempDir, AgentConversationStore) {
                     role_prompt TEXT NOT NULL DEFAULT '负责测试',
                     model_config_id TEXT NOT NULL DEFAULT 'model-1',
                     thinking_level TEXT DEFAULT 'high',
-                    profession_key TEXT NOT NULL DEFAULT 'software_engineer',
                     default_plugin_ids_json TEXT NOT NULL DEFAULT '[]',
                     default_skill_ids_json TEXT NOT NULL DEFAULT '["local.project.list"]',
                     heartbeat_enabled INTEGER NOT NULL DEFAULT 0,

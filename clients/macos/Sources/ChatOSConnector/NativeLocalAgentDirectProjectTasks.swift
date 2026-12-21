@@ -74,14 +74,22 @@ extension SQLiteAgentGroupChatStore {
     func pendingDirectTasks(
         ownerUserID: String, includeFinished: Bool = false, changedGraphIDs: Set<String> = []
     ) throws -> [LocalAgentDirectTaskPublication] {
-        let graphIDs = String(decoding: try JSONEncoder().encode(changedGraphIDs.sorted()), as: UTF8.self)
-        return try query("""
+        // Keep the common polling predicate identical to the partial index.
+        var sql = """
             SELECT request_json, published_status, published_task_version, progress_cursor, finished
             FROM local_agent_direct_task_dispatches
             WHERE owner_user_id = ?
-              AND (finished = 0 OR ? = 1 OR graph_id IN (SELECT value FROM json_each(?)))
-            ORDER BY graph_id
-            """, [.text(ownerUserID), .integer(includeFinished ? 1 : 0), .text(graphIDs)]) { statement in
+            """
+        var values: [Value] = [.text(ownerUserID)]
+        if !includeFinished {
+            if changedGraphIDs.isEmpty {
+                sql += " AND finished = 0"
+            } else {
+                sql += " AND (finished = 0 OR graph_id IN (SELECT value FROM json_each(?)))"
+                values.append(.text(try encodeStrings(changedGraphIDs.sorted())))
+            }
+        }
+        return try query(sql + " ORDER BY graph_id", values) { statement in
             let request = try JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8))
             let rawVersion = sqlite3_column_type(statement, 2) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 2)
             return .init(
@@ -124,7 +132,19 @@ public actor NativeLocalAgentDirectProjectTasks {
     private let projectService: NativeLocalProjectsService
     private let groupChat: NativeAgentGroupChatService
     private let wakeWorker: @Sendable () async -> Void
+    private struct DrainRequest {
+        var includeFinished = false
+        var startedRunIDs: Set<String> = []
+
+        mutating func merge(_ other: Self) {
+            includeFinished = includeFinished || other.includeFinished
+            if includeFinished { startedRunIDs.removeAll() }
+            else { startedRunIDs.formUnion(other.startedRunIDs) }
+        }
+    }
     private var drainingOwners: Set<String> = []
+    private var pendingDrains: [String: DrainRequest] = [:]
+    private var retryFinishedGraphs: [String: Set<String>] = [:]
 
     public init(
         host: any LocalAgentHostClientServicing,
@@ -300,6 +320,27 @@ public actor NativeLocalAgentDirectProjectTasks {
         .init("已提交「\(project.name)」后台任务。进度和结果会回到这条私聊。\n任务编号：\(graphID)")
     }
 
+    /// Revalidate source message, project, agent and graph. Never create work
+    /// during cancellation, or cancel a different version after a retry.
+    func cancelVoiceProject(_ request: LocalAgentDirectTaskRequest) async throws -> VoiceTaskStatus {
+        let graph = try await ensureGraph(request, createIfMissing: false)
+        let task = graph.tasks[0]
+        switch task.status {
+        case "succeeded": return .completed
+        case "failed": return .failed
+        case "blocked": return .needsReview
+        case "cancelled": return .cancelled
+        default: break
+        }
+        try Task.checkCancellation()
+        let changed = try await client.cancel(ownerUserID: request.source.ownerUserID, taskID: task.taskID,
+                                              expectedVersion: task.version, reason: "user_cancelled_voice_task")
+        guard changed.ownerUserID == graph.ownerUserID, changed.graphID == graph.graphID,
+              changed.tasks.count == 1, changed.tasks[0].taskID == task.taskID,
+              changed.tasks[0].status == "cancelled" else { throw NativeLocalAgentHostError.invalidResponse }
+        return .cancelled
+    }
+
     private func ensureGraph(
         _ request: LocalAgentDirectTaskRequest, createIfMissing: Bool = true
     ) async throws -> LocalAgentTaskGraph {
@@ -333,19 +374,44 @@ public actor NativeLocalAgentDirectProjectTasks {
     public func drain(
         ownerUserID: String, reconcileFinished: Bool = false, startedRunIDs: Set<String> = []
     ) async throws {
+        // A Host await can interleave a timer tick, a retry event and a full
+        // reconciliation. Record the work before deciding who drives the loop.
+        pendingDrains[ownerUserID, default: .init()].merge(
+            .init(includeFinished: reconcileFinished, startedRunIDs: startedRunIDs)
+        )
         guard drainingOwners.insert(ownerUserID).inserted else { return }
         defer { drainingOwners.remove(ownerUserID) }
+        while let request = pendingDrains.removeValue(forKey: ownerUserID) {
+            do {
+                try Task.checkCancellation()
+                try await drainOnce(ownerUserID: ownerUserID, request: request)
+            } catch {
+                // The next wake must also cover any interrupted retry or full scan.
+                pendingDrains[ownerUserID, default: .init()].merge(request)
+                throw error
+            }
+        }
+    }
+
+    private func drainOnce(ownerUserID: String, request: DrainRequest) async throws {
         let store = try await groupChat.store()
-        var changedGraphIDs: Set<String> = []
-        for runID in startedRunIDs {
-            guard let run = try? await client.run(ownerUserID: ownerUserID, runID: runID),
-                  run.ownerEntityType == "task", run.ownerEntityID.hasPrefix("agent-direct-task-")
+        var changedGraphIDs = retryFinishedGraphs[ownerUserID] ?? []
+        var includeFinished = request.includeFinished
+        for runID in request.startedRunIDs {
+            try Task.checkCancellation()
+            guard let run = try? await client.run(ownerUserID: ownerUserID, runID: runID) else {
+                try Task.checkCancellation()
+                includeFinished = true
+                break
+            }
+            guard run.ownerEntityType == "task", run.ownerEntityID.hasPrefix("agent-direct-task-")
             else { continue }
             changedGraphIDs.insert("agent-direct-graph-" + run.ownerEntityID.dropFirst("agent-direct-task-".count))
         }
         let publications = try await store.pendingDirectTasks(
-            ownerUserID: ownerUserID, includeFinished: reconcileFinished, changedGraphIDs: changedGraphIDs
+            ownerUserID: ownerUserID, includeFinished: includeFinished, changedGraphIDs: changedGraphIDs
         )
+        var failed = Set<String>()
         for publication in publications {
             try Task.checkCancellation()
             do {
@@ -353,9 +419,13 @@ public actor NativeLocalAgentDirectProjectTasks {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if publication.finished { failed.insert(publication.request.graphID) }
                 Self.logger.error("Private Task reconciliation failed. graph=\(publication.request.graphID, privacy: .public) error_type=\(String(reflecting: type(of: error)), privacy: .public)")
             }
         }
+        // Unfinished rows are polled automatically. Retry failed refreshes on
+        // the next wake without spinning while the Host is disconnected.
+        retryFinishedGraphs[ownerUserID] = failed.isEmpty ? nil : failed
     }
 
     private func reconcile(

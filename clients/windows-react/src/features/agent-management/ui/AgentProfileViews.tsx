@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  agentProfessionLabels,
   heartbeatIntervalLabel,
   type AgentAvatarDraft,
   type AgentAvatarHistoryAsset,
@@ -65,7 +64,6 @@ export function AgentCard({
       <dl>
         <Row label="模型" value={modelLabel} />
         <Row label="思考等级" value={profile.thinkingLevel ?? "跟随模型默认"} />
-        <Row label="职业" value={agentProfessionLabels[profile.professionKey]} />
         <Row label="主动巡检" value={profile.heartbeatEnabled ? heartbeatIntervalLabel(profile.heartbeatIntervalSeconds) : "关闭"} />
       </dl>
       {(profile.canManageStaff || profile.canAccessLocalProjects) && (
@@ -103,7 +101,6 @@ export function AgentProfileEditor({
   const [rolePrompt, setRolePrompt] = useState(data?.rolePrompt ?? catalog.defaultRolePrompt);
   const [modelConfigId, setModelConfigId] = useState(existing?.modelConfigId ?? catalog.models[0]?.id ?? "");
   const [thinkingLevel, setThinkingLevel] = useState(existing?.thinkingLevel ?? "");
-  const [professionKey, setProfessionKey] = useState(existing?.professionKey ?? "general_member");
   const [canManageStaff, setCanManageStaff] = useState(existing?.canManageStaff ?? false);
   const [canAccessLocalProjects, setCanAccessLocalProjects] = useState(existing?.canAccessLocalProjects ?? false);
   const [heartbeatEnabled, setHeartbeatEnabled] = useState(existing?.heartbeatEnabled ?? false);
@@ -119,7 +116,6 @@ export function AgentProfileEditor({
   const [isPickingAvatar, setIsPickingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const selectedModel = catalog.models.find((model) => model.id === modelConfigId);
-  const selectedProfession = catalog.professions.find((profession) => profession.key === professionKey);
   const valid = name.trim().length > 0
     && rolePrompt.trim().length > 0
     && selectedModel != null
@@ -206,7 +202,6 @@ export function AgentProfileEditor({
             rolePrompt: rolePrompt.trim(),
             modelConfigId,
             thinkingLevel: thinkingLevel ? thinkingLevel as AgentProfileMutationInput["thinkingLevel"] : null,
-            professionKey,
             canManageStaff,
             canAccessLocalProjects,
             heartbeatEnabled,
@@ -261,7 +256,6 @@ export function AgentProfileEditor({
           <label>说明<textarea maxLength={2_000} onChange={(event) => setDescription(event.target.value)} placeholder="Agent 负责什么" rows={3} value={description} /></label>
           <label>模型<select onChange={(event) => { setModelConfigId(event.target.value); setThinkingLevel(""); }} value={modelConfigId}>{catalog.models.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}</select></label>
           <label>思考等级<select disabled={!selectedModel?.supportsReasoning} onChange={(event) => setThinkingLevel(event.target.value)} value={thinkingLevel}><option value="">跟随模型默认{selectedModel?.defaultThinkingLevel ? `（${selectedModel.defaultThinkingLevel}）` : ""}</option>{selectedModel?.thinkingLevels.map((level) => <option key={level} value={level}>{level}</option>)}</select></label>
-          <label>职业<select onChange={(event) => setProfessionKey(event.target.value as typeof professionKey)} value={professionKey}>{catalog.professions.map((profession) => <option key={profession.key} value={profession.key}>{profession.categoryLabel} · {profession.label}</option>)}</select><small>{selectedProfession?.description}</small></label>
           <label>角色 Prompt<textarea maxLength={32_000} onChange={(event) => setRolePrompt(event.target.value)} rows={7} value={rolePrompt} /></label>
           <Toggle checked={canManageStaff} label="允许招募和解雇成员" note="Agent 可提交人员变更提案；所有变更仍需 Human 确认。" onChange={setCanManageStaff} />
           <Toggle checked={canAccessLocalProjects} label="允许查看项目并创建团队" note="只发布项目名称和临时选择，不向 Agent 暴露真实路径。" onChange={setCanAccessLocalProjects} />

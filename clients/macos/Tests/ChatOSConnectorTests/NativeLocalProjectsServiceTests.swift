@@ -6,6 +6,21 @@ import Foundation
 import XCTest
 
 final class NativeLocalProjectsServiceTests: XCTestCase {
+    func testCreateRejectsSameDirectoryThroughOverlappingGrants() async throws {
+        let fixture = try context()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try await fixture.service.create(ownerUserID: "alice", draft: .init(
+            name: "First", workspaceID: "ws", relativeRoot: "repo"
+        ))
+        let path = fixture.root.appendingPathComponent("repo").resolvingSymlinksInPath().path
+        do {
+            _ = try await fixture.service.create(ownerUserID: "alice", draft: .init(
+                name: "Again", workspaceID: "root-ws", relativeRoot: String(path.dropFirst())
+            ))
+            XCTFail("duplicate physical folder")
+        } catch { XCTAssertEqual(error as? ProjectRegistryError, .duplicateDirectory) }
+    }
+
     private func context(
         rootWorkspaceFirst: Bool = false,
         codeReadWorker: any CodeReadWorkerExecuting = ConnectorCoreCodeReadWorker()
@@ -118,9 +133,9 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "cleanup-failed-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
-            XCTFail("Invalid project type was registered")
+            XCTFail("Invalid project description was registered")
         } catch {}
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
@@ -144,9 +159,9 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "cross-account-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
-            XCTFail("Invalid project type was registered")
+            XCTFail("Invalid project description was registered")
         } catch {}
 
         XCTAssertTrue(FileManager.default.fileExists(
@@ -168,9 +183,9 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "nonempty-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
-            XCTFail("Invalid project type was registered")
+            XCTFail("Invalid project description was registered")
         } catch {}
 
         XCTAssertEqual(
@@ -199,7 +214,7 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
             _ = try await context.service.createInDefaultWorkspace(
                 ownerUserID: "alice",
                 name: "replaced-project",
-                projectTypeKey: "missing-project-type"
+                description: "invalid\0description"
             )
             XCTFail("Replacement symlink was registered")
         } catch {}

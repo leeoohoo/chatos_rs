@@ -1,10 +1,12 @@
 import ChatOSCore
+import ChatOSModelCapabilities
 import Darwin
 import Foundation
 import ImageIO
 
 public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, SessionBoundMediaGenerationServicing, Sendable {
     private let client: ChatOSAPIClient
+    private let deviceModels: (any DeviceModelReading)?
     private let providerTransport: any HTTPTransport
     private let videoPollIntervalNanoseconds: UInt64
     private let maximumVideoPollCount: Int
@@ -62,8 +64,10 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
         client: ChatOSAPIClient,
         providerTransport: any HTTPTransport = URLSessionHTTPTransport(),
         videoPollIntervalNanoseconds: UInt64 = 10_000_000_000,
-        maximumVideoPollCount: Int = 180
+        maximumVideoPollCount: Int = 180,
+        deviceModels: (any DeviceModelReading)? = nil
     ) {
+        self.deviceModels = deviceModels
         self.client = client
         self.providerTransport = providerTransport
         self.videoPollIntervalNanoseconds = videoPollIntervalNanoseconds
@@ -71,11 +75,11 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
     }
 
     public func fetchModels() async throws -> [MediaGenerationModel] {
-        let models: [MediaGenerationModel] = try await client.request(
-            "/model-configs",
-            service: .userService,
-            expectedAuthenticationSessionID: authenticationSessionID
-        )
+        guard let deviceModels else { throw MediaGenerationClientError.invalidModelConfiguration }
+        let session = try await client.currentAuthenticationSessionID()
+        if let authenticationSessionID, authenticationSessionID != session { throw ChatOSAPIError.unauthorized }
+        let models = try await deviceModels.availableModels()
+        guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
         return models
             .filter { $0.enabled && $0.hasAPIKey }
             .sorted { left, right in
@@ -92,6 +96,9 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
         _ request: ImageGenerationRequest
     ) async throws -> ImageGenerationResult {
         let runtime = try await loadRuntimeModel(id: request.modelConfigID)
+        guard ModelWorkload.forModel(runtime.model) == .image else {
+            throw MediaGenerationClientError.unsupportedImageModel(runtime.model)
+        }
         let providerRequest = try Self.makeProviderRequest(runtime: runtime, request: request)
         let response = try await sendProviderRequest(providerRequest)
 
@@ -347,12 +354,13 @@ public struct ChatOSMediaGenerationService: ResumableVideoGenerationServicing, S
     }
 
     private func loadRuntimeModel(id: String) async throws -> RuntimeModelConfig {
-        let encodedID = id.urlPathEncoded
-        let runtime: RuntimeModelConfig = try await client.request(
-            "/model-configs/\(encodedID)?include_secret=true",
-            service: .userService,
-            expectedAuthenticationSessionID: authenticationSessionID
-        )
+        guard let deviceModels else { throw MediaGenerationClientError.invalidModelConfiguration }
+        let session = try await client.currentAuthenticationSessionID()
+        if let authenticationSessionID, authenticationSessionID != session { throw ChatOSAPIError.unauthorized }
+        let local = try await deviceModels.resolveModel(id: id)
+        guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
+        let runtime = RuntimeModelConfig(provider: local.provider, model: local.model, apiKey: local.apiKey,
+                                         baseURL: local.baseURL, enabled: true)
         guard runtime.enabled,
               let apiKey = runtime.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
               !apiKey.isEmpty,

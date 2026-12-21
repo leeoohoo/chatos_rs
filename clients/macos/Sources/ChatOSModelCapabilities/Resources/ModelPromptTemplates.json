@@ -1,0 +1,38 @@
+[
+  {
+    "id": "gpt",
+    "label": "GPT / OpenAI",
+    "aliases": ["openai", "auto_responses", "openai_responses", "openai_compatible", "responses_compatible", "chat_compatible"],
+    "instructions": "Use the available tools for actions. Ground progress updates and final answers in their returned results."
+  },
+  {
+    "id": "deepseek",
+    "label": "DeepSeek",
+    "aliases": ["deepseek_chat", "deepseek_responses"],
+    "instructions": "For tool work, issue a structured call using the provided schema. Use the returned evidence in the answer and keep internal reasoning separate."
+  },
+  {
+    "id": "kimi",
+    "label": "Kimi / Moonshot",
+    "aliases": ["kimi_chat", "kimi_responses", "moonshot", "kimik2"],
+    "instructions": "In long conversations, use the latest user request to interpret earlier context. Match tool results to their calls before reporting progress."
+  },
+  {
+    "id": "glm",
+    "label": "GLM",
+    "aliases": ["glm_chat", "glm_responses", "zhipu", "zhipuai", "zai", "chatglm"],
+    "instructions": "When using tools, select an available function and follow its argument schema. Distinguish requested actions from confirmed results in the reply."
+  },
+  {
+    "id": "claude",
+    "label": "Claude / Anthropic",
+    "aliases": ["anthropic", "anthropic_messages"],
+    "instructions": "<tool_use_guidance>Use the provided tools for actions. Treat tool results as evidence, distinguish planned work from verified outcomes, and answer in the user's language.</tool_use_guidance>"
+  },
+  {
+    "id": "gemini",
+    "label": "Gemini / Google",
+    "aliases": ["gemini_generate_content"],
+    "instructions": "## Function calling\nUse the provided function declarations for actions. Match each function response to its call and base claims of completion on the returned evidence."
+  }
+]

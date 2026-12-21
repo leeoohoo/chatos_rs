@@ -40,3 +40,5 @@ bundled-tools/windows-*
 rustup-init.exe
 
 docker/data
+docker/bootstrap.conf
+docker/secrets/

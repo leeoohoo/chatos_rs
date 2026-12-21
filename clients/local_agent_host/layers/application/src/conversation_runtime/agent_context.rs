@@ -73,31 +73,21 @@ pub(super) fn normalized_agent_execution_context(
     let values = context
         .as_object()
         .ok_or_else(|| invalid_agent_context("context must be an object"))?;
-    const DIRECT_KEYS: [&str; 12] = [
+    const DIRECT_KEYS: [&str; 7] = [
         "schema_version",
         "room_id",
         "agent_id",
         "agent_name",
         "role_prompt",
-        "profession_key",
-        "profession_label",
-        "profession_skill_ref",
-        "profession_skill_sha256",
-        "profession_skill_markdown",
         "default_plugin_ids",
         "default_skill_ids",
     ];
-    const TEAM_KEYS: [&str; 18] = [
+    const TEAM_KEYS: [&str; 13] = [
         "schema_version",
         "room_id",
         "agent_id",
         "agent_name",
         "role_prompt",
-        "profession_key",
-        "profession_label",
-        "profession_skill_ref",
-        "profession_skill_sha256",
-        "profession_skill_markdown",
         "default_plugin_ids",
         "default_skill_ids",
         "project_id",
@@ -120,11 +110,19 @@ pub(super) fn normalized_agent_execution_context(
             ))
         }
     };
-    if values.len() != expected_keys.len()
-        || values
-            .keys()
-            .any(|key| !expected_keys.contains(&key.as_str()))
-    {
+    // Older clients attached these five fields as one bundle. Accept that
+    // exact wire shape on resume, but never forward the obsolete instructions.
+    const LEGACY_FIELDS: [&str; 5] = [
+        "profession_key",
+        "profession_label",
+        "profession_skill_ref",
+        "profession_skill_sha256",
+        "profession_skill_markdown",
+    ];
+    let valid_size = values.len() == expected_keys.len()
+        || (values.len() == expected_keys.len() + LEGACY_FIELDS.len()
+            && LEGACY_FIELDS.iter().all(|key| values.contains_key(*key)));
+    if !valid_size || !expected_keys.iter().all(|key| values.contains_key(*key)) {
         return Err(invalid_agent_context(
             "context fields do not match the schema",
         ));
@@ -181,22 +179,6 @@ pub(super) fn normalized_agent_execution_context(
     }
     let agent_name = agent_context_string(values, "agent_name", 120, false)?;
     let role_prompt = agent_context_string(values, "role_prompt", 32_000, false)?;
-    let profession_key = agent_context_string(values, "profession_key", 512, true)?;
-    let profession_label = agent_context_string(values, "profession_label", 200, false)?;
-    let profession_skill_ref = agent_context_string(values, "profession_skill_ref", 700, true)?;
-    let profession_skill_sha256 =
-        agent_context_string(values, "profession_skill_sha256", 64, true)?;
-    if profession_skill_sha256.len() != 64
-        || !profession_skill_sha256
-            .bytes()
-            .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
-    {
-        return Err(invalid_agent_context(
-            "profession_skill_sha256 must be lowercase SHA-256",
-        ));
-    }
-    let profession_skill_markdown =
-        agent_context_string(values, "profession_skill_markdown", 500_000, false)?;
     let default_plugin_ids = agent_context_identifiers(values, "default_plugin_ids")?;
     let default_skill_ids = agent_context_identifiers(values, "default_skill_ids")?;
     let mut normalized = json!({
@@ -205,11 +187,6 @@ pub(super) fn normalized_agent_execution_context(
         "agent_id": agent_id,
         "agent_name": agent_name,
         "role_prompt": role_prompt,
-        "profession_key": profession_key,
-        "profession_label": profession_label,
-        "profession_skill_ref": profession_skill_ref,
-        "profession_skill_sha256": profession_skill_sha256,
-        "profession_skill_markdown": profession_skill_markdown,
         "default_plugin_ids": default_plugin_ids,
         "default_skill_ids": default_skill_ids,
     });

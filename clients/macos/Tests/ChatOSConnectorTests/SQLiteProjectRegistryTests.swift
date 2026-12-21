@@ -10,6 +10,63 @@ final class SQLiteProjectRegistryTests: XCTestCase {
         FileManager.default.temporaryDirectory.appendingPathComponent("project-registry-\(UUID().uuidString)/projects.db")
     }
 
+    func testConcurrentRegistrationsAcrossConnectionsCreateOneBinding() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let registries = try (0..<4).map { _ in try SQLiteProjectRegistry(databaseURL: url) }
+        let project = draft
+        let successes = try await withThrowingTaskGroup(of: Int.self) { group in
+            for registry in registries {
+                group.addTask {
+                    do {
+                        _ = try await registry.create(ownerUserID: "alice", draft: project)
+                        return 1
+                    } catch ProjectRegistryError.duplicateDirectory {
+                        return 0
+                    }
+                }
+            }
+            var count = 0
+            for try await result in group { count += result }
+            return count
+        }
+        XCTAssertEqual(successes, 1)
+        let records = try await registries[0].list(ownerUserID: "alice")
+        XCTAssertEqual(records.count, 1)
+    }
+
+    func testDirectoryUniquenessIncludesArchivedButAllowsRemovalAndOtherOwners() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let registry = try SQLiteProjectRegistry(databaseURL: url)
+        let second = try SQLiteProjectRegistry(databaseURL: url)
+        let created = try await registry.create(ownerUserID: "alice", draft: draft)
+        _ = try await second.create(ownerUserID: "bob", draft: draft)
+        let archived = try await registry.update(ownerUserID: "alice", id: created.id,
+                                                 expectedRevision: 1, draft: draft, status: .archived)
+        do {
+            _ = try await second.create(ownerUserID: "alice", draft: draft)
+            XCTFail("duplicate")
+        } catch { XCTAssertEqual(error as? ProjectRegistryError, .duplicateDirectory) }
+        let other = try await second.create(ownerUserID: "alice", draft: .init(name: "other", workspaceID: "other"))
+        do {
+            _ = try await registry.update(ownerUserID: "alice", id: other.id, expectedRevision: 1, draft: draft, status: .active)
+            XCTFail("duplicate rebind")
+        } catch { XCTAssertEqual(error as? ProjectRegistryError, .duplicateDirectory) }
+        _ = try await registry.update(ownerUserID: "alice", id: created.id,
+                                      expectedRevision: archived.revision, draft: draft, status: .removed)
+        _ = try await second.create(ownerUserID: "alice", draft: draft)
+    }
+
+    func testOldProjectTypeIsIgnoredAndNotReencoded() throws {
+        let legacy = Data(#"{"name":"项目","workspaceID":"workspace-1","relativeRoot":"apps/example","projectTypeKey":"retired"}"#.utf8)
+        let decoded = try JSONDecoder().decode(LocalProjectDraft.self, from: legacy)
+        XCTAssertEqual(decoded, draft)
+        try decoded.validate()
+        let encoded = try JSONEncoder().encode(decoded)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("projectTypeKey"))
+    }
+
     func testOfflineCreateSurvivesReopenAndIsAccountScoped() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent_professions::PROFESSION_KEYS;
 
 pub(crate) fn team_chat_read_tool_schemas() -> Vec<Value> {
     vec![
@@ -86,10 +85,9 @@ pub(crate) fn team_chat_write_tool_schemas() -> Vec<Value> {
                     "responsibility": {"type": "string", "maxLength": 8000},
                     "role_prompt": {"type": "string", "minLength": 1, "maxLength": 32000},
                     "thinking_level": {"type": "string", "enum": ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]},
-                    "profession_key": {"type": "string", "enum": PROFESSION_KEYS},
                     "rationale": {"type": "string", "maxLength": 4000}
                 },
-                "required": ["name", "role", "role_prompt", "profession_key"],
+                "required": ["name", "role", "role_prompt"],
                 "additionalProperties": false
             }
         }),

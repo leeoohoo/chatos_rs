@@ -111,52 +111,6 @@ describe("TauriAgentManagementAdapter avatar boundary", () => {
     });
   });
 
-  it("uses account-scoped native commands for Skill mutations", async () => {
-    const item = {
-      kind: "profession",
-      key: "skill-0",
-      label: "名称",
-      labelEn: "Name",
-      description: "说明",
-      descriptionEn: "Description",
-      categoryKey: "general",
-      categoryLabel: "通用",
-      categoryLabelEn: "General",
-      markdown: "# 正文",
-      markdownEn: "# Body",
-      customized: false,
-      ...skillProjection("profession", "skill-0"),
-    };
-    vi.mocked(invoke).mockResolvedValueOnce(Array.from({ length: 60 }, (_, index) => {
-      const kind = index < 33 ? "profession" as const : "projectType" as const;
-      const key = `skill-${index}`;
-      return { ...item, kind, key, ...skillProjection(kind, key) };
-    }));
-    const adapter = new TauriAgentManagementAdapter();
-    await adapter.loadSkillCatalog("owner-1");
-    expect(invoke).toHaveBeenLastCalledWith("load_agent_skill_catalog", { ownerUserId: "owner-1" });
-
-    const input = {
-      kind: "profession" as const,
-      key: "skill-0",
-      label: "新名称",
-      labelEn: "New name",
-      description: "新说明",
-      descriptionEn: "New description",
-      markdown: "# 新正文",
-      markdownEn: "# New body",
-    };
-    vi.mocked(invoke).mockResolvedValueOnce({ ...item, ...input, customized: true });
-    await adapter.saveSkillOverride("owner-1", input);
-    expect(invoke).toHaveBeenLastCalledWith("save_agent_skill_override", { ownerUserId: "owner-1", input });
-
-    vi.mocked(invoke).mockResolvedValueOnce(item);
-    await adapter.resetSkillOverride("owner-1", "profession", "skill-0");
-    expect(invoke).toHaveBeenLastCalledWith("reset_agent_skill_override", {
-      ownerUserId: "owner-1", kind: "profession", key: "skill-0",
-    });
-  });
-
   it("uses the dedicated native Agent conversation commands and parameters", async () => {
     const roomId = "11111111-1111-4111-8111-111111111111";
     vi.mocked(invoke).mockResolvedValueOnce({
@@ -266,7 +220,7 @@ describe("TauriAgentManagementAdapter avatar boundary", () => {
       id: "proposal-1", kind: "agentRemoval" as const, sourceRoomId: team.id,
       proposerAgentId: "agent-1", status: "pending" as const,
       name: null, role: null, responsibility: null, rolePrompt: null,
-      thinkingLevel: null, professionKey: null, rationale: null,
+      thinkingLevel: null, rationale: null,
       targetTeamId: team.id, targetAgentId: "agent-2",
       reason: "职责调整", handoffPlan: "先完成交接", createdAtUnixMs: 30,
     };
@@ -454,17 +408,3 @@ describe("TauriAgentManagementAdapter avatar boundary", () => {
     expect(invoke).toHaveBeenLastCalledWith("send_agent_conversation_draft", { input });
   });
 });
-
-function skillProjection(kind: "profession" | "projectType", key: string) {
-  const resources = ["workflow", "deliverables", "quality", "collaboration", "worked-examples-and-counterexamples"].map((name) => ({
-    relativePath: `references/${name}.md`, title: name, summary: `${name} summary`, markdown: "body", sizeBytes: 4,
-  }));
-  return {
-    skillRef: `AS-${kind === "projectType" ? "project_type" : "profession"}-${key}-aaaaaaaaaaaa`,
-    skillRefEn: `AS-${kind === "projectType" ? "project_type" : "profession"}-${key}-bbbbbbbbbbbb`,
-    instructionsSha256: "a".repeat(64),
-    instructionsSha256En: "b".repeat(64),
-    resources,
-    resourcesEn: resources,
-  };
-}

@@ -24,6 +24,8 @@ use crate::planner_support::requirement_survey_output_item;
 pub const MAIN_CHAT_PROFILE_KEY: &str = "main_chat";
 pub const TASK_EXECUTION_PROFILE_KEY: &str = "task_execution";
 
+mod discovery;
+
 include!("planner/context.rs");
 include!("planner/contracts.rs");
 include!("planner/builder.rs");

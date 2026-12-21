@@ -26,27 +26,6 @@ impl StoryPlanningRuntime<'_> {
             )
             .await?;
             let input = Value::Array(active_model_input.clone());
-            let request_body_limit = usize::try_from(
-                model
-                    .capability
-                    .context_window_tokens
-                    .saturating_sub(model.capability.output_reserve_tokens),
-            )
-            .unwrap_or(usize::MAX / 4)
-            .saturating_mul(4)
-            .saturating_add(2 * 1_024 * 1_024);
-            let transport =
-                chatos_service_runtime::model_transport::ModelTransport::resolve(&model.provider);
-            if transport.compaction == chatos_service_runtime::model_transport::Compaction::Upstream
-                && serde_json::to_vec(&input)
-                    .map_err(|_| "剧情规划模型历史无效。".to_owned())?
-                    .len()
-                    > request_body_limit
-            {
-                return Err(
-                    "剧情规划上下文超过安全窗口，需要从已保存的业务检查点启动新运行。".into(),
-                );
-            }
             let mut request = ModelRequest::openai_compatible(
                 model.base_url.clone(),
                 model.api_key.clone(),
@@ -76,7 +55,6 @@ impl StoryPlanningRuntime<'_> {
             .with_temperature(model.temperature)
             .with_max_output_tokens(model.max_output_tokens)
             .with_thinking_level(model.thinking_level.clone())
-            .with_request_body_limit_bytes(Some(request_body_limit))
             .with_max_transient_retries(Some(run.policy.maximum_request_retries as usize));
             request.model_capability_revision = model.capability.revision.clone();
             request.context_window_tokens = model.capability.context_window_tokens as usize;
@@ -84,11 +62,7 @@ impl StoryPlanningRuntime<'_> {
             request.protocol_overhead_estimator_id =
                 model.capability.protocol_overhead_estimator_id.clone();
             request.tokenizer_id = model.capability.tokenizer_id.clone();
-            request.responses_compaction_threshold =
-                Some(request.context_window_tokens - request.output_reserve_tokens);
-            request.max_output_tokens = request
-                .max_output_tokens
-                .or(Some(request.output_reserve_tokens as i64));
+            request.provider_managed_limits = true;
             let options = AiRuntimeOptions::for_conversation(run.checkpoint.scope.clone())
                 .with_conversation_turn_id(run.id().to_owned())
                 .with_abort_token(Some(lease.cancellation.clone()));

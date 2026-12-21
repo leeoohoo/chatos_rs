@@ -10,6 +10,7 @@ fn model(id: &str, owner: &str, name: &str, enabled: bool) -> GatewayModelConfig
         owner_user_id: owner.into(),
         name: name.into(),
         provider: "openai".into(),
+        prompt_vendor: None,
         model: name.into(),
         api_key: Some("must-never-cross".into()),
         base_url: Some("https://provider.example/v1".into()),

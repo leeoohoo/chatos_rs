@@ -190,10 +190,6 @@ services:
     networks:
       - cloud
 
-  memory-engine-backend:
-    environment:
-      MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS: ${MEMORY_ENGINE_REQUIRE_SIGNED_INTERNAL_REQUESTS:-true}
-
 volumes:
   valkey-data:
   prometheus-data:

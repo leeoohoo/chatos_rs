@@ -19,6 +19,8 @@ enum ClipboardHistoryStoreError: LocalizedError {
 actor ClipboardHistoryStore {
     private static let maximumPayloadBytes = 25 * 1_024 * 1_024
     private static let maximumTypeBytes = 16 * 1_024
+    static let recentLimit = 500
+    private var retentionDays = 30
     private let rootURL: URL
     private let payloadDirectoryURL: URL
     nonisolated(unsafe) private var database: OpaquePointer?
@@ -59,6 +61,15 @@ actor ClipboardHistoryStore {
                     is_pinned INTEGER NOT NULL DEFAULT 0
                 );
                 """)
+            var columns: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, "SELECT 1 FROM pragma_table_info('clipboard_entries') WHERE name='favorite_group'", -1, &columns, nil) == SQLITE_OK else {
+                throw ClipboardHistoryStoreError.databaseUnavailable
+            }
+            let needsGroup = sqlite3_step(columns) == SQLITE_DONE
+            sqlite3_finalize(columns)
+            if needsGroup {
+                try Self.execute(database: handle, sql: "ALTER TABLE clipboard_entries ADD COLUMN favorite_group TEXT")
+            }
             try Self.execute(
                 database: handle,
                 sql: "CREATE INDEX IF NOT EXISTS clipboard_entries_updated ON clipboard_entries(is_pinned DESC, updated_at DESC);"
@@ -82,28 +93,7 @@ actor ClipboardHistoryStore {
         guard database != nil else { throw ClipboardHistoryStoreError.databaseUnavailable }
         let now = Date()
         if let existing = try entry(contentHash: contentHash) {
-            let statement = try prepare("""
-                UPDATE clipboard_entries
-                SET updated_at = ?, source_bundle_id = COALESCE(?, source_bundle_id)
-                WHERE content_hash = ?;
-                """)
-            defer { sqlite3_finalize(statement) }
-            sqlite3_bind_double(statement, 1, now.timeIntervalSince1970)
-            bind(sourceBundleID, to: 2, statement: statement)
-            bind(contentHash, to: 3, statement: statement)
-            try stepDone(statement)
-            return ClipboardHistoryEntry(
-                id: existing.id,
-                kind: existing.kind,
-                createdAt: existing.createdAt,
-                updatedAt: now,
-                contentHash: existing.contentHash,
-                textPreview: existing.textPreview,
-                sourceApplicationBundleID: sourceBundleID ?? existing.sourceApplicationBundleID,
-                payloadReference: existing.payloadReference,
-                byteCount: existing.byteCount,
-                isPinned: existing.isPinned
-            )
+            return try recordUse(id: existing.id, sourceBundleID: sourceBundleID)
         }
 
         let id = UUID()
@@ -137,7 +127,7 @@ actor ClipboardHistoryStore {
         do {
             try stepDone(statement)
         } catch {
-            try? FileManager.default.removeItem(at: payloadURL)
+            removePayload(payloadReference)
             throw error
         }
         try cleanupIfNeeded()
@@ -155,10 +145,26 @@ actor ClipboardHistoryStore {
         )
     }
 
-    func entries(limit: Int = 500) throws -> [ClipboardHistoryEntry] {
+    // Restores carry a pasteboard marker so the monitor deliberately skips them.
+    // Touch the existing row only after a successful write, preserving its origin and group.
+    func recordUse(id: UUID, sourceBundleID: String? = nil) throws -> ClipboardHistoryEntry {
+        let statement = try prepare("""
+            UPDATE clipboard_entries SET updated_at = ?, source_bundle_id = COALESCE(?, source_bundle_id)
+            WHERE id = ?;
+            """)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
+        bind(sourceBundleID, to: 2, statement: statement)
+        bind(id.uuidString, to: 3, statement: statement)
+        try stepDone(statement)
+        guard let updated = try entry(id: id) else { throw ClipboardHistoryStoreError.payloadMissing }
+        return updated
+    }
+
+    func entries(limit: Int = Int.max) throws -> [ClipboardHistoryEntry] {
         let statement = try prepare("""
             SELECT id, kind, created_at, updated_at, content_hash, text_preview,
-                   source_bundle_id, payload_reference, byte_count, is_pinned
+                   source_bundle_id, payload_reference, byte_count, is_pinned, favorite_group
             FROM clipboard_entries
             ORDER BY is_pinned DESC, updated_at DESC
             LIMIT ?;
@@ -205,37 +211,53 @@ actor ClipboardHistoryStore {
         }
     }
 
-    func setPinned(_ pinned: Bool, id: UUID) throws {
-        let statement = try prepare("UPDATE clipboard_entries SET is_pinned = ? WHERE id = ?;")
+    func setPinned(_ pinned: Bool, id: UUID, group: String? = nil) throws {
+        let statement = try prepare("UPDATE clipboard_entries SET is_pinned = ?, favorite_group = ? WHERE id = ?;")
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_int(statement, 1, pinned ? 1 : 0)
-        bind(id.uuidString, to: 2, statement: statement)
+        bind(pinned ? group : nil, to: 2, statement: statement)
+        bind(id.uuidString, to: 3, statement: statement)
         try stepDone(statement)
+        if !pinned { try cleanupIfNeeded() }
     }
 
     func delete(id: UUID) throws {
-        guard let entry = try entry(id: id) else { return }
-        let statement = try prepare("DELETE FROM clipboard_entries WHERE id = ?;")
-        defer { sqlite3_finalize(statement) }
-        bind(id.uuidString, to: 1, statement: statement)
-        try stepDone(statement)
-        removePayload(for: entry)
+        try remove(matching: "id = ?", id: id)
     }
 
-    func clear() throws {
-        let existing = try entries(limit: Int.max)
-        try execute("DELETE FROM clipboard_entries;")
-        existing.forEach(removePayload)
+    func clear(includePinned: Bool = false) throws {
+        try remove(matching: includePinned ? "1" : "is_pinned = 0")
+    }
+
+    func setRetention(days: Int) throws {
+        retentionDays = max(1, min(365, days))
+        try cleanupIfNeeded()
     }
 
     private func cleanupIfNeeded() throws {
-        let all = try entries(limit: 2_000)
-        let cutoff = Date().addingTimeInterval(-30 * 86_400)
-        var unpinnedSeen = 0
-        for entry in all where !entry.isPinned {
-            unpinnedSeen += 1
-            if unpinnedSeen > 500 || entry.updatedAt < cutoff {
-                try delete(id: entry.id)
+        // The existing (is_pinned, updated_at) index handles both age and count.
+        try remove(matching: """
+            is_pinned = 0 AND updated_at < ?
+            OR id IN (SELECT id FROM clipboard_entries WHERE is_pinned = 0
+                      ORDER BY updated_at DESC LIMIT -1 OFFSET \(Self.recentLimit))
+            """, cutoff: Date().addingTimeInterval(-Double(retentionDays) * 86_400))
+    }
+
+    private func remove(matching predicate: String, id: UUID? = nil, cutoff: Date? = nil) throws {
+        let statement = try prepare("DELETE FROM clipboard_entries WHERE \(predicate) RETURNING payload_reference")
+        defer { sqlite3_finalize(statement) }
+        if let id { bind(id.uuidString, to: 1, statement: statement) }
+        if let cutoff { sqlite3_bind_double(statement, 1, cutoff.timeIntervalSince1970) }
+        var removed: [String] = []
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                if let reference = Self.text(statement, column: 0) { removed.append(reference) }
+            case SQLITE_DONE:
+                for reference in removed { removePayload(reference) }
+                return
+            default:
+                throw ClipboardHistoryStoreError.databaseUnavailable
             }
         }
     }
@@ -243,7 +265,7 @@ actor ClipboardHistoryStore {
     private func entry(contentHash: String) throws -> ClipboardHistoryEntry? {
         try singleEntry(sql: """
             SELECT id, kind, created_at, updated_at, content_hash, text_preview,
-                   source_bundle_id, payload_reference, byte_count, is_pinned
+                   source_bundle_id, payload_reference, byte_count, is_pinned, favorite_group
             FROM clipboard_entries WHERE content_hash = ? LIMIT 1;
             """, value: contentHash)
     }
@@ -251,7 +273,7 @@ actor ClipboardHistoryStore {
     private func entry(id: UUID) throws -> ClipboardHistoryEntry? {
         try singleEntry(sql: """
             SELECT id, kind, created_at, updated_at, content_hash, text_preview,
-                   source_bundle_id, payload_reference, byte_count, is_pinned
+                   source_bundle_id, payload_reference, byte_count, is_pinned, favorite_group
             FROM clipboard_entries WHERE id = ? LIMIT 1;
             """, value: id.uuidString)
     }
@@ -264,8 +286,9 @@ actor ClipboardHistoryStore {
         return Self.decodeEntry(statement)
     }
 
-    private func removePayload(for entry: ClipboardHistoryEntry) {
-        let url = rootURL.appendingPathComponent(entry.payloadReference)
+    private func removePayload(_ reference: String) {
+        let url = rootURL.appendingPathComponent(reference).standardizedFileURL
+        guard url.deletingLastPathComponent().path == payloadDirectoryURL.standardizedFileURL.path else { return }
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(
             at: url.deletingPathExtension().appendingPathExtension("type")
@@ -332,7 +355,8 @@ actor ClipboardHistoryStore {
             sourceApplicationBundleID: text(statement, column: 6),
             payloadReference: payloadReference,
             byteCount: Int64(sqlite3_column_int64(statement, 8)),
-            isPinned: sqlite3_column_int(statement, 9) != 0
+            isPinned: sqlite3_column_int(statement, 9) != 0,
+            favoriteGroup: text(statement, column: 10)
         )
     }
 

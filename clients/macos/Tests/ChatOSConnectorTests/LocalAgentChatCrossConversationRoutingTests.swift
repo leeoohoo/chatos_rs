@@ -22,8 +22,7 @@ final class LocalAgentChatCrossConversationRoutingTests: XCTestCase {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "负责项目管理。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
+                modelConfigID: "model"
             )
         )
         let team = try await store.createRoom(

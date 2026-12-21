@@ -18,7 +18,6 @@ final class LocalAgentBuilderToolProviderTests: XCTestCase {
             project: .init(
                 projectName: "客户端",
                 projectDescription: "macOS 客户端",
-                projectTypeKey: "desktop_application",
                 roomName: "项目群聊",
                 roomGoal: "完成本地多 Agent 协作",
                 members: [.init(name: "架构师", role: "架构", responsibility: "审查设计")]
@@ -33,14 +32,13 @@ final class LocalAgentBuilderToolProviderTests: XCTestCase {
                     defaultThinkingLevel: "medium",
                     thinkingLevels: ["low", "medium", "high"]
                 ),
-            ],
-            professions: LocalAgentSkillCatalog.professions
+            ]
         )
 
         let definitions = try await provider.definitions()
         XCTAssertEqual(
             Set(definitions.map(\.name)),
-            ["project_inspect", "model_list", "profession_list", "agent_draft"]
+            ["project_inspect", "model_list", "agent_draft"]
         )
         XCTAssertEqual(
             definitions.first(where: { $0.name == "agent_draft" })?.effect,
@@ -53,7 +51,7 @@ final class LocalAgentBuilderToolProviderTests: XCTestCase {
                 skillBindingID: $0.skillBindingID
             )
         })
-        XCTAssertEqual(coverage.coveredTools, 4)
+        XCTAssertEqual(coverage.coveredTools, definitions.count)
         XCTAssertTrue(coverage.isComplete)
         let project = try await provider.execute(
             .init(id: "project", name: "project_inspect", arguments: "{}")
@@ -74,12 +72,12 @@ final class LocalAgentBuilderToolProviderTests: XCTestCase {
         XCTAssertEqual(draft?.name, "客户端工程师")
         XCTAssertEqual(draft?.modelConfigID, "model-1")
         XCTAssertEqual(draft?.thinkingLevel, "medium")
-        XCTAssertEqual(draft?.professionKey, "desktop_engineer")
         let draftSchema = String(
             decoding: try XCTUnwrap(definitions.first(where: { $0.name == "agent_draft" })).schema,
             as: UTF8.self
         )
         XCTAssertFalse(draftSchema.contains("plugin"))
+        XCTAssertFalse(draftSchema.contains("profession"))
         XCTAssertTrue(draftSchema.contains("thinkingLevel"))
     }
 
@@ -90,7 +88,6 @@ final class LocalAgentBuilderToolProviderTests: XCTestCase {
             "responsibility": "实现本地群聊界面",
             "rolePrompt": "只处理当前项目明确交给你的客户端任务。",
             "modelConfigID": "model-1",
-            "professionKey": "desktop_engineer",
             "rationale": "项目缺少客户端实现成员",
         ]
         return String(

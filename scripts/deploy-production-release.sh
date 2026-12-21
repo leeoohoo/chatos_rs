@@ -143,8 +143,6 @@ deploy_all=0
 deploy_gateway_config=0
 deploy_services=()
 selected_runtime_services=()
-prepare_memory_worker_stopped=0
-memory_worker_was_running=0
 if [[ -z "$deploy_services_csv" ]]; then
   deploy_all=1
 else
@@ -352,20 +350,6 @@ if [[ ${#deploy_services[@]} -gt 0 ]]; then
   fi
   echo "[INFO] runtime services selected for restart: ${selected_runtime_services[*]}"
 fi
-if service_is_selected memory-engine-backend; then
-  filtered_runtime_services=()
-  for service in "${selected_runtime_services[@]}"; do
-    if [[ "$service" != "memory-engine-worker" ]]; then
-      filtered_runtime_services+=("$service")
-    fi
-  done
-  selected_runtime_services=("${filtered_runtime_services[@]}")
-  prepare_memory_worker_stopped=1
-  if [[ "$(docker inspect -f '{{.State.Running}}' chatos-rs-memory-engine-worker-1 2>/dev/null || true)" == "true" ]]; then
-    memory_worker_was_running=1
-  fi
-  echo "[INFO] Memory Engine worker will be recreated on the release image and left stopped"
-fi
 if (( deploy_gateway_config == 1 )); then
   selected_runtime_services+=("apisix-gateway")
   echo "[INFO] gateway configuration selected for restart"
@@ -392,9 +376,6 @@ if (( deploy_all == 0 )); then
   fi
 else
   start_release_with_retries "$release_dir"
-fi
-if (( prepare_memory_worker_stopped == 1 )); then
-  prepare_stopped_memory_worker "$release_dir"
 fi
 install -m 0644 "$release_dir/docker/nginx/jgoool-https.conf" "$nginx_target"
 nginx -t
@@ -457,6 +438,11 @@ do
   wait_for_http_probe "public-$url" success "$url"
 done
 
+if (( deploy_all == 1 )) || service_is_selected admin-console-frontend; then
+  wait_for_http_probe retired-admin-memory not_found \
+    https://admin.jgoool.com/api/admin/memory-engine/health
+fi
+
 # Session restore is a POST even when it only reads browser session state. A
 # maintenance write guard or other ingress drift must therefore fail the
 # release instead of being hidden by GET-only frontend and health probes.
@@ -476,7 +462,13 @@ wait_for_http_probe public-local-runtime-context-assertion-route unauthorized \
   --data '{}' \
   https://gateway.jgoool.com/api/local/runtime-context-assertions
 
-restore_memory_worker_runtime_state
+if (( deploy_all == 1 )) || service_is_selected memory-engine-backend; then
+  wait_for_http_probe public-memory-device-sync unauthorized \
+    --header 'Content-Type: application/json' --data '{}' \
+    https://gateway.jgoool.com/api/memory/device-sync
+  retire_memory_workers
+  bash "$release_dir/scripts/check-memory-deploy.sh" https://gateway.jgoool.com
+fi
 
 echo "[OK] production release is healthy: $release_tag"
 if [[ ${#deploy_services[@]} -gt 0 ]]; then

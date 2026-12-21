@@ -9,6 +9,9 @@ mod glm;
 mod kimi;
 mod native;
 mod openai;
+pub(super) use anthropic::supports_compaction as claude_compaction;
+pub(crate) use glm::base as glm_base;
+pub(super) use kimi::requires_chat as kimi_requires_chat;
 
 use super::{AiResponse, ModelTransport, StreamCallbacks, WireProtocol};
 use serde_json::{json, Value};
@@ -57,6 +60,11 @@ pub(super) fn prepare(
 ) -> Result<(String, Value), String> {
     use WireProtocol::*;
     let base = base.trim_end_matches('/');
+    let base = if transport.vendor == "glm" {
+        glm::base(base, transport.protocol == Responses)
+    } else {
+        base
+    };
     if source["input"].as_array().is_some_and(|items| {
         items.iter().any(|item| {
             item.get("chatos_native").is_some()
@@ -75,8 +83,11 @@ pub(super) fn prepare(
         ChatCompletions => chat_payload(&source, transport.vendor, level)?,
         Responses => {
             openai::responses(&mut source, transport)?;
-            if transport.vendor == "deepseek" {
-                deepseek::responses(&mut source)?;
+            match transport.vendor {
+                "deepseek" => deepseek::responses(&mut source)?,
+                "kimi" => kimi::responses(&mut source),
+                "glm" => glm::responses(&mut source, level),
+                _ => {}
             }
             source
         }

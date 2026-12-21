@@ -56,6 +56,7 @@ extension AppModel {
     }
 
     private func clearAccountResources() {
+        globalUtilityCoordinator.resetAccountSearch()
         terminalWorkspace.closeAllTerminals()
         remoteConnectionWorkspaceStore.removeAllWorkspaces()
         agentWorkspaceViewModels.removeAll()
@@ -80,8 +81,10 @@ extension AppModel {
         remoteConnectionWorkspaceStore.removeAllWorkspaces()
     }
 
-    private func startLocalAgentHost(ownerUserID: String) {
-        guard let generation = hostLifecycle.beginLaunch(ownerUserID: ownerUserID) else { return }
+    private func startLocalAgentHost(ownerUserID: String, afterSystemWake: Bool = false) {
+        guard let generation = hostLifecycle.beginLaunch(
+            ownerUserID: ownerUserID, afterSystemWake: afterSystemWake
+        ) else { return }
         directory.clearError()
         conversations.sessions.values.forEach {
             $0.localAgentRuntimeDidBecomeUnavailable()
@@ -141,8 +144,7 @@ extension AppModel {
 
     func recoverLocalAgentHostAfterSystemWake() {
         guard let ownerUserID = authenticatedUserID else { return }
-        hostLifecycle.resetRestarts()
-        startLocalAgentHost(ownerUserID: ownerUserID)
+        startLocalAgentHost(ownerUserID: ownerUserID, afterSystemWake: true)
     }
 
     func recoverLocalAgentHostIfNeeded() {

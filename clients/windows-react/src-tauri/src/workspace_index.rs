@@ -22,7 +22,6 @@ pub struct LocalProjectSummary {
     id: String,
     name: String,
     revision: i64,
-    project_type_key: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -198,7 +197,7 @@ fn load_local_projects(
     let connection = open_project_registry(database_path)?;
     let mut statement = connection
         .prepare(
-            "SELECT id, name, revision, project_type_key FROM local_project_records \
+            "SELECT id, name, revision FROM local_project_records \
              WHERE owner_user_id = ?1 AND status = 'active' ORDER BY name, id",
         )
         .map_err(|_| "无法读取项目注册表。".to_owned())?;
@@ -208,7 +207,6 @@ fn load_local_projects(
                 id: row.get(0)?,
                 name: row.get(1)?,
                 revision: row.get(2)?,
-                project_type_key: row.get(3)?,
             })
         })
         .map_err(|_| "无法查询项目注册表。".to_owned())?;
@@ -238,39 +236,11 @@ pub(super) fn open_project_registry(database_path: &Path) -> Result<Connection, 
     connection
         .execute_batch(PROJECT_REGISTRY_SCHEMA)
         .map_err(|_| "项目注册表结构无效。".to_owned())?;
-    ensure_project_type_column(&connection)?;
     Ok(connection)
 }
 
-fn ensure_project_type_column(connection: &Connection) -> Result<(), String> {
-    let mut statement = connection
-        .prepare("PRAGMA table_info(local_project_records)")
-        .map_err(|_| "项目注册表结构无效。".to_owned())?;
-    let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|_| "项目注册表结构无效。".to_owned())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "项目注册表结构无效。".to_owned())?;
-    if !columns.iter().any(|column| column == "project_type_key") {
-        connection
-            .execute(
-                "ALTER TABLE local_project_records ADD COLUMN project_type_key TEXT NOT NULL \
-                 DEFAULT 'software_development'",
-                [],
-            )
-            .map_err(|_| "项目注册表迁移失败。".to_owned())?;
-    }
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO local_project_schema_migrations(version) VALUES (2)",
-            [],
-        )
-        .map_err(|_| "项目注册表迁移失败。".to_owned())?;
-    Ok(())
-}
-
 fn validate_project(project: &LocalProjectSummary) -> Result<(), String> {
-    for value in [&project.id, &project.name, &project.project_type_key] {
+    for value in [&project.id, &project.name] {
         if value.trim().is_empty() || value.len() > 1_024 || value.chars().any(char::is_control) {
             return Err("项目注册表包含无效数据。".into());
         }
@@ -281,22 +251,8 @@ fn validate_project(project: &LocalProjectSummary) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) const PROJECT_REGISTRY_SCHEMA: &str = "
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS local_project_records (
-        owner_user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
-        description TEXT NOT NULL, workspace_id TEXT NOT NULL, relative_root TEXT NOT NULL,
-        project_type_key TEXT NOT NULL DEFAULT 'software_development',
-        revision INTEGER NOT NULL CHECK(revision > 0),
-        status TEXT NOT NULL CHECK(status IN ('active', 'archived', 'removed')),
-        created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL,
-        PRIMARY KEY(owner_user_id, id)
-    );
-    CREATE TABLE IF NOT EXISTS local_project_schema_migrations (
-        version INTEGER PRIMARY KEY NOT NULL
-    );
-    INSERT OR IGNORE INTO local_project_schema_migrations(version) VALUES (1);
-";
+pub(super) const PROJECT_REGISTRY_SCHEMA: &str =
+    include_str!("../../../macos/Sources/ChatOSCore/Resources/ProjectRegistry.sql");
 
 #[cfg(test)]
 mod tests {
@@ -316,7 +272,7 @@ mod tests {
             connection
                 .execute(
                     "INSERT INTO local_project_records VALUES (?1, ?2, ?3, '', 'ws', '', \
-                 'software_development', 1, ?4, 1, 1)",
+                 1, ?4, 1, 1)",
                     params![owner, id, name, status],
                 )
                 .unwrap();
@@ -326,6 +282,45 @@ mod tests {
         let projects = load_local_projects(&database, "alice").unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "p1");
+    }
+
+    #[test]
+    fn registry_upgrade_preserves_duplicates_but_rejects_new_collisions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER local_project_binding_insert;
+             DROP TRIGGER local_project_binding_update;
+             DELETE FROM local_project_schema_migrations WHERE version=3;
+             INSERT INTO local_project_records VALUES
+              ('a','old','one','','ws','x',1,'active',1,1),
+              ('a','duplicate','two','','ws','x',1,'archived',1,1),
+              ('a','other','three','','ws','y',1,'active',1,1);",
+        )
+        .unwrap();
+        db.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
+        let insert = "INSERT INTO local_project_records VALUES
+                      (?1,'new','four','','ws','x',1,'active',1,1)";
+        let rebind = "UPDATE local_project_records SET relative_root='x' WHERE id='other'";
+        assert!(db.execute(insert, ["a"]).is_err());
+        assert!(db.execute(rebind, []).is_err());
+        db.execute(insert, ["b"]).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE local_project_records SET status='removed'
+                              WHERE id IN ('old','duplicate')",
+                []
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(db.execute(rebind, []).unwrap(), 1);
+        assert!(db
+            .execute(
+                "UPDATE local_project_records SET status='active' WHERE id='old'",
+                []
+            )
+            .is_err());
     }
 
     #[test]

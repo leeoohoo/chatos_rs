@@ -301,21 +301,6 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         _ context: LocalAgentChatRunContext,
         _ productSkillSession: ProductToolSkillSession
     ) async throws -> [any AgentToolProvider]
-    public typealias ProjectTypeKeyProvider = @Sendable (
-        _ ownerUserID: String,
-        _ projectID: String
-    ) async throws -> String?
-    public typealias ProfessionProvider = @Sendable (
-        _ ownerUserID: String,
-        _ professionKey: String
-    ) async throws -> LocalAgentProfessionDefinition?
-    public typealias ProjectTypeProvider = @Sendable (
-        _ ownerUserID: String,
-        _ projectTypeKey: String
-    ) async throws -> LocalProjectTypeDefinition?
-    public typealias ProfessionCatalogProvider = @Sendable (
-        _ ownerUserID: String
-    ) async throws -> [LocalAgentProfessionDefinition]
     public typealias TodoPluginCatalogProvider = @Sendable (
         _ ownerUserID: String
     ) async throws -> [LocalAgentTodoPluginOption]
@@ -337,6 +322,7 @@ public struct LocalAgentGroupChatScheduler: Sendable {
     let runtime: any AgentRuntimeExecuting
     let nativeExecutor: NativeLocalAgentTeamExecutor?
     let directPluginConnector: NativeLocalConnectorService?
+    let directProjectTasks: NativeLocalAgentDirectProjectTasks?
     let progressiveCommunication: Bool
     let limits: AgentGroupChatRoutingLimits
     let relayMCP: LocalAgentRelayMCPServer
@@ -344,10 +330,6 @@ public struct LocalAgentGroupChatScheduler: Sendable {
     let activeDeliveryRegistry: LocalAgentActiveDeliveryRegistry
     let executionGovernor: LocalAgentExecutionGovernor
     let additionalToolProviders: AdditionalToolProviderFactory
-    let projectTypeKeyProvider: ProjectTypeKeyProvider
-    let professionProvider: ProfessionProvider
-    let projectTypeProvider: ProjectTypeProvider
-    let professionCatalogProvider: ProfessionCatalogProvider
     let todoPluginCatalogProvider: TodoPluginCatalogProvider
     let contextLanguageProvider: ContextLanguageProvider
     let teamHookContextProvider: TeamHookContextProvider
@@ -360,20 +342,11 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         runtime: any AgentRuntimeExecuting = AgentRuntime(),
         nativeExecutor: NativeLocalAgentTeamExecutor? = nil,
         directPluginConnector: NativeLocalConnectorService? = nil,
+        directProjectTasks: NativeLocalAgentDirectProjectTasks? = nil,
         progressiveCommunication: Bool = false,
         limits: AgentGroupChatRoutingLimits = .init(),
         maximumConcurrentExecutions: Int = NativeClientResourceBudgetPolicy.adaptiveDefault.swiftAgentRuns,
         machineResourceGovernor: ClientMachineResourceGovernor? = nil,
-        projectTypeKeyProvider: @escaping ProjectTypeKeyProvider = { _, _ in nil },
-        professionProvider: @escaping ProfessionProvider = { _, key in
-            LocalAgentSkillCatalog.profession(key: key)
-        },
-        projectTypeProvider: @escaping ProjectTypeProvider = { _, key in
-            LocalAgentSkillCatalog.projectType(key: key)
-        },
-        professionCatalogProvider: @escaping ProfessionCatalogProvider = { _ in
-            LocalAgentSkillCatalog.professions
-        },
         todoPluginCatalogProvider: @escaping TodoPluginCatalogProvider = { _ in [] },
         contextLanguageProvider: @escaping ContextLanguageProvider = { _ in .simplifiedChinese },
         teamHookContextProvider: @escaping TeamHookContextProvider = { _, _, _, _, _, _ in [] },
@@ -388,6 +361,7 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         self.runtime = runtime
         self.nativeExecutor = nativeExecutor
         self.directPluginConnector = directPluginConnector
+        self.directProjectTasks = directProjectTasks
         self.progressiveCommunication = progressiveCommunication
         self.limits = limits
         let executorTaskRegistry = LocalAgentExecutorTaskRegistry()
@@ -405,10 +379,6 @@ public struct LocalAgentGroupChatScheduler: Sendable {
             },
             now: now
         )
-        self.projectTypeKeyProvider = projectTypeKeyProvider
-        self.professionProvider = professionProvider
-        self.projectTypeProvider = projectTypeProvider
-        self.professionCatalogProvider = professionCatalogProvider
         self.todoPluginCatalogProvider = todoPluginCatalogProvider
         self.contextLanguageProvider = contextLanguageProvider
         self.teamHookContextProvider = teamHookContextProvider

@@ -121,6 +121,12 @@ enum AgentMessageRepository {
         return Int(sqlite3_changes(handle))
     }
 
+    // Apply visibility before pagination so a call never leaves gaps in the timeline.
+    private static let historyPredicate = """
+        owner_user_id = ? AND room_id = ? AND voice_call_id IS NULL
+        AND NOT (sender_kind = 'system' AND causation_id IN ('heartbeat', 'todo', 'todo_status'))
+        """
+
     static func list(
         _ handle: OpaquePointer?,
         ownerUserID: String,
@@ -131,7 +137,7 @@ enum AgentMessageRepository {
         row: (OpaquePointer) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
-        var predicate = "owner_user_id = ? AND room_id = ? AND NOT (sender_kind = 'system' AND causation_id IN ('heartbeat', 'todo', 'todo_status'))"
+        var predicate = historyPredicate
         if let afterUnixMs {
             predicate += " AND created_at_unix_ms > ?"
             values.append(.integer(afterUnixMs))
@@ -195,7 +201,7 @@ enum AgentMessageRepository {
         preparedStatement: () -> Void,
         row: (OpaquePointer) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
-        var predicate = "owner_user_id = ? AND room_id = ? AND NOT (sender_kind = 'system' AND causation_id IN ('heartbeat', 'todo', 'todo_status'))"
+        var predicate = historyPredicate
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
         if let cursor {
             predicate += " AND (created_at_unix_ms > ? OR (created_at_unix_ms = ? AND id > ?))"
@@ -226,7 +232,7 @@ enum AgentMessageRepository {
         preparedStatement: () -> Void,
         row: (OpaquePointer) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
-        var predicate = "owner_user_id = ? AND room_id = ? AND NOT (sender_kind = 'system' AND causation_id IN ('heartbeat', 'todo', 'todo_status'))"
+        var predicate = historyPredicate
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
         if let cursor {
             predicate += " AND (created_at_unix_ms < ? OR (created_at_unix_ms = ? AND id < ?))"
@@ -258,7 +264,7 @@ enum AgentMessageRepository {
         preparedStatement: () -> Void,
         row: (OpaquePointer) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
-        var predicate = "owner_user_id = ? AND room_id = ? AND NOT (sender_kind = 'system' AND causation_id IN ('heartbeat', 'todo', 'todo_status'))"
+        var predicate = historyPredicate
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
         if let cursor {
             predicate += " AND (created_at_unix_ms > ? OR (created_at_unix_ms = ? AND id > ?))"
@@ -296,7 +302,7 @@ enum AgentMessageRepository {
              AND cursor.room_id = msg.room_id AND cursor.agent_id = ?
             WHERE msg.owner_user_id = ? AND room.status = 'active'
               AND member.status = 'active'
-              AND msg.project_selection_json IS NULL
+              AND msg.project_selection_json IS NULL AND msg.voice_call_id IS NULL
               AND NOT (msg.sender_kind = 'system' AND msg.causation_id IN ('heartbeat', 'todo', 'todo_status'))
               AND NOT (msg.sender_kind = 'agent' AND msg.sender_id = ?)
               AND (

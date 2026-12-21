@@ -12,7 +12,7 @@ describe('administration access adapter', () => {
   it('keeps super-admin-only modules out of the normal administrator landing path', () => {
     expect(isSuperAdmin('super_admin')).toBe(true);
     expect(isSuperAdmin('admin')).toBe(false);
-    expect(defaultAdminPath('super_admin')).toBe('/users/models');
+    expect(defaultAdminPath('super_admin')).toBe('/users/accounts');
     expect(defaultAdminPath('admin')).toBe('/plugins/mcp');
   });
 });

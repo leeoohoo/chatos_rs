@@ -137,6 +137,13 @@ final class LocalAgentInboxSignalTests: XCTestCase {
             XCTAssertEqual(inbox.wakeContext?.recentHistory.map(\.content),
                            scope == [project] ? ["Earlier personal message"] : [])
             XCTAssertFalse(result.content.contains("Handoff:"))
+            if scope == [project] {
+                await provider.managerInboxSession.useDeviceHistory()
+                let next = try await provider.execute(.init(id: "after-forget", name: LocalAgentChatToolProvider.inboxToolName, arguments: "{}"))
+                XCTAssertFalse(next.isError)
+                XCTAssertFalse(next.content.contains("Earlier personal message"))
+                XCTAssertTrue(next.content.contains("Any update?"))
+            }
             let registry = try await AgentToolProviderRegistry(providers: [provider])
             _ = try await registry.execute(.init(
                 id: "activate", name: LocalAgentChatToolProvider.agentSkillActivateToolName,

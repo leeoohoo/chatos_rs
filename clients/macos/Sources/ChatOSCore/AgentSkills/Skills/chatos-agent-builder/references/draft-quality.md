@@ -10,9 +10,9 @@ Bad: create a duplicate Agent because an existing member is busy, or encode one 
 
 Describe objectives, responsibilities, decision boundaries, collaboration expectations, and evidence standards. Do not grant permissions, invent tools, or include hidden IDs.
 
-## Model and profession
+## Model selection
 
-Use only values returned by `model_list` and `profession_list`. Choose the profession that best matches ongoing work, not merely a keyword in the brief. Use a supported thinking level or accept the listed default.
+Use only values returned by `model_list`. Use a supported thinking level or accept the listed default.
 
 ## Confirmation
 

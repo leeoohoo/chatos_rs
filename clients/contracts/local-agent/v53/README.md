@@ -1,6 +1,6 @@
 # Local Agent Host protocol v53
 
-The Rust Host, Swift connector and Windows TypeScript contract tests share the [v53 fixtures](fixtures/). Tauri imports the Rust protocol version. Health responses include the requested scheduler target alongside the maximum and effective worker counts. When admission or sync counters are absent, new work is accepted by default and both counters default to zero.
+The Rust Host, Swift connector and Windows TypeScript contract tests share the [v53 fixtures](fixtures/). Tauri imports the Rust protocol version. Health responses include the requested scheduler target alongside the maximum and effective worker counts. Missing admission and sync counters default to zero, and new work is accepted by default. The optional scheduler counter `memory_worker_errors` counts failures in the current Host process while processing the local outbox, reading its retry deadline or waiting for a revision. It excludes normal per-record retries. The worker retries infrastructure errors with a backoff from 100 ms to 5 s. Model and tool commits wake waiting scheduler workers so that newly unblocked Tasks can use free slots.
 
 ## Conversation history
 
@@ -49,6 +49,23 @@ The [message graph fixture](fixtures/message-task-graph-success.json) also cover
 - Only a Run belonging to the node and matching its active or terminal Run ID supplies evidence. A valid acceptance report determines the outcome of a successful Run. An unstarted Task blocked by a prerequisite cannot be retried. A validated blocked delivery has its own label.
 - A project write lock overrides the title. A paused or long-running tool alone never enables force restart. The graph summary preserves `reason_code` only for `execution_interrupted`.
 - Older v53 hosts may omit the projection. Use the compatibility rules when it is absent or when a full Run read changes the evidence, including a selected historical Run. For a Run needing review without a terminal error, prefer a concrete tool or Run error over a generic reason.
+
+### Project delivery and companion requests
+
+Ship the connector and Host together for these additional v53 commands. All commands require the active `owner_user_id`.
+
+- `get_conversation_snapshot` takes `conversation_id`, optional `include_message_count` (default false) and optional `message_id`. The `conversation_snapshot` result contains `snapshot.conversation` and the running `active_turn` or null. In the same read transaction it can return an exact `message_count` and one matching local user `message`. Missing messages and unrequested fields are null. Use this command for companion headers, polling and lost receipts. Read the transcript separately with `get_conversation_history`.
+- For Task callbacks, read `metadata.task_runner_async.task_id` first and retain the older `metadata.task_id` fallback.
+- `locate_task_message` accepts a local `conversation_id` and `message_id`. The `task_message_location` result contains `location.turn_id`, the Turn's original `user_message_id` and `is_project`. Use the original ID for `get_message_task_graph`, including when the selected message is a callback. Use embedded Run summaries for the list and load detailed evidence only for the selected Task.
+- The optional `display_status` in `list_task_graphs` delivery rows includes follow-up and terminal acceptance blockers. The raw `status` remains the execution state.
+- `list_task_reviews` takes a `project_id`, 1–256 `task_ids` and an exclusive `after_id` (initially zero). The `task_reviews` result contains up to 32 records ordered by ID in `page.reviews`. Continue with `page.next_after_id` until null.
+- `review_task_delivery` takes a `project_id`, `task_id`, `expected_version`, `expected_review_id` (zero for no prior Host decision), `approved` and a nonempty `note` of at most 4000 Unicode scalar values. SQLite verifies both versions and the execution state and commits the review and retry receipt together. The `task_delivery_reviewed` result returns the persisted `review`. On conflict, reload before asking for a new decision.
+
+SQLite v62 records companion changes in the same transaction as their user Message. Upgrade backfills matching project messages with `companion_review_task_id`. When merging the original desktop journal with Host history, keep the original position of an existing `wechat:<message_id>` entry and advance the Host cursor even for that duplicate. Team Todo decisions stay with their team data in the desktop store.
+
+SQLite v63 isolates malformed outbox JSON in `local_memory_quarantine` and preserves the original payload locally. The tenant and source scoped `get_memory_sync_status` response reports `quarantined_count` (zero if absent on older hosts). These entries count as unsynced and require separate recovery. Valid JSON with an invalid record shape still follows the record retry policy. The synced history reserves space before completing a record so clock changes cannot prune its receipt mid-transaction.
+
+SQLite v64 backfills one activity timestamp per project and graph. For `list_task_graphs` with `project_id`, scope `all` and no source filter, the Host selects the requested page by descending timestamp and graph ID before aggregating matching Tasks. The cursor and other filters retain their existing semantics.
 
 ### Timeline previews
 

@@ -300,48 +300,6 @@ struct NativeConnectorReconnectPolicyTests {
     }
 
     @Test
-    func modelCatalogCacheRequiresMatchingGenerationAndUnexpiredSnapshot() {
-        let now = Date(timeIntervalSince1970: 30_000)
-        #expect(NativeLocalConnectorService.modelCatalogCacheIsUsable(
-            cacheGeneration: 12,
-            currentGeneration: 12,
-            expiresAt: now.addingTimeInterval(1),
-            now: now
-        ))
-        #expect(!NativeLocalConnectorService.modelCatalogCacheIsUsable(
-            cacheGeneration: 11,
-            currentGeneration: 12,
-            expiresAt: now.addingTimeInterval(1),
-            now: now
-        ))
-        #expect(!NativeLocalConnectorService.modelCatalogCacheIsUsable(
-            cacheGeneration: 12,
-            currentGeneration: 12,
-            expiresAt: now,
-            now: now
-        ))
-    }
-
-    @Test
-    func modelCatalogRefreshRejectsCancellationAndInvalidatedGeneration() {
-        #expect(NativeLocalConnectorService.modelCatalogRefreshIsCurrent(
-            expectedGeneration: 8,
-            currentGeneration: 8,
-            isCancelled: false
-        ))
-        #expect(!NativeLocalConnectorService.modelCatalogRefreshIsCurrent(
-            expectedGeneration: 7,
-            currentGeneration: 8,
-            isCancelled: false
-        ))
-        #expect(!NativeLocalConnectorService.modelCatalogRefreshIsCurrent(
-            expectedGeneration: 8,
-            currentGeneration: 8,
-            isCancelled: true
-        ))
-    }
-
-    @Test
     func pluginPermissionSnapshotRequiresMatchingGenerationAndUnexpiredValue() {
         let now = Date(timeIntervalSince1970: 40_000)
         #expect(NativePluginPermissionSnapshotCache.snapshotIsUsable(

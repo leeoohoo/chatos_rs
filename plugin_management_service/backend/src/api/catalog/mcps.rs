@@ -2,19 +2,9 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
+use chatos_ai_runtime::ModelRuntimeConfig;
 
-use axum::http::HeaderName;
-use axum::response::sse::{Event, KeepAlive, Sse};
-use chatos_ai_runtime::{
-    build_responses_text_input, run_compatible_prompt_with, select_preferred_response_text,
-    AiRequestHandler, ModelRuntimeConfig, SimplePromptOptions, StreamCallbacks,
-};
-use futures_util::stream;
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio_util::sync::CancellationToken;
 
 use crate::tool_catalog::live_mcp_descriptor;
 
@@ -43,69 +33,6 @@ pub(super) struct AdminAiModelConfig {
 pub(super) struct AdminAiModelSettings {
     #[serde(default)]
     model_request_max_retries: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct OptimizeProviderSkillRequest {
-    model_config_id: String,
-    skill_id: String,
-    requirement: String,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct OptimizeProviderSkillResponse {
-    mcp_id: String,
-    skill_id: String,
-    model_config_id: String,
-    provider: String,
-    model: String,
-    optimized_instructions: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum OptimizeProviderSkillStreamMessage {
-    Started { provider: String, model: String },
-    Thinking { delta: String },
-    Chunk { delta: String },
-    Done { optimized_instructions: String },
-    Error { message: String },
-}
-
-impl OptimizeProviderSkillStreamMessage {
-    fn event_name(&self) -> &'static str {
-        match self {
-            Self::Started { .. } => "started",
-            Self::Thinking { .. } => "thinking",
-            Self::Chunk { .. } => "chunk",
-            Self::Done { .. } => "done",
-            Self::Error { .. } => "error",
-        }
-    }
-}
-
-struct PreparedProviderSkillOptimization {
-    mcp_id: String,
-    skill_id: String,
-    model_config_id: String,
-    provider: String,
-    model: String,
-    runtime: ModelRuntimeConfig,
-    system_prompt: String,
-    user_prompt: String,
-}
-
-const OPTIMIZE_STREAM_QUEUE_CAPACITY: usize = 64;
-
-struct CancellableStreamReceiver {
-    receiver: tokio::sync::mpsc::Receiver<OptimizeProviderSkillStreamMessage>,
-    cancellation: CancellationToken,
-}
-
-impl Drop for CancellableStreamReceiver {
-    fn drop(&mut self) {
-        self.cancellation.cancel();
-    }
 }
 
 pub(super) struct AdminModelRuntime {
@@ -257,147 +184,11 @@ pub(super) async fn list_admin_ai_models(
     Ok(Json(models))
 }
 
-pub(super) async fn optimize_mcp_provider_skill(
-    State(state): State<AppState>,
-    Extension(user): Extension<CurrentUser>,
-    Extension(access_token): Extension<crate::auth::AccessToken>,
-    Path(mcp_id): Path<String>,
-    Json(input): Json<OptimizeProviderSkillRequest>,
-) -> Result<Json<OptimizeProviderSkillResponse>, ApiError> {
-    let prepared = prepare_provider_skill_optimization(
-        &state,
-        &user,
-        access_token.0.as_str(),
-        mcp_id.as_str(),
-        input,
-    )
-    .await?;
-    let optimized_instructions =
-        execute_provider_skill_optimization(&prepared, StreamCallbacks::default(), None).await?;
-    Ok(Json(OptimizeProviderSkillResponse {
-        mcp_id: prepared.mcp_id,
-        skill_id: prepared.skill_id,
-        model_config_id: prepared.model_config_id,
-        provider: prepared.provider,
-        model: prepared.model,
-        optimized_instructions,
-    }))
-}
-
-pub(super) async fn optimize_mcp_provider_skill_stream(
-    State(state): State<AppState>,
-    Extension(user): Extension<CurrentUser>,
-    Extension(access_token): Extension<crate::auth::AccessToken>,
-    Path(mcp_id): Path<String>,
-    Json(input): Json<OptimizeProviderSkillRequest>,
-) -> Result<Response, ApiError> {
-    let prepared = prepare_provider_skill_optimization(
-        &state,
-        &user,
-        access_token.0.as_str(),
-        mcp_id.as_str(),
-        input,
-    )
-    .await?;
-    let (sender, receiver) = tokio::sync::mpsc::channel(OPTIMIZE_STREAM_QUEUE_CAPACITY);
-    let cancellation = CancellationToken::new();
-    let started = OptimizeProviderSkillStreamMessage::Started {
-        provider: prepared.provider.clone(),
-        model: prepared.model.clone(),
-    };
-    let _ = sender.try_send(started);
-    let chunk_sender = sender.clone();
-    let thinking_sender = sender.clone();
-    let chunk_cancellation = cancellation.clone();
-    let thinking_cancellation = cancellation.clone();
-    let streamed_content = Arc::new(Mutex::new(String::new()));
-    let streamed_content_for_chunks = streamed_content.clone();
-    let callbacks = StreamCallbacks {
-        on_chunk: Some(Arc::new(move |delta| {
-            if let Ok(mut content) = streamed_content_for_chunks.lock() {
-                content.push_str(delta.as_str());
-            }
-            if chunk_sender
-                .try_send(OptimizeProviderSkillStreamMessage::Chunk { delta })
-                .is_err()
-            {
-                chunk_cancellation.cancel();
-            }
-        })),
-        on_thinking: Some(Arc::new(move |delta| {
-            if thinking_sender
-                .try_send(OptimizeProviderSkillStreamMessage::Thinking { delta })
-                .is_err()
-            {
-                thinking_cancellation.cancel();
-            }
-        })),
-    };
-    let request_cancellation = cancellation.clone();
-    tokio::spawn(async move {
-        match execute_provider_skill_optimization(
-            &prepared,
-            callbacks,
-            Some(request_cancellation.clone()),
-        )
-        .await
-        {
-            Ok(optimized_instructions) => {
-                let streamed_instructions = streamed_content
-                    .lock()
-                    .map(|value| value.trim().to_string())
-                    .unwrap_or_default();
-                let optimized_instructions =
-                    more_complete_stream_text(optimized_instructions, streamed_instructions);
-                let _ = sender.try_send(OptimizeProviderSkillStreamMessage::Done {
-                    optimized_instructions,
-                });
-            }
-            Err(err) => {
-                let _ = sender.try_send(OptimizeProviderSkillStreamMessage::Error {
-                    message: err.message,
-                });
-            }
-        }
-    });
-    let receiver = CancellableStreamReceiver {
-        receiver,
-        cancellation,
-    };
-    let event_stream = stream::unfold(receiver, |mut state| async move {
-        state.receiver.recv().await.map(|message| {
-            let data = serde_json::to_string(&message).unwrap_or_else(|_| {
-                r#"{"type":"error","message":"serialize stream event failed"}"#.to_string()
-            });
-            let event = Event::default().event(message.event_name()).data(data);
-            (Ok::<Event, Infallible>(event), state)
-        })
-    });
-    let mut response = Sse::new(event_stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(10))
-                .text("keepalive"),
-        )
-        .into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
-    );
-    response.headers_mut().insert(
-        HeaderName::from_static("x-accel-buffering"),
-        HeaderValue::from_static("no"),
-    );
-    Ok(response)
-}
-
 #[path = "mcps/support.rs"]
 mod support;
 
 use self::support::{
-    effective_model_name, ensure_super_admin, execute_provider_skill_optimization,
-    more_complete_stream_text, prepare_provider_skill_optimization, request_user_service,
-    resolve_mcp_descriptor,
+    effective_model_name, ensure_super_admin, request_user_service, resolve_mcp_descriptor,
 };
 pub(super) use self::support::{load_admin_model_runtime, update_mcp_provider_skill};
 
@@ -605,35 +396,4 @@ pub(super) async fn check_mcp(
             .map_err(ApiError::internal)?;
     }
     Ok(Json(check))
-}
-
-#[cfg(test)]
-mod stream_lifecycle_tests {
-    use super::*;
-
-    #[test]
-    fn optimize_stream_queue_is_bounded_and_drop_cancels_request() {
-        let (sender, receiver) = tokio::sync::mpsc::channel(OPTIMIZE_STREAM_QUEUE_CAPACITY);
-        for index in 0..OPTIMIZE_STREAM_QUEUE_CAPACITY {
-            sender
-                .try_send(OptimizeProviderSkillStreamMessage::Thinking {
-                    delta: index.to_string(),
-                })
-                .expect("fill bounded stream queue");
-        }
-        assert!(sender
-            .try_send(OptimizeProviderSkillStreamMessage::Thinking {
-                delta: "overflow".to_string(),
-            })
-            .is_err());
-
-        let cancellation = CancellationToken::new();
-        let state = CancellableStreamReceiver {
-            receiver,
-            cancellation: cancellation.clone(),
-        };
-        assert!(!cancellation.is_cancelled());
-        drop(state);
-        assert!(cancellation.is_cancelled());
-    }
 }

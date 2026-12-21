@@ -20,28 +20,36 @@ final class AgentHostLifecycleCoordinator {
     private var recovery = LocalAgentHostRecoveryState()
     private var bootstrap = LocalAgentControlPlaneBootstrapState()
     private var configured = false
+    private var hostExited = false
 
     func bind(ownerUserID: String, accountGeneration: UInt64) {
         cancelProbes()
         resetRestarts()
         resetBootstrap()
+        hostExited = false
         owner = ownerUserID
         self.accountGeneration = accountGeneration
     }
 
     func accepts(_ ownerUserID: String, generation: UInt64) -> Bool {
-        owner == ownerUserID && self.generation == generation
+        owner == ownerUserID && self.generation == generation && !hostExited
     }
 
     // Reuse a launch already restoring this account, including long migrations.
-    func beginLaunch(ownerUserID: String) -> UInt64? {
+    func beginLaunch(ownerUserID: String, afterSystemWake: Bool = false) -> UInt64? {
         guard owner == ownerUserID, launchTask == nil else { return nil }
         cancelProbes()
-        restartTask?.cancel()
-        restartTask = nil
-        recovery.cancelRestart()
+        // A wake can reset backoff only when it actually starts a replacement.
+        if afterSystemWake {
+            resetRestarts()
+        } else {
+            restartTask?.cancel()
+            restartTask = nil
+            recovery.cancelRestart()
+        }
         resetBootstrap()
         generation &+= 1
+        hostExited = false
         workspaceOwnerUserID = nil
         lastError = nil
         runtimeState.beginLaunch(ownerUserID: ownerUserID, generation: generation)
@@ -116,7 +124,7 @@ final class AgentHostLifecycleCoordinator {
         healthTask = nil
     }
 
-    func resetRestarts() {
+    private func resetRestarts() {
         recovery.resetRestarts()
         restartTask?.cancel()
         restartTask = nil
@@ -127,7 +135,8 @@ final class AgentHostLifecycleCoordinator {
         probe: @escaping @MainActor () async -> Bool,
         restart: @escaping @MainActor (String) -> Void
     ) -> Task<Void, Never>? {
-        guard let owner, healthTask == nil, launchTask == nil else { return nil }
+        guard let owner, !hostExited, healthTask == nil, launchTask == nil,
+              !recovery.hasExhaustedRestarts else { return nil }
         let token = recovery.beginHealthCheck(
             ownerUserID: owner, accountGeneration: accountGeneration, lifecycleGeneration: generation
         )
@@ -153,7 +162,14 @@ final class AgentHostLifecycleCoordinator {
 
     @discardableResult
     func scheduleRestart(restart: @escaping @MainActor (String) -> Void) -> Restart {
-        guard let owner, restartTask == nil else { return .ignored }
+        guard let owner, !hostExited else { return .ignored }
+        // The old process can no longer become ready. Invalidate in-flight
+        // callbacks before they can reset the retry budget or publish readiness.
+        cancelProbes()
+        resetBootstrap()
+        workspaceOwnerUserID = nil
+        // Even when the budget is exhausted, late launch callbacks stay invalid.
+        defer { hostExited = true }
         guard let plan = recovery.scheduleRestart(
             ownerUserID: owner, accountGeneration: accountGeneration, lifecycleGeneration: generation
         ) else {
@@ -165,9 +181,12 @@ final class AgentHostLifecycleCoordinator {
         runtimeState.scheduleRestart(
             ownerUserID: owner, generation: generation, attempt: plan.token.attempt, errorMessage: lastError
         )
-        restartTask = Task { [weak self] in
+        restartTask = Task { [weak self, launchTask] in
             do { try await Task.sleep(for: plan.delay) } catch { return }
-            guard let self,
+            // beginLaunch coalesces an active launch. Wait for the previous
+            // operation to settle or it could absorb the only recovery signal.
+            await launchTask?.value
+            guard !Task.isCancelled, let self,
                   recovery.acceptsRestart(plan.token, ownerUserID: self.owner,
                       accountGeneration: accountGeneration, lifecycleGeneration: generation),
                   recovery.finishRestart(plan.token) else { return }
@@ -195,7 +214,7 @@ final class AgentHostLifecycleCoordinator {
         operation: @escaping @MainActor (LocalAgentControlPlaneBootstrapToken) async throws -> Void,
         completion: @escaping @MainActor (LocalAgentControlPlaneBootstrapToken, Error?) -> Void
     ) -> Task<Void, Never>? {
-        guard owner == ownerUserID else { return nil }
+        guard owner == ownerUserID, !hostExited else { return nil }
         let previous = bootstrapTask
         if force { resetBootstrap() }
         guard !configured, bootstrapTask == nil else { return nil }

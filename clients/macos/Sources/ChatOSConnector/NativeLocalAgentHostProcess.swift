@@ -106,9 +106,12 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             configuration: configuration,
             database: database,
             ownerUserID: ownerUserID,
-            workersEnabled: workersEnabled
+            workersEnabled: workersEnabled,
+            summaryModel: credentialEnvironment["CHATOS_DEVICE_SUMMARY_MODEL"]
         )
-        process.environment = safeEnvironment(credentialEnvironment: credentialEnvironment)
+        process.environment = safeEnvironment(
+            credentialEnvironment: credentialEnvironment
+        )
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = errorPipe
@@ -353,6 +356,7 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             queuedReadyWorkItems: scheduler.queuedReadyWorkItems,
             acceptingNewWork: scheduler.acceptingNewWork,
             activeMemorySyncItems: scheduler.activeMemorySyncItems,
+            memoryWorkerErrors: scheduler.memoryWorkerErrors,
             admissionInFlightWorkItems: scheduler.admissionInFlightWorkItems
         )
     }
@@ -622,7 +626,8 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
         configuration: NativeLocalAgentHostConfiguration,
         database: URL,
         ownerUserID: String,
-        workersEnabled: Bool = true
+        workersEnabled: Bool = true,
+        summaryModel: String? = nil
     ) -> [String] {
         var arguments = [
             "--database", database.path,
@@ -630,13 +635,9 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             "--max-concurrent-work-items", String(configuration.maximumConcurrentWorkItems),
             "--initial-concurrent-work-items", String(configuration.initialConcurrentWorkItems),
         ]
-        if let baseURL = configuration.memoryBaseURL,
-           let sourceID = configuration.memorySourceID {
-            arguments += [
-                "--memory-base-url", baseURL.absoluteString,
-                "--memory-source-id", sourceID,
-                "--memory-timeout-ms", String(configuration.memoryTimeoutMilliseconds),
-            ]
+        arguments += ["--memory-local", "--memory-source-id", configuration.memorySourceID]
+        if workersEnabled, let summaryModel {
+            arguments += ["--memory-summary-model", summaryModel]
         }
         arguments += configuration.readOnlyToolNames.sorted().flatMap {
             ["--read-only-tool", $0]
@@ -657,31 +658,11 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
     private static func validateMemoryConfiguration(
         _ configuration: NativeLocalAgentHostConfiguration
     ) throws {
-        guard configuration.memoryBaseURL != nil || configuration.memorySourceID == nil else {
-            throw NativeLocalAgentHostError.invalidConfiguration(
-                "Local Agent Host Memory base URL and source ID must be configured together."
-            )
-        }
-        guard configuration.memoryBaseURL == nil || configuration.memorySourceID != nil else {
-            throw NativeLocalAgentHostError.invalidConfiguration(
-                "Local Agent Host Memory base URL and source ID must be configured together."
-            )
-        }
-        guard let baseURL = configuration.memoryBaseURL,
-              let sourceID = configuration.memorySourceID else { return }
-        guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""),
-              baseURL.host != nil,
-              baseURL.user == nil,
-              baseURL.password == nil,
-              baseURL.query == nil,
-              baseURL.fragment == nil,
-              !sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              sourceID.count <= 128,
-              !sourceID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              (1...300_000).contains(configuration.memoryTimeoutMilliseconds) else {
-            throw NativeLocalAgentHostError.invalidConfiguration(
-                "Local Agent Host Memory configuration is invalid."
-            )
+        let source = configuration.memorySourceID
+        guard !source.isEmpty, source.count <= 128,
+              source == source.trimmingCharacters(in: .whitespacesAndNewlines),
+              !source.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw NativeLocalAgentHostError.invalidConfiguration("Invalid device memory source.")
         }
     }
 
@@ -694,6 +675,8 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             source[key].map { (key, $0) }
         })
         environment.merge(credentialEnvironment) { _, credential in credential }
+        environment.removeValue(forKey: "CHATOS_DEVICE_SUMMARY_MODEL")
+        environment.removeValue(forKey: "CHATOS_MEMORY_ACCESS_TOKEN")
         return environment
     }
 }

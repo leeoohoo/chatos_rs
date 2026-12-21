@@ -30,6 +30,7 @@ describe("machineResourceSnapshotSchema", () => {
         queuedReadyWorkItems: 0,
         acceptingNewWork: true,
         activeMemorySyncItems: 0,
+        memoryWorkerErrors: 2,
         admissionInFlightWorkItems: 0,
       },
     });
@@ -37,6 +38,7 @@ describe("machineResourceSnapshotSchema", () => {
     const host = snapshot.host!;
     expect(snapshot.targetResourceUnits).toBe(14);
     expect(host.targetConcurrentWorkItems).toBe(3);
+    expect(host.memoryWorkerErrors).toBe(2);
     expect(host.targetConcurrentWorkItems + snapshot.targetResourceUnits / 2).toBe(10);
   });
 });

@@ -3,24 +3,27 @@ import Darwin
 import Foundation
 
 struct GlobalUtilityContextSnapshot: Codable, Equatable, Sendable {
+    var extras: SearchExtras? = nil
     let isEnglish: Bool
     let projects: [GlobalUtilitySearchItem]
     let contacts: [GlobalUtilitySearchItem]
 }
 
 struct GlobalUtilityContextSnapshotInput: Equatable, Sendable {
+    var extras: SearchExtras? = nil
     let isEnglish: Bool
     let projects: [ResourceItem]
     let contacts: [ResourceItem]
 
     func snapshot() -> GlobalUtilityContextSnapshot {
         .init(
+            extras: extras,
             isEnglish: isEnglish,
             projects: projects.map {
-                .init(id: $0.id, title: $0.title, subtitle: $0.subtitle)
+                .init(id: $0.id, title: $0.title, subtitle: $0.subtitle, conversationID: $0.conversationID)
             },
             contacts: contacts.map {
-                .init(id: $0.id, title: $0.title, subtitle: $0.subtitle)
+                .init(id: $0.id, title: $0.title, subtitle: $0.subtitle, conversationID: $0.conversationID)
             }
         )
     }

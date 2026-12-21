@@ -221,9 +221,8 @@ public struct AgentModelCapabilitySnapshot: Codable, Equatable, Sendable {
                 protocolOverheadEstimatorID: String, tokenizerID: String?) throws {
         guard !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !protocolOverheadEstimatorID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              contextWindowTokens > 0,
-              outputReserveTokens > 0,
-              outputReserveTokens < contextWindowTokens else {
+              (revision.hasPrefix("device-v2-") && contextWindowTokens >= 0 && outputReserveTokens == 0)
+                || (outputReserveTokens > 0 && outputReserveTokens < contextWindowTokens) else {
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
         self.revision = revision
@@ -235,6 +234,7 @@ public struct AgentModelCapabilitySnapshot: Codable, Equatable, Sendable {
 }
 
 public struct AgentMemoryComposeRequest: Equatable, Sendable {
+    public static let maximumBridgeTokens = 2_000_000
     public let modelCapability: AgentModelCapabilitySnapshot
     public let queryText: String
     public let currentTurnID: String
@@ -247,7 +247,8 @@ public struct AgentMemoryComposeRequest: Equatable, Sendable {
             throw AgentContextError.invalidHistory
         }
         guard availableMemoryTokens > 0,
-              availableMemoryTokens <= modelCapability.contextWindowTokens - modelCapability.outputReserveTokens else {
+              modelCapability.contextWindowTokens == 0
+                || availableMemoryTokens <= modelCapability.contextWindowTokens - modelCapability.outputReserveTokens else {
             throw AgentContextError.budgetExceeded
         }
         self.availableMemoryTokens = availableMemoryTokens
@@ -296,6 +297,7 @@ public struct AgentMemoryContext: Sendable {
 }
 
 public protocol AgentMemoryServicing: Sendable {
+    var usesDeviceMemory: Bool { get }
     func ensureThread() async throws
     func sync(_ entries: [AgentMemoryEntry], reconciling: Bool) async throws
     func compose(_ request: AgentMemoryComposeRequest) async throws -> AgentMemoryContext
@@ -306,6 +308,7 @@ public protocol AgentMemoryServicing: Sendable {
 }
 
 public extension AgentMemoryServicing {
+    var usesDeviceMemory: Bool { false }
     func compactSummary() async throws { try await flushSummary() }
     func flushSummary() async throws {}
 }
@@ -313,6 +316,8 @@ public extension AgentMemoryServicing {
 /// The full audit transcript stays in AgentRunCheckpoint.messages, not in each model request.
 public struct AgentMemoryCheckpoint: Codable, Equatable, Sendable {
     public let scope: AgentMemoryScope
+    /// Legacy checkpoints predate device memory and belong to the cloud service.
+    public let deviceMemory: Bool?
     public let recordEpoch: Date
     public let pinnedMessageCount: Int
     /// Frozen before the first model call. Optional only so legacy checkpoints remain decodable;
@@ -326,10 +331,12 @@ public struct AgentMemoryCheckpoint: Codable, Equatable, Sendable {
         scope: AgentMemoryScope,
         pinnedMessageCount: Int,
         recordEpoch: Date = Date(),
+        deviceMemory: Bool = false,
         modelCapability: AgentModelCapabilitySnapshot? = nil
     ) {
         self.scope = scope
         self.pinnedMessageCount = pinnedMessageCount
+        self.deviceMemory = deviceMemory ? true : nil
         self.recordEpoch = recordEpoch
         self.modelCapability = modelCapability
     }

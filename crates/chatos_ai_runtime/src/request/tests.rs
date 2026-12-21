@@ -17,6 +17,19 @@ use crate::stream_parse::FinalizedStreamState;
 fn responses_effort_respects_model_contract_for_every_provider_and_preserves_max() {
     for provider in ["gpt", "openai", "openai_compatible", "my_api"] {
         for model in ["gpt-5.6-sol", "gpt-6.1-sol"] {
+            let automatic = build_request_payload(
+                json!([{"role": "user", "content": "你好"}]),
+                model.into(),
+                None,
+                None,
+                None,
+                None,
+                Some(provider.into()),
+                Some("auto".into()),
+                &AiRequestOptions::default(),
+            );
+            assert!(automatic.get("reasoning").is_none());
+            assert!(automatic.get("include").is_none());
             for (selected, expected) in [
                 ("none", "low"),
                 ("minimal", "low"),
@@ -266,7 +279,7 @@ fn responses_payload_normalizes_legacy_text_parts_by_message_role() {
 }
 
 #[test]
-fn responses_payload_requests_summary_for_gpt_model_on_compatible_provider() {
+fn responses_payload_sends_only_selected_effort_for_gpt_model_on_compatible_provider() {
     let payload = build_responses_request_payload(
         json!([]),
         "gpt-5.4".to_string(),
@@ -283,10 +296,7 @@ fn responses_payload_requests_summary_for_gpt_model_on_compatible_provider() {
         payload.pointer("/reasoning/effort"),
         Some(&Value::String("xhigh".to_string()))
     );
-    assert_eq!(
-        payload.pointer("/reasoning/summary"),
-        Some(&Value::String("auto".to_string()))
-    );
+    assert!(payload.pointer("/reasoning/summary").is_none());
 }
 
 #[test]
@@ -419,3 +429,35 @@ fn finalized_stream_callbacks_do_not_duplicate_streamed_thinking() {
 }
 
 mod direct;
+
+#[test]
+fn automatic_effort_is_omitted_for_direct_models() {
+    for (provider, model) in [
+        ("auto_responses", "gpt-6.1-sol"),
+        ("openai_responses", "gpt-5.6-sol"),
+        ("kimi", "kimi-k3"),
+        ("gpt", "other"),
+    ] {
+        let payload = build_responses_request_payload(
+            json!([]),
+            model.into(),
+            None,
+            None,
+            None,
+            None,
+            Some(provider.into()),
+            Some("auto".into()),
+            &AiRequestOptions::default(),
+        );
+        for field in [
+            "reasoning",
+            "include",
+            "temperature",
+            "max_output_tokens",
+            "context_management",
+            "prompt_cache_key",
+        ] {
+            assert!(payload.get(field).is_none(), "{model} {field}");
+        }
+    }
+}

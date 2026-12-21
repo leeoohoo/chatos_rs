@@ -21,6 +21,7 @@ const healthResultSchema = z.object({
     queued_ready_work_items: z.number().int().nonnegative(),
     accepting_new_work: z.boolean().default(true),
     active_memory_sync_items: z.number().int().nonnegative().default(0),
+    memory_worker_errors: z.number().int().nonnegative().default(0),
     admission_in_flight_work_items: z.number().int().nonnegative().default(0),
   }),
 });

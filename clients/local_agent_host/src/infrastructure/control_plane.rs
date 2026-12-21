@@ -152,21 +152,32 @@ impl LocalControlPlaneSnapshot {
         mut runtime: TransientLocalModelRuntime,
     ) -> Result<TransientLocalModelRuntime, String> {
         let config = &mut runtime.model_config;
-        config.max_output_tokens = None;
+        // Older managed snapshots synthesized an output limit. Only the
+        // desktop catalog stores an explicit user selection in this field.
+        if !config.model_capability_revision.starts_with("device-") {
+            config.max_output_tokens = None;
+        }
         if let Some(store) = &self.model_store {
-            // These fields transport Configuration Center's shared capacity. They are
-            // live policy, not frozen model parameters: an old Run must not keep sending
-            // a retired policy revision after the authenticated control plane refreshes.
+            // Refresh recall and compaction metadata without replacing the
+            // model or its credential on a running conversation.
             let current = store
                 .get_latest_model_config_snapshot(owner_user_id, model_config_ref)
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "current published capacity is not synchronized".to_string())?;
+            let current = without_synthetic_limits(current);
             config.model_capability_revision = current.model_capability_revision;
             config.context_window_tokens = usize::try_from(current.context_window_tokens)
                 .map_err(|_| "context_window_tokens does not fit this platform".to_string())?;
             config.output_reserve_tokens = usize::try_from(current.output_reserve_tokens)
                 .map_err(|_| "output_reserve_tokens does not fit this platform".to_string())?;
+            config.responses_compaction_threshold = current
+                .responses_compaction_threshold
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| {
+                    "responses_compaction_threshold does not fit this platform".to_string()
+                })?;
             config.protocol_overhead_estimator_id = current.protocol_overhead_estimator_id;
             config.tokenizer_id = current.tokenizer_id;
             config.validate_model_capability()?;
@@ -330,12 +341,30 @@ fn decode_capabilities(snapshot: LocalCapabilityPolicySnapshot) -> ResolvedLocal
     }
 }
 
-fn decode_model_config(
+/// A pinned older revision can outlive its catalog. Its two numeric fields
+/// have no provenance. Keep its identity, credential and explicit settings.
+pub(super) fn without_synthetic_limits(
+    mut snapshot: LocalModelConfigSnapshot,
+) -> LocalModelConfigSnapshot {
+    if snapshot.model_capability_revision.starts_with("device-")
+        && !snapshot.model_capability_revision.starts_with("device-v2-")
+    {
+        snapshot.model_capability_revision = "device-v2-0".into();
+        snapshot.context_window_tokens = 0;
+        snapshot.output_reserve_tokens = 0;
+        snapshot.responses_compaction_threshold = None;
+    }
+    snapshot
+}
+
+pub(super) fn decode_model_config(
     snapshot: LocalModelConfigSnapshot,
     api_key: String,
 ) -> Result<ModelRuntimeConfig, String> {
     snapshot.validate()?;
+    let snapshot = without_synthetic_limits(snapshot);
     Ok(ModelRuntimeConfig {
+        provider_managed_limits: true,
         model_capability_revision: snapshot.model_capability_revision,
         context_window_tokens: usize::try_from(snapshot.context_window_tokens)
             .map_err(|_| "context_window_tokens does not fit this platform".to_string())?,

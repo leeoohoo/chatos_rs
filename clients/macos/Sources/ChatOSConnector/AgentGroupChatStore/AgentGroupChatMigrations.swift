@@ -22,11 +22,6 @@ enum AgentGroupChatMigrations {
         if !hasColumn("direct_key") {
             try execute("ALTER TABLE project_agent_rooms ADD COLUMN direct_key TEXT")
         }
-        if !hasColumn("profession_key", table: "local_agent_profiles") {
-            try execute(
-                "ALTER TABLE local_agent_profiles ADD COLUMN profession_key TEXT NOT NULL DEFAULT 'general_member'"
-            )
-        }
         if !hasColumn("thinking_level", table: "local_agent_profiles") {
             try execute("ALTER TABLE local_agent_profiles ADD COLUMN thinking_level TEXT")
         }
@@ -423,41 +418,6 @@ enum AgentGroupChatMigrations {
                 }
                 try execute("PRAGMA foreign_keys = ON")
             }
-            // Existing teams are migrated only when there is exactly one active member whose
-            // explicit profession is Project Manager. Join order and default routing are never
-            // used to infer management authority.
-            try execute(
-                """
-                UPDATE project_agent_rooms AS room
-                SET project_manager_agent_id = (
-                    SELECT member.agent_id
-                    FROM project_agent_room_members member
-                    JOIN local_agent_profiles profile
-                      ON profile.owner_user_id = member.owner_user_id
-                     AND profile.id = member.agent_id
-                    WHERE member.owner_user_id = room.owner_user_id
-                      AND member.room_id = room.id
-                      AND member.status = 'active'
-                      AND profile.status = 'active'
-                      AND profile.profession_key = 'project_manager'
-                    LIMIT 1
-                )
-                WHERE room.conversation_kind = 'project_team'
-                  AND room.project_manager_agent_id IS NULL
-                  AND 1 = (
-                    SELECT COUNT(*)
-                    FROM project_agent_room_members member
-                    JOIN local_agent_profiles profile
-                      ON profile.owner_user_id = member.owner_user_id
-                     AND profile.id = member.agent_id
-                    WHERE member.owner_user_id = room.owner_user_id
-                      AND member.room_id = room.id
-                      AND member.status = 'active'
-                      AND profile.status = 'active'
-                      AND profile.profession_key = 'project_manager'
-                  )
-                """
-            )
             try execute(
                 "INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (17)"
             )
@@ -576,6 +536,12 @@ enum AgentGroupChatMigrations {
         if !hasColumn("project_selection_json", table: "project_agent_messages") {
             try execute("ALTER TABLE project_agent_messages ADD COLUMN project_selection_json TEXT")
         }
+        if !hasColumn("voice_call_id", table: "project_agent_messages") {
+            try execute("ALTER TABLE project_agent_messages ADD COLUMN voice_call_id TEXT")
+        }
+        if !hasColumn("voice_task_reference", table: "project_agent_messages") {
+            try execute("ALTER TABLE project_agent_messages ADD COLUMN voice_task_reference TEXT")
+        }
         if !hasMigration(37) {
             try execute("""
                 CREATE TABLE IF NOT EXISTS local_agent_direct_task_dispatches (
@@ -616,6 +582,24 @@ enum AgentGroupChatMigrations {
                 """)
             try execute("INSERT INTO local_agent_group_chat_schema_migrations(version) VALUES (38)")
         }
+        if !hasMigration(39) {
+            // Only calls were never sent to Memory. Do not replay an archive of
+            // past texts which may already have been corrected or forgotten.
+            try execute("""
+                BEGIN IMMEDIATE;
+                INSERT OR IGNORE INTO local_agent_direct_memory_queue(owner_user_id, message_id)
+                SELECT owner_user_id, id FROM project_agent_messages
+                WHERE sender_kind = 'agent' AND causation_id GLOB 'voice-summary-*'
+                  AND project_selection_json IS NOT NULL AND voice_call_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM local_agent_group_chat_schema_migrations WHERE version = 39);
+                INSERT OR IGNORE INTO local_agent_group_chat_schema_migrations(version) VALUES (39);
+                COMMIT;
+                """)
+        }
+        try execute("""
+            CREATE INDEX IF NOT EXISTS local_team_delivery_page
+            ON local_agent_todos(owner_user_id, team_room_id, updated_at_unix_ms DESC, id DESC)
+            """)
         if !hasMigration(36) {
             try execute(teamAssetReviewsDefinition)
             try execute(

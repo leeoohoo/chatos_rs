@@ -268,13 +268,12 @@ public struct AgentRuntime: Sendable {
                     guard state.memory == nil else { throw AgentContextError.unavailable }
                     messages = state.messages
                 }
-                if let modelCapability {
+                if let modelCapability, modelCapability.contextWindowTokens > 0 {
                     let softLimit = modelCapability.contextWindowTokens - modelCapability.outputReserveTokens
-                    let hardLimit = modelCapability.contextWindowTokens
                     var inputTokens = try AgentContextBudget.estimate(messages: messages, tools: modelTools)
                     // The active projection is intentionally stable throughout a tool loop, but
                     // newly appended tool results can consume the headroom reserved for recalled
-                    // history. Before pausing, ask Memory Engine for a smaller projection. Its
+                    // history. Ask Memory Engine for a smaller projection. Its
                     // compose path owns any required summary/compaction and preserves the exact
                     // live turn from the durable checkpoint.
                     if inputTokens > softLimit, !model.usesRuntimeCompaction, reusedActiveContext, let contextProvider {
@@ -297,10 +296,9 @@ public struct AgentRuntime: Sendable {
                             tools: modelTools
                         )
                     }
-                    if inputTokens > softLimit && !model.usesRuntimeCompaction {
-                        guard model.usesServerSideCompaction, inputTokens <= hardLimit else {
-                            throw AgentContextError.budgetExceeded
-                        }
+                    // Catalog limits guide recall. Only the provider knows the
+                    // actual token count of tools, attachments and active messages.
+                    if inputTokens > softLimit && model.usesServerSideCompaction {
                         try await emit(
                             "responses_compaction_pending",
                             "输入已超过 Memory 软预算（\(inputTokens)/\(softLimit) tokens），正在交由 Responses compaction 处理"

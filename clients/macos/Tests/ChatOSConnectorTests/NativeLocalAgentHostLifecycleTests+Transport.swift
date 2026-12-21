@@ -245,9 +245,7 @@ extension NativeLocalAgentHostLifecycleTests {
             databaseURL: database,
             readOnlyToolNames: ["read_b", "read_a"],
             approvalExemptToolNames: ["approve_b", "approve_a"],
-            memoryBaseURL: URL(string: "https://gateway.example/api/memory")!,
             memorySourceID: "local_agent",
-            memoryTimeoutMilliseconds: 12_345,
             maximumConcurrentWorkItems: 7
         )
         let arguments = ManagedLocalAgentHostProcess.arguments(
@@ -255,9 +253,9 @@ extension NativeLocalAgentHostLifecycleTests {
             database: database,
             ownerUserID: "user-1"
         )
-        XCTAssertTrue(arguments.contains("https://gateway.example/api/memory"))
+        XCTAssertTrue(arguments.contains("--memory-local"))
         XCTAssertTrue(arguments.contains("local_agent"))
-        XCTAssertTrue(arguments.contains("12345"))
+        XCTAssertFalse(arguments.contains("--memory-base-url"))
         XCTAssertTrue(arguments.contains("--max-concurrent-work-items"))
         XCTAssertTrue(arguments.contains("--initial-concurrent-work-items"))
         XCTAssertTrue(arguments.contains("7"))
@@ -279,7 +277,7 @@ extension NativeLocalAgentHostLifecycleTests {
                 "CHATOS_MEMORY_ACCESS_TOKEN": "memory-secret",
             ]
         )
-        XCTAssertEqual(environment["CHATOS_MEMORY_ACCESS_TOKEN"], "memory-secret")
+        XCTAssertNil(environment["CHATOS_MEMORY_ACCESS_TOKEN"])
         XCTAssertEqual(environment["CHATOS_LOCAL_AGENT_MODEL_MODEL_1"], "model-secret")
     }
 

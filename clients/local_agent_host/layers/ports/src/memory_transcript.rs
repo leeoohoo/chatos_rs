@@ -29,6 +29,12 @@ pub struct AuthoritativeConversationPage {
 
 #[async_trait]
 pub trait LocalConversationTranscriptSource: Send + Sync {
+    /// Device memory is a text-only projection. Its owner's chat pages come
+    /// from the durable conversation store, including pre-upgrade turns.
+    fn local_history_owner(&self) -> Option<&str> {
+        None
+    }
+
     async fn list_conversation_records(
         &self,
         tenant_id: &str,

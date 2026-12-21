@@ -77,21 +77,9 @@ struct NativeConnectorGateway: Sendable {
         )
     }
 
-    func modelConfigs(token: String) async throws -> [GatewayModelConfigDTO] {
-        try await request("/api/model-configs", token: token)
-    }
-
-    func modelConfig(token: String, id: String, includeSecret: Bool) async throws -> GatewayModelConfigDTO {
-        let suffix = includeSecret ? "?include_secret=true" : ""
-        return try await request(
-            "/api/model-configs/\(id.urlPathEncoded)\(suffix)",
-            token: token
-        )
-    }
-
     func agentPromptBundle(token: String) async throws -> GatewayAgentPromptBundleDTO {
         try await request(
-            "/api/plugin-management/agent-prompts/bundle",
+            "/api/plugin-management/agent-prompts/bundle?include_native=true",
             token: token
         )
     }
@@ -100,68 +88,6 @@ struct NativeConnectorGateway: Sendable {
         try await request(
             "/api/plugin-management/agent-capabilities/\(agentKey.urlPathEncoded)",
             token: token
-        )
-    }
-
-    func modelSettings(token: String) async throws -> GatewayModelSettingsDTO {
-        try await request("/api/model-configs/settings", token: token)
-    }
-
-    func updateModelSettings(
-        token: String,
-        settings: LocalConnectorModelSettings
-    ) async throws -> GatewayModelSettingsDTO {
-        try await request(
-            "/api/model-configs/settings",
-            token: token,
-            method: "PUT",
-            body: GatewayModelSettingsUpdateRequest(settings: settings)
-        )
-    }
-
-    func modelProviders(token: String) async throws -> [GatewayModelProviderDTO] {
-        try await request("/api/model-providers", token: token)
-    }
-
-    func createModelProvider(
-        token: String,
-        draft: LocalConnectorModelProviderDraft
-    ) async throws -> GatewayModelProviderDTO {
-        try await request(
-            "/api/model-providers",
-            token: token,
-            method: "POST",
-            body: GatewayModelProviderMutationRequest(draft: draft, includeEmptyAPIKey: true)
-        )
-    }
-
-    func updateModelProvider(
-        token: String,
-        id: String,
-        draft: LocalConnectorModelProviderDraft
-    ) async throws -> GatewayModelProviderDTO {
-        try await request(
-            "/api/model-providers/\(id.urlPathEncoded)",
-            token: token,
-            method: "PATCH",
-            body: GatewayModelProviderMutationRequest(draft: draft, includeEmptyAPIKey: false)
-        )
-    }
-
-    func refreshModelProvider(token: String, id: String) async throws -> GatewayModelProviderDTO {
-        try await request(
-            "/api/model-providers/\(id.urlPathEncoded)/refresh",
-            token: token,
-            method: "POST",
-            body: EmptyRequest()
-        )
-    }
-
-    func deleteModelProvider(token: String, id: String) async throws {
-        try await requestWithoutResponse(
-            "/api/model-providers/\(id.urlPathEncoded)",
-            token: token,
-            method: "DELETE"
         )
     }
 
@@ -568,60 +494,6 @@ struct GatewayModelProviderDTO: Decodable, Sendable {
         case lastSyncStatus = "last_sync_status"
         case lastSyncError = "last_sync_error"
         case importedModelCount = "imported_model_count"
-    }
-}
-
-struct GatewayModelProviderMutationRequest: Encodable {
-    var name: String
-    var provider: String
-    var promptVendor: String
-    var apiKey: String?
-    var clearAPIKey: Bool
-    var baseURL: String
-    var enabled: Bool
-    var supportsImages: Bool
-    var supportsReasoning: Bool
-    var supportsResponses: Bool
-
-    init(draft: LocalConnectorModelProviderDraft, includeEmptyAPIKey: Bool) {
-        name = draft.name
-        provider = draft.provider ?? "gpt"
-        promptVendor = draft.promptVendor
-        apiKey = includeEmptyAPIKey || !draft.apiKey.isEmpty ? draft.apiKey : nil
-        clearAPIKey = draft.clearAPIKey
-        baseURL = draft.baseURL
-        enabled = draft.enabled
-        supportsImages = draft.supportsImages
-        supportsReasoning = draft.supportsReasoning
-        supportsResponses = !["anthropic_messages", "gemini_generate_content", "chat_compatible", "deepseek_chat", "kimi_chat", "glm_chat"].contains(provider)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case name, provider, enabled
-        case promptVendor = "prompt_vendor"
-        case apiKey = "api_key"
-        case clearAPIKey = "clear_api_key"
-        case baseURL = "base_url"
-        case supportsImages = "supports_images"
-        case supportsReasoning = "supports_reasoning"
-        case supportsResponses = "supports_responses"
-    }
-}
-
-private struct GatewayModelSettingsUpdateRequest: Encodable {
-    var settings: LocalConnectorModelSettings
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(settings.modelRequestMaxRetries ?? 5, forKey: .modelRequestMaxRetries)
-        try container.encode(settings.memorySummaryModelConfigID, forKey: .memorySummaryModelConfigID)
-        try container.encode(settings.memorySummaryThinkingLevel, forKey: .memorySummaryThinkingLevel)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case modelRequestMaxRetries = "model_request_max_retries"
-        case memorySummaryModelConfigID = "memory_summary_model_config_id"
-        case memorySummaryThinkingLevel = "memory_summary_thinking_level"
     }
 }
 

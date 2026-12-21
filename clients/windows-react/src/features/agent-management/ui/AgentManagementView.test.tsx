@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentManagementStore } from "../application/agentManagementStore";
-import { useAgentSkillManagementStore } from "../application/agentSkillManagementStore";
 import { useAgentTeamConversationStore } from "../application/agentTeamConversationStore";
 import { useAgentTeamRunStore } from "../application/agentTeamRunStore";
 import { useAgentTeamStore } from "../application/agentTeamStore";
@@ -17,7 +16,6 @@ vi.mock("../../conversation-history/ui/ConversationHistoryView", () => ({
 
 describe("AgentManagementView", () => {
   beforeEach(() => useAgentManagementStore.getState().reset());
-  beforeEach(() => useAgentSkillManagementStore.getState().reset());
   beforeEach(() => useAgentTeamStore.getState().reset());
   beforeEach(() => useAgentTeamConversationStore.getState().reset());
   beforeEach(() => useAgentTeamRunStore.getState().reset());
@@ -39,7 +37,7 @@ describe("AgentManagementView", () => {
   it("renders macOS profile card facts and enables profile editing", async () => {
     renderView();
     expect(await screen.findByText("界面设计师")).toBeVisible();
-    expect(screen.getByText("UI 设计师")).toBeVisible();
+    expect(screen.queryByText("Skill 管理")).not.toBeInTheDocument();
     expect(await screen.findByText("主要模型")).toBeVisible();
     expect(screen.getByText("每 15 分钟")).toBeVisible();
     expect(screen.getByText("项目与团队")).toBeVisible();
@@ -114,7 +112,7 @@ describe("AgentManagementView", () => {
     expect(await screen.findByRole("dialog", { name: "创建 Agent" })).toBeVisible();
     expect(screen.getByLabelText("角色 Prompt")).toHaveValue("默认角色 Prompt");
     expect(screen.getByLabelText("模型")).toHaveValue("model-1");
-    expect(screen.getByLabelText(/职业/)).toHaveValue("general_member");
+    expect(screen.queryByLabelText(/职业/)).not.toBeInTheDocument();
     expect(screen.getByLabelText(/主动巡检/)).not.toBeChecked();
   });
 
@@ -137,12 +135,11 @@ describe("AgentManagementView", () => {
     await screen.findByRole("dialog", { name: "创建 Agent" });
     fireEvent.change(screen.getByLabelText("名称"), { target: { value: "  新 Agent  " } });
     fireEvent.change(screen.getByLabelText("说明"), { target: { value: "  处理需求  " } });
-    fireEvent.change(screen.getByLabelText(/职业/), { target: { value: "business_analyst" } });
     fireEvent.click(screen.getByLabelText(/允许查看项目并创建团队/));
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() => expect(port.saveProfile).toHaveBeenCalledWith("owner-1", expect.objectContaining({
       agentId: null, expectedUpdatedAtUnixMs: null, name: "新 Agent", description: "处理需求",
-      rolePrompt: "默认角色 Prompt", modelConfigId: "model-1", professionKey: "business_analyst",
+      rolePrompt: "默认角色 Prompt", modelConfigId: "model-1",
       canAccessLocalProjects: true, heartbeatEnabled: false, heartbeatIntervalSeconds: 900,
       heartbeatPrompt: "",
       avatar: { kind: "preserve" },
@@ -272,7 +269,7 @@ describe("AgentManagementView", () => {
       createdAtUnixMs: 10,
       updatedAtUnixMs: 20,
     };
-    const secondProfile = { ...profile(), id: "agent-2", name: "后端工程师", professionKey: "backend_engineer" as const };
+    const secondProfile = { ...profile(), id: "agent-2", name: "后端工程师" };
     const initialDetail = {
       team,
       members: [{
@@ -327,7 +324,7 @@ describe("AgentManagementView", () => {
       createdAtUnixMs: 10,
       updatedAtUnixMs: 20,
     };
-    const manager = { ...profile(), name: "项目经理", professionKey: "project_manager" as const };
+    const manager = { ...profile(), name: "项目经理" };
     const initialDetail = {
       team,
       members: [{

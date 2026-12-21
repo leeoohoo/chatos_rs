@@ -70,9 +70,6 @@ mod gateway_models;
 pub(crate) use gateway_models::*;
 
 #[derive(Debug, Serialize)]
-struct EmptyControlPlaneRequest {}
-
-#[derive(Debug, Serialize)]
 struct GatewayPluginPreferenceMutation<'a> {
     device_id: &'a str,
     enabled: bool,
@@ -237,139 +234,6 @@ impl AuthenticationApiClient {
         ))
     }
 
-    pub(crate) async fn model_configs(
-        &self,
-        access_token: &str,
-    ) -> Result<Vec<GatewayModelConfig>, ApiError> {
-        self.control_plane_request("api/model-configs", None, access_token)
-            .await
-    }
-
-    pub(crate) async fn managed_model_configs(
-        &self,
-        access_token: &str,
-    ) -> Result<Vec<GatewayManagedModelConfig>, ApiError> {
-        self.control_plane_request("api/model-configs", None, access_token)
-            .await
-    }
-
-    pub(crate) async fn model_config(
-        &self,
-        access_token: &str,
-        model_config_ref: &str,
-    ) -> Result<GatewayModelConfig, ApiError> {
-        self.control_plane_request(
-            "api/model-configs",
-            Some((model_config_ref, "include_secret=true")),
-            access_token,
-        )
-        .await
-    }
-
-    pub(crate) async fn model_settings(
-        &self,
-        access_token: &str,
-    ) -> Result<GatewayModelSettings, ApiError> {
-        self.control_plane_request("api/model-configs/settings", None, access_token)
-            .await
-    }
-
-    pub(crate) async fn model_providers(
-        &self,
-        access_token: &str,
-    ) -> Result<Vec<GatewayModelProvider>, ApiError> {
-        self.control_plane_request("api/model-providers", None, access_token)
-            .await
-    }
-
-    pub(crate) async fn create_model_provider(
-        &self,
-        access_token: &str,
-        input: &GatewayModelProviderMutation<'_>,
-    ) -> Result<GatewayModelProvider, ApiError> {
-        self.control_plane_mutation("api/model-providers", None, "POST", input, access_token)
-            .await
-    }
-
-    pub(crate) async fn update_model_provider(
-        &self,
-        access_token: &str,
-        provider_id: &str,
-        input: &GatewayModelProviderMutation<'_>,
-    ) -> Result<GatewayModelProvider, ApiError> {
-        self.control_plane_mutation(
-            "api/model-providers",
-            Some((provider_id, "")),
-            "PATCH",
-            input,
-            access_token,
-        )
-        .await
-    }
-
-    pub(crate) async fn refresh_model_provider(
-        &self,
-        access_token: &str,
-        provider_id: &str,
-    ) -> Result<GatewayModelProvider, ApiError> {
-        self.control_plane_mutation(
-            "api/model-providers",
-            Some((provider_id, "refresh")),
-            "POST",
-            &EmptyControlPlaneRequest {},
-            access_token,
-        )
-        .await
-    }
-
-    pub(crate) async fn delete_model_provider(
-        &self,
-        access_token: &str,
-        provider_id: &str,
-    ) -> Result<(), ApiError> {
-        let _: serde_json::Value = self
-            .control_plane_mutation(
-                "api/model-providers",
-                Some((provider_id, "")),
-                "DELETE",
-                &EmptyControlPlaneRequest {},
-                access_token,
-            )
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn update_model_config(
-        &self,
-        access_token: &str,
-        model_id: &str,
-        input: &GatewayModelConfigMutation<'_>,
-    ) -> Result<GatewayManagedModelConfig, ApiError> {
-        self.control_plane_mutation(
-            "api/model-configs",
-            Some((model_id, "")),
-            "PATCH",
-            input,
-            access_token,
-        )
-        .await
-    }
-
-    pub(crate) async fn update_model_settings(
-        &self,
-        access_token: &str,
-        input: &GatewayModelSettingsMutation<'_>,
-    ) -> Result<GatewayModelSettings, ApiError> {
-        self.control_plane_mutation(
-            "api/model-configs/settings",
-            None,
-            "PUT",
-            input,
-            access_token,
-        )
-        .await
-    }
-
     pub(crate) async fn local_agent_capability(
         &self,
         access_token: &str,
@@ -478,73 +342,23 @@ impl AuthenticationApiClient {
         .await
     }
 
-    pub(crate) async fn issue_memory_review_context(
+    pub(super) async fn exchange_device_packet(
         &self,
-        access_token: &str,
-        owner: &str,
-        agent: &str,
-        project: Option<&str>,
-        operation: &str,
-    ) -> Result<memory_engine_sdk::MemoryReviewContext, ApiError> {
-        #[derive(Deserialize)]
-        struct Assertion {
-            runtime_context_assertion: String,
-            source_id: String,
-            canonical_agent_subject_id: String,
-            thread_id: String,
-            project_partition_key: String,
-        }
-        let source = "chatos";
-        let subject = format!("agent:{agent}");
-        let thread = format!("client-agent:{subject}");
-        let expected_partition = project.map(|id| format!("project:{id}"));
-        let assertion: Assertion = self.control_plane_mutation(
-            "api/local-connectors/runtime-context-assertions", None, "POST",
-            &serde_json::json!({
-                "runtime_kind":"local_agent","project_id":project,"runtime_id":thread,
-                "operation":operation,"source_id":source,"canonical_agent_subject_id":subject,"thread_id":thread,
-            }),
-            access_token,
-        ).await?;
-        if assertion.source_id != source
-            || assertion.canonical_agent_subject_id != subject
-            || assertion.thread_id != thread
-            || assertion.runtime_context_assertion.is_empty()
-            || assertion.project_partition_key
-                != expected_partition.as_deref().unwrap_or("__none__")
-        {
-            return Err(ApiError {
-                message: "记忆授权范围不匹配。".into(),
-                unauthorized: false,
-            });
-        }
-        Ok(memory_engine_sdk::MemoryReviewContext {
-            tenant_id: owner.to_owned(),
-            source_id: source.to_owned(),
-            thread_id: thread,
-            context_project_subject_id: expected_partition,
-            runtime_context_assertion: assertion.runtime_context_assertion,
-        })
-    }
-
-    pub(crate) async fn post_memory_review<B: Serialize, R: DeserializeOwned>(
-        &self,
-        access_token: &str,
-        body: &B,
-        write: bool,
-    ) -> Result<R, ApiError> {
-        let endpoint = if write {
-            "api/memory/context/review/actions"
-        } else {
-            "api/memory/context/review"
-        };
-        let url = self.gateway_url.join(endpoint).map_err(|_| ApiError {
-            message: "ChatOS 记忆服务地址无效。".into(),
-            unauthorized: false,
-        })?;
-        self.send(url, "POST", Some(body), Some(access_token))
+        token: &str,
+        packet: &str,
+    ) -> Result<serde_json::Value, String> {
+        let fail = "无法连接加密同步服务，请检查设备授权和恢复码。";
+        let url = self
+            .gateway_url
+            .join("api/memory/device-sync")
+            .map_err(|_| fail)?;
+        let signed: memory_engine_sdk::replication::Signed =
+            serde_json::from_str(packet).map_err(|_| fail)?;
+        let reply = self
+            .send(url, "POST", Some(&signed), Some(token))
             .await
-            .map(|reply| reply.value)
+            .map_err(|_| fail)?;
+        Ok(reply.value)
     }
 
     pub(crate) async fn authenticated_user_service<R: DeserializeOwned>(
@@ -664,9 +478,14 @@ impl AuthenticationApiClient {
             .get("x-access-token")
             .and_then(|value| value.to_str().ok())
             .and_then(non_empty_owned);
+        let limit = if endpoint.ends_with("/api/memory/device-sync") {
+            memory_engine_sdk::replication::PACKET_LIMIT
+        } else {
+            MAXIMUM_RESPONSE_BYTES
+        };
         if response
             .content_length()
-            .is_some_and(|size| size > MAXIMUM_RESPONSE_BYTES as u64)
+            .is_some_and(|size| size > limit as u64)
         {
             return Err(ApiError {
                 message: "服务器响应过大。".into(),
@@ -677,7 +496,7 @@ impl AuthenticationApiClient {
             message: "无法读取服务器响应。".into(),
             unauthorized: false,
         })?;
-        if bytes.len() > MAXIMUM_RESPONSE_BYTES {
+        if bytes.len() > limit {
             return Err(ApiError {
                 message: "服务器响应过大。".into(),
                 unauthorized: false,

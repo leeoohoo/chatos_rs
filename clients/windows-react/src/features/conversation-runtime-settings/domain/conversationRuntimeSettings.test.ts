@@ -26,6 +26,12 @@ const snapshot: ConversationRuntimeSettingsSnapshot = {
 };
 
 describe("conversation runtime settings projection", () => {
+  it("does not silently switch to the first provider when a saved model disappears", () => {
+    const old = { ...snapshot, settings: { ...snapshot.settings, selectedModelId: "old" } };
+    expect(selectedModel(old)).toBeNull();
+    expect(effectiveThinkingLevel(old)).toBe("none");
+  });
+
   it("uses the selected supported reasoning level", () => {
     expect(selectedModel(snapshot)?.id).toBe("model-1");
     expect(effectiveThinkingLevel(snapshot)).toBe("high");

@@ -76,7 +76,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
                 rolePrompt: "设计系统。",
                 modelConfigID: "model",
                 thinkingLevel: "medium",
-                professionKey: "project_manager",
+
                 defaultSkillIDs: LocalAgentPermission.normalized(
                     preserving: [],
                     canManageStaff: true
@@ -396,7 +396,6 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             "responsibility": "验证实现",
             "role_prompt": "只验证当前项目的实现。",
             "model_config_id": "inherit-current",
-            "profession_key": "qa_engineer",
             "rationale": "团队缺少测试角色",
         ])
         let proposed = try await provider.execute(

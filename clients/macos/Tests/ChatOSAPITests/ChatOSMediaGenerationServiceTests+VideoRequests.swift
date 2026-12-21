@@ -17,7 +17,7 @@ extension ChatOSMediaGenerationServiceTests {
         let result = try await ChatOSMediaGenerationService(
             client: client,
             providerTransport: transport,
-            videoPollIntervalNanoseconds: 0
+            videoPollIntervalNanoseconds: 0, deviceModels: transport
         ).generateVideo(
             .init(
                 clientRequestID: "stable-video-attempt-1",
@@ -40,21 +40,20 @@ extension ChatOSMediaGenerationServiceTests {
 
         let requests = await transport.allRequests()
         XCTAssertEqual(requests.map(\.url.path), [
-            "/api/user/model-configs/video-model",
             "/v1/videos",
             "/v1/videos/video-1",
             "/video-1.mp4",
         ])
-        XCTAssertEqual(requests[1].method, "POST")
-        XCTAssertEqual(requests[1].headers["Idempotency-Key"], "stable-video-attempt-1")
-        XCTAssertEqual(requests[2].method, "GET")
-        XCTAssertEqual(requests[3].headers["Accept"], "video/mp4")
-        XCTAssertTrue(requests[1...2].allSatisfy {
+        XCTAssertEqual(requests[0].method, "POST")
+        XCTAssertEqual(requests[0].headers["Idempotency-Key"], "stable-video-attempt-1")
+        XCTAssertEqual(requests[1].method, "GET")
+        XCTAssertEqual(requests[2].headers["Accept"], "video/mp4")
+        XCTAssertTrue(requests[0...1].allSatisfy {
             $0.headers["Authorization"] == "Bearer video-secret"
         })
-        XCTAssertNil(requests[3].headers["Authorization"])
+        XCTAssertNil(requests[2].headers["Authorization"])
 
-        let body = try XCTUnwrap(requests[1].body)
+        let body = try XCTUnwrap(requests[0].body)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(payload["model"] as? String, "MiniMax-H3")
         XCTAssertEqual(payload["size"] as? String, "768p")
@@ -84,7 +83,7 @@ extension ChatOSMediaGenerationServiceTests {
             XCTFail("Frame mode and reference-video mode must be mutually exclusive")
         } catch {
             let requests = await transport.allRequests()
-            XCTAssertEqual(requests.count, 1)
+            XCTAssertEqual(requests.count, 0)
         }
     }
 
@@ -168,7 +167,7 @@ extension ChatOSMediaGenerationServiceTests {
         } catch MediaGenerationClientError.unsupportedVideoModel(let model) {
             XCTAssertEqual(model, "doubao-seedance-2-5-260628")
             let requests = await transport.allRequests()
-            XCTAssertEqual(requests.count, 1)
+            XCTAssertEqual(requests.count, 0)
         }
     }
 
@@ -189,7 +188,7 @@ extension ChatOSMediaGenerationServiceTests {
         _ = try await ChatOSMediaGenerationService(
             client: client,
             providerTransport: transport,
-            videoPollIntervalNanoseconds: 0
+            videoPollIntervalNanoseconds: 0, deviceModels: transport
         ).generateVideo(
             .init(
                 modelConfigID: "video-model",
@@ -231,14 +230,14 @@ extension ChatOSMediaGenerationServiceTests {
             XCTAssertEqual(try downloadedVideoData(result), Data("mp4-data".utf8))
             let requests = await transport.allRequests()
             XCTAssertEqual(requests.map(\.url.path), [
-                "/api/user/model-configs/h3", "/v1/videos",
+                "/v1/videos",
                 "/v1/videos/video-h3", "/result.mp4",
             ])
-            XCTAssertEqual(requests.map(\.method), ["GET", "POST", "GET", "GET"])
-            XCTAssertTrue(requests[1...2].allSatisfy { $0.headers["Authorization"] == "Bearer new-api-token" })
-            XCTAssertNil(requests[3].headers["Authorization"])
-            XCTAssertEqual(requests[1].headers["Content-Type"], "application/json")
-            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests[1].body)) as? [String: Any])
+            XCTAssertEqual(requests.map(\.method), ["POST", "GET", "GET"])
+            XCTAssertTrue(requests[0...1].allSatisfy { $0.headers["Authorization"] == "Bearer new-api-token" })
+            XCTAssertNil(requests[2].headers["Authorization"])
+            XCTAssertEqual(requests[0].headers["Content-Type"], "application/json")
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests[0].body)) as? [String: Any])
             XCTAssertEqual(payload["model"] as? String, "MiniMax-H3")
             XCTAssertEqual(payload["prompt"] as? String, "A running dog")
             XCTAssertEqual(payload["duration"] as? Int, 4)

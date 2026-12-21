@@ -33,11 +33,9 @@ struct AppLocalAgentHostLaunchAdapter: LocalAgentHostLaunchPort {
 
     func restoreLocalServices(ownerUserID: String) async throws -> Bool {
         guard let nativeHost = host as? NativeLocalAgentHostLifecycle else { return false }
-        let memoryAccessToken = await apiClient.currentAccessToken()
         guard let restored = try await localConnectorService.restoreLocalAgentHost(
             nativeHost,
-            ownerUserID: ownerUserID,
-            memoryAccessToken: memoryAccessToken
+            ownerUserID: ownerUserID
         ) else { return false }
         try await LocalAgentServiceConfigurationUseCase().execute(
             port: serviceConfigurationFactory.makePort(

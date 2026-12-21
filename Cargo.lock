@@ -406,6 +406,7 @@ dependencies = [
  "async-trait",
  "axum",
  "bytes",
+ "chatos_device_policy",
  "chatos_mcp_runtime",
  "chatos_service_runtime",
  "chrono",
@@ -430,6 +431,7 @@ dependencies = [
  "chatos_local_agent_domain",
  "chatos_local_agent_ports",
  "chatos_local_agent_protocol",
+ "chatos_memory_core",
  "chrono",
  "flate2",
  "fs2",
@@ -482,6 +484,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatos_device_policy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chatos_internal_auth"
 version = "0.1.0"
 dependencies = [
@@ -518,10 +528,12 @@ dependencies = [
  "chatos_agent_profiles",
  "chatos_ai_runtime",
  "chatos_client_storage",
+ "chatos_device_policy",
  "chatos_local_agent_ports",
  "chatos_local_agent_protocol",
  "chatos_local_agent_runtime",
  "chatos_mcp_runtime",
+ "chatos_memory_core",
  "chatos_windows_appcontainer",
  "chrono",
  "fs2",
@@ -609,6 +621,25 @@ dependencies = [
  "sha2 0.11.0",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "chatos_memory_core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chatos_device_policy",
+ "chrono",
+ "memory_engine_sdk",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 
@@ -756,7 +787,6 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
- "memory_engine_sdk",
  "reqwest",
  "serde",
  "serde_json",

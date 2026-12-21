@@ -89,23 +89,23 @@ export const useAiModelSettingsStore = create<AiModelSettingsState>((set, get) =
       set({ error: validation, notice: null });
       return false;
     }
-    return runMutation(set, get, "AI 模型配置已保存。", (ownerUserId) => port.save(ownerUserId, current.draft!));
+    return runMutation(set, get, port, "AI 模型配置已保存。", (ownerUserId) => port.save(ownerUserId, current.draft!));
   },
 
   async createProvider(port, draft) {
-    return runMutation(set, get, "供应商已添加，模型目录已同步。", (ownerUserId) => port.createProvider(ownerUserId, draft));
+    return runMutation(set, get, port, "供应商已添加，模型目录已同步。", (ownerUserId) => port.createProvider(ownerUserId, draft));
   },
 
   async updateProvider(port, draft) {
-    return runMutation(set, get, "供应商配置已更新。", (ownerUserId) => port.updateProvider(ownerUserId, draft));
+    return runMutation(set, get, port, "供应商配置已更新。", (ownerUserId) => port.updateProvider(ownerUserId, draft));
   },
 
   async refreshProvider(port, providerId) {
-    return runMutation(set, get, "供应商模型目录已刷新。", (ownerUserId) => port.refreshProvider(ownerUserId, providerId));
+    return runMutation(set, get, port, "供应商模型目录已刷新。", (ownerUserId) => port.refreshProvider(ownerUserId, providerId));
   },
 
   async deleteProvider(port, providerId) {
-    return runMutation(set, get, "供应商及其导入模型已删除。", (ownerUserId) => port.deleteProvider(ownerUserId, providerId));
+    return runMutation(set, get, port, "供应商及其导入模型已删除。", (ownerUserId) => port.deleteProvider(ownerUserId, providerId));
   },
 
   clearMessage() { set({ error: null, notice: null }); },
@@ -134,6 +134,7 @@ export function isAiModelSettingsDirty(
 async function runMutation(
   set: (patch: Partial<AiModelSettingsState>) => void,
   get: () => AiModelSettingsState,
+  port: AiModelSettingsPort,
   notice: string,
   operation: (ownerUserId: string) => Promise<AiModelSettingsSnapshot>,
 ) {
@@ -145,7 +146,16 @@ async function runMutation(
   try {
     const snapshot = await operation(ownerUserId);
     if (!isCurrent(get(), ownerUserId, epoch)) return false;
-    set({ snapshot, draft: configurationDraft(snapshot), isMutating: false, notice });
+    let error: string | null = null;
+    if (port.reloadDeviceHost) {
+      try {
+        await port.reloadDeviceHost(ownerUserId);
+      } catch (failure) {
+        error = "本机配置已保存，运行时尚未更新。" + errorMessage(failure);
+      }
+      if (!isCurrent(get(), ownerUserId, epoch)) return false;
+    }
+    set({ snapshot, draft: configurationDraft(snapshot), isMutating: false, notice: error ? null : notice, error });
     return true;
   } catch (failure) {
     if (!isCurrent(get(), ownerUserId, epoch)) return false;

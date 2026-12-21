@@ -47,6 +47,7 @@ fn list(
     limit: u32,
 ) -> HostCommand {
     HostCommand::ListTaskGraphs(ListTaskGraphsCommand {
+        project_id: None,
         owner_user_id: owner_user_id.to_string(),
         scope,
         source_entity_type: None,
@@ -204,6 +205,7 @@ async fn filters_task_graphs_by_source_before_pagination() {
         let mut spec = graph(graph_id, &format!("task-{turn_id}"), "user-1");
         spec.source_entity_type = "conversation_turn".to_string();
         spec.source_entity_id = turn_id.to_string();
+        spec.tasks[0].input["project_id"] = json!(format!("project-{turn_id}"));
         runtime
             .try_handle(request(command_id, HostCommand::CreateTaskGraph(spec)))
             .await
@@ -214,6 +216,7 @@ async fn filters_task_graphs_by_source_before_pagination() {
         .try_handle(request(
             "list-turn-a",
             HostCommand::ListTaskGraphs(ListTaskGraphsCommand {
+                project_id: None,
                 owner_user_id: "user-1".to_string(),
                 scope: LocalTaskGraphListScope::All,
                 source_entity_type: Some("conversation_turn".to_string()),
@@ -232,4 +235,93 @@ async fn filters_task_graphs_by_source_before_pagination() {
                 && page.graphs[0].graph_id == "graph-turn-a"
                 && page.next_before_graph_id.is_none()
     ));
+
+    for (owner, project, expected) in [
+        ("user-1", "project-turn-a", vec!["graph-turn-a"]),
+        ("user-2", "project-turn-a", vec![]),
+        ("user-1", "missing", vec![]),
+    ] {
+        let HostCommand::ListTaskGraphs(mut command) =
+            list(owner, LocalTaskGraphListScope::All, None, None, 1)
+        else {
+            unreachable!()
+        };
+        command.project_id = Some(project.to_owned());
+        let result = runtime
+            .try_handle(request(
+                &format!("list-{owner}-{project}"),
+                HostCommand::ListTaskGraphs(command),
+            ))
+            .await
+            .unwrap();
+        let HostResult::TaskGraphs { page } = result else {
+            panic!("expected graphs")
+        };
+        assert_eq!(
+            page.graphs
+                .iter()
+                .map(|g| g.graph_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(page.next_before_graph_id.is_none());
+        let tasks = page
+            .delivery_tasks
+            .expect("project list should include delivery rows");
+        assert_eq!(
+            tasks.len(),
+            page.graphs
+                .iter()
+                .map(|g| g.task_count as usize)
+                .sum::<usize>()
+        );
+        for task in tasks {
+            assert_eq!(task.owner_user_id, owner);
+            assert!(expected.contains(&task.graph_id.as_str()));
+            assert_eq!(task.input["project_id"], project);
+            assert!(task.input.get("prompt").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn delivery_wire_commands_persist_one_decision_and_reject_stale_edits() {
+    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
+    let mut spec = graph("graph", "task", "user");
+    spec.tasks[0].input["project_id"] = json!("p");
+    runtime
+        .try_handle(request("create", HostCommand::CreateTaskGraph(spec)))
+        .await
+        .unwrap();
+
+    let write: HostCommand = serde_json::from_value(json!({
+        "type": "review_task_delivery", "owner_user_id": "user", "project_id": "p",
+        "task_id": "task", "expected_version": 1, "expected_review_id": 0,
+        "approved": false, "note": "Please revise"
+    }))
+    .unwrap();
+    assert!(runtime
+        .try_handle_ephemeral(request("bad", write.clone()))
+        .await
+        .is_err());
+    let first = runtime.handle(request("review", write.clone())).await;
+    let replay = runtime.handle(request("review", write.clone())).await;
+    assert_eq!(first, replay);
+    let result = serde_json::to_value(first).unwrap();
+    assert_eq!(result["result"]["type"], "task_delivery_reviewed");
+    assert!(!runtime.handle(request("stale", write)).await.ok);
+
+    let read: HostCommand = serde_json::from_value(json!({
+        "type": "list_task_reviews", "owner_user_id": "user", "project_id": "p",
+        "task_ids": ["task"], "after_id": 0
+    }))
+    .unwrap();
+    let page = runtime
+        .try_handle_ephemeral(request("list", read))
+        .await
+        .unwrap();
+    let page = serde_json::to_value(page).unwrap();
+    assert_eq!(page["type"], "task_reviews");
+    assert_eq!(page["page"]["reviews"], json!([result["result"]["review"]]));
 }

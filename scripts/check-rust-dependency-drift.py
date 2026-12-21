@@ -45,6 +45,9 @@ BASELINE: dict[str, dict[str, str]] = {
     "crates/chatos_internal_tls/Cargo.toml": {
         "axum": "0.8",
     },
+    "crates/chatos_memory_core/Cargo.toml": {
+        "sqlx": "workspace",
+    },
     "crates/chatos_postgres/Cargo.toml": {
         "sqlx": "workspace",
     },

@@ -28,6 +28,7 @@ public struct ProjectAgentArtifactWriteJob: Sendable, Equatable {
 /// queue remain usable without the network, Memory Engine, Plugin Management or Codex CLI.
 public actor SQLiteAgentGroupChatStore: AgentGroupChatStore, LocalAgentGroupChatRunStoring {
     nonisolated(unsafe) var database: OpaquePointer?
+    var voiceTaskRoutes: [String: VoiceTaskRoute] = [:]
     let attachmentsRootURL: URL
     let agentArtifactStore: (any AgentArtifactServing)?
     let codeReadWorker: any CodeReadWorkerExecuting

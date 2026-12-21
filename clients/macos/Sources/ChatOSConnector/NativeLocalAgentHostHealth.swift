@@ -39,6 +39,7 @@ struct NativeLocalAgentHealthScheduler: Codable, Equatable {
     let queuedReadyWorkItems: Int
     let acceptingNewWork: Bool
     let activeMemorySyncItems: Int
+    let memoryWorkerErrors: UInt64
     let admissionInFlightWorkItems: Int
 
     private enum CodingKeys: String, CodingKey {
@@ -51,6 +52,7 @@ struct NativeLocalAgentHealthScheduler: Codable, Equatable {
         case queuedReadyWorkItems
         case acceptingNewWork
         case activeMemorySyncItems
+        case memoryWorkerErrors
         case admissionInFlightWorkItems
     }
 
@@ -83,6 +85,7 @@ struct NativeLocalAgentHealthScheduler: Codable, Equatable {
             Int.self,
             forKey: .activeMemorySyncItems
         ) ?? 0
+        memoryWorkerErrors = try container.decodeIfPresent(UInt64.self, forKey: .memoryWorkerErrors) ?? 0
         admissionInFlightWorkItems = try container.decodeIfPresent(
             Int.self,
             forKey: .admissionInFlightWorkItems

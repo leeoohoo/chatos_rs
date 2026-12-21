@@ -39,6 +39,15 @@ final class LongScreenshotCaptureController {
                 while !Task.isCancelled, !self.isFinishing {
                     try await Task.sleep(for: .milliseconds(420))
                     try Task.checkCancellation()
+                    if automaticPID != nil {
+                        guard scroll() else {
+                            stopAutomatic()
+                            statusLabel?.stringValue = localized("目标窗口已改变，已停滚", "Target changed. Auto-scroll stopped.")
+                            continue
+                        }
+                        try await Task.sleep(for: .milliseconds(350))
+                        try Task.checkCancellation()
+                    }
                     let frame = try await self.captureService.capture(region: self.selection.captureRegion)
                     try Task.checkCancellation()
                     let result = try await self.composer.append(frame)
@@ -91,7 +100,7 @@ final class LongScreenshotCaptureController {
     }
 
     private func presentControlPanel() {
-        let size = NSSize(width: 370, height: 54)
+        let size = NSSize(width: 426, height: 54)
         let panel = ScreenshotLongCapturePanel(
             contentRect: NSRect(origin: panelOrigin(for: size), size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -143,7 +152,10 @@ final class LongScreenshotCaptureController {
         done.contentTintColor = .systemGreen
         doneButton = done
 
-        let stack = NSStackView(views: [icon, label, cancel, done])
+        let auto = iconButton("arrow.down.circle", help: localized("自动滚动 / 暂停", "Auto-scroll / Pause"),
+                              action: #selector(toggleAutomatic))
+        autoButton = auto
+        let stack = NSStackView(views: [icon, label, auto, cancel, done])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 10
@@ -159,20 +171,75 @@ final class LongScreenshotCaptureController {
         return material
     }
 
+    private var automaticPID: pid_t?
+    private var targetWindow: AXUIElement?
+    private weak var autoButton: NSButton?
+    private var unchangedCount = 0
+
+    private var scrollPoint: CGPoint {
+        let rect = selection.captureRegion.sourceRect
+        let origin = CGDisplayBounds(selection.captureRegion.displayID).origin
+        return CGPoint(x: origin.x + rect.midX, y: origin.y + rect.midY)
+    }
+
+    private func stopAutomatic() {
+        automaticPID = nil
+        targetWindow = nil
+        autoButton?.contentTintColor = nil
+    }
+
+    @objc private func toggleAutomatic() {
+        if automaticPID != nil { stopAutomatic(); return }
+        guard NativePasteService.requestAccessibilityAccess(),
+              let target = ClipboardPasteTarget.capture() else {
+            statusLabel?.stringValue = localized("需辅助功能权限和前台窗口", "Allow Accessibility and focus the target")
+            return
+        }
+        automaticPID = target.pid
+        targetWindow = target.window
+        unchangedCount = 0
+        autoButton?.contentTintColor = .systemGreen
+    }
+
+    private func scroll() -> Bool {
+        var hit: AXUIElement?
+        var window: CFTypeRef?
+        let point = scrollPoint
+        guard let pid = automaticPID, let targetWindow,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+              let hit, AXUIElementCopyAttributeValue(hit, kAXWindowAttribute as CFString, &window) == .success,
+              let window, CFEqual(window, targetWindow),
+              let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: -Int32(max(1, selection.globalRect.height / 3)), wheel2: 0, wheel3: 0)
+        else { return false }
+        event.location = point
+        event.postToPid(pid)
+        return true
+    }
+
     private func handle(_ result: NativeLongScreenshotAppendResult) {
         switch result {
         case let .appended(newRows, totalHeight):
+            unchangedCount = 0
             capturedSections += 1
             statusLabel?.stringValue = localized(
                 "已拼接 \(capturedSections) 段 · +\(newRows) px · 共 \(totalHeight) px",
                 "\(capturedSections) sections · +\(newRows) px · \(totalHeight) px total"
             )
         case let .unchanged(totalHeight):
+            unchangedCount += 1
+            if automaticPID != nil, unchangedCount >= 2 {
+                stopAutomatic()
+                statusLabel?.stringValue = localized("页面未变化，已停滚", "Page unchanged. Auto-scroll stopped.")
+                return
+            }
             statusLabel?.stringValue = localized(
                 "继续向下滚动 · 当前 \(totalHeight) px",
                 "Keep scrolling down · \(totalHeight) px"
             )
         case let .overlapNotFound(totalHeight):
+            stopAutomatic()
             statusLabel?.stringValue = localized(
                 "未识别到重叠，请放慢滚动 · 当前 \(totalHeight) px",
                 "Overlap not found; scroll more slowly · \(totalHeight) px"

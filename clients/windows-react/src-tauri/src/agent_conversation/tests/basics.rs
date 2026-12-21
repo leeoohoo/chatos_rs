@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn v11_team_preserves_routing_without_granting_management() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let database = confined_connector_directory(root)
+        .unwrap()
+        .join(DATABASE_FILENAME);
+    let legacy = Connection::open(&database).unwrap();
+    legacy
+        .execute_batch(connector_storage::agent_migrations::V11)
+        .unwrap();
+    drop(legacy);
+    for _ in 0..2 {
+        let store = AgentConversationStore::new(root.to_path_buf()).unwrap();
+        let teams = store.list_project_teams("fixture-owner").unwrap();
+        assert_eq!(teams.len(), 1);
+        assert_eq!(teams[0].default_agent_id.as_deref(), Some("fixture-agent"));
+        assert_eq!(teams[0].project_manager_agent_id, None);
+        assert_eq!(teams[0].member_count, 1);
+        assert!(store.list_project_teams("other").unwrap().is_empty());
+    }
+    let attachment: (String, String, Option<String>, Option<String>) =
+        Connection::open(database).unwrap().query_row(
+            "SELECT name, sync_status, sha256, source_document_ref FROM project_agent_message_attachments
+             WHERE owner_user_id = 'fixture-owner' AND id = 'fixture-attachment'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        ).unwrap();
+    assert_eq!(
+        attachment,
+        ("fixture.md".into(), "local_only".into(), None, None)
+    );
+}
+
+#[test]
 fn team_executor_conversation_is_isolated_from_the_unique_project_resource() {
     let detail = LocalConversationDetail {
         conversation: chatos_local_agent_protocol::LocalConversationRecord {
@@ -76,7 +109,6 @@ fn execution_binding_is_loaded_only_from_the_exact_room_member_and_profile() {
     assert_eq!(binding.agent_id, "agent-1");
     assert_eq!(binding.model_config_id, "model-1");
     assert_eq!(binding.thinking_level.as_deref(), Some("high"));
-    assert_eq!(binding.profession_key, "software_engineer");
     assert_eq!(binding.default_skill_ids, vec!["local.project.list"]);
     assert!(store.load_execution_binding("bob", &room.id).is_err());
 }
@@ -128,15 +160,6 @@ fn project_team_member_management_matches_macos_invariants() {
     let (_directory, store) = store();
     insert_agent(&store, "alice", "agent-1", "active");
     insert_agent(&store, "alice", "manager", "active");
-    let connection = Connection::open(store.database()).unwrap();
-    connection
-        .execute(
-            "UPDATE local_agent_profiles SET profession_key = 'project_manager' \
-                 WHERE owner_user_id = 'alice' AND id = 'manager'",
-            [],
-        )
-        .unwrap();
-    drop(connection);
     let created = store
         .create_project_team("alice", "project-1", "Alpha 团队", "交付 Alpha")
         .unwrap();
@@ -158,8 +181,9 @@ fn project_team_member_management_matches_macos_invariants() {
         .unwrap();
     assert_eq!(updated.members[0].role, "前端工程师");
     assert_eq!(updated.members[0].responsibility, "负责 Windows UI");
+    assert!(updated.team.project_manager_agent_id.is_none());
     assert!(store
-        .set_project_team_manager("alice", &created.id, "agent-1")
+        .set_project_team_manager("alice", &created.id, "absent")
         .is_err());
 
     let managed = store

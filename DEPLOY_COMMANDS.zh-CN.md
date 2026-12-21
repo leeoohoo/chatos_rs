@@ -1,5 +1,16 @@
 # Docker 部署命令速查
 
+## 只发布 Memory 同步服务
+
+在已配置生产 SSH 权限的开发机上进入仓库，确认 `3.0.9.25` 已提交并推送。先执行 `./scripts/deploy-online.sh status`，确认没有其他发布在运行。备份生产库 `memory_engine` 后执行以下命令。
+
+```bash
+CHATOS_DEPLOY_BRANCH=3.0.9.25 ./scripts/deploy-online.sh service memory-engine-backend gateway-config
+./scripts/deploy-online.sh status
+```
+
+第一条命令会在后台构建 Memory、运行数据库迁移、切换 API 和网关、移除旧 Worker，再检查匿名同步返回 401、旧接口返回 404。重复查看状态，直到本次提交显示 `status=complete` 和 `stage=healthy`。独立复查时，在生产机 `/opt/chatos-deploy/current` 执行 `bash scripts/check-memory-deploy.sh https://gateway.jgoool.com`。无需在服务器配置个人模型 Key。旧版客户端需升级。
+
 ## 一键部署生产环境
 
 在仓库根目录执行：
@@ -41,7 +52,7 @@
 
 指定服务部署只构建所选镜像，并且只重启使用这些镜像的运行服务。例如选择 `local-connector-service-backend` 时只重启对应的 Companion Relay 服务；没有选择的容器不会重启。`gateway` 只更新 APISIX 与公网 Nginx 配置。`cloud`、`cloud-backends`、`cloud-frontends` 和 `all` 是显式的批量范围。
 
-生产云服务部署要求当前位于 `3.0.3` 分支、所有已跟踪文件均已提交，并且提交已经推送到 `origin/3.0.3`。本地未跟踪且不会进入 Release 的目录不会阻断部署。插件部署会安全地提示输入管理员密码；自动化环境可通过 `CHATOS_DEPLOY_ADMIN_PASSWORD` 提供。插件管理和管理员登录均通过统一管理端网关访问，不依赖服务自身端口。
+生产云服务部署要求当前位于 `3.0.9.25` 分支、所有已跟踪文件均已提交，并且提交已经推送到 `origin/3.0.9.25`。本地未跟踪且不会进入 Release 的目录不会阻断部署。插件部署会安全地提示输入管理员密码；自动化环境可通过 `CHATOS_DEPLOY_ADMIN_PASSWORD` 提供。插件管理和管理员登录均通过统一管理端网关访问，不依赖服务自身端口。
 
 ## 首次启动
 

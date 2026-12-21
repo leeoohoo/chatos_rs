@@ -55,7 +55,7 @@ extension SQLiteAgentGroupChatStore {
                 FROM project_agent_messages msg
                 JOIN project_agent_rooms room
                   ON room.owner_user_id = msg.owner_user_id AND room.id = msg.room_id
-                WHERE msg.owner_user_id = ? AND room.status = 'active'
+                WHERE msg.owner_user_id = ? AND room.status = 'active' AND msg.voice_call_id IS NULL
                   AND NOT (
                     msg.sender_kind = 'system'
                     AND msg.causation_id IN ('heartbeat', 'todo', 'todo_status')
@@ -141,6 +141,7 @@ extension SQLiteAgentGroupChatStore {
                   AND (room.conversation_kind <> 'project_team' OR ?8 IS NULL
                        OR room.project_id IN (SELECT value FROM json_each(?8)))
                   AND (?4 IS NULL OR (msg.created_at_unix_ms, msg.id) < (?4, ?5))
+                  AND msg.voice_call_id IS NULL
                   AND (?6 IS NULL OR instr(lower(msg.content), lower(?6)) > 0)
                   AND (?7 IS NULL OR msg.id = ?7)
                   AND NOT (msg.sender_kind = 'system' AND COALESCE(msg.causation_id, '') IN ('heartbeat', 'todo', 'todo_status'))

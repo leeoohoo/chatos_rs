@@ -21,12 +21,10 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    agent_skill_management::{AgentProfessionRuntimeSnapshot, AgentSkillStore},
     attachment_tool_worker::AttachmentToolWorker,
     authentication::AuthenticationManager,
     connector_storage,
     conversation_attachments::{AttachmentManager, AttachmentScope},
-    general_settings::GeneralSettingsStore,
     host_lifecycle::{validate_owner, HostManager},
     terminal_tool_worker::TerminalToolWorker,
 };
@@ -113,7 +111,6 @@ struct AgentExecutionBinding {
     role_prompt: String,
     model_config_id: String,
     thinking_level: Option<String>,
-    profession_key: String,
     default_plugin_ids: Vec<String>,
     default_skill_ids: Vec<String>,
 }
@@ -598,9 +595,11 @@ impl AgentConversationStore {
         let connector = confined_connector_directory(&app_data_directory)?;
         let database = connector.join(DATABASE_FILENAME);
         reject_link_or_non_file(&database)?;
-        let connection = open_database(&database, false)?;
+        let mut connection = open_database(&database, false)?;
         connection
             .execute_batch(SCHEMA)
+            .map_err(|_| store_error())?;
+        connector_storage::agent_migrations::conversations(&mut connection)
             .map_err(|_| store_error())?;
         Ok(Self { database })
     }

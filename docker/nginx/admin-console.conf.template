@@ -34,7 +34,6 @@ server {
   resolver 127.0.0.11 valid=10s ipv6=off;
 
   set $api_proxy_pass "${API_PROXY_PASS}";
-  set $memory_engine_proxy_pass "${MEMORY_ENGINE_PROXY_PASS}";
   set $user_service_proxy_pass "${USER_SERVICE_PROXY_PASS}";
 
   root /usr/share/nginx/html;
@@ -56,18 +55,11 @@ server {
     add_header Cache-Control "no-cache" always;
   }
 
-  location /api/memory-engine/ {
-    proxy_pass $memory_engine_proxy_pass;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-    proxy_buffering off;
-    proxy_read_timeout 3600s;
-  }
+  # Retired routes must never fall through to the general API proxy.
+  location ~ ^/(?:api/admin/user-service|user-service/api)/model-(?:configs|providers)(?:/|$) { return 404; }
+  location ^~ /api/admin/memory-engine/ { return 404; }
+  location ^~ /api/memory-engine/ { return 404; }
+  location ^~ /api/memory/ { return 404; }
 
   location /user-service/ {
     rewrite ^/user-service/(.*)$ /$1 break;

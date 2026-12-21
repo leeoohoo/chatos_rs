@@ -70,11 +70,8 @@ final class ScreenshotCoordinator {
         freezeScreensAndPresentSelection()
     }
 
-    private func freezeScreensAndPresentSelection() {
-        // Freeze the desktop before presenting or interacting with any ChatOS
-        // window. Popovers, menus, and other transient windows may disappear as
-        // soon as focus changes or the user starts dragging the selection.
-        let targets = NSScreen.screens.compactMap { screen -> NativeScreenCaptureRegion? in
+    static func screenRegions() -> [NativeScreenCaptureRegion] {
+        NSScreen.screens.compactMap { screen -> NativeScreenCaptureRegion? in
             guard let displayID = screen.deviceDescription[
                 NSDeviceDescriptionKey("NSScreenNumber")
             ] as? NSNumber else { return nil }
@@ -89,6 +86,13 @@ final class ScreenshotCoordinator {
             )
         }
 
+    }
+
+    private func freezeScreensAndPresentSelection() {
+        // Freeze the desktop before presenting or interacting with any ChatOS
+        // window. Popovers, menus, and other transient windows may disappear as
+        // soon as focus changes or the user starts dragging the selection.
+        let targets = Self.screenRegions()
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -120,7 +124,7 @@ final class ScreenshotCoordinator {
         )
         controller.onComplete = { [weak self] selection in
             self?.selectionController = nil
-            self?.presentInlineAnnotation(image: selection.image, selection: selection)
+            self?.presentInlineAnnotation(selection: selection)
         }
         controller.onCancel = { [weak self] in
             self?.selectionController = nil
@@ -155,13 +159,9 @@ final class ScreenshotCoordinator {
         finishWorkflow()
     }
 
-    private func presentInlineAnnotation(
-        image: CGImage,
-        selection: ScreenSelection
-    ) {
+    private func presentInlineAnnotation(selection: ScreenSelection) {
         selectedScreen = selection.screen
         let controller = ScreenshotInlineAnnotationController(
-            image: image,
             selection: selection,
             isEnglish: context?.globalUtilityIsEnglish == true
         )
@@ -180,10 +180,10 @@ final class ScreenshotCoordinator {
             self?.annotationController = nil
             self?.finishWorkflow()
         }
-        controller.onRequestLongCapture = { [weak self] in
+        controller.onRequestLongCapture = { [weak self] adjusted in
             guard let self else { return }
             self.annotationController = nil
-            self.presentLongCapture(initialImage: image, selection: selection)
+            self.presentLongCapture(initialImage: adjusted.image, selection: adjusted)
         }
         annotationController = controller
         controller.present()
@@ -310,6 +310,8 @@ final class ScreenshotCoordinator {
         _ image: CGImage,
         to fileURL: URL
     ) -> PreparedScreenshotPersistence {
+        let temporary = fileURL.deletingLastPathComponent().appendingPathComponent(".\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: temporary) }
         do {
             try Task.checkCancellation()
             try FileManager.default.createDirectory(
@@ -317,7 +319,7 @@ final class ScreenshotCoordinator {
                 withIntermediateDirectories: true
             )
             guard let destination = CGImageDestinationCreateWithURL(
-                fileURL as CFURL,
+                temporary as CFURL,
                 "public.png" as CFString,
                 1,
                 nil
@@ -330,6 +332,7 @@ final class ScreenshotCoordinator {
                 throw ScreenshotPersistenceError.encodingFailed
             }
             try Task.checkCancellation()
+            let fileURL = try CaptureFile.install(temporary, as: fileURL)
             let pngData = try? AppBoundedFileReader.read(
                 fileURL,
                 maximumBytes: ScreenshotPersistencePolicy.maximumPasteboardBytes
@@ -340,7 +343,6 @@ final class ScreenshotCoordinator {
                 errorDescription: nil
             )
         } catch {
-            try? FileManager.default.removeItem(at: fileURL)
             return PreparedScreenshotPersistence(
                 fileURL: nil,
                 pngData: nil,

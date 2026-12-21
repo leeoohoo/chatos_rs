@@ -53,7 +53,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var selectedProjectIDs: Set<String> = []
     let composerState = AgentChatComposerState()
     @Published private(set) var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
-    @Published private(set) var isLoading = false
+    var isLoading: Bool { loadTask != nil }
     @Published private(set) var hasCompletedInitialLoad = false
     @Published private(set) var isLoadingOlderMessages = false
     @Published private(set) var hasOlderMessages = false
@@ -65,8 +65,8 @@ final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var schedulerIssue: AgentSchedulerIssue?
     @Published private(set) var scrollToLatestRequest = 0
 
-    private let ownerUserID: String
-    private let conversationID: String
+    let ownerUserID: String
+    let conversationID: String
     private let service: NativeAgentGroupChatService
     private let scheduler: LocalAgentGroupChatScheduler
     private let builderService: LocalAgentBuilderService
@@ -77,6 +77,8 @@ final class AgentDirectChatViewModel: ObservableObject {
     private var communicationSchedulerTask: Task<Void, Never>?
     private var communicationSchedulerNeedsAnotherPass = false
     private var changeObservationTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    private var reloadRequested = false
     private var supplementaryLoadTask: Task<Void, Never>?
     private let messagePageSize = 20
 
@@ -116,6 +118,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         schedulerTask?.cancel()
         communicationSchedulerTask?.cancel()
         changeObservationTask?.cancel()
+        loadTask?.cancel()
         supplementaryLoadTask?.cancel()
     }
 
@@ -200,8 +203,26 @@ final class AgentDirectChatViewModel: ObservableObject {
     }
 
     func load() async {
-        guard !isLoading else { return }
-        isLoading = true
+        if let loadTask {
+            // A write may have landed after the running read took its snapshot.
+            reloadRequested = true
+            await loadTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.loadTask = nil }
+            repeat {
+                self.reloadRequested = false
+                await self.loadSnapshot()
+            } while self.reloadRequested && !Task.isCancelled
+            if !self.hasCompletedInitialLoad { self.hasCompletedInitialLoad = true }
+        }
+        loadTask = task
+        await task.value
+    }
+
+    private func loadSnapshot() async {
         do {
             let store = try await resolveStore()
             async let loadedConversation = store.room(
@@ -223,25 +244,23 @@ final class AgentDirectChatViewModel: ObservableObject {
                 throw AgentGroupChatError.notFound
             }
             let messagePage = try await loadedMessages
-            self.conversation = conversation
-            agents = try await loadedAgents
+            let profiles = try await loadedAgents
             try await reconcilePersistedSchedulerIssue(store: store)
-            let wasEmpty = messages.isEmpty
-            messages = mergeMessages(messages, with: messagePage.messages)
-            if wasEmpty {
+            if self.conversation != conversation { self.conversation = conversation }
+            if agents != profiles { agents = profiles }
+            if messages.isEmpty, hasOlderMessages != messagePage.hasMore {
                 hasOlderMessages = messagePage.hasMore
             }
-            isLoading = false
-            hasCompletedInitialLoad = true
+            let timeline = mergeMessages(messages, with: messagePage.messages)
+            if messages != timeline { messages = timeline }
+            guard !reloadRequested else { return }
             startSupplementaryLoad(
                 conversation: conversation,
                 messages: messages,
                 store: store
             )
         } catch {
-            isLoading = false
-            hasCompletedInitialLoad = true
-            errorMessage = error.localizedDescription
+            if !reloadRequested { errorMessage = error.localizedDescription }
         }
     }
 
@@ -279,12 +298,12 @@ final class AgentDirectChatViewModel: ObservableObject {
                     var nextAttachmentThumbnails = retainedAttachmentThumbnails
                     nextAttachmentThumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
                     guard !Task.isCancelled, let self else { return }
-                    self.attachmentThumbnailsByID = nextAttachmentThumbnails
-                    self.pendingTeamProposals = []
-                    self.pendingAgentProposals = []
-                    self.pendingMembershipProposals = []
-                    self.teams = []
-                    self.isInitialTimelineReady = true
+                    if self.attachmentThumbnailsByID != nextAttachmentThumbnails { self.attachmentThumbnailsByID = nextAttachmentThumbnails }
+                    if !self.pendingTeamProposals.isEmpty { self.pendingTeamProposals = [] }
+                    if !self.pendingAgentProposals.isEmpty { self.pendingAgentProposals = [] }
+                    if !self.pendingMembershipProposals.isEmpty { self.pendingMembershipProposals = [] }
+                    if !self.teams.isEmpty { self.teams = [] }
+                    if !self.isInitialTimelineReady { self.isInitialTimelineReady = true }
                     self.supplementaryLoadTask = nil
                     return
                 }
@@ -314,19 +333,19 @@ final class AgentDirectChatViewModel: ObservableObject {
                 var nextAttachmentThumbnails = retainedAttachmentThumbnails
                 nextAttachmentThumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
                 guard !Task.isCancelled, let self else { return }
-                self.attachmentThumbnailsByID = nextAttachmentThumbnails
-                self.pendingTeamProposals = teamProposals
-                self.pendingAgentProposals = agentProposals
-                self.pendingMembershipProposals = membershipProposals
-                self.teams = rooms
-                self.isInitialTimelineReady = true
+                if self.attachmentThumbnailsByID != nextAttachmentThumbnails { self.attachmentThumbnailsByID = nextAttachmentThumbnails }
+                if self.pendingTeamProposals != teamProposals { self.pendingTeamProposals = teamProposals }
+                if self.pendingAgentProposals != agentProposals { self.pendingAgentProposals = agentProposals }
+                if self.pendingMembershipProposals != membershipProposals { self.pendingMembershipProposals = membershipProposals }
+                if self.teams != rooms { self.teams = rooms }
+                if !self.isInitialTimelineReady { self.isInitialTimelineReady = true }
                 self.supplementaryLoadTask = nil
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.errorMessage = error.localizedDescription
                 // Messages are already available. A supplementary-card failure must not leave
                 // the transcript waiting forever before it performs its initial positioning.
-                self.isInitialTimelineReady = true
+                if !self.isInitialTimelineReady { self.isInitialTimelineReady = true }
                 self.supplementaryLoadTask = nil
             }
         }
@@ -466,6 +485,19 @@ final class AgentDirectChatViewModel: ObservableObject {
         guard projects.count == ids.count else { throw ProjectRegistryError.notFound }
         return projects.map { .init(id: $0.id, name: $0.draft.name) }
     }
+
+    func openVoiceSession(agent: String, projects: Set<String>) async throws -> LocalAgentVoiceSession {
+        let selection = try await selectedProjectsForSend(projects)
+        try Task.checkCancellation()
+        guard isHumanDirect, conversation?.defaultAgentID == agent, projects == selectedProjectIDs else {
+            throw VoiceError.changedProject
+        }
+        return try await scheduler.openVoiceSession(
+            owner: ownerUserID, room: conversationID, agent: agent, projects: selection
+        )
+    }
+
+    func scheduleVoiceTask() { startScheduler() }
 
     func sendMessage() async {
         guard isHumanDirect, !isSending else { return }
@@ -632,6 +664,9 @@ final class AgentDirectChatViewModel: ObservableObject {
         _ current: [ProjectAgentMessage],
         with incoming: [ProjectAgentMessage]
     ) -> [ProjectAgentMessage] {
+        // Most room changes do not alter the visible page. Avoid rebuilding
+        // and sorting all the older pages the user has already loaded.
+        if current.suffix(incoming.count).elementsEqual(incoming) { return current }
         var byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
         for message in incoming {
             byID[message.id] = message

@@ -78,9 +78,8 @@ pub(super) async fn spawn(
 }
 
 pub(super) struct MemoryLaunchConfig<'a> {
-    pub(super) base_url: &'a str,
     pub(super) source_id: &'a str,
-    pub(super) access_token: &'a str,
+    pub(super) summary: Option<(&'a str, &'a str, Option<&'a str>)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -108,13 +107,6 @@ pub(super) async fn spawn_with_memory(
     if !workers_enabled {
         command.arg("--disable-workers");
     }
-    if let Some(memory) = memory.as_ref() {
-        command
-            .arg("--memory-base-url")
-            .arg(memory.base_url)
-            .arg("--memory-source-id")
-            .arg(memory.source_id);
-    }
     configure_concurrency(&mut command, concurrency);
     command
         .arg("--stdio")
@@ -123,10 +115,7 @@ pub(super) async fn spawn_with_memory(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     command.env_clear();
-    command.envs(safe_environment(
-        credential_environment,
-        memory.as_ref().map(|value| value.access_token),
-    ));
+    configure_memory(&mut command, credential_environment, memory);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let input = child
         .stdin
@@ -137,6 +126,29 @@ pub(super) async fn spawn_with_memory(
         .take()
         .ok_or_else(|| "Host stdout is unavailable".to_string())?;
     Ok(ManagedHost::new(child, input, output, owner_user_id))
+}
+
+fn configure_memory(
+    command: &mut Command,
+    credentials: &BTreeMap<String, String>,
+    memory: Option<MemoryLaunchConfig<'_>>,
+) {
+    let mut environment = safe_environment(credentials);
+    environment.remove("CHATOS_MEMORY_ACCESS_TOKEN");
+    if let Some(MemoryLaunchConfig { source_id, summary }) = memory {
+        command
+            .arg("--memory-local")
+            .arg("--memory-source-id")
+            .arg(source_id);
+        if let Some((id, revision, level)) = summary {
+            command.arg("--memory-summary-model").arg(id);
+            environment.insert("CHATOS_DEVICE_SUMMARY_REVISION".into(), revision.into());
+            if let Some(level) = level {
+                environment.insert("CHATOS_DEVICE_SUMMARY_THINKING".into(), level.into());
+            }
+        }
+    }
+    command.envs(environment);
 }
 
 fn configure_tool_policy(command: &mut Command) {
@@ -156,10 +168,7 @@ fn configure_concurrency(command: &mut Command, concurrency: HostConcurrencyConf
         .arg(concurrency.initial.to_string());
 }
 
-fn safe_environment(
-    credential_environment: &BTreeMap<String, String>,
-    memory_access_token: Option<&str>,
-) -> BTreeMap<String, String> {
+fn safe_environment(credential_environment: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     const ALLOWED: &[&str] = &[
         "APPDATA",
         "ComSpec",
@@ -194,9 +203,6 @@ fn safe_environment(
             .iter()
             .map(|(name, value)| (name.clone(), value.clone())),
     );
-    if let Some(token) = memory_access_token.filter(|value| !value.trim().is_empty()) {
-        environment.insert("CHATOS_MEMORY_ACCESS_TOKEN".into(), token.into());
-    }
     environment
 }
 
@@ -261,9 +267,8 @@ mod tests {
             true,
             test_concurrency(),
             Some(MemoryLaunchConfig {
-                base_url: "http://127.0.0.1:1/api/memory",
                 source_id: "chatos",
-                access_token: "test-memory-token",
+                summary: None,
             }),
         )
         .await
@@ -317,9 +322,8 @@ mod tests {
                 initial: 5,
             },
             Some(MemoryLaunchConfig {
-                base_url: "http://127.0.0.1:1/api/memory",
                 source_id: "chatos",
-                access_token: "test-memory-token",
+                summary: None,
             }),
         )
         .await
@@ -380,9 +384,8 @@ mod tests {
             true,
             test_concurrency(),
             Some(MemoryLaunchConfig {
-                base_url: "http://127.0.0.1:1/api/memory",
                 source_id: "chatos",
-                access_token: "test-memory-token",
+                summary: None,
             }),
         )
         .await
@@ -436,25 +439,24 @@ mod tests {
                 local_turn_ids,
             })
         };
-        let offline = request(&mut host, history(owner, None))
-            .await
-            .expect_err("Memory is offline");
-        assert!(!offline.fatal);
-        let local = request(&mut host, history(owner, Some(vec![])))
-            .await
-            .map_err(|error| error.message)
-            .expect("preview without Memory");
-        let HostResult::ConversationHistory { page } = local else {
-            panic!("expected local preview")
-        };
-        assert_eq!(page.conversation.owner_user_id, owner);
-        assert_eq!(page.pending_turn_ids, Some(vec![]));
-        assert!(page.next_before_cursor.is_none());
-        assert!(page.turns.is_empty());
-        let foreign = request(&mut host, history("another-owner", Some(vec![])))
-            .await
-            .expect_err("preview requires the active owner");
-        assert!(!foreign.fatal);
+        // Both the full history and the preview must work without any Memory server.
+        for selection in [None, Some(vec![])] {
+            let local = request(&mut host, history(owner, selection.clone()))
+                .await
+                .map_err(|error| error.message)
+                .expect("read history offline");
+            let HostResult::ConversationHistory { page } = local else {
+                panic!("expected local history")
+            };
+            assert_eq!(page.conversation.owner_user_id, owner);
+            assert_eq!(page.pending_turn_ids, Some(vec![]));
+            assert!(page.next_before_cursor.is_none());
+            assert!(page.turns.is_empty());
+            let foreign = request(&mut host, history("another-owner", selection))
+                .await
+                .expect_err("history requires the active owner");
+            assert!(!foreign.fatal);
+        }
 
         let preview = request(
             &mut host,
@@ -497,12 +499,51 @@ mod tests {
     }
 
     #[test]
+    fn device_launch_excludes_remote_token_and_pins_selected_revision() {
+        let mut command = Command::new("unused");
+        let credentials = BTreeMap::from([
+            (
+                "CHATOS_MEMORY_ACCESS_TOKEN".into(),
+                "must-not-be-inherited".into(),
+            ),
+            ("CHATOS_LOCAL_AGENT_MODEL_A".into(), "synthetic".into()),
+        ]);
+        configure_memory(
+            &mut command,
+            &credentials,
+            Some(MemoryLaunchConfig {
+                source_id: "chatos",
+                summary: Some(("model", "revision", Some("low"))),
+            }),
+        );
+        let launch = command.as_std();
+        let args: Vec<_> = launch.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "--memory-local",
+                "--memory-source-id",
+                "chatos",
+                "--memory-summary-model",
+                "model"
+            ]
+        );
+        let env: BTreeMap<_, _> = launch
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
+            .collect();
+        assert!(!env.contains_key("CHATOS_MEMORY_ACCESS_TOKEN"));
+        assert_eq!(env["CHATOS_DEVICE_SUMMARY_REVISION"], "revision");
+        assert_eq!(env["CHATOS_LOCAL_AGENT_MODEL_A"], "synthetic");
+    }
+
+    #[test]
     fn child_environment_keeps_only_allowlisted_process_values_and_credentials() {
         let credentials = BTreeMap::from([(
             "CHATOS_LOCAL_AGENT_MODEL_TEST".to_string(),
             "secret".to_string(),
         )]);
-        let environment = safe_environment(&credentials, None);
+        let environment = safe_environment(&credentials);
         assert_eq!(
             environment.get("CHATOS_LOCAL_AGENT_MODEL_TEST"),
             Some(&"secret".to_string())

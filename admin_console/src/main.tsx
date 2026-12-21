@@ -7,7 +7,6 @@ import 'antd/dist/reset.css';
 import App from './App';
 import './shared/styles/global.css';
 import './modules/plugin-management/styles.css';
-import './modules/memory-engine/styles.css';
 import './modules/config-center/styles.css';
 
 const queryClient = new QueryClient({

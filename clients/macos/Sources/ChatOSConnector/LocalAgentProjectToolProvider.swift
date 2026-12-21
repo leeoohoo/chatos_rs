@@ -13,7 +13,6 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
 
     private let store: any AgentGroupChatStore
     private let projects: [LocalProjectRecord]
-    private let projectTypes: [LocalProjectTypeDefinition]
     private let projectsService: NativeLocalProjectsService?
     private let context: LocalAgentChatRunContext
     private let productSkills: ProductToolSkillSession
@@ -23,7 +22,6 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
     public init(
         store: any AgentGroupChatStore,
         projects: [LocalProjectRecord],
-        projectTypes: [LocalProjectTypeDefinition] = LocalAgentSkillCatalog.projectTypes,
         projectsService: NativeLocalProjectsService? = nil,
         context: LocalAgentChatRunContext,
         productSkillSession: ProductToolSkillSession = .init(),
@@ -37,7 +35,6 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             ($0.draft.name.localizedStandardCompare($1.draft.name) == .orderedAscending)
                 || ($0.draft.name == $1.draft.name && $0.id < $1.id)
         }
-        self.projectTypes = projectTypes
         self.projectsService = projectsService
         self.context = context
         self.productSkills = productSkillSession
@@ -54,13 +51,6 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         let teamProperties: [String: Any] = [
             "team_name": ["type": "string", "minLength": 1, "maxLength": 160],
             "team_goal": ["type": "string", "maxLength": 8_000],
-        ]
-        let projectTypeProperty: [String: Any] = [
-            "type": "string",
-            "enum": projectTypes.map(\.key),
-            "description": projectTypes.map {
-                "\($0.key)=\($0.label)"
-            }.joined(separator: "；"),
         ]
         let existingSchema: [String: Any] = [
             "type": "object",
@@ -81,11 +71,10 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             "properties": [
                 "project_name": ["type": "string", "minLength": 1, "maxLength": 160],
                 "project_description": ["type": "string", "maxLength": 8_000],
-                "project_type": projectTypeProperty,
                 "team_name": teamProperties["team_name"]!,
                 "team_goal": teamProperties["team_goal"]!,
             ],
-            "required": ["project_name", "project_type", "team_name"],
+            "required": ["project_name", "team_name"],
             "additionalProperties": false,
         ]
         let importDirectorySchema: [String: Any] = [
@@ -99,11 +88,10 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
                 ],
                 "project_name": ["type": "string", "minLength": 1, "maxLength": 160],
                 "project_description": ["type": "string", "maxLength": 8_000],
-                "project_type": projectTypeProperty,
                 "team_name": teamProperties["team_name"]!,
                 "team_goal": teamProperties["team_goal"]!,
             ],
-            "required": ["absolute_path", "project_type", "team_name"],
+            "required": ["absolute_path", "team_name"],
             "additionalProperties": false,
         ]
         let emptyObjectSchema = try JSONSerialization.data(withJSONObject: [
@@ -123,7 +111,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         if !options.isEmpty {
             definitions.append(.init(
                 name: Self.proposeExistingTeamToolName,
-                description: "为 project_catalog 中尚无活跃团队的已有 ChatOS 项目直接创建团队。只传该工具 schema 中的 project_option、team_name、team_goal；不得传新项目字段、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用，不要求项目经理职业。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+                description: "为 project_catalog 中尚无活跃团队的已有 ChatOS 项目直接创建团队。只传该工具 schema 中的 project_option、team_name、team_goal；不得传新项目字段、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
                 schema: try JSONSerialization.data(
                     withJSONObject: existingSchema,
                     options: [.sortedKeys]
@@ -135,7 +123,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         }
         definitions.append(.init(
             name: Self.proposeNewProjectTeamToolName,
-            description: "在 Human 明确要求新建 ChatOS 项目并同时创建团队时直接执行，目录由 ChatOS 在默认工作区创建。只传该工具 schema 中的新项目与团队字段；不得传 project_option、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用，不要求项目经理职业。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+            description: "在 Human 明确要求新建 ChatOS 项目并同时创建团队时直接执行，目录由 ChatOS 在默认工作区创建。只传该工具 schema 中的新项目与团队字段；不得传 project_option、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
             schema: try JSONSerialization.data(
                 withJSONObject: newProjectSchema,
                 options: [.sortedKeys]
@@ -147,7 +135,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         if projectsService != nil {
             definitions.append(.init(
                 name: Self.proposeImportedDirectoryTeamToolName,
-                description: "把 Human 当前消息明确给出的、已经存在的本机绝对目录直接注册为 ChatOS 项目并创建团队。absolute_path 必须原样使用 Human 给出的以 / 开头的目录；不得猜测、补全或编造 /。GitHub/GitLab URL、git@ 和其他远程仓库地址都不是本机路径。目录必须位于已授权工作区且不能是软链接；导入不会创建、移动、复制或链接目录。拥有‘查看项目并创建团队’权限即可调用，不要求项目经理职业。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+                description: "把 Human 当前消息明确给出的、已经存在的本机绝对目录直接注册为 ChatOS 项目并创建团队。absolute_path 必须原样使用 Human 给出的以 / 开头的目录；不得猜测、补全或编造 /。GitHub/GitLab URL、git@ 和其他远程仓库地址都不是本机路径。目录必须位于已授权工作区且不能是软链接；导入不会创建、移动、复制或链接目录。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
                 schema: try JSONSerialization.data(
                     withJSONObject: importDirectorySchema,
                     options: [.sortedKeys]
@@ -212,13 +200,9 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             projectLabel = selected.label
         case Self.proposeNewProjectTeamToolName:
             let arguments = try decode(NewProjectTeamProposalArguments.self, from: call.arguments)
-            guard projectTypes.contains(where: { $0.key == arguments.projectType }) else {
-                throw AgentGroupChatError.invalidField("project_type")
-            }
             draft = .init(
                 newProjectName: arguments.projectName,
                 newProjectDescription: arguments.projectDescription ?? "",
-                newProjectTypeKey: arguments.projectType,
                 teamName: arguments.teamName,
                 teamGoal: arguments.teamGoal ?? ""
             )
@@ -237,15 +221,11 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
                         + "若 Human 要求注册本地仓库，请让 Human 提供该仓库已经存在的本机绝对目录。"
                 )
             }
-            guard projectTypes.contains(where: { $0.key == arguments.projectType }) else {
-                throw AgentGroupChatError.invalidField("project_type")
-            }
             let prepared = try await projectsService.prepareExistingDirectoryImport(
                 ownerUserID: context.ownerUserID,
                 absolutePath: arguments.absolutePath,
                 name: arguments.projectName,
-                description: arguments.projectDescription ?? "",
-                projectTypeKey: arguments.projectType
+                description: arguments.projectDescription ?? ""
             )
             if let existing = projects.first(where: {
                 $0.draft.workspaceID == prepared.draft.workspaceID
@@ -318,7 +298,6 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
     private struct NewProjectTeamProposalArguments: Decodable {
         let projectName: String
         let projectDescription: String?
-        let projectType: String
         let teamName: String
         let teamGoal: String?
     }
@@ -327,7 +306,6 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         let absolutePath: String
         let projectName: String?
         let projectDescription: String?
-        let projectType: String
         let teamName: String
         let teamGoal: String?
     }
@@ -442,9 +420,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             return try await projectsService.createInDefaultWorkspace(
                 ownerUserID: context.ownerUserID,
                 name: newProjectName,
-                description: draft.newProjectDescription,
-                projectTypeKey: draft.newProjectTypeKey
-                    ?? LocalAgentSkillCatalog.legacyProjectTypeKey
+                description: draft.newProjectDescription
             ).id
         }
         throw AgentGroupChatError.conflict

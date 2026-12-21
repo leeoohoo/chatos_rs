@@ -69,6 +69,22 @@ pub enum HostResult {
     SchedulerAdmissionUpdated {
         accepting_new_work: bool,
     },
+    DeviceTransfer {
+        result: crate::DeviceTransferResult,
+    },
+    DeviceAgentMemory {
+        thread_id: String,
+        context: Option<serde_json::Value>,
+    },
+    TaskMessageLocation {
+        location: crate::TaskMessageLocation,
+    },
+    TaskReviews {
+        page: crate::TaskReviewPage,
+    },
+    TaskDeliveryReviewed {
+        review: crate::TaskReview,
+    },
     MemorySyncStatus {
         status: LocalMemorySyncStatus,
     },
@@ -166,6 +182,9 @@ pub enum HostResult {
     },
     AgentTeamHookContext {
         contexts: Vec<String>,
+    },
+    ConversationSnapshot {
+        snapshot: crate::LocalConversationSnapshot,
     },
     Conversation {
         conversation: LocalConversationDetail,
@@ -268,6 +287,8 @@ pub struct LocalAgentHostSchedulerSnapshot {
     pub accepting_new_work: bool,
     #[serde(default)]
     pub active_memory_sync_items: usize,
+    #[serde(default)]
+    pub memory_worker_errors: u64,
     #[serde(default)]
     pub admission_in_flight_work_items: usize,
 }

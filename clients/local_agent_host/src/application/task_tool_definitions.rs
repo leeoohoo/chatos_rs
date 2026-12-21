@@ -56,7 +56,7 @@ pub fn task_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": LIST_TASKS_TOOL,
-            "description": "List durable tasks created from the current conversation/project. Use this before answering any question about current Task state instead of relying on conversation history or retained Memory. execution_status reports whether the worker finished; result_status is the dependency gate; effective_status is the state to use when deciding whether work succeeded or can unblock descendants. Results are newest-first, mark superseded historical Tasks, and never include another conversation or account.",
+            "description": "List durable tasks created from the current conversation/project. Use this for current Task state. This list contains no Git or filesystem history. To investigate project changes, arrange a project inspection using the available authorized tools. execution_status reports whether the worker finished; result_status is the dependency gate; effective_status is the state to use when deciding whether work succeeded or can unblock descendants. Results are newest-first, mark superseded historical Tasks, and never include another conversation or account.",
             "parameters": {
                 "type": "object",
                 "properties": {

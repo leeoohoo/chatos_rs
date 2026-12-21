@@ -6,6 +6,10 @@ final class RecordingTargetPickerViewModel: ObservableObject {
     @Published private(set) var targets: [NativeScreenRecordingTarget] = []
     @Published var selectedID: String?
     @Published var capturesSystemAudio = false
+    @Published var microphone = false
+    @Published var quality: RecordingQuality = .standard
+    @Published var hideControls = false
+    var onRegion: (() -> Void)?
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
 
@@ -88,6 +92,8 @@ struct RecordingTargetPickerView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button(isEnglish ? "Select region…" : "框选区域…") { viewModel.onRegion?() }
+                    .disabled(viewModel.isLoading || displayTargets.isEmpty)
             }
             .padding(.horizontal, 20)
             .frame(height: 72)
@@ -120,6 +126,20 @@ struct RecordingTargetPickerView: View {
 
             Divider()
             HStack(spacing: 14) {
+                Picker(isEnglish ? "Quality" : "画质", selection: $viewModel.quality) {
+                    Text(isEnglish ? "Compact" : "省空间").tag(RecordingQuality.compact)
+                    Text(isEnglish ? "Standard" : "标准").tag(RecordingQuality.standard)
+                    Text(isEnglish ? "High" : "高清").tag(RecordingQuality.high)
+                }.frame(width: 165)
+                if #available(macOS 15, *) {
+                    Toggle(isEnglish ? "Microphone" : "麦克风", isOn: $viewModel.microphone)
+                }
+                Spacer()
+                Toggle(isEnglish ? "Menu bar controls" : "隐藏浮条，使用菜单栏", isOn: $viewModel.hideControls)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            HStack(spacing: 14) {
                 Toggle(
                     isEnglish ? "Record system audio" : "录制系统声音",
                     isOn: $viewModel.capturesSystemAudio
@@ -134,7 +154,7 @@ struct RecordingTargetPickerView: View {
                     viewModel.start()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(viewModel.selectedTarget == nil)
+                .disabled(viewModel.isLoading || viewModel.selectedTarget == nil)
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
             }

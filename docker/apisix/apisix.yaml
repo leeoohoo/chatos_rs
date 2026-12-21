@@ -39,6 +39,7 @@ routes:
       request-id: *request_id
       uri-blocker: &block_internal_api
         block_rules:
+          - "^/api/admin/user-service/model-(?:configs|providers)(?:/|\\?|$)"
           - "^/api/(?:admin/(?:user-service|plugin-management|memory-engine|config-center)/|(?:user|plugin|plugins|memory|local)/)(?:api/)?internal(?:/|\\?|$)"
         rejected_code: 404
       client-control: &admin_api_body_limit
@@ -73,24 +74,6 @@ routes:
       timeout: *admin_api_timeout
       nodes:
         "plugin-management-backend:39260": 1
-
-  - id: admin-memory-engine-api
-    priority: 800
-    hosts: *admin_hosts
-    uri: /api/admin/memory-engine/*
-    plugins:
-      request-id: *request_id
-      uri-blocker: *block_internal_api
-      client-control: *admin_api_body_limit
-      proxy-rewrite:
-        regex_uri:
-          - "^/api/admin/memory-engine/?(.*)"
-          - "/api/memory-engine/v1/$1"
-    upstream:
-      type: roundrobin
-      timeout: *admin_api_timeout
-      nodes:
-        "memory-engine-backend:7081": 1
 
   - id: admin-config-center-api
     priority: 800
@@ -152,7 +135,7 @@ routes:
     plugins:
       request-id: *request_id
       redirect:
-        uri: https://admin.jgoool.com/memory
+        uri: https://admin.jgoool.com/
         ret_code: 302
 
   # Plugin artifacts remain public download resources even though the legacy
@@ -396,9 +379,9 @@ routes:
       nodes:
         "local-connector-service-backend:39230": 1
 
-  - id: memory-engine-api
+  - id: memory-device-sync
     priority: 520
-    uri: /api/memory/*
+    uri: /api/memory/device-sync
     plugins:
       request-id: *request_id
       uri-blocker: *block_internal_api
@@ -406,9 +389,7 @@ routes:
       client-control: *api_body_limit
       limit-req: *api_ip_rate_limit
       proxy-rewrite:
-        regex_uri:
-          - "^/api/memory/?(.*)"
-          - "/api/memory-engine/v1/$1"
+        uri: /api/memory-engine/v1/device-sync
     upstream:
       type: roundrobin
       timeout:

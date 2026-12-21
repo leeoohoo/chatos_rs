@@ -404,7 +404,7 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(firstStatementCount, 8)
 #endif
 #if DEBUG
-        XCTAssertEqual(retryStatementCount, 8)
+        XCTAssertEqual(retryStatementCount, 7) // Resume keeps the original snapshot.
 #endif
         XCTAssertEqual(try sqliteInt(
             url,

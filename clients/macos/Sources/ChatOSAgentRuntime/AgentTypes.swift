@@ -36,7 +36,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         }
         let visible = items.compactMap { item -> [String: Any]? in
             let kind = item["type"] as? String
-            if kind == "chatos_compacted_input" || (kind == "reasoning" && item["chatos_native"] != nil) {
+            if kind == "chatos_compacted_input"
+                || ((kind == "reasoning" || kind == "compaction") && item["chatos_native"] != nil) {
                 return nil
             }
             var copy = item

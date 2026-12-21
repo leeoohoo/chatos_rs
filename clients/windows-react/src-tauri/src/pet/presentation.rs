@@ -43,6 +43,7 @@ pub(super) async fn task_display_statuses(
     }
     let Ok(result) = manager
         .execute(HostCommand::ListTaskGraphs(ListTaskGraphsCommand {
+            project_id: None,
             owner_user_id: owner_user_id.to_owned(),
             scope: LocalTaskGraphListScope::Active,
             source_entity_type: None,

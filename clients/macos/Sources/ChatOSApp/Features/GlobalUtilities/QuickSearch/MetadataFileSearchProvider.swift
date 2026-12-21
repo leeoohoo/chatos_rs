@@ -12,7 +12,13 @@ enum MetadataFileSearchPolicy {
 }
 
 @MainActor
-final class MetadataFileSearchProvider {
+protocol FileSearchProviding: AnyObject {
+    func search(_ text: String) async -> [MetadataFileSearchRecord]
+    func cancel()
+}
+
+@MainActor
+final class MetadataFileSearchProvider: FileSearchProviding {
     private var activeSession: MetadataFileQuerySession?
 
     func search(_ text: String) async -> [MetadataFileSearchRecord] {

@@ -10,7 +10,6 @@ import type { RunInspectorPort } from "../../run-inspector/ports/RunInspectorPor
 import { useAgentManagementStore } from "../application/agentManagementStore";
 import { useAgentTeamStore } from "../application/agentTeamStore";
 import {
-  agentProfessionLabels,
   type AgentProfileEditorCatalog,
   type AgentProfileEditorData,
   type AgentProfileSummary,
@@ -22,7 +21,6 @@ import {
   AgentProfileActivity,
   AgentStaffingProposalPanel,
 } from "./AgentActivityViews";
-import { AgentSkillManagementSheet } from "./AgentSkillManagementSheet";
 import { AgentCard, AgentProfileEditor } from "./AgentProfileViews";
 import { AgentMemoryReviewButton } from "./AgentMemoryReview";
 import { AgentTeamCatalog } from "./AgentTeamCatalog";
@@ -32,7 +30,6 @@ import {
   InviteAgentToTeamSheet,
 } from "./AgentTeamSheets";
 import { Pagination } from "./AgentManagementUiPrimitives";
-import type { ChatOSLanguage } from "../../general-settings/domain/generalSettings";
 import { LocalAgentDocuments } from "./LocalAgentDocuments";
 import "./agentManagement.css";
 
@@ -53,8 +50,6 @@ export function AgentManagementView({
   runtimeSettingsPort,
   runInspectorPort,
   askUserPort,
-  contextLanguage = "zh-CN",
-  onContextLanguageChange = async () => undefined,
   onOpenRequirementSurveys = () => undefined,
   navigationTarget = null,
   onNavigationHandled = () => undefined,
@@ -68,8 +63,6 @@ export function AgentManagementView({
   runtimeSettingsPort?: ConversationRuntimeSettingsPort;
   runInspectorPort?: RunInspectorPort;
   askUserPort?: AskUserPort;
-  contextLanguage?: ChatOSLanguage;
-  onContextLanguageChange?(language: ChatOSLanguage): Promise<void> | void;
   onOpenRequirementSurveys?(): void;
   navigationTarget?: { roomId: string; todoId: string; requestId: number } | null;
   onNavigationHandled?(requestId: number): void;
@@ -115,7 +108,6 @@ export function AgentManagementView({
   const [directError, setDirectError] = useState<string | null>(null);
   const [activityRefreshSequence, setActivityRefreshSequence] = useState(0);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
-  const [showsSkillManagement, setShowsSkillManagement] = useState(false);
   const [showsTeamCreator, setShowsTeamCreator] = useState(false);
   const [showsAgentInvite, setShowsAgentInvite] = useState(false);
   const [documentsRefreshSequence, setDocumentsRefreshSequence] = useState(0);
@@ -154,7 +146,6 @@ export function AgentManagementView({
     setDirectError(null);
     setActivityRefreshSequence(0);
     setSelectedAgentId(null);
-    setShowsSkillManagement(false);
     setShowsTeamCreator(false);
     setShowsAgentInvite(false);
     setEditingTeamMemberId(null);
@@ -360,7 +351,7 @@ export function AgentManagementView({
           <div className="agent-management__navigation-group agent-management__navigation-group--private">
             <span>私聊</span>
             {visibleProfiles.slice(0, 10).map((profile) => (
-              <button key={profile.id} onClick={() => void openDirect(profile)} type="button"><span className="agent-management__navigation-avatar">{profile.name.slice(0, 1)}</span><b data-label={profile.name} /><small data-label={agentProfessionLabels[profile.professionKey] ?? "Agent"} /></button>
+              <button key={profile.id} onClick={() => void openDirect(profile)} type="button"><span className="agent-management__navigation-avatar">{profile.name.slice(0, 1)}</span><b data-label={profile.name} /></button>
             ))}
             {visibleProfiles.length === 0 && <small className="agent-management__navigation-empty">还没有私聊</small>}
           </div>
@@ -378,19 +369,14 @@ export function AgentManagementView({
             <p>{surface === "documents" ? "显示当前账户 Local Agent Host 保存的 Markdown 文档。" : surface === "teams" ? "按项目组织 Agent 团队。" : "管理 Agent、模型和权限。"}</p>
           </div>
           <div className="agent-management__actions">
-            {surface === "agents" ? <>
-              <button
-                disabled={!port.loadSkillCatalog || !port.saveSkillOverride || !port.resetSkillOverride}
-                onClick={() => setShowsSkillManagement(true)}
-                type="button"
-              >Skill 管理</button>
+            {surface === "agents" ?
               <button
                 className="primary-button"
                 disabled={isCatalogLoading || isEditorLoading || preparingId === "new-agent"}
                 onClick={() => void openEditor(null)}
                 type="button"
               >{preparingId === "new-agent" ? "准备中…" : "＋ 创建 Agent"}</button>
-            </> : surface === "documents" ? <button aria-label="刷新本地 Agent 文档" onClick={() => setDocumentsRefreshSequence((value) => value + 1)} type="button">↻ 刷新</button> : <>
+            : surface === "documents" ? <button aria-label="刷新本地 Agent 文档" onClick={() => setDocumentsRefreshSequence((value) => value + 1)} type="button">↻ 刷新</button> : <>
               <button
                 className="primary-button"
                 disabled={!port.createTeam || projects.length === 0 || isCreatingTeam}
@@ -525,15 +511,6 @@ export function AgentManagementView({
           onSave={async (input) => {
             if (await saveProfile(port, input)) setEditor(null);
           }}
-        />
-      )}
-      {showsSkillManagement && (
-        <AgentSkillManagementSheet
-          initialLanguage={contextLanguage}
-          ownerUserId={ownerUserId}
-          port={port}
-          onClose={() => setShowsSkillManagement(false)}
-          onLanguageChange={onContextLanguageChange}
         />
       )}
       {showsTeamCreator && (

@@ -13,7 +13,11 @@ fn agent_context_requires_a_matching_contact_resource() {
     .unwrap()
     .unwrap();
     assert_eq!(normalized["agent_id"], "agent-1");
-    assert_eq!(normalized["profession_key"], "software_engineer");
+    assert!(normalized.get("profession_key").is_none());
+    let mut current = agent_context();
+    current["agent_execution_context"].as_object_mut().unwrap()
+        .retain(|key, _| !key.starts_with("profession_"));
+    assert_eq!(normalized_agent_execution_context(&current, "agent-direct-v2-room-1", Some(&resource), None).unwrap(), Some(normalized));
     assert!(normalized_agent_execution_context(
         &agent_context(),
         "agent-direct-v2-room-1",
@@ -63,7 +67,7 @@ fn ordinary_conversation_identity_comes_from_the_client_and_matches_its_resource
 }
 
 #[test]
-fn agent_context_rejects_unknown_fields_and_bad_skill_hashes() {
+fn agent_context_rejects_unknown_fields_and_partial_legacy_bundles() {
     let resource = LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Contact,
         resource_id: "agent-1".into(),
@@ -78,10 +82,10 @@ fn agent_context_rejects_unknown_fields_and_bad_skill_hashes() {
     )
     .is_err());
 
-    let mut bad_hash = agent_context();
-    bad_hash["agent_execution_context"]["profession_skill_sha256"] = json!("ABC");
+    let mut incomplete = agent_context();
+    incomplete["agent_execution_context"].as_object_mut().unwrap().remove("profession_label");
     assert!(normalized_agent_execution_context(
-        &bad_hash,
+        &incomplete,
         "agent-direct-v2-room-1",
         Some(&resource),
         None,

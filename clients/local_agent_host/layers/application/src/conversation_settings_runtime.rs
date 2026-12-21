@@ -72,7 +72,11 @@ fn validate_thinking_level(
         return Ok(());
     };
     if let Some(capability) = chatos_ai_runtime::model_reasoning::capabilities_for_model(model) {
-        return if reasoning_enabled && capability.levels.iter().any(|accepted| accepted == level) {
+        // Both desktop pickers offer "auto" alongside the explicit efforts.
+        // The planner omits the effort from the provider request in this mode.
+        let selectable =
+            level == "auto" || capability.levels.iter().any(|accepted| accepted == level);
+        return if reasoning_enabled && selectable {
             Ok(())
         } else {
             Err(LocalAgentRuntimeError::InvalidRequest(format!(
@@ -80,19 +84,7 @@ fn validate_thinking_level(
             )))
         };
     }
-    let normalized_provider = provider.trim().to_ascii_lowercase();
-    let provider = match normalized_provider.as_str() {
-        "openai" | "gpt" => "gpt",
-        "kimik2" | "kimi" | "moonshot" => "kimi",
-        "openai-compatible" | "openai_compatible" | "compatible" => "openai_compatible",
-        value => value,
-    };
-    let accepted = match provider {
-        "gpt" => &["none", "minimal", "low", "medium", "high", "xhigh"][..],
-        "deepseek" => &["none", "low", "medium", "high", "max"][..],
-        "kimi" => &["none", "auto", "low", "medium", "high", "xhigh"][..],
-        _ => &["none", "low", "medium", "high", "xhigh"][..],
-    };
+    let accepted = chatos_ai_runtime::model_config::supported_thinking_levels(provider);
     if !accepted.contains(&level) {
         return Err(LocalAgentRuntimeError::InvalidRequest(format!(
             "selected_thinking_level is not supported by provider {provider}"
@@ -113,14 +105,35 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn model_specific_levels_reject_invalid_efforts_and_allow_max() {
-        for provider in ["gpt", "openai_compatible", "my_api"] {
-            for level in ["low", "medium", "high", "xhigh", "max"] {
+    fn direct_protocol_presets_accept_their_vendor_levels() {
+        for (provider, level) in [
+            ("deepseek_responses", "max"),
+            ("kimi_responses", "auto"),
+            ("openai_responses", "minimal"),
+            ("glm_responses", "high"),
+        ] {
+            assert!(validate_thinking_level(provider, "demo", Some(level), true).is_ok());
+        }
+    }
+
+    #[test]
+    fn model_specific_levels_allow_automatic_or_explicit_reasoning_only() {
+        for provider in [
+            "gpt",
+            "openai_compatible",
+            "my_api",
+            "auto_responses",
+            "chat_compatible",
+        ] {
+            for level in ["auto", "low", "medium", "high", "xhigh", "max"] {
                 assert!(
                     validate_thinking_level(provider, "gpt-6.1-sol", Some(level), true).is_ok()
                 );
+                assert!(
+                    validate_thinking_level(provider, "gpt-6.1-sol", Some(level), false).is_err()
+                );
             }
-            for level in ["none", "minimal", "auto"] {
+            for level in ["none", "minimal", "unknown"] {
                 assert!(validate_thinking_level(
                     provider,
                     "gpt-6.1-sol",
@@ -130,6 +143,7 @@ mod tests {
                 .is_err());
             }
         }
+        assert!(validate_thinking_level("gpt", "demo", Some("auto"), true).is_err());
     }
 
     fn request(command_id: &str, command: HostCommand) -> HostRequestEnvelope {
@@ -179,6 +193,54 @@ mod tests {
             reasoning_enabled: true,
             expected_version,
         }
+    }
+
+    #[tokio::test]
+    async fn automatic_reasoning_survives_creation_and_switching_back_from_an_explicit_level() {
+        let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+        let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
+        runtime.initialize("user-1").await.unwrap();
+        let mut snapshot = model("user-1");
+        snapshot.model = "gpt-6.1-sol".into();
+        snapshot.provider = "auto_responses".into();
+        snapshot.thinking_level = None;
+        runtime
+            .try_handle(request(
+                "register",
+                HostCommand::PutModelConfigSnapshot(PutModelConfigSnapshotCommand { snapshot }),
+            ))
+            .await
+            .unwrap();
+
+        for (version, level) in [(None, "auto"), (Some(1), "high"), (Some(2), "auto")] {
+            let mut input = settings(version);
+            input.selected_thinking_level = Some(level.into());
+            runtime
+                .try_handle(request(
+                    &format!("save-{}", version.unwrap_or_default()),
+                    HostCommand::PutConversationRuntimeSettings(input),
+                ))
+                .await
+                .unwrap();
+        }
+        let result = runtime
+            .try_handle(request(
+                "read",
+                HostCommand::GetConversationRuntimeSettings(
+                    GetConversationRuntimeSettingsCommand {
+                        owner_user_id: "user-1".into(),
+                        conversation_id: "conversation-1".into(),
+                    },
+                ),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, HostResult::ConversationRuntimeSettings { settings }
+            if settings.version == 3 && settings.reasoning_enabled
+            && settings.selected_thinking_level.as_deref() == Some("auto")
+            && settings.remote_connection_id.as_deref() == Some("connection-1"))
+        );
     }
 
     #[tokio::test]

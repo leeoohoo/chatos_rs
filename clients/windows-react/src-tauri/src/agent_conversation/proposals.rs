@@ -6,7 +6,6 @@ use queries::*;
 
 use super::team_todo::{resolve_agent_reference, todo_planning_reference};
 use super::*;
-use crate::agent_professions::PROFESSION_KEYS;
 use rusqlite::Transaction;
 use serde_json::Value;
 
@@ -15,7 +14,7 @@ const STAFF_TERMINATE: &str = "agent.staff.terminate";
 const LEGACY_PROJECT_STEWARD: &str = "builtin.project-steward";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AgentCreationProposalDraft {
     pub(crate) name: String,
     pub(crate) role: String,
@@ -24,7 +23,6 @@ pub(crate) struct AgentCreationProposalDraft {
     pub(crate) role_prompt: String,
     pub(crate) model_config_id: String,
     pub(crate) thinking_level: Option<String>,
-    pub(crate) profession_key: String,
     #[serde(default)]
     pub(crate) rationale: String,
 }
@@ -70,7 +68,6 @@ pub(crate) struct AgentStaffingProposal {
     responsibility: Option<String>,
     role_prompt: Option<String>,
     thinking_level: Option<String>,
-    profession_key: Option<String>,
     rationale: Option<String>,
     target_team_id: Option<String>,
     target_agent_id: Option<String>,
@@ -111,7 +108,6 @@ impl AgentConversationStore {
         responsibility: &str,
         role_prompt: &str,
         thinking_level: Option<&str>,
-        profession_key: &str,
         rationale: &str,
         now_unix_ms: i64,
     ) -> Result<(AgentCommunicationToolBinding, Value), String> {
@@ -121,7 +117,6 @@ impl AgentConversationStore {
             responsibility,
             role_prompt,
             thinking_level,
-            profession_key,
             rationale,
         )?;
         validate_proposal_request(run_id, request_key, now_unix_ms)?;
@@ -141,7 +136,6 @@ impl AgentConversationStore {
             thinking_level: thinking_level
                 .map(str::to_owned)
                 .or_else(|| binding.thinking_level.clone()),
-            profession_key: profession_key.to_owned(),
             rationale: rationale.to_owned(),
         };
         validate_creation_draft(&draft)?;
@@ -385,7 +379,6 @@ fn validate_creation_fields(
     responsibility: &str,
     role_prompt: &str,
     thinking_level: Option<&str>,
-    profession_key: &str,
     rationale: &str,
 ) -> Result<(), String> {
     validate_text(name, 120, false).map_err(|_| proposal_input_error())?;
@@ -393,14 +386,12 @@ fn validate_creation_fields(
     validate_text(responsibility, 8_000, true).map_err(|_| proposal_input_error())?;
     validate_text(role_prompt, 32_000, false).map_err(|_| proposal_input_error())?;
     validate_text(rationale, 4_000, true).map_err(|_| proposal_input_error())?;
-    if !PROFESSION_KEYS.contains(&profession_key)
-        || thinking_level.is_some_and(|level| {
-            !matches!(
-                level,
-                "auto" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-            )
-        })
-    {
+    if thinking_level.is_some_and(|level| {
+        !matches!(
+            level,
+            "auto" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
+    }) {
         return Err(proposal_input_error());
     }
     Ok(())
@@ -413,7 +404,6 @@ fn validate_creation_draft(draft: &AgentCreationProposalDraft) -> Result<(), Str
         &draft.responsibility,
         &draft.role_prompt,
         draft.thinking_level.as_deref(),
-        &draft.profession_key,
         &draft.rationale,
     )?;
     validate_identifier(&draft.model_config_id).map_err(|_| proposal_store_error())

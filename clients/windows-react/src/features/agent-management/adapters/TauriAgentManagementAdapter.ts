@@ -38,12 +38,6 @@ import { memoryReviewObservationSchema, type AgentMemoryReviewInput } from "../d
 import type { AgentManagementPort } from "../ports/AgentManagementPort";
 import { mediaStudioHistoryPageSchema } from "../../media-studio/domain/mediaStudio";
 import {
-  agentSkillCatalogSchema,
-  agentSkillDefinitionSchema,
-  type AgentSkillKind,
-  type AgentSkillMutationInput,
-} from "../domain/agentSkillManagement";
-import {
   requirementSurveyListSchema,
   requirementSurveySchema,
   type RequirementSurveyAnswers,
@@ -133,24 +127,6 @@ export class TauriAgentManagementAdapter implements AgentManagementPort {
     return z.boolean().parse(await invoke("save_agent_artifact", {
       ownerUserId, artifactId, name, expectedSize, expectedSha256,
     }));
-  }
-
-  async loadSkillCatalog(ownerUserId: string) {
-    return agentSkillCatalogSchema.parse(
-      await invoke("load_agent_skill_catalog", { ownerUserId }),
-    );
-  }
-
-  async saveSkillOverride(ownerUserId: string, input: AgentSkillMutationInput) {
-    return agentSkillDefinitionSchema.parse(
-      await invoke("save_agent_skill_override", { ownerUserId, input }),
-    );
-  }
-
-  async resetSkillOverride(ownerUserId: string, kind: AgentSkillKind, key: string) {
-    return agentSkillDefinitionSchema.parse(
-      await invoke("reset_agent_skill_override", { ownerUserId, kind, key }),
-    );
   }
 
   async reviewMemory(input: AgentMemoryReviewInput) {

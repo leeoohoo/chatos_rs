@@ -16,6 +16,7 @@ struct SettingsView: View {
             List(selection: $selection) {
                 Section("ChatOS") {
                     settingsRow(.general)
+                    settingsRow(.voice)
                     settingsRow(.wechatCompanion)
                     settingsRow(.pet)
                     settingsRow(.globalUtilities)
@@ -77,6 +78,11 @@ struct SettingsView: View {
         switch selection {
         case .general:
             generalSettings
+        case .voice:
+            if case let .authenticated(session) = model.authentication.phase {
+                AgentVoiceSettingsView(owner: session.user.id)
+                    .id(session.user.id)
+            }
         case .wechatCompanion:
             WeChatCompanionSettingsView(service: model.wechatCompanionService)
         case .pet:
@@ -229,7 +235,7 @@ struct SettingsView: View {
         case .approvals: LocalConnectorApprovalsView(viewModel: model.localConnectorControl)
         case .runtime: LocalConnectorRuntimePermissionsView(viewModel: model.localConnectorControl)
         case .sandbox: LocalConnectorSandboxView(viewModel: model.localConnectorControl)
-        case .general, .wechatCompanion, .pet, .globalUtilities: EmptyView()
+        case .general, .voice, .wechatCompanion, .pet, .globalUtilities: EmptyView()
         }
     }
 
@@ -281,12 +287,13 @@ private struct ConnectorSettingsBanner: View {
 }
 
 private enum SettingsSection: String, CaseIterable, Hashable {
-    case general, wechatCompanion, pet, globalUtilities, cloudAI, connection, plugins, approvals, runtime, sandbox
+    case general, voice, wechatCompanion, pet, globalUtilities, cloudAI, connection, plugins, approvals, runtime, sandbox
 
     func title(language: ChatOSLanguage) -> String {
         if language == .english {
             switch self {
             case .general: return "General & Account"
+            case .voice: return "Voice Calls"
             case .wechatCompanion: return "WeChat Companion"
             case .pet: return "Pet"
             case .globalUtilities: return "Global Utilities"
@@ -300,6 +307,7 @@ private enum SettingsSection: String, CaseIterable, Hashable {
         }
         return switch self {
         case .general: "常规与账号"
+        case .voice: "语音通话"
         case .wechatCompanion: "微信小程序"
         case .pet: "宠物"
         case .globalUtilities: "全局工具"
@@ -315,6 +323,7 @@ private enum SettingsSection: String, CaseIterable, Hashable {
     var systemImage: String {
         return switch self {
         case .general: "gearshape"
+        case .voice: "waveform"
         case .wechatCompanion: "qrcode.viewfinder"
         case .pet: "pawprint.fill"
         case .globalUtilities: "command.square.fill"
@@ -338,6 +347,7 @@ private enum SettingsSection: String, CaseIterable, Hashable {
         case .runtime: "SYSTEM ACCESS"
         case .sandbox: "PERMISSION POLICY"
         case .general: "SETTINGS"
+        case .voice: "VOICE CALLS"
         case .wechatCompanion: "WECHAT COMPANION"
         }
     }
@@ -346,6 +356,7 @@ private enum SettingsSection: String, CaseIterable, Hashable {
         if language == .english {
             switch self {
             case .general: return "Manage interface language and the current account."
+            case .voice: return "Choose a voice or import an audio file."
             case .wechatCompanion: return "Bind WeChat and manage Mini Program sessions."
             case .pet: return "Manage the global pet and event notifications outside the main window."
             case .globalUtilities: return "Manage global shortcuts, capture, clipboard history, and quick search."
@@ -359,6 +370,7 @@ private enum SettingsSection: String, CaseIterable, Hashable {
         }
         return switch self {
         case .general: "管理界面语言与当前账号。"
+        case .voice: "选择通话音色或导入音频文件。"
         case .wechatCompanion: "绑定微信并管理小程序登录设备。"
         case .pet: "管理脱离主窗口显示的全局宠物与事件提醒。"
         case .globalUtilities: "管理全局快捷键、截屏录屏、剪贴板历史和快速搜索。"
@@ -373,7 +385,7 @@ private enum SettingsSection: String, CaseIterable, Hashable {
 
     var connectorTab: LocalConnectorControlTab? {
         switch self {
-        case .general, .wechatCompanion, .pet, .globalUtilities: nil
+        case .general, .voice, .wechatCompanion, .pet, .globalUtilities: nil
         case .cloudAI: .models
         case .connection: .connection
         case .plugins: .plugins

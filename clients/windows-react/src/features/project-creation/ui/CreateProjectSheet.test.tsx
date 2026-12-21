@@ -5,13 +5,6 @@ import { CreateProjectSheet } from "./CreateProjectSheet";
 
 function port(): ProjectCreationPort {
   return {
-    listProjectTypes: vi.fn().mockResolvedValue([{
-      key: "software_development",
-      label: "通用软件开发",
-      description: "无法进一步归类的软件项目。",
-      categoryKey: "software_product",
-      categoryLabel: "软件与数字产品",
-    }]),
     pickProjectDirectory: vi.fn().mockResolvedValue({
       selectionId: "selection-1",
       directoryName: "repo",
@@ -21,7 +14,6 @@ function port(): ProjectCreationPort {
       id: "project-1",
       name: "Local",
       revision: 1,
-      projectTypeKey: "software_development",
     }),
   };
 }
@@ -43,7 +35,7 @@ describe("CreateProjectSheet", () => {
         onCreated={() => order.push("created")}
       />,
     );
-    await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "选择文件夹…" }));
     await screen.findByText("repo");
     const name = screen.getByRole("textbox", { name: "项目名称" });

@@ -63,6 +63,9 @@ impl StoryMemoryAdapter {
         authentication: &AuthenticationManager,
         owner_user_id: &str,
     ) -> Result<Self, String> {
+        if crate::authentication::device::enabled() {
+            return Err(memory_configuration_error());
+        }
         let token = authentication.access_token_for_owner(owner_user_id).await?;
         let assertion_http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -202,8 +205,7 @@ impl StoryMemoryAdapter {
         validate_scope(scope, owner_user_id)?;
         if capability.revision.trim().is_empty()
             || capability.protocol_overhead_estimator_id.trim().is_empty()
-            || capability.context_window_tokens < 2_048
-            || capability.output_reserve_tokens < 256
+            || capability.output_reserve_tokens == 0
             || capability.output_reserve_tokens >= capability.context_window_tokens
             || query_text.trim().is_empty()
             || current_turn_id.trim().is_empty()
@@ -300,10 +302,13 @@ pub(super) fn bind_memory(
     run: &mut StoryPlanningRun,
     owner_user_id: &str,
     now_unix_ms: u64,
+    device: bool,
 ) -> Result<(), String> {
     if let Some(memory) = run.checkpoint.memory.as_ref() {
+        if memory.device != device || run.uses_cloud_memory == device {
+            return Err("运行记录属于另一种记忆模式，请切回原模式或启动新的规划。".into());
+        }
         validate_checkpoint(run, owner_user_id, memory)?;
-        run.uses_cloud_memory = true;
         return Ok(());
     }
     if run.checkpoint.model_calls != 0
@@ -334,6 +339,7 @@ pub(super) fn bind_memory(
         runtime_scope: run.checkpoint.scope.clone(),
     };
     run.checkpoint.memory = Some(StoryAgentMemoryCheckpoint {
+        device,
         scope,
         record_epoch_unix_ms: now_unix_ms,
         pinned_message_count: run.checkpoint.messages.len(),
@@ -342,13 +348,15 @@ pub(super) fn bind_memory(
         thread_created: false,
         sync_in_flight_end: None,
     });
-    run.uses_cloud_memory = true;
+    run.uses_cloud_memory = !device;
     validate_memory(run, owner_user_id)
 }
 
 pub(super) fn validate_memory(run: &StoryPlanningRun, owner_user_id: &str) -> Result<(), String> {
     match run.checkpoint.memory.as_ref() {
-        Some(memory) if run.uses_cloud_memory => validate_checkpoint(run, owner_user_id, memory),
+        Some(memory) if run.uses_cloud_memory != memory.device => {
+            validate_checkpoint(run, owner_user_id, memory)
+        }
         None if !run.uses_cloud_memory => Ok(()),
         _ => Err(memory_contract_error()),
     }

@@ -26,8 +26,6 @@ use crate::models::ConfigDefinitionRecord;
 mod configuration_center;
 #[path = "builtin/local_connector.rs"]
 mod local_connector;
-#[path = "builtin/memory_engine.rs"]
-mod memory_engine;
 #[path = "builtin/plugin_management.rs"]
 mod plugin_management;
 #[path = "builtin/shared_agent.rs"]
@@ -42,7 +40,6 @@ pub fn builtin_definitions() -> Vec<ConfigDefinitionRecord> {
     definitions.extend(shared_agent::definitions(&now));
     definitions.extend(local_connector::definitions(&now));
     definitions.extend(plugin_management::definitions(&now));
-    definitions.extend(memory_engine::definitions(&now));
     definitions.extend(user_service::definitions(&now));
     definitions.extend(postgres_definitions(&now));
     definitions
@@ -117,14 +114,6 @@ fn postgres_definitions(now: &str) -> Vec<ConfigDefinitionRecord> {
             "Local Connector",
             1,
             8_500,
-        ),
-        (
-            "memory_engine",
-            "memory-engine",
-            "MEMORY_ENGINE",
-            "Memory Engine",
-            2,
-            8_800,
         ),
     ] {
         let category = format!("{display_name} / PostgreSQL");

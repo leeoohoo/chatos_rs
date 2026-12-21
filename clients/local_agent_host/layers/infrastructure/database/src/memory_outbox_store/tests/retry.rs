@@ -242,3 +242,132 @@ async fn mutable_program_projection_rearms_a_synced_record_with_new_content() {
     assert_eq!(updated.attempt_count, 0);
     assert!(updated.version > claimed.version);
 }
+
+#[tokio::test]
+async fn invalid_json_is_isolated_atomically_and_does_not_block_the_next_record() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    storage
+        .configure_memory_projection("alice", "device", 1)
+        .await
+        .unwrap();
+    for (i, id) in ["broken", "good"].iter().enumerate() {
+        storage.enqueue_memory_record(id, "alice", "device", "thread",
+            &json!({"metadata":{"conversation_id":"chat","memory_project_id":"p"},"role":"user"}),
+            10 + i as i64).await.unwrap();
+    }
+    sqlx::query("UPDATE local_memory_outbox SET payload_json='{corrupt' WHERE record_id='broken'")
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .list_pending_conversation_memory_records("alice", "thread", "chat")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        storage
+            .find_pending_project_memory_records("alice", "device", "p", &[], None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    sqlx::query(
+        "CREATE TRIGGER fail_quarantine BEFORE INSERT ON local_memory_quarantine
+        BEGIN SELECT RAISE(ABORT, 'unavailable'); END",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    assert!(storage
+        .claim_next_memory_record("alice", "a", 20, 50)
+        .await
+        .is_err());
+    assert_eq!(
+        storage
+            .get_memory_sync_status("alice", "device")
+            .await
+            .unwrap()
+            .pending_count,
+        2
+    );
+    sqlx::query("DROP TRIGGER fail_quarantine")
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    let claimed = storage
+        .claim_next_memory_record("alice", "b", 21, 51)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.record_id, "good");
+    let status = storage
+        .get_memory_sync_status("alice", "device")
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            status.quarantined_count,
+            status.syncing_count,
+            status.unsynced_count()
+        ),
+        (1, 1, 2)
+    );
+    assert!(!serde_json::to_string(&status).unwrap().contains("corrupt"));
+    assert_eq!(
+        storage
+            .get_memory_sync_status("bob", "device")
+            .await
+            .unwrap()
+            .quarantined_count,
+        0
+    );
+    let raw: String = sqlx::query_scalar(
+        "SELECT payload_json FROM local_memory_quarantine WHERE record_id='broken'",
+    )
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(raw, "{corrupt");
+}
+
+#[tokio::test]
+async fn pruning_after_clock_rollback_preserves_the_new_receipt_and_stays_bounded() {
+    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    sqlx::query(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+        INSERT INTO local_memory_outbox(record_id,tenant_id,source_id,thread_id,payload_json,status,
+                created_at_unix_ms,updated_at_unix_ms)
+        SELECT 'future-'||n, 'alice','device','thread','{}','synced',10000,10000 FROM seq",
+    )
+    .execute(&storage.pool)
+    .await
+    .unwrap();
+    for id in ["one", "two"] {
+        storage
+            .enqueue_memory_record(id, "alice", "device", "thread", &json!({}), 10)
+            .await
+            .unwrap();
+        let record = storage
+            .claim_next_memory_record("alice", "claim", 11, 30)
+            .await
+            .unwrap()
+            .unwrap();
+        let receipt = storage
+            .complete_memory_record("device", id, "claim", record.version, 12)
+            .await
+            .unwrap();
+        assert_eq!(receipt.status, LocalMemoryOutboxStatus::Synced);
+        assert_eq!(
+            storage
+                .get_memory_sync_status("alice", "device")
+                .await
+                .unwrap()
+                .synced_count,
+            1000
+        );
+    }
+}

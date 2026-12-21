@@ -38,6 +38,9 @@ pub fn is_missing_tool_call_error(err: &str) -> bool {
 pub fn is_context_length_exceeded_error(err: &str) -> bool {
     let message = err.to_lowercase();
     message.contains("context_length_exceeded")
+        || message.contains("context_window_exceeded")
+        || message.contains("prompt is too long")
+        || message.contains("input token count exceeds")
         || message.contains("input exceeds the context window")
         || message.contains("maximum context length")
         || (message.contains("context window") && message.contains("exceed"))

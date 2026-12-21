@@ -451,9 +451,6 @@ private struct ComposerControls: View {
         }) {
             return selected.displayName
         }
-        if let first = runtime.availableModels.first {
-            return first.displayName
-        }
         return language.localized("选择模型", english: "Select Model")
     }
 

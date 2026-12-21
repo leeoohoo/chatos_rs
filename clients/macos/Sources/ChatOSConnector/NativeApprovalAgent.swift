@@ -98,17 +98,14 @@ struct NativeApprovalAgent: Sendable {
         policy: AgentRunPolicy,
         thinkingLevel: String?
     ) throws -> any AgentModelClient {
-        let reserve = model.capability.outputReserveTokens
-        let maximumOutputTokens = model.maxOutputTokens ?? reserve
-        guard maximumOutputTokens > 0, maximumOutputTokens <= reserve else {
+        let maximumOutputTokens = model.maxOutputTokens
+        if let maximumOutputTokens, maximumOutputTokens <= 0 {
             throw AgentRuntimeError.invalidPolicy
         }
         return try AgentResponsesModelClient(
             baseURL: model.baseURL, model: model.model, apiKey: model.apiKey,
             thinking: thinkingLevel, maximumOutputTokens: maximumOutputTokens,
-            temperature: model.temperature ?? 0,
-            promptCacheKey: "approval-agent:\(model.configID)",
-            compactionThreshold: model.capability.contextWindowTokens - model.capability.outputReserveTokens,
+            temperature: model.temperature,
             capabilitySnapshot: model.capability, provider: model.provider
         )
     }

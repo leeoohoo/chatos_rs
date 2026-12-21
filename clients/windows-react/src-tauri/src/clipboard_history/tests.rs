@@ -18,6 +18,21 @@ fn store_deduplicates_pins_orders_and_removes_payloads() {
 }
 
 #[test]
+fn restoration_promotes_existing_record_and_clear_keeps_pins() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ClipboardHistoryStore::open(directory.path().into()).unwrap();
+    let first = store.add(text("first")).unwrap();
+    let second = store.add(text("second")).unwrap();
+    store.record_use(first.id).unwrap();
+    assert_eq!(store.entries(500).unwrap()[0].id, first.id);
+    store.set_pinned(second.id, true).unwrap();
+    store.clear().unwrap();
+    assert_eq!(store.entries(500).unwrap().len(), 1);
+    assert!(store.payload(&second).is_ok());
+    assert!(!directory.path().join(first.payload_reference).exists());
+}
+
+#[test]
 fn store_rejects_a_non_file_database_destination() {
     let directory = tempfile::tempdir().unwrap();
     fs::create_dir(directory.path().join("clipboard.sqlite3")).unwrap();

@@ -4,7 +4,6 @@ export const localProjectSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   revision: z.number().int().positive(),
-  projectTypeKey: z.string().min(1),
 });
 
 export const workspaceContactSchema = z.object({

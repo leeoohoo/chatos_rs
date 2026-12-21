@@ -8,7 +8,6 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
     public let modelConfigID: String
     public let policy: AgentRunPolicy
     public let profileUpdatedAtUnixMs: Int64?
-    public let progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot?
     public var checkpoint: AgentRunCheckpoint
     public var events: [AgentRunEvent]
     public let createdAtUnixMs: Int64
@@ -21,7 +20,6 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
         modelConfigID: String,
         policy: AgentRunPolicy,
         profileUpdatedAtUnixMs: Int64? = nil,
-        progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot? = nil,
         checkpoint: AgentRunCheckpoint,
         events: [AgentRunEvent] = [],
         createdAtUnixMs: Int64,
@@ -32,7 +30,6 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
         self.modelConfigID = modelConfigID
         self.policy = policy
         self.profileUpdatedAtUnixMs = profileUpdatedAtUnixMs
-        self.progressiveSkillSnapshot = progressiveSkillSnapshot
         self.checkpoint = checkpoint
         self.events = events
         self.createdAtUnixMs = createdAtUnixMs

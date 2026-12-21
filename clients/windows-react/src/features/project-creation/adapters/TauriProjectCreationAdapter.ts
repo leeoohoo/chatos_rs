@@ -1,21 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { z } from "zod";
 import {
   createdLocalProjectSchema,
   projectDirectorySelectionSchema,
-  projectTypeDefinitionSchema,
   type CreateLocalProjectInput,
   type CreatedLocalProject,
   type ProjectDirectorySelection,
-  type ProjectTypeDefinition,
 } from "../domain/projectCreation";
 import type { ProjectCreationPort } from "../ports/ProjectCreationPort";
 
 export class TauriProjectCreationAdapter implements ProjectCreationPort {
-  async listProjectTypes(): Promise<ProjectTypeDefinition[]> {
-    return z.array(projectTypeDefinitionSchema).parse(await invoke("list_project_types"));
-  }
-
   async pickProjectDirectory(
     ownerUserId: string,
     presentationId: string,
@@ -39,7 +32,6 @@ export class TauriProjectCreationAdapter implements ProjectCreationPort {
       selectionId: input.selectionId,
       name: input.name,
       description: input.description,
-      projectTypeKey: input.projectTypeKey,
     }));
   }
 }

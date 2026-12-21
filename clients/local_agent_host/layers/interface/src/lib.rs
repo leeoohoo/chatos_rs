@@ -16,6 +16,8 @@ mod account_scope;
 mod artifact;
 mod control_plane;
 mod conversation;
+mod delivery;
+pub use delivery::*;
 mod hook;
 mod memory;
 mod notepad;
@@ -35,7 +37,9 @@ pub use task_evidence::{
 };
 mod task_followup;
 mod task_refresh;
-pub use task_refresh::{LocalMessageTaskGraphSummary, LocalTaskGraphRefreshPolicy};
+pub use task_refresh::{
+    LocalDeliveryTask, LocalMessageTaskGraphSummary, LocalTaskGraphRefreshPolicy,
+};
 mod task_input;
 mod task_write_scope;
 pub use task_input::{TaskInputSummary, TaskRetry, TaskToolOptions};
@@ -58,16 +62,16 @@ pub use control_plane::{
 pub use conversation::{
     CancelConversationTurnCommand, CreateConversationCommand, GetConversationAttachmentCommand,
     GetConversationCommand, GetConversationContextCommand, GetConversationHistoryCommand,
-    GetConversationRuntimeSettingsCommand, GuideConversationTurnCommand, ListConversationsCommand,
-    LocalConversationAttachmentRecord, LocalConversationAttachmentSpec, LocalConversationDetail,
-    LocalConversationHistoryPage, LocalConversationMessageRecord, LocalConversationMessageRole,
-    LocalConversationPage, LocalConversationRecord, LocalConversationReply,
-    LocalConversationResourceBinding, LocalConversationResourceKind,
-    LocalConversationRuntimeSettings, LocalConversationTurnRecord, LocalConversationTurnStart,
-    LocalConversationTurnStatus, LocalConversationTurnUpdate,
-    PutConversationRuntimeSettingsCommand, ResumeConversationTurnCommand,
-    StartConversationTurnCommand, LOCAL_CONVERSATION_MAX_ATTACHMENTS,
-    LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
+    GetConversationRuntimeSettingsCommand, GetConversationSnapshotCommand,
+    GuideConversationTurnCommand, ListConversationsCommand, LocalConversationAttachmentRecord,
+    LocalConversationAttachmentSpec, LocalConversationDetail, LocalConversationHistoryPage,
+    LocalConversationMessageRecord, LocalConversationMessageRole, LocalConversationPage,
+    LocalConversationRecord, LocalConversationReply, LocalConversationResourceBinding,
+    LocalConversationResourceKind, LocalConversationRuntimeSettings, LocalConversationSnapshot,
+    LocalConversationTurnRecord, LocalConversationTurnStart, LocalConversationTurnStatus,
+    LocalConversationTurnUpdate, PutConversationRuntimeSettingsCommand,
+    ResumeConversationTurnCommand, StartConversationTurnCommand,
+    LOCAL_CONVERSATION_MAX_ATTACHMENTS, LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
 };
 pub use hook::{
     ListPluginHookBundleRecordsCommand, ListPluginHookBundlesCommand,
@@ -78,7 +82,11 @@ pub use hook::{
     LOCAL_PLUGIN_HOOK_HISTORY_MAX_PAGE_SIZE, LOCAL_PLUGIN_HOOK_MAX_BUNDLES,
     LOCAL_PLUGIN_HOOK_MAX_DEFINITIONS,
 };
-pub use memory::{GetMemorySyncStatusCommand, LocalMemorySyncStatus};
+pub use memory::{
+    DeviceAgentMemoryCommand, DeviceAgentMemoryOperation, DeviceAgentMessage, DeviceTransferAction,
+    DeviceTransferCommand, DeviceTransferResult, GetMemorySyncStatusCommand, LocalMemorySyncStatus,
+    MAX_DEVICE_COMPOSE_TOKENS,
+};
 pub use notepad::{
     CreateNotepadFolderCommand, CreateNotepadNoteCommand, DeleteNotepadFolderCommand,
     DeleteNotepadNoteCommand, GetNotepadNoteCommand, InitializeNotepadCommand,

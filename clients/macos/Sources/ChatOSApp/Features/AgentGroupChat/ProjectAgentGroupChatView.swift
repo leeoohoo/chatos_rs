@@ -7,6 +7,7 @@ enum AgentTeamSection: String, CaseIterable, Identifiable {
     case overview = "总览"
     case chat = "聊天"
     case tasks = "任务"
+    case delivery = "交付中心"
     case assets = "共享资产"
     case runs = "运行"
 
@@ -200,6 +201,15 @@ struct ProjectAgentGroupChatView: View {
             )
         case .chat:
             chatWorkspace
+        case .delivery:
+            ProjectDeliveryCenter(
+                owner: viewModel.ownerUserID, projectID: viewModel.projectID,
+                openTodo: { focusedTodoID = $0; selectedSection = .tasks },
+                draftRequest: { request in
+                    viewModel.draftMessage += (viewModel.draftMessage.isEmpty ? "" : "\n") + request
+                    selectedSection = .chat
+                }
+            )
         case .tasks:
             TeamTodoBoardView(
                 todos: viewModel.teamTodos,
@@ -284,9 +294,6 @@ struct ProjectAgentGroupChatView: View {
                         Text("\(proposal.draft.name) · \(proposal.draft.role)")
                             .appFont(.body)
                             .fontWeight(.medium)
-                        Text("职业：\(profession(proposal.draft.professionKey)?.label ?? proposal.draft.professionKey)")
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
                         Text("思考等级：\(proposal.draft.thinkingLevel ?? "跟随模型默认")")
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
@@ -444,12 +451,6 @@ struct ProjectAgentGroupChatView: View {
                                 .appFont(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
-                            if let key = proposal.draft.newProjectTypeKey,
-                               let type = projectType(key) {
-                                Text("类型：\(type.label)")
-                                    .appFont(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
                         } else if let importedDraft = proposal.draft.importedProjectDraft,
                                   let absolutePath = proposal.draft.importedProjectAbsolutePath {
                             Text("项目：\(importedDraft.name)")
@@ -525,16 +526,6 @@ struct ProjectAgentGroupChatView: View {
         }
     }
 
-    func profession(_ key: String) -> LocalAgentProfessionDefinition? {
-        guard let owner = model.localProjectOwnerUserID else { return nil }
-        return model.agentSkillLibrary.profession(ownerUserID: owner, key: key)
-    }
-
-    private func projectType(_ key: String) -> LocalProjectTypeDefinition? {
-        guard let owner = model.localProjectOwnerUserID else { return nil }
-        return model.agentSkillLibrary.projectType(ownerUserID: owner, key: key)
-    }
-
     private var roomHeader: some View {
         AgentTeamHeader(
             name: viewModel.room?.draft.name ?? "Agent 群聊",
@@ -580,6 +571,7 @@ extension AgentTeamSection {
         case .overview: "rectangle.3.group"
         case .chat: "bubble.left.and.bubble.right"
         case .tasks: "checklist"
+        case .delivery: "checklist.checked"
         case .assets: "folder"
         case .runs: "waveform.path.ecg"
         }

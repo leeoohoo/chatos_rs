@@ -6,7 +6,7 @@ import SQLite3
 import XCTest
 
 extension SQLiteAgentGroupChatStoreTests {
-    func testExistingAgentMembershipProposalFromDirectChatSupportsMultipleTeamsAndAssignsManager() async throws {
+    func testExistingAgentMembershipProposalFromDirectChatRequiresExplicitManagerAppointment() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try SQLiteAgentGroupChatStore(databaseURL: url)
@@ -16,8 +16,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "玄德",
                 rolePrompt: "负责项目管理。",
-                modelConfigID: "model-1",
-                professionKey: "project_manager"
+                modelConfigID: "model-1"
             )
         )
         let targetTeam = try await makeRoom(store, projectID: "project-target")
@@ -82,7 +81,11 @@ extension SQLiteAgentGroupChatStoreTests {
         )
         XCTAssertEqual(approval.proposal.status, .approved)
         XCTAssertEqual(approval.member.agentID, projectManager.id)
-        XCTAssertEqual(approval.room.projectManagerAgentID, projectManager.id)
+        XCTAssertNil(approval.room.projectManagerAgentID)
+        let managed = try await store.setProjectManager(
+            ownerUserID: "alice", roomID: targetTeam.id, agentID: projectManager.id
+        )
+        XCTAssertEqual(managed.projectManagerAgentID, projectManager.id)
         let targetMembers = try await store.listMembers(
             ownerUserID: "alice",
             roomID: targetTeam.id

@@ -287,6 +287,11 @@ impl LocalAgentRuntime {
             HostCommand::SetSchedulerAdmission(_) => Err(LocalAgentRuntimeError::InvalidRequest(
                 "scheduler admission is owned by the Host coordinator".to_string(),
             )),
+            HostCommand::DeviceTransfer(_) | HostCommand::DeviceAgentMemory(_) => {
+                Err(LocalAgentRuntimeError::InvalidRequest(
+                    "device memory requires the local worker coordinator".into(),
+                ))
+            }
             HostCommand::GetMemorySyncStatus(command) => {
                 let status = self
                     .store
@@ -589,6 +594,9 @@ impl LocalAgentRuntime {
             | HostCommand::CreateDirectProjectTaskGraph(_)
             | HostCommand::ListTaskGraphs(_)
             | HostCommand::GetTaskGraph(_)
+            | HostCommand::LocateTaskMessage(_)
+            | HostCommand::ListTaskReviews(_)
+            | HostCommand::ReviewTaskDelivery(_)
             | HostCommand::GetTaskGraphForTask(_)
             | HostCommand::GetMessageTaskGraph(_)
             | HostCommand::GetTaskRuns(_)
@@ -620,6 +628,7 @@ impl LocalAgentRuntime {
             }
             command @ (HostCommand::CreateConversation(_)
             | HostCommand::GetConversation(_)
+            | HostCommand::GetConversationSnapshot(_)
             | HostCommand::GetConversationContext(_)
             | HostCommand::GetConversationAttachment(_)
             | HostCommand::ResolveToolAttachment(_)

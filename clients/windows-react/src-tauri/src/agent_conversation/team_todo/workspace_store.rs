@@ -13,17 +13,13 @@ impl AgentConversationStore {
         let profiles = {
             let mut statement = connection
                 .prepare(
-                    "SELECT id, name, profession_key FROM local_agent_profiles \
+                    "SELECT id, name FROM local_agent_profiles \
                      WHERE owner_user_id = ?1 AND status = 'active' ORDER BY name, id",
                 )
                 .map_err(|_| team_todo_store_error())?;
             let rows = statement
                 .query_map(params![owner_user_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(|_| team_todo_store_error())?
                 .collect::<Result<Vec<_>, _>>()
@@ -36,7 +32,7 @@ impl AgentConversationStore {
                     r#"
                     SELECT room.id, room.project_id, room.name, room.goal,
                            room.project_manager_agent_id, member.agent_id,
-                           profile.name, profile.profession_key, member.role
+                           profile.name, member.role
                     FROM project_agent_rooms room
                     LEFT JOIN project_agent_room_members member
                       ON member.owner_user_id = room.owner_user_id
@@ -62,7 +58,6 @@ impl AgentConversationStore {
                         row.get::<_, Option<String>>(5)?,
                         row.get::<_, Option<String>>(6)?,
                         row.get::<_, Option<String>>(7)?,
-                        row.get::<_, Option<String>>(8)?,
                     ))
                 })
                 .map_err(|_| team_todo_store_error())?
@@ -80,12 +75,11 @@ impl AgentConversationStore {
             project_manager_id,
             agent_id,
             agent_name,
-            profession,
             role,
         ) in team_rows
         {
-            let member = match (agent_id, agent_name, profession, role) {
-                (Some(agent_id), Some(agent_name), Some(profession), Some(role)) => {
+            let member = match (agent_id, agent_name, role) {
+                (Some(agent_id), Some(agent_name), Some(role)) => {
                     if let Some((_, names)) = team_names_by_agent
                         .iter_mut()
                         .find(|entry| entry.0 == agent_id)
@@ -102,7 +96,6 @@ impl AgentConversationStore {
                             &agent_id,
                     ),
                         "name": agent_name,
-                        "profession": profession,
                         "role": role,
                         "is_project_manager": project_manager_id.as_deref() == Some(&agent_id),
                     }))
@@ -156,7 +149,7 @@ impl AgentConversationStore {
             .collect::<Vec<_>>();
         let agents = profiles
             .into_iter()
-            .map(|(agent_id, name, profession)| {
+            .map(|(agent_id, name)| {
                 let mut team_names = team_names_by_agent
                     .iter()
                     .find(|entry| entry.0 == agent_id)
@@ -171,7 +164,6 @@ impl AgentConversationStore {
                         &agent_id,
                     ),
                     "name": name,
-                    "profession": profession,
                     "is_current_agent": agent_id == binding.agent_id,
                     "teams": team_names,
                 })

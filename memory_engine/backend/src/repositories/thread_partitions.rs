@@ -109,6 +109,7 @@ pub async fn list_pending_summary_partitions(
 pub async fn list_ready_summary_dispatches(
     db: &Db,
     limit: i64,
+    retry_delay: std::time::Duration,
 ) -> Result<Vec<PartitionSummaryDispatch>, String> {
     sqlx::query_as(
         "SELECT tenant_id,source_id,thread_id,project_partition_key,pending_record_count, \
@@ -117,10 +118,16 @@ pub async fn list_ready_summary_dispatches(
          summary_dispatch_force_version FROM engine_thread_summary_partitions \
          WHERE pending_record_count>0 AND summary_dispatch_published_version>summary_dispatch_consumed_version \
          AND summary_dispatch_dead_letter_version IS DISTINCT FROM summary_dispatch_published_version \
-         AND (summary_status<>'running' OR summary_lock_expires_at IS NULL OR summary_lock_expires_at<=now()) \
+         AND (summary_dispatch_last_error IS DISTINCT FROM 'summary_worker_error' \
+              OR summary_dispatch_last_failed_at IS NULL \
+              OR summary_dispatch_last_failed_at<=now()-make_interval(secs=>$2)) \
+         AND (summary_status<>'running' OR ((summary_lock_expires_at IS NULL OR summary_lock_expires_at<=now()) \
+           AND NOT EXISTS (SELECT 1 FROM engine_job_runs job WHERE job.id=summary_job_run_id \
+             AND job.status='running'))) \
          ORDER BY summary_dispatch_requested_at,updated_at LIMIT $1",
     )
     .bind(limit.clamp(1, 1000))
+    .bind(retry_delay.as_secs_f64())
     .fetch_all(db)
     .await
     .map_err(|error| error.to_string())
@@ -141,8 +148,8 @@ pub async fn consume_summary_dispatch(
     .await
 }
 
-async fn consume_thread_summary_request(
-    db: &Db,
+pub(super) async fn consume_thread_summary_request<'e>(
+    db: impl sqlx::Executor<'e, Database = Postgres>,
     tenant_id: &str,
     source_id: &str,
     thread_id: &str,
@@ -152,9 +159,11 @@ async fn consume_thread_summary_request(
     let result = sqlx::query(
         "UPDATE engine_thread_summary_partitions SET \
          summary_dispatch_consumed_version=GREATEST(summary_dispatch_consumed_version,$5), \
-         summary_dispatch_consumed_at=now(),summary_dispatch_last_error=NULL,updated_at=now() \
+         summary_dispatch_consumed_at=now(),updated_at=now(), \
+         summary_dispatch_last_error=CASE WHEN summary_dispatch_published_version=$5 \
+           THEN NULL ELSE summary_dispatch_last_error END \
          WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4 \
-         AND summary_dispatch_version>=$5 AND summary_dispatch_consumed_version<$5",
+         AND summary_dispatch_published_version>=$5 AND summary_dispatch_consumed_version<$5 AND summary_status<>'running'",
     )
     .bind(tenant_id)
     .bind(source_id)
@@ -167,36 +176,6 @@ async fn consume_thread_summary_request(
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn consume_current_summary_dispatch(
-    db: &Db,
-    tenant_id: &str,
-    source_id: &str,
-    thread_id: &str,
-    project_partition_key: &str,
-) -> Result<bool, String> {
-    let version = sqlx::query_scalar::<_, i64>(
-        "SELECT summary_dispatch_published_version FROM engine_thread_summary_partitions \
-         WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4",
-    )
-    .bind(tenant_id)
-    .bind(source_id)
-    .bind(thread_id)
-    .bind(project_partition_key)
-    .fetch_optional(db)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "thread summary partition dispatch is missing".to_string())?;
-    consume_thread_summary_request(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        project_partition_key,
-        version,
-    )
-    .await
-}
-
 pub async fn mark_summary_dispatch_failed(
     db: &Db,
     dispatch: &PartitionSummaryDispatch,
@@ -205,19 +184,22 @@ pub async fn mark_summary_dispatch_failed(
     sqlx::query(
         "UPDATE engine_thread_summary_partitions SET summary_dispatch_last_error=$5, \
          summary_dispatch_last_failed_at=now(),updated_at=now() WHERE tenant_id=$1 AND source_id=$2 \
-         AND thread_id=$3 AND project_partition_key=$4",
+         AND thread_id=$3 AND project_partition_key=$4 AND summary_dispatch_published_version=$6 \
+         AND summary_dispatch_consumed_version<$6 AND summary_status<>'running'",
     )
     .bind(&dispatch.tenant_id)
     .bind(&dispatch.source_id)
     .bind(&dispatch.thread_id)
     .bind(&dispatch.project_partition_key)
     .bind(error_code)
+    .bind(dispatch.summary_dispatch_published_version)
     .execute(db)
     .await
     .map_err(|error| error.to_string())?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn fail_owned_summary_claim_and_dead_letter_dispatch(
     db: &Db,
     tenant_id: &str,
@@ -225,6 +207,7 @@ pub async fn fail_owned_summary_claim_and_dead_letter_dispatch(
     thread_id: &str,
     project_partition_key: &str,
     job_run_id: &str,
+    dispatch_version: Option<i64>,
     error_code: &str,
 ) -> Result<bool, String> {
     let dead_lettered = sqlx::query_scalar::<_, bool>(
@@ -232,20 +215,20 @@ pub async fn fail_owned_summary_claim_and_dead_letter_dispatch(
          summary_status=CASE WHEN pending_record_count>0 THEN 'pending' ELSE 'idle' END, \
          summary_job_run_id=NULL,summary_locked_at=NULL,summary_lock_expires_at=NULL, \
          summary_dispatch_dead_letter_version=CASE \
-           WHEN summary_dispatch_published_version>summary_dispatch_consumed_version \
+           WHEN summary_dispatch_published_version=$7 AND $7>summary_dispatch_consumed_version \
            THEN summary_dispatch_published_version ELSE summary_dispatch_dead_letter_version END, \
          summary_dispatch_dead_lettered_at=CASE \
-           WHEN summary_dispatch_published_version>summary_dispatch_consumed_version \
+           WHEN summary_dispatch_published_version=$7 AND $7>summary_dispatch_consumed_version \
            THEN now() ELSE summary_dispatch_dead_lettered_at END, \
          summary_dispatch_last_error=CASE \
-           WHEN summary_dispatch_published_version>summary_dispatch_consumed_version \
+           WHEN summary_dispatch_published_version=$7 AND $7>summary_dispatch_consumed_version \
            THEN $6 ELSE summary_dispatch_last_error END, \
          summary_dispatch_last_failed_at=CASE \
-           WHEN summary_dispatch_published_version>summary_dispatch_consumed_version \
+           WHEN summary_dispatch_published_version=$7 AND $7>summary_dispatch_consumed_version \
            THEN now() ELSE summary_dispatch_last_failed_at END,updated_at=now() \
          WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4 \
          AND summary_status='running' AND summary_job_run_id=$5 \
-         RETURNING summary_dispatch_published_version>summary_dispatch_consumed_version",
+         RETURNING COALESCE(summary_dispatch_published_version=$7 AND $7>summary_dispatch_consumed_version,false)",
     )
     .bind(tenant_id)
     .bind(source_id)
@@ -253,6 +236,7 @@ pub async fn fail_owned_summary_claim_and_dead_letter_dispatch(
     .bind(project_partition_key)
     .bind(job_run_id)
     .bind(error_code)
+    .bind(dispatch_version)
     .fetch_optional(db)
     .await
     .map_err(|error| error.to_string())?;
@@ -452,6 +436,7 @@ pub(crate) async fn force_summary_dispatch_for_pending_record(
     Ok(true)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn try_claim_summary(
     db: &Db,
@@ -462,6 +447,30 @@ pub async fn try_claim_summary(
     job_run_id: &str,
     lease_seconds: i64,
 ) -> Result<Option<PartitionSummaryClaim>, String> {
+    try_claim_summary_version(
+        db,
+        tenant_id,
+        source_id,
+        thread_id,
+        project_partition_key,
+        job_run_id,
+        lease_seconds,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn try_claim_summary_version<'e>(
+    db: impl sqlx::Executor<'e, Database = Postgres>,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    project_partition_key: &str,
+    job_run_id: &str,
+    lease_seconds: i64,
+    dispatch_version: Option<i64>,
+) -> Result<Option<PartitionSummaryClaim>, String> {
     if job_run_id.trim().is_empty() {
         return Err("partition summary job_run_id is required".to_string());
     }
@@ -469,6 +478,8 @@ pub async fn try_claim_summary(
         "UPDATE engine_thread_summary_partitions SET summary_status='running',summary_job_run_id=$5, \
          summary_locked_at=now(),summary_lock_expires_at=now()+make_interval(secs=>$6),updated_at=now() \
          WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND project_partition_key=$4 \
+         AND ($7::bigint IS NULL OR (summary_dispatch_published_version=$7 \
+           AND summary_dispatch_consumed_version<$7 AND summary_dispatch_dead_letter_version IS DISTINCT FROM $7)) \
          AND pending_record_count>0 AND (summary_status<>'running' OR summary_job_run_id=$5 OR ( \
            (summary_lock_expires_at IS NULL OR summary_lock_expires_at<=now()) \
            AND NOT EXISTS (SELECT 1 FROM engine_job_runs job WHERE job.id=summary_job_run_id \
@@ -482,6 +493,7 @@ pub async fn try_claim_summary(
     .bind(project_partition_key)
     .bind(job_run_id)
     .bind(lease_seconds.clamp(1, 86_400) as f64)
+    .bind(dispatch_version)
     .fetch_optional(db)
     .await
     .map_err(|error| error.to_string())?;

@@ -179,6 +179,18 @@ impl LocalConversationStore for SqliteClientStorage {
         fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id).await
     }
 
+    async fn get_conversation_snapshot(
+        &self,
+        query: &chatos_local_agent_protocol::GetConversationSnapshotCommand,
+    ) -> Result<Option<chatos_local_agent_protocol::LocalConversationSnapshot>, ClientStorageError>
+    {
+        query.validate().map_err(ClientStorageError::InvalidState)?;
+        let mut tx = self.pool.begin().await.db()?;
+        let snapshot = fetch_snapshot(&mut tx, query).await?;
+        tx.commit().await.db()?;
+        Ok(snapshot)
+    }
+
     async fn get_conversation_context(
         &self,
         owner_user_id: &str,

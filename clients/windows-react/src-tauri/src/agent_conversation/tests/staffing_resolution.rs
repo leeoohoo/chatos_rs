@@ -114,7 +114,6 @@ fn staffing_proposals_require_human_resolution_and_notify_the_proposer() {
             "实现服务端能力",
             "严格完成后端任务",
             None,
-            "backend_engineer",
             "团队存在长期后端职责缺口",
             13,
         )
@@ -230,7 +229,6 @@ fn direct_staffing_resolution_runs_without_scheduling_the_human_ui_delivery() {
             "协助交付",
             "完成受托工作",
             None,
-            "software_engineer",
             "存在长期职责缺口",
             11,
         )

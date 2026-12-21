@@ -51,6 +51,7 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
     let model = body["model"].as_str().ok_or("model")?;
     let mut cfg =
         ModelRuntimeConfig::openai_compatible(conf.base_url, conf.api_key, model, conf.provider);
+    cfg.provider_managed_limits = true;
     cfg.context_window_tokens = conf.window;
     cfg.output_reserve_tokens = conf.reserve;
     cfg.model_capability_revision = conf.revision;
@@ -98,7 +99,7 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         )) => response,
         Ok(Ok(AiSingleStepOutcome::Retry { .. })) => return Ok(json!({"error":"retryable"})),
         Ok(Ok(AiSingleStepOutcome::Failed { error }))
-            if error.contains("context budget") || error.contains("context_length") =>
+            if chatos_ai_runtime::is_context_length_exceeded_error(&error) =>
         {
             return Ok(json!({"error":"context_overflow"}))
         }
@@ -110,7 +111,7 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         .usage
         .as_ref()
         .and_then(|u| u.get("compaction_usage"))
-        .is_some()
+        .is_some_and(|usage| usage["skipped"] != true)
     {
         output.insert(
             0,
@@ -121,4 +122,27 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         json!({"id":response.response_id.unwrap_or_else(||uuid::Uuid::new_v4().to_string()),
         "output":output,"status":"completed","usage":response.usage}),
     )
+}
+
+pub async fn discover() {
+    use chatos_ai_runtime::device_models;
+    #[derive(Deserialize)]
+    struct Input {
+        provider: String,
+        base_url: String,
+        api_key: String,
+    }
+    let Ok(input) = serde_json::from_reader::<_, Input>(io::stdin().lock().take(128 * 1024)) else {
+        return emit(json!({"error":"invalid_request"}));
+    };
+    let Ok(provider) = device_models::connection(&input.provider, &input.base_url) else {
+        return emit(json!({"error":"invalid_endpoint"}));
+    };
+    let Ok(base) = device_models::api_base(&provider, &input.base_url) else {
+        return emit(json!({"error":"invalid_endpoint"}));
+    };
+    match device_models::discover(&provider, &base, &input.api_key).await {
+        Ok(models) => emit(json!({"provider":provider,"baseURL":base,"models":models})),
+        Err(error) => emit(json!({"error":error})),
+    }
 }

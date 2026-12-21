@@ -20,6 +20,10 @@ fn detects_context_window_overflow_errors() {
     assert!(is_context_length_exceeded_error(
         "Your input exceeds the context window of this model"
     ));
+    assert!(is_context_length_exceeded_error(
+        "prompt is too long: 40000 tokens"
+    ));
+    assert!(is_context_length_exceeded_error("context_window_exceeded"));
     assert!(!is_context_length_exceeded_error("rate_limit_exceeded"));
 }
 

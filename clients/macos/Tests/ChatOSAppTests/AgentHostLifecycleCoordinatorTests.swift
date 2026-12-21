@@ -4,6 +4,86 @@ import Testing
 
 @MainActor
 struct AgentHostLifecycleCoordinatorTests {
+    @Test func exitDuringBootstrapCannotBeOverwrittenByLateSuccess() async throws {
+        let lifecycle = AgentHostLifecycleCoordinator()
+        lifecycle.bind(ownerUserID: "a", accountGeneration: 1)
+        _ = try #require(lifecycle.beginLaunch(ownerUserID: "a"))
+        let gate = LoadTestGate()
+        var completed = false
+        let task = lifecycle.configure(ownerUserID: "a", force: false) { _ in
+            await gate.wait()
+        } completion: { _, _ in completed = true }
+        await gate.started()
+        var restarts = [String]()
+        lifecycle.scheduleRestart { restarts.append($0) }
+        gate.release()
+        await task?.value
+        #expect(!completed)
+        #expect(lifecycle.runtimeState.phase == .restarting)
+        let probe = lifecycle.checkHealth(probe: { false }) { restarts.append($0) }
+        #expect(probe == nil)
+        await probe?.value
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(restarts == ["a"])
+        lifecycle.stop {}
+    }
+
+    @Test func exitDuringSlowLaunchKeepsOneRestartUntilLaunchFinishes() async throws {
+        let lifecycle = AgentHostLifecycleCoordinator()
+        lifecycle.bind(ownerUserID: "a", accountGeneration: 1)
+        let first = try #require(lifecycle.beginLaunch(ownerUserID: "a"))
+        let gate = LoadTestGate()
+        let launch = lifecycle.launch(generation: first) { await gate.wait() }
+        await gate.started()
+        var attempts = 0
+        var next: UInt64?
+        lifecycle.scheduleRestart { owner in
+            attempts += 1
+            next = lifecycle.beginLaunch(ownerUserID: owner)
+        }
+        lifecycle.scheduleRestart { _ in Issue.record("duplicate recovery") }
+        // A system wake should reuse the in-flight launch without cancelling its pending recovery.
+        #expect(lifecycle.beginLaunch(ownerUserID: "a", afterSystemWake: true) == nil)
+        #expect(!lifecycle.accepts("a", generation: first))
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(attempts == 0)
+        gate.release()
+        await launch.value
+        for _ in 0..<50 where attempts == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(attempts == 1)
+        #expect(next == first + 1)
+        lifecycle.stop {}
+    }
+
+    @Test func exhaustedRecoveryRejectsLateReadyUntilANewLaunch() throws {
+        let lifecycle = AgentHostLifecycleCoordinator()
+        lifecycle.bind(ownerUserID: "a", accountGeneration: 1)
+        // Advance through the retry budget without waiting for the backoff timers.
+        for attempt in 1...5 {
+            _ = try #require(lifecycle.beginLaunch(ownerUserID: "a"))
+            guard case .scheduled(let scheduled) = lifecycle.scheduleRestart(restart: { _ in }) else {
+                Issue.record("expected a restart plan")
+                return
+            }
+            #expect(scheduled == attempt)
+        }
+        let last = try #require(lifecycle.beginLaunch(ownerUserID: "a"))
+        guard case .exhausted = lifecycle.scheduleRestart(restart: { _ in }) else {
+            Issue.record("restart budget was not enforced")
+            return
+        }
+        #expect(throws: CancellationError.self) {
+            try lifecycle.transition(.restoredServicesReady, ownerUserID: "a", generation: last)
+        }
+        #expect(lifecycle.runtimeState.phase == .degraded)
+        let bootstrap = lifecycle.configure(ownerUserID: "a", force: true, operation: { _ in }) { _, _ in }
+        #expect(bootstrap == nil)
+        let fresh = try #require(lifecycle.beginLaunch(ownerUserID: "a", afterSystemWake: true))
+        try lifecycle.transition(.restoredServicesReady, ownerUserID: "a", generation: fresh)
+        #expect(lifecycle.runtimeState.isReady(for: "a"))
+        lifecycle.stop {}
+    }
+
     @Test func lateTransitionsAndFailuresCannotChangeTheNewOwner() throws {
         let lifecycle = AgentHostLifecycleCoordinator()
         lifecycle.bind(ownerUserID: "a", accountGeneration: 1)

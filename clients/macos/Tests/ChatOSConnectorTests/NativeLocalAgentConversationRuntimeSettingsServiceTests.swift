@@ -4,6 +4,44 @@ import Foundation
 import XCTest
 
 final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase {
+    func testUpgradeRebindsOneExactDeviceMatchAndKeepsRemoteAndReasoning() async throws {
+        let host = RuntimeSettingsHostStub()
+        await host.seedLegacySettings(level: "high", enabled: true)
+        await host.setPreviousModel(bootstrapResult().modelSnapshots[0])
+        let service = NativeLocalAgentConversationRuntimeSettingsService(host: host)
+        try await service.configure(ownerUserID: "user-1", bootstrap: bootstrapResult(firstID: "device-same"))
+        let settings = try await service.fetchSettings(sessionID: "conversation-1")
+        XCTAssertEqual(settings.selectedModelID, "device-same")
+        XCTAssertEqual(settings.selectedThinkingLevel, "high")
+        XCTAssertEqual(settings.remoteConnectionID, "remote-1")
+        let resolved = try await service.resolveSelection(sessionID: "conversation-1")
+        XCTAssertEqual(resolved.settings.version, 9)
+        let count = await host.putCount()
+        XCTAssertEqual(count, 1)
+    }
+
+    func testStaleSelectionKeepsPickerUsableWithoutSilentlySwitchingEndpoints() async throws {
+        let host = RuntimeSettingsHostStub()
+        await host.seedLegacySettings(level: "high", enabled: true)
+        await host.setPreviousModel(bootstrapResult().modelSnapshots[0])
+        let service = NativeLocalAgentConversationRuntimeSettingsService(host: host)
+        try await service.configure(ownerUserID: "user-1", bootstrap: bootstrapResult(
+            firstID: "device-other", firstURL: "https://other.test/v1"
+        ))
+        let menu = try await ConversationRuntimeSettingsUseCase(service: service).load(sessionID: "conversation-1")
+        XCTAssertNil(menu.settings.selectedModelID)
+        XCTAssertEqual(menu.availableModels.first?.id, "device-other")
+        do {
+            _ = try await service.resolveSelection(sessionID: "conversation-1")
+            XCTFail("A different endpoint requires an explicit selection")
+        } catch NativeLocalAgentConversationRuntimeSettingsError.staleModelRevision {}
+        let changed = try await service.updateModel(sessionID: "conversation-1", modelID: "device-other")
+        XCTAssertEqual(changed.selectedModelID, "device-other")
+        XCTAssertEqual(changed.remoteConnectionID, "remote-1")
+        let count = await host.putCount()
+        XCTAssertEqual(count, 1)
+    }
+
     func testPersistsDefaultThenAppliesModelAndReasoningSelection() async throws {
         let host = RuntimeSettingsHostStub()
         let service = NativeLocalAgentConversationRuntimeSettingsService(host: host)
@@ -119,38 +157,41 @@ final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase 
     func testMandatoryReasoningModelDefaultsAndDisableRequestStayValid() async throws {
         let host = RuntimeSettingsHostStub()
         let service = NativeLocalAgentConversationRuntimeSettingsService(host: host)
-        try await service.configure(ownerUserID: "user-1", bootstrap: bootstrapResult(firstModel: "gpt-6.1-sol"))
+        try await service.configure(ownerUserID: "user-1", bootstrap: bootstrapResult(firstModel: "gpt-6.1-sol", firstThinkingLevel: nil))
         let initial = try await service.fetchSettings(sessionID: "conversation-1")
-        XCTAssertEqual(initial.selectedThinkingLevel, "medium")
+        XCTAssertEqual(initial.selectedThinkingLevel, "auto")
         let disabled = try await service.updateReasoning(sessionID: "conversation-1", enabled: false)
         XCTAssertEqual(disabled.selectedThinkingLevel, "low")
         XCTAssertTrue(disabled.reasoningEnabled)
         let max = try await service.updateReasoningLevel(sessionID: "conversation-1", level: "max", enabled: true)
         XCTAssertEqual(max.selectedThinkingLevel, "max")
         let options = try await service.fetchAvailableModels()
-        XCTAssertEqual(options[0].thinkingLevels, ["low", "medium", "high", "xhigh", "max"])
+        XCTAssertEqual(options[0].thinkingLevels, ["auto", "low", "medium", "high", "xhigh", "max"])
         XCTAssertEqual(NativeLocalConnectorService.thinkingLevels(provider: "gpt", model: "gpt-6.1-sol"),
                        options[0].thinkingLevels)
     }
 
     private func bootstrapResult(
         firstModel: String = "first",
-        defaultModelConfigRef: String = "model-1"
+        firstThinkingLevel: String? = "medium",
+        defaultModelConfigRef: String? = nil,
+        firstID: String = "model-1",
+        firstURL: String = "https://example.test/v1"
     ) -> NativeLocalAgentBootstrapResult {
         let first = LocalAgentModelConfigSnapshot(
             ownerUserID: "user-1",
-            modelConfigRef: "model-1",
+            modelConfigRef: firstID,
             modelConfigRevision: "revision-1",
             modelCapabilityRevision: "capability-v1",
             contextWindowTokens: 200_000,
             outputReserveTokens: 30_000,
             protocolOverheadEstimatorID: "responses-json-v1",
             credentialRef: "env:CHATOS_LOCAL_AGENT_MODEL_1",
-            baseURL: "https://example.test/v1",
+            baseURL: firstURL,
             model: firstModel,
             provider: "openai",
             supportsResponses: true,
-            thinkingLevel: "medium"
+            thinkingLevel: firstThinkingLevel
         )
         let second = LocalAgentModelConfigSnapshot(
             ownerUserID: "user-1",
@@ -175,7 +216,7 @@ final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase 
             modelSnapshots: [first, second],
             modelOptions: [
                 .init(
-                    id: "model-1",
+                    id: firstID,
                     displayName: "First",
                     modelName: firstModel,
                     provider: "openai",
@@ -192,14 +233,14 @@ final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase 
                     thinkingLevels: ["none", "minimal", "low", "medium", "high", "xhigh"]
                 ),
             ],
-            defaultConversationModelConfigRef: defaultModelConfigRef,
+            defaultConversationModelConfigRef: defaultModelConfigRef ?? firstID,
             capabilitySnapshot: capability,
             capabilitySnapshotsByModelConfigRef: [
-                "model-1": capability,
+                firstID: capability,
                 "model-2": capability,
             ],
             pluginInstallerCapabilitySnapshotsByModelConfigRef: [
-                "model-1": capability,
+                firstID: capability,
                 "model-2": capability,
             ]
         )
@@ -209,6 +250,8 @@ final class NativeLocalAgentConversationRuntimeSettingsServiceTests: XCTestCase 
 private actor RuntimeSettingsHostStub: LocalAgentHostClientServicing {
     private var settings: [String: Any]?
     private var puts = 0
+    private var previous: LocalAgentModelConfigSnapshot?
+    func setPreviousModel(_ snapshot: LocalAgentModelConfigSnapshot) { previous = snapshot }
 
     func seedLegacySettings(
         level: String,
@@ -232,6 +275,12 @@ private actor RuntimeSettingsHostStub: LocalAgentHostClientServicing {
             throw NativeLocalAgentHostError.invalidCommand
         }
         switch type {
+        case "get_model_config_snapshot":
+            guard let previous else { throw NativeLocalAgentHostError.invalidCommand }
+            return try JSONSerialization.data(withJSONObject: [
+                "type": "model_config_snapshot",
+                "snapshot": try JSONSerialization.jsonObject(with: JSONEncoder().encode(previous)),
+            ])
         case "get_conversation_runtime_settings":
             guard let settings else {
                 throw NativeLocalAgentHostError.hostError(

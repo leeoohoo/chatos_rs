@@ -30,3 +30,25 @@ pub(super) fn chat(source: &Value, level: Option<&str>) -> Result<Value, String>
     }
     Ok(body)
 }
+
+/// https://docs.bigmodel.cn/cn/guide/develop/responses/introduction
+/// Only the official GLM origin separates the Responses root from the model
+/// catalog / Chat root. Never rewrite a proxy's prefix or change its origin.
+pub(crate) fn base(base: &str, responses: bool) -> &str {
+    match (base.trim_end_matches('/'), responses) {
+        ("https://open.bigmodel.cn/api/paas/v4", true) => "https://open.bigmodel.cn/api/v1",
+        ("https://open.bigmodel.cn/api/v1", false) => "https://open.bigmodel.cn/api/paas/v4",
+        _ => base,
+    }
+}
+
+pub(super) fn responses(body: &mut Value, level: Option<&str>) {
+    if let Some(effort) = level.filter(|value| {
+        matches!(
+            *value,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
+    }) {
+        body["reasoning"] = json!({"effort": effort});
+    }
+}

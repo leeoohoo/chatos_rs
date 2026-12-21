@@ -196,6 +196,9 @@ struct ResourceSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            sidebarFooter
+        }
         .navigationTitle("ChatOS")
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -238,7 +241,6 @@ struct ResourceSidebar: View {
                         connectorStatus: model.localConnectorControl.status,
                         filesystemService: model.projectFilesystemService,
                         creationService: creator,
-                        projectTypes: model.agentSkillLibrary.projectTypes(ownerUserID: owner),
                         onCreated: { project in
                             guard owner == model.localProjectOwnerUserID else { return }
                             model.registerCreatedProject(project)
@@ -320,6 +322,53 @@ struct ResourceSidebar: View {
             }
         }
         .padding(.vertical, rowVerticalPadding)
+    }
+
+    private var sidebarFooter: some View {
+        let account = model.localized("账号", english: "Account")
+        let notepad = model.localized("记事本", english: "Notepad")
+        return HStack(spacing: 8) {
+            Menu {
+                Button(model.localized("设置", english: "Settings"), systemImage: "gear") {
+                    model.openGlobalSearchSettings()
+                }
+                Divider()
+                Button(
+                    model.localized("退出登录", english: "Sign Out"),
+                    systemImage: "rectangle.portrait.and.arrow.right"
+                ) {
+                    model.authentication.logout()
+                }
+            } label: {
+                Label(account, systemImage: "person.crop.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(account)
+
+            Spacer(minLength: 0)
+
+            Button {
+                model.isNotepadPresented = true
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label(notepad, systemImage: "note.text")
+                    Image(systemName: "note.text")
+                }
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(notepad)
+            .help(model.localized("打开记事本", english: "Open Notepad"))
+        }
+        .labelStyle(.titleAndIcon)
+        .appFont(.callout)
+        .tint(.primary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private var rowVerticalPadding: CGFloat {

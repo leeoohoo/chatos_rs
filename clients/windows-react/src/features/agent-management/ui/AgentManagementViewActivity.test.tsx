@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentManagementStore } from "../application/agentManagementStore";
-import { useAgentSkillManagementStore } from "../application/agentSkillManagementStore";
 import { useAgentTeamConversationStore } from "../application/agentTeamConversationStore";
 import { useAgentTeamRunStore } from "../application/agentTeamRunStore";
 import { useAgentTeamStore } from "../application/agentTeamStore";
@@ -17,7 +16,6 @@ vi.mock("../../conversation-history/ui/ConversationHistoryView", () => ({
 
 describe("AgentManagementView", () => {
   beforeEach(() => useAgentManagementStore.getState().reset());
-  beforeEach(() => useAgentSkillManagementStore.getState().reset());
   beforeEach(() => useAgentTeamStore.getState().reset());
   beforeEach(() => useAgentTeamConversationStore.getState().reset());
   beforeEach(() => useAgentTeamRunStore.getState().reset());

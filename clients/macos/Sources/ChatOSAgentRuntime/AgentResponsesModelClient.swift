@@ -11,7 +11,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
     public typealias StreamTransport = @Sendable (URLRequest) async throws -> AgentHTTPStreamResponse
     private nonisolated let rust: AgentRustModelPipe?
     public nonisolated var usesServerSideCompaction: Bool {
-        compactionThreshold != nil && (rust == nil || rust?.provider == "openai_responses")
+        compactionThreshold != nil && (rust == nil || rust?.provider == "openai_responses" || rust?.provider == "auto_responses")
     }
     public nonisolated var usesRuntimeCompaction: Bool { rust != nil && !usesServerSideCompaction }
     public nonisolated var memoryCapabilitySnapshot: AgentModelCapabilitySnapshot? { capabilitySnapshot }
@@ -22,7 +22,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
     private let thinking: String?
     private let maximumOutputTokens: Int?
     private let temperature: Double?
-    private let promptCacheKey: String
+    private let promptCacheKey: String?
     private nonisolated let compactionThreshold: Int?
     private nonisolated let capabilitySnapshot: AgentModelCapabilitySnapshot?
     private let httpTransport: AgentModelHTTPTransport
@@ -44,7 +44,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
         guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""),
               baseURL.host != nil, baseURL.user == nil, baseURL.password == nil,
               !apiKey.isEmpty, !model.isEmpty,
-              compactionThreshold.map({ (2_048...2_000_000).contains($0) }) ?? true else {
+              compactionThreshold.map({ $0 > 0 }) ?? true else {
             throw AgentRuntimeError.invalidResponse
         }
         if AgentRustModelPipe.enabled(provider), let provider {
@@ -69,7 +69,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
         self.maximumOutputTokens = maximumOutputTokens
         self.temperature = temperature
         self.promptCacheKey = promptCacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty ?? "chatos-native:\(model)"
+            .nonEmpty
         self.compactionThreshold = compactionThreshold
         self.capabilitySnapshot = capabilitySnapshot
         self.httpTransport = AgentModelHTTPTransport(data: transport, stream: streamTransport)
@@ -167,8 +167,8 @@ public actor AgentResponsesModelClient: AgentModelClient {
             "input": try Self.inputItems(messages, sources: &sources),
             "stream": stream,
             "store": false,
-            "prompt_cache_key": promptCacheKey,
         ]
+        if let promptCacheKey { payload["prompt_cache_key"] = promptCacheKey }
         if let compactionThreshold, usesServerSideCompaction {
             payload["context_management"] = [[
                 "type": "compaction",
@@ -177,7 +177,6 @@ public actor AgentResponsesModelClient: AgentModelClient {
         }
         if !tools.isEmpty {
             payload["tools"] = try tools.map(Self.responseTool)
-            payload["tool_choice"] = "auto"
         }
         if let maximumOutputTokens { payload["max_output_tokens"] = maximumOutputTokens }
         if let temperature { payload["temperature"] = temperature }

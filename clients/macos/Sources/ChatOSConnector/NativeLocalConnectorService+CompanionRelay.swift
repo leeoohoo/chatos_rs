@@ -152,10 +152,10 @@ extension NativeLocalConnectorService {
             body = try await companionConversationState(payload, ownerUserID: ownerUserID)
         case "companion_conversation_send_request":
             let payload = try request.body.decode(CompanionConversationTurnRequest.self)
-            body = try await sendCompanionConversationTurn(payload, guidance: false)
+            body = try await sendCompanionConversationTurn(payload, ownerUserID: ownerUserID, guidance: false)
         case "companion_conversation_guidance_request":
             let payload = try request.body.decode(CompanionConversationTurnRequest.self)
-            body = try await sendCompanionConversationTurn(payload, guidance: true)
+            body = try await sendCompanionConversationTurn(payload, ownerUserID: ownerUserID, guidance: true)
         case "companion_conversation_stop_request":
             let payload = try request.body.decode(CompanionConversationStopRequest.self)
             guard let service = companionConversationService else {
@@ -421,11 +421,15 @@ struct CompanionConversationHistoryRequest: Decodable {
 }
 
 struct CompanionConversationTurnRequest: Decodable {
+    var clientMessageID: UUID?
+    var reviewTaskID: String?
     var conversationID: String
     var turnID: String
     var content: String
 
     enum CodingKeys: String, CodingKey {
+        case reviewTaskID = "review_task_id"
+        case clientMessageID = "client_message_id"
         case conversationID = "conversation_id"
         case turnID = "turn_id"
         case content

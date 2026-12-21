@@ -170,7 +170,7 @@ mod tests {
             .execute(
                 "INSERT INTO local_project_records VALUES \
                  ('owner', 'project', 'Project', '', 'workspace', '', \
-                  'software_development', 7, 'active', 1, 1)",
+                  7, 'active', 1, 1)",
                 [],
             )
             .unwrap();

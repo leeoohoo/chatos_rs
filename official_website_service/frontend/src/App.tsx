@@ -3,9 +3,10 @@
 
 import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight, BrainCircuit, Check, ChevronRight, Download, Laptop,
-  Mail, MonitorDown, ShieldCheck, Sparkles, TerminalSquare, Workflow,
+  ArrowRight, BrainCircuit, Check, ChevronRight, Laptop,
+  Mail, ShieldCheck, Sparkles, TerminalSquare, Workflow,
 } from 'lucide-react';
+import { DesktopTrial } from './DesktopTrial';
 import { BrandMark } from './BrandMark';
 
 type SiteManifest = { product_name: string; tagline: string; app_url: string; registration_enabled: boolean; downloads_enabled: boolean };
@@ -16,7 +17,7 @@ const heroVideos = [
   { src: '/showcase/videos/hero-clay.mp4', poster: '/showcase/videos/hero-clay-poster.webp' },
   { src: '/showcase/videos/hero-lines.mp4', poster: '/showcase/videos/hero-lines-poster.webp' },
 ];
-const fallbackManifest: SiteManifest = { product_name: productName, tagline: '把每一个工具做好，陪你把每一件事做好。', app_url: '#download', registration_enabled: true, downloads_enabled: false };
+const fallbackManifest: SiteManifest = { product_name: productName, tagline: '把每一个工具做好，陪你把每一件事做好。', app_url: '#download', registration_enabled: false, downloads_enabled: false };
 const initialRegistration: RegistrationForm = { email: '', displayName: '', inviteCode: '', verificationCode: '', password: '', confirmPassword: '' };
 const transitionText = '想要做好一件事，要学会让自己慢下来。';
 
@@ -366,7 +367,7 @@ function App() {
       <header className="jiguli-header">
         <a className="jiguli-brand" href="#top" aria-label="叽咕狸首页"><BrandMark /><span className="brand-word"><b>叽咕狸</b><small>CHATTERFOX</small></span></a>
         <nav className="jiguli-nav" aria-label="主导航"><a href="#capability">产品原则</a><a href="#scene">使用场景</a><a href="#download">客户端下载</a><a href="#register">开始使用</a></nav>
-        <div className="header-actions"><a className="header-pill dark" href={manifest.app_url}>进入应用</a><a className="header-pill" href="#register"><span>+</span> 加入测试</a></div>
+        <div className="header-actions"><a className="header-pill dark" href={manifest.app_url}>{manifest.app_url === '#download' ? '获取客户端' : '进入应用'}</a><a className="header-pill" href="#register"><span>+</span> 加入测试</a></div>
       </header>
 
       <section className="jiguli-hero" ref={heroRef}>
@@ -381,7 +382,7 @@ function App() {
               {heroVideos.map((video, index) => <video key={video.src} className={index === activeVideo ? 'active' : ''} src={video.src} poster={video.poster} autoPlay muted loop playsInline preload={index === 0 ? 'auto' : 'metadata'} />)}
             </div>
             <div className="video-wash" />
-            <div className="capsule-copy"><span className="capsule-kicker"><Sparkles size={14} /> 你好，我是叽咕狸</span><h1>路还很长，<br /><span>我记得我们走到了哪里。</span></h1><p>读懂你的项目，记住一路积累的上下文。无论灵感刚刚出现，还是工作尚未完成，我都会陪你接着往前。</p><div className="capsule-actions"><a className="j-button primary" href="#register">现在开始 <ArrowRight size={17} /></a><a className="j-button ghost" href="#capability">我们的原则</a></div></div>
+            <div className="capsule-copy"><span className="capsule-kicker"><Sparkles size={14} /> 你好，我是叽咕狸</span><h1>把项目交给<br /><span>你的 AI 团队。</span></h1><p>让项目经理分派工作，让成员提交成果。逐项查看验收证据，需求变化时随时调整。</p><div className="capsule-actions"><a className="j-button primary" href="#download">试用 Mac 版 <ArrowRight size={17} /></a><a className="j-button ghost" href="#capability">我们的原则</a></div></div>
             <div className="video-counter"><span>{String(activeVideo + 1).padStart(2, '0')}</span><i /> <span>{String(heroVideos.length).padStart(2, '0')}</span></div>
             <PetSprite className="hero-pet" label="抱着枫叶的叽咕狸狐狸形象" /><div className="pet-message">嗨，今天想做点什么？</div>
           </div>
@@ -433,15 +434,13 @@ function App() {
 
       <section className="access-section" id="download">
         <div className="access-copy"><span className="access-label">CHATTERFOX DESKTOP APP</span><h2>把顺手的工具，<br />装进你的电脑。</h2><p>项目、对话、文件、Git、终端、Agent 协作与 AI 创作，不是功能清单，而是一组为真实工作认真打磨的桌面工具。</p><div className="access-points"><span><Laptop size={18} /> 原生桌面体验，打开就能使用</span><span><Workflow size={18} /> 项目、消息与任务各归其位</span><span><Sparkles size={18} /> 创作与协作过程随时看得见</span></div></div>
-        <div className="download-panel"><div className="download-title"><span className="platform-icon"><MonitorDown size={26} /></span><div><small>DESKTOP APP</small><strong>Windows 客户端</strong><em>Windows 10 / 11 · 64 位</em></div></div>
-          <button className="j-button disabled wide" type="button" disabled><Download size={18} /> Windows React 版本重建中</button><div className="release-meta"><span>完成核心功能与真实设备验收后开放下载</span></div>
-          <ol className="install-list"><li><span>1</span>以 macOS 当前产品行为为基准</li><li><span>2</span>使用 Tauri 与 React 从零实现</li><li><span>3</span>通过安装、升级与稳定性验收</li></ol><p className="coming-soon">旧 C# 客户端已停止提供</p>
-        </div>
+        <DesktopTrial registering={manifest.registration_enabled} />
       </section>
 
       <section className="join-section" id="register">
-        <div className="join-copy"><span className="access-label">START WITH ONE THING</span><h2>从一件小事，<br />开始一起做好。</h2><p>当前处于邀请测试阶段。创建账号，打开桌面端，把手边第一件真实的事情交给叽咕狸一起协助。</p><PetSprite className="join-pet" /></div>
-        <div className="register-panel">{registrationState === 'success' ? <div className="registration-success"><span><Check size={28} /></span><h3>账号创建成功</h3><p>现在可以打开叽咕狸，使用邮箱和密码登录。</p><a className="j-button primary" href={manifest.app_url}>打开叽咕狸 <ArrowRight size={17} /></a></div> :
+        <div className="join-copy"><span className="access-label">START WITH ONE THING</span><h2>从一件小事，<br />开始一起做好。</h2><p>目前采用邀请制。请向邀请人获取邀请码，再使用邮箱注册。已有账号可直接登录桌面端。</p><PetSprite className="join-pet" /></div>
+        <div className="register-panel">{registrationState === 'success' ? <div className="registration-success"><span><Check size={28} /></span><h3>账号创建成功</h3><p>现在可以打开叽咕狸，使用邮箱和密码登录。</p><a className="j-button primary" href={manifest.app_url}>{manifest.app_url === '#download' ? '获取客户端' : '打开叽咕狸'} <ArrowRight size={17} /></a></div> :
+          !manifest.registration_enabled ? <p role="status">当前暂无法注册。已有账号可前往<a href="#download">客户端下载区</a>。</p> :
           <form onSubmit={submitRegistration}><div className="form-heading"><Mail size={21} /><div><strong>创建叽咕狸账号</strong><small>邀请测试 · 邮箱验证</small></div></div>
             <label>邮箱<input type="email" value={registration.email} onChange={(event) => updateRegistration('email', event.target.value)} placeholder="you@example.com" autoComplete="email" required /></label>
             <label>昵称（选填）<input value={registration.displayName} onChange={(event) => updateRegistration('displayName', event.target.value)} placeholder="希望我们怎么称呼你" autoComplete="name" /></label>
@@ -455,7 +454,7 @@ function App() {
 
       <section className="faq-section-new"><div className="editorial-heading"><div><span>04</span><small>FAQ</small></div><h2>开始之前，<br />你可能还想知道。</h2></div><div className="faq-list-new">{faqs.map((item, index) => <details key={item.question}><summary><span>0{index + 1}</span>{item.question}<ChevronRight size={20} /></summary><p>{item.answer}</p></details>)}</div></section>
 
-      <footer className="jiguli-footer"><div className="footer-main"><div className="footer-name"><PetSprite className="footer-pet" /><h2>叽咕狸</h2><span>CHATTERFOX</span></div><p>把每一个工具做好，<br />陪你把每一件事做好。</p><a className="j-button light" href="#register">开始使用 <ArrowRight size={17} /></a></div><div className="footer-bottom"><span>© 2025–2026 叽咕狸</span><nav><a href="#capability">产品原则</a><a href="#download">客户端下载</a><a href="#register">注册</a><a href={manifest.app_url}>登录</a><a href="/privacy/browser-bridge">隐私政策</a></nav><a href="#top">BACK TO TOP ↑</a></div></footer>
+      <footer className="jiguli-footer"><div className="footer-main"><div className="footer-name"><PetSprite className="footer-pet" /><h2>叽咕狸</h2><span>CHATTERFOX</span></div><p>把每一个工具做好，<br />陪你把每一件事做好。</p><a className="j-button light" href="#register">开始使用 <ArrowRight size={17} /></a></div><div className="footer-bottom"><span>© 2025–2026 叽咕狸</span><nav><a href="#capability">产品原则</a><a href="#download">客户端下载</a><a href="#register">注册</a><a href={manifest.app_url}>{manifest.app_url === '#download' ? '获取客户端' : '登录'}</a><a href="/privacy/browser-bridge">隐私政策</a></nav><a href="#top">BACK TO TOP ↑</a></div></footer>
     </main>
   );
 }

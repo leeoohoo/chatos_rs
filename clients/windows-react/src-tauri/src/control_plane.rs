@@ -89,7 +89,7 @@ pub(crate) async fn synchronize(
     owner_user_id: &str,
 ) -> Result<PreparedControlPlane, String> {
     let persisted = restore_persisted(authentication, host, owner_user_id).await?;
-    match refresh_from_gateway(authentication, host, owner_user_id, &persisted).await {
+    match refresh_from_gateway(authentication, host, owner_user_id).await {
         Ok(refreshed) => Ok(PreparedControlPlane {
             credential_environment: refreshed.credential_environment,
             model_options: refreshed.model_options,
@@ -134,12 +134,30 @@ async fn restore_persisted(
     };
     let mut credential_environment = BTreeMap::new();
     let mut usable_snapshots = Vec::new();
+    let device_models = authentication
+        .model_catalog_for_owner(owner_user_id)
+        .await
+        .map_err(|err| err.message)?;
     for snapshot in snapshots {
+        if !device_models.iter().any(|m| {
+            m.enabled
+                && m.has_api_key
+                && m.id == snapshot.model_config_ref
+                && m.base_url.as_deref() == Some(snapshot.base_url.as_str())
+                && m.provider == snapshot.provider
+                && m.model == snapshot.model
+        }) {
+            continue;
+        }
         if snapshot.owner_user_id != owner_user_id {
             continue;
         }
         let variable = model_credential_environment_variable(&snapshot.model_config_ref);
         if snapshot.credential_ref != format!("env:{variable}") {
+            continue;
+        }
+        if credential_environment.contains_key(&variable) {
+            usable_snapshots.push(snapshot);
             continue;
         }
         let Some(credential) = authentication
@@ -287,7 +305,6 @@ async fn refresh_from_gateway(
     authentication: &AuthenticationManager,
     host: &mut ManagedHost,
     owner_user_id: &str,
-    persisted: &PersistedControlPlane,
 ) -> Result<RefreshedControlPlane, String> {
     let catalog = authentication
         .model_catalog_for_owner(owner_user_id)
@@ -322,7 +339,14 @@ async fn refresh_from_gateway(
     let task_max_iterations = task_max_iterations(&managed_runtime)?;
     validate_capability(&capability, owner_user_id)?;
 
-    let mut environment = persisted.credential_environment.clone();
+    let count = authentication
+        .model_settings_for_owner(owner_user_id)
+        .await
+        .map_err(|e| e.message)?
+        .model_request_max_retries
+        .unwrap_or(5)
+        .clamp(0, 10) as u32;
+    let mut environment = BTreeMap::new();
     let mut refreshed_variables = BTreeSet::new();
     let mut snapshots = Vec::new();
     let mut model_options = Vec::new();
@@ -331,7 +355,7 @@ async fn refresh_from_gateway(
         if item.id != resolved.id {
             return Err("模型目录刷新顺序不一致。".into());
         }
-        let (snapshot, credential, variable) =
+        let (mut snapshot, credential, variable) =
             match resolved_snapshot(resolved.clone(), owner_user_id) {
                 Ok(snapshot) => snapshot,
                 Err(_) => {
@@ -342,16 +366,17 @@ async fn refresh_from_gateway(
                     continue;
                 }
             };
+        snapshot.max_transient_retries = Some(count);
+        snapshot
+            .model_config_revision
+            .push_str(&format!("-retry-{count}"));
         let mut option = model_option_from_gateway(&resolved);
         option.model_config_revision = snapshot.model_config_revision.clone();
-        if !refreshed_variables.insert(variable.clone()) {
+        if !(refreshed_variables.insert(variable.clone())
+            || environment.get(&variable) == Some(&credential))
+        {
             return Err("模型标识产生了重复的凭据环境变量。".into());
         }
-        authentication.save_model_credential(
-            owner_user_id,
-            &snapshot.model_config_ref,
-            &credential,
-        )?;
         environment.insert(variable, credential);
         publish_model(host, snapshot.clone()).await?;
         snapshots.push(snapshot);
@@ -445,6 +470,7 @@ fn resolved_snapshot(
             .ok_or_else(|| "模型配置缺少协议开销估算器。".to_owned())?;
     let tokenizer_id = model.tokenizer_id.and_then(non_empty);
     let variable = model_credential_environment_variable(&model_config_ref);
+    let instructions = projection::prompt_instructions(&provider, model.prompt_vendor.as_deref())?;
     let revision = model_revision(
         &model_config_ref,
         &provider,
@@ -461,6 +487,7 @@ fn resolved_snapshot(
         model.supports_images,
         model.supports_responses,
         model.responses_compaction_threshold,
+        instructions,
     );
     Ok((
         LocalModelConfigSnapshot {
@@ -478,7 +505,7 @@ fn resolved_snapshot(
             provider,
             supports_responses: model.supports_responses,
             supports_images: Some(model.supports_images),
-            instructions: None,
+            instructions: instructions.map(str::to_owned),
             temperature: model.temperature,
             max_output_tokens: model.max_output_tokens,
             thinking_level: model.task_thinking_level.and_then(non_empty),
@@ -531,6 +558,16 @@ mod tests {
 
     #[test]
     fn model_options_reuse_the_shared_macos_reasoning_catalog() {
+        let unconfigured = model_option(
+            "model-1".into(),
+            "GPT 6.1".into(),
+            "gpt-6.1-sol".into(),
+            "auto_responses".into(),
+            None,
+            true,
+            "revision-1".into(),
+        );
+        assert_eq!(unconfigured.default_thinking_level, "auto");
         let option = model_option(
             "model-1".into(),
             "GPT 6.1".into(),
@@ -544,8 +581,35 @@ mod tests {
         assert_eq!(option.default_thinking_level, "low");
         assert_eq!(
             option.thinking_levels,
-            ["low", "medium", "high", "xhigh", "max"]
+            ["auto", "low", "medium", "high", "xhigh", "max"]
         );
+    }
+
+    #[test]
+    fn automatic_connections_share_the_six_templates_without_forcing_effort() {
+        let mut prompts = std::collections::HashSet::new();
+        for key in [
+            "auto_responses",
+            "deepseek_responses",
+            "kimi_chat",
+            "glm_chat",
+            "anthropic_messages",
+            "gemini_generate_content",
+        ] {
+            let prompt = projection::prompt_instructions(key, None).unwrap().unwrap();
+            assert!(prompts.insert(prompt));
+            let option = model_option(
+                "id".into(),
+                "Example".into(),
+                "demo".into(),
+                key.into(),
+                None,
+                true,
+                "revision".into(),
+            );
+            assert!(option.supports_reasoning);
+            assert_eq!(option.default_thinking_level, "none");
+        }
     }
 
     #[test]
@@ -555,6 +619,7 @@ mod tests {
             owner_user_id: "owner-1".into(),
             name: "Incomplete".into(),
             provider: "openai".into(),
+            prompt_vendor: None,
             model: "gpt-6.1-sol".into(),
             api_key: Some("secret".into()),
             base_url: Some("https://example.invalid/v1".into()),

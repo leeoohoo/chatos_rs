@@ -55,13 +55,14 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
         guard checkpoint.id == scope.runID, checkpoint.scope == scope.runtimeScope else { throw AgentRuntimeError.scopeMismatch }
         var checkpoint = checkpoint
         if let memory = checkpoint.memory {
-            guard memory.scope == scope else { throw AgentRuntimeError.scopeMismatch }
+            guard memory.scope == scope, (memory.deviceMemory == true) == service.usesDeviceMemory else { throw AgentRuntimeError.scopeMismatch }
         } else {
             guard checkpoint.modelCalls == 0, checkpoint.pendingCalls.isEmpty, !checkpoint.messages.isEmpty,
                   checkpoint.messages.allSatisfy({ [.system, .user].contains($0.role) && $0.toolCalls.isEmpty && $0.toolCallID == nil }) else {
                 throw AgentContextError.invalidHistory
             }
-            checkpoint.memory = .init(scope: scope, pinnedMessageCount: checkpoint.messages.count)
+            checkpoint.memory = .init(scope: scope, pinnedMessageCount: checkpoint.messages.count,
+                                      deviceMemory: service.usesDeviceMemory)
         }
         return checkpoint
     }
@@ -78,7 +79,8 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
                         record: @escaping AgentRuntime.Recorder) async throws -> AgentPreparedContext {
         var state = initial
         do {
-            guard let bound = state.memory, bound.scope == scope, state.scope == scope.runtimeScope,
+            guard let bound = state.memory, (bound.deviceMemory == true) == service.usesDeviceMemory,
+                  bound.scope == scope, state.scope == scope.runtimeScope,
                   state.id == scope.runID, bound.syncedMessageCount >= 0,
                   bound.syncedMessageCount <= state.messages.count else { throw AgentContextError.invalidHistory }
             // A write-only flush is valid while an assistant tool call is pending:
@@ -134,11 +136,13 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
                 checkpoint: state, memory: state.memory!
             )
             let fixedTokens = try AgentContextBudget.estimate(messages: fixedMessages, tools: tools)
-            let available = modelCapability.contextWindowTokens - modelCapability.outputReserveTokens - fixedTokens
+            // A provider may publish no window. Only the local compose IPC bound applies then.
+            let available = modelCapability.contextWindowTokens == 0
+                ? AgentMemoryComposeRequest.maximumBridgeTokens
+                : modelCapability.contextWindowTokens - modelCapability.outputReserveTokens - fixedTokens
             // A live turn may itself consume the whole soft recall budget. Memory Engine rejects
             // zero-token budgets, and asking it to summarize into one token is both invalid in
-            // practice and unnecessary. Return the exact fixed projection and let AgentRuntime
-            // decide whether Responses server-side compaction may carry it up to the hard window.
+            // practice and unnecessary. Preserve the active turn for the provider.
             guard available > 0 else {
                 try await emit(
                     state,

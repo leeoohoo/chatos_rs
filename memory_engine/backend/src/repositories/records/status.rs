@@ -143,6 +143,7 @@ pub async fn restore_record_pending_in_tx(
     })
 }
 
+#[cfg(test)]
 pub async fn claim_records_for_summary(
     db: &Db,
     tenant_id: &str,
@@ -151,25 +152,40 @@ pub async fn claim_records_for_summary(
     record_ids: &[String],
     job_run_id: &str,
 ) -> Result<usize, String> {
-    if record_ids.is_empty() {
-        return Ok(0);
-    }
-    update_records(
-        db,
-        tenant_id,
-        source_id,
-        thread_id,
-        "id=ANY($4) AND summary_status IN ('pending','') AND $5::text IS NOT NULL",
-        Some(record_ids),
-        Some(job_run_id),
-        None,
-        |record, _| {
-            record.summary_status = "summarizing".to_string();
-            record.summary_id = None;
-            record.summarized_at = None;
-        },
+    claim_records_for_summary_in_partition(
+        db, tenant_id, source_id, thread_id, None, record_ids, job_run_id,
     )
     .await
+}
+
+pub(crate) async fn claim_records_for_summary_in_partition<'e>(
+    db: impl sqlx::Executor<'e, Database = Postgres>,
+    tenant_id: &str,
+    source_id: &str,
+    thread_id: &str,
+    partition: Option<&str>,
+    record_ids: &[String],
+    job_run_id: &str,
+) -> Result<usize, String> {
+    // Ingest and repair can lock records before the partition. Skip locked
+    // rows instead of waiting in reverse lock order. A short count causes
+    // the caller to roll back the whole batch.
+    let result = sqlx::query(
+        "WITH candidates AS ( \
+            SELECT id FROM engine_records WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 \
+              AND id=ANY($4) AND summary_status IN ('pending','') \
+              AND ($6::text IS NULL OR project_partition_key=$6) FOR UPDATE SKIP LOCKED \
+         ) UPDATE engine_records r SET summary_status='summarizing',summary_id=NULL, \
+             summary_job_run_id=$5,summary_started_at=now(), \
+             data=jsonb_set(jsonb_set(jsonb_set(r.data, \
+                 '{summary_status}',to_jsonb('summarizing'::text),true), \
+                 '{summary_id}','null'::jsonb,true),'{summarized_at}','null'::jsonb,true) \
+         FROM candidates c WHERE r.tenant_id=$1 AND r.source_id=$2 AND r.thread_id=$3 AND r.id=c.id",
+    )
+    .bind(tenant_id).bind(source_id).bind(thread_id)
+    .bind(record_ids).bind(job_run_id).bind(partition)
+    .execute(db).await.map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() as usize)
 }
 
 pub async fn release_records_from_summary(

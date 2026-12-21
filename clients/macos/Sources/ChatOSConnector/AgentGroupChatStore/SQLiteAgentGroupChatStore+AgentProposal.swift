@@ -171,7 +171,6 @@ extension SQLiteAgentGroupChatStore {
                     rolePrompt: proposal.draft.rolePrompt,
                     modelConfigID: approvedDraft.modelConfigID,
                     thinkingLevel: approvedDraft.thinkingLevel,
-                    professionKey: proposal.draft.professionKey,
                     rationale: proposal.draft.rationale
                 )
                 guard LocalAgentBuilderService.usesProposerModel(storedModelConfigID),
@@ -192,18 +191,17 @@ extension SQLiteAgentGroupChatStore {
                 """
                 INSERT INTO local_agent_profiles (
                     owner_user_id, id, name, description, role_prompt, model_config_id,
-                    thinking_level, profession_key, default_plugin_ids_json,
+                    thinking_level, default_plugin_ids_json,
                     default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds,
                     heartbeat_prompt, last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                     status, created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 900, '', NULL, NULL, 'active', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 900, '', NULL, NULL, 'active', ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(agent.id), .text(agent.draft.name),
                     .text(agent.draft.description), .text(agent.draft.rolePrompt),
                     .text(agent.draft.modelConfigID),
                     agent.draft.thinkingLevel.map(Value.text) ?? .null,
-                    .text(agent.draft.professionKey),
                     .text(try encodeStrings(agent.draft.defaultPluginIDs)),
                     .text(try encodeStrings(agent.draft.defaultSkillIDs)),
                     .integer(nowUnixMs), .integer(nowUnixMs),

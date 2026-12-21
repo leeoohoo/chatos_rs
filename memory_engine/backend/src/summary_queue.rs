@@ -69,6 +69,7 @@ async fn process_claimed_batch(state: &Arc<AppState>) -> Result<usize, String> {
     let events = thread_partitions::list_ready_summary_dispatches(
         &state.pool,
         state.config.summary_outbox_batch_size,
+        state.config.summary_retry_delay,
     )
     .await?;
     let mut processed = 0usize;
@@ -80,6 +81,8 @@ async fn process_claimed_batch(state: &Arc<AppState>) -> Result<usize, String> {
             {
                 processed = processed.saturating_add(1);
             }
+            // A concurrent worker already owns or settled this dispatch.
+            Err(error) if error == summary::SUMMARY_SLOT_OCCUPIED => continue,
             Err(error) => {
                 thread_partitions::mark_summary_dispatch_failed(
                     &state.pool,
@@ -124,16 +127,14 @@ async fn process_partition_summary_event(
         thread,
         event.project_partition_key.as_str(),
         SUMMARY_QUEUE_TRIGGER,
-        event.forced(),
+        Some(event),
     )
     .await;
-    match result {
-        Ok(_) => {
-            thread_partitions::consume_summary_dispatch(&state.pool, event).await?;
-            Ok(())
-        }
-        Err(error) => Err(error),
+    // Generated summaries acknowledge the frozen event in the output transaction.
+    if !result?.generated {
+        thread_partitions::consume_summary_dispatch(&state.pool, event).await?;
     }
+    Ok(())
 }
 
 async fn run_reconciler(state: Arc<AppState>) {

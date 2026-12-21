@@ -4,9 +4,21 @@ import {
   type AiModelConfigurationDraft,
   type AiModelProviderDraft,
 } from "../domain/aiModelSettings";
-import type { AiModelSettingsPort } from "../ports/AiModelSettingsPort";
+import type { AiModelSettingsPort, DeviceHistory, MemorySyncAction, MemorySyncState } from "../ports/AiModelSettingsPort";
 
 export class TauriAiModelSettingsAdapter implements AiModelSettingsPort {
+  async deviceHistory(ownerUserId: string, query: string, offset: number) {
+    return invoke<DeviceHistory>("device_history", { ownerUserId, query, offset });
+  }
+
+  async syncMemory(ownerUserId: string, operation: MemorySyncAction) {
+    return invoke<MemorySyncState>("device_memory_sync", { ownerUserId, operation });
+  }
+
+  async reloadDeviceHost(ownerUserId: string) {
+    await invoke("reload_device_model_host", { ownerUserId });
+  }
+
   async load(ownerUserId: string) {
     return parse(await invoke("load_ai_model_settings", { ownerUserId }));
   }
@@ -51,15 +63,10 @@ function providerInput(ownerUserId: string, draft: AiModelProviderDraft) {
   return {
     ownerUserId,
     providerId: draft.providerId,
-    provider: draft.provider,
     name: draft.name.trim(),
-    promptVendor: draft.promptVendor,
     baseUrl: draft.baseUrl.trim(),
     apiKey: draft.apiKey.trim() || null,
     clearApiKey: draft.clearApiKey,
-    enabled: draft.enabled,
-    supportsImages: draft.supportsImages,
-    supportsReasoning: draft.supportsReasoning,
   };
 }
 

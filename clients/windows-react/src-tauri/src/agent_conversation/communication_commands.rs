@@ -92,8 +92,6 @@ pub(crate) async fn dispatch_next_agent_communication_delivery(
     room_id: String,
     authentication: State<'_, AuthenticationManager>,
     conversations: State<'_, AgentConversationStore>,
-    skills: State<'_, AgentSkillStore>,
-    general_settings: State<'_, GeneralSettingsStore>,
     manager: State<'_, HostManager>,
     attachment_worker: State<'_, AttachmentToolWorker>,
     terminal_worker: State<'_, TerminalToolWorker>,
@@ -117,16 +115,6 @@ pub(crate) async fn dispatch_next_agent_communication_delivery(
     authentication
         .require_session_generation(&owner_user_id, generation)
         .await?;
-    let skill_store = skills.inner().clone();
-    let settings_store = general_settings.inner().clone();
-    let skill_owner = owner_user_id.clone();
-    let profession_key = pending.binding.profession_key.clone();
-    let profession = tauri::async_runtime::spawn_blocking(move || {
-        let language = settings_store.context_language(&skill_owner)?;
-        skill_store.profession_runtime_snapshot(&skill_owner, &profession_key, &language)
-    })
-    .await
-    .map_err(|_| "Agent Skill 快照任务异常退出。".to_owned())??;
     let conversation_id =
         agent_communication_conversation_id(&pending.binding.room_id, &pending.binding.agent_id);
     let title = format!("{} · {}", pending.room_name, pending.binding.name);
@@ -171,7 +159,7 @@ pub(crate) async fn dispatch_next_agent_communication_delivery(
         message_id: host_message_id.clone(),
         run_id: run_id.clone(),
         message: pending.content.clone(),
-        message_metadata: agent_communication_execution_metadata(&pending, &profession),
+        message_metadata: agent_communication_execution_metadata(&pending),
         attachments: vec![],
         model_config_ref: settings.selected_model_config_ref,
         model_config_revision: settings.selected_model_config_revision,

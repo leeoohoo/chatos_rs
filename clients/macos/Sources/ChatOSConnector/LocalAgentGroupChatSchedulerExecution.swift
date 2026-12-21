@@ -82,32 +82,7 @@ extension LocalAgentGroupChatScheduler {
             let scope = LocalAgentGroupChatRun.runtimeScope(for: context)
             let policy = try settings.load().global
             try policy.validate()
-            let selectedProfession = try await professionProvider(
-                ownerUserID,
-                profile.draft.professionKey
-            )
-            let fallbackProfession = try await professionProvider(
-                ownerUserID,
-                LocalAgentSkillCatalog.legacyProfessionKey
-            )
-            let profession = selectedProfession ?? fallbackProfession
-                ?? LocalAgentSkillCatalog.profession(
-                key: LocalAgentSkillCatalog.legacyProfessionKey
-            )!
-            let projectType: LocalProjectTypeDefinition?
-            if delivery.lane == .executor, room.conversationKind == .projectTeam {
-                let projectTypeKey = try await projectTypeKeyProvider(ownerUserID, projectID)
-                    ?? LocalAgentSkillCatalog.legacyProjectTypeKey
-                projectType = try await projectTypeProvider(ownerUserID, projectTypeKey)
-            } else {
-                projectType = nil
-            }
             let contextLanguage = await contextLanguageProvider(ownerUserID)
-            let progressiveSkillSnapshot = LocalAgentProgressiveSkillCatalog.boundSnapshot(
-                profession: profession,
-                projectType: projectType,
-                language: contextLanguage
-            )
             let communicationSkill = LocalAgentCompactCommunicationSkill.snapshot(
                 language: contextLanguage,
                 audience: delivery.lane == .manager ? .manager : .executor
@@ -155,8 +130,6 @@ extension LocalAgentGroupChatScheduler {
             var initialMessages = try Self.initialMessages(
                 profile: profile,
                 delivery: delivery,
-                profession: profession,
-                progressiveSkillSnapshot: progressiveSkillSnapshot,
                 communicationSkill: communicationSkill,
                 builtinCapabilities: builtinCapabilities,
                 attachments: inputAttachments,
@@ -189,15 +162,7 @@ extension LocalAgentGroupChatScheduler {
                     language: communicationSkill.language.rawValue,
                     audience: communicationSkill.audience.rawValue
                 ),
-            ] + progressiveSkillSnapshot.skills.map { skill in
-                .init(
-                    name: skill.name,
-                    version: progressiveSkillSnapshot.schemaVersion,
-                    contentSHA256: skill.instructionsSHA256,
-                    language: progressiveSkillSnapshot.language.rawValue,
-                    audience: delivery.lane.rawValue
-                )
-            }
+            ]
             let createdAt = now()
             run = try LocalAgentGroupChatRun(
                 id: runID,
@@ -205,7 +170,6 @@ extension LocalAgentGroupChatScheduler {
                 modelConfigID: profile.draft.modelConfigID,
                 policy: policy,
                 profileUpdatedAtUnixMs: profile.updatedAtUnixMs,
-                progressiveSkillSnapshot: progressiveSkillSnapshot,
                 checkpoint: initial,
                 createdAtUnixMs: createdAt,
                 updatedAtUnixMs: createdAt
@@ -336,6 +300,8 @@ extension LocalAgentGroupChatScheduler {
             }
         }
 
+        var directMemory: DirectChatMemory?
+        let deviceHistory: Bool
         var memoryProvider: (any AgentContextProviding)?
         do {
             let memoryScope: AgentMemoryScope
@@ -358,7 +324,7 @@ extension LocalAgentGroupChatScheduler {
                         agentID: profile.id,
                         agentName: profile.draft.name,
                         projectID: room.conversationKind == .projectTeam ? projectID
-                            : (context.selectedProjects?.count == 1 ? context.selectedProjects?.first?.id : nil),
+                            : DirectMemoryPartition.projectID(Set(context.selectedProjects?.map(\.id) ?? [])),
                         runID: runID,
                         runtimeScope: scope
                     )
@@ -375,10 +341,18 @@ extension LocalAgentGroupChatScheduler {
             }
             // Establish the bound thread before attaching Memory to the checkpoint.
             try await memory.ensureThread()
-            let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
-            if checkpoint.memory == nil {
-                checkpoint = try provider.bind(checkpoint)
+            deviceHistory = baseMemory.usesDeviceMemory && room.conversationKind == .humanAgentDirect
+            if deviceHistory, let projects = context.selectedProjects {
+                let partition = DirectMemoryPartition.projectID(Set(projects.map(\.id)))
+                guard memoryScope.projectSubjectID == partition.map({ "project:" + $0 }) else {
+                    throw AgentRuntimeError.scopeMismatch
+                }
+                directMemory = DirectChatMemory(store: store, service: baseMemory, scope: memoryScope,
+                                                room: room.id, agent: profile.id, projects: projects)
+                try await directMemory?.flush(before: delivery.messageID)
             }
+            let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
+            checkpoint = try provider.bind(checkpoint)
             checkpoint.memory?.threadCreated = true
             memoryProvider = provider
             try await session.record(
@@ -422,14 +396,15 @@ extension LocalAgentGroupChatScheduler {
         let productSkillSession = ProductToolSkillSession()
         let chatProvider = try await relayMCP.connect(
             context: context,
-            professions: try await professionCatalogProvider(ownerUserID),
-            progressiveSkillSnapshot: run.progressiveSkillSnapshot,
             progressiveCommunication: checkpoint.toolVisibility != nil,
             todoPluginOptions: context.lane == .manager
                 ? try await todoPluginCatalogProvider(ownerUserID)
                 : [],
             productSkillSession: productSkillSession
         )
+        if deviceHistory {
+            await chatProvider.managerInboxSession.useDeviceHistory()
+        }
         if checkpoint.toolVisibility != nil {
             try await chatProvider.restoreManagerInbox(from: checkpoint)
         }
@@ -585,6 +560,10 @@ extension LocalAgentGroupChatScheduler {
                          detail: recovered.events.last?.detail)
         }
         let finishedRun = try await session.finish(checkpoint: finalCheckpoint)
+        if finalCheckpoint.status == .completed {
+            // Delivery is already committed. A failed export stays queued for the next call or run.
+            try? await directMemory?.flush(rootMessageID: delivery.rootMessageID)
+        }
         if currentDelivery?.status == .running {
             if finalCheckpoint.status == .needsReview, delivery.lane == .executor {
                 try await suspendTodoForReview(

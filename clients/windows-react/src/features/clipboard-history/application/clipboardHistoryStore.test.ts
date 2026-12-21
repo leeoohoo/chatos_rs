@@ -16,6 +16,16 @@ describe("clipboard history store", () => {
     expect(port.setPinned).toHaveBeenCalledWith(entry.id, true);
     await expect(useClipboardHistoryStore.getState().restore(port, entry)).resolves.toBe(true);
     expect(port.close).toHaveBeenCalled();
+    expect(useClipboardHistoryStore.getState().query).toBe("");
+  });
+
+  it("keeps the selected item when another copy arrives", async () => {
+    const port = stubPort();
+    await useClipboardHistoryStore.getState().load(port);
+    const first = useClipboardHistoryStore.getState().entries[0]!;
+    vi.mocked(port.list).mockResolvedValueOnce({ language: "en-US", entries: [{ ...first, id: "2" }, first] });
+    await useClipboardHistoryStore.getState().refresh(port);
+    expect(useClipboardHistoryStore.getState().selectedIndex).toBe(1);
   });
 
   it("preserves the last trusted list when background refresh fails", async () => {

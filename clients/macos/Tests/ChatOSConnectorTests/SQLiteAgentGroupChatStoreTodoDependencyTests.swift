@@ -289,8 +289,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "维护团队资产与任务板。",
-                modelConfigID: "model-1",
-                professionKey: "project_manager"
+                modelConfigID: "model-1"
             )
         )
         let worker = try await makeAgent(store, name: "工程师")
@@ -413,34 +412,25 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(revisions.map(\.revision), [2, 1])
     }
 
-    func testManagedTeamRequiresExplicitProjectManagerProfession() async throws {
+    func testManagedTeamAcceptsExplicitlySelectedActiveAgentOnly() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try SQLiteAgentGroupChatStore(databaseURL: url)
-        let ordinary = try await makeAgent(store, name: "普通成员")
+        let manager = try await makeAgent(store, name: "普通成员")
         do {
             _ = try await store.createManagedRoom(
-                ownerUserID: "alice",
+                ownerUserID: "bob",
                 projectID: "invalid-managed-team",
                 draft: .init(name: "无项目经理团队"),
-                projectManagerAgentID: ordinary.id
+                projectManagerAgentID: manager.id
             )
-            XCTFail("A non-project-manager profession created a managed team")
+            XCTFail("A different account appointed this Agent")
         } catch {
             XCTAssertEqual(
                 error as? AgentGroupChatError,
-                .invalidField("projectManagerProfession")
+                .notMember
             )
         }
-        let manager = try await store.createAgent(
-            ownerUserID: "alice",
-            draft: .init(
-                name: "项目经理",
-                rolePrompt: "维护任务板。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
-            )
-        )
         let room = try await store.createManagedRoom(
             ownerUserID: "alice",
             projectID: "managed-team",
@@ -451,6 +441,15 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(room.defaultAgentID, manager.id)
         let members = try await store.listMembers(ownerUserID: "alice", roomID: room.id)
         XCTAssertEqual(members.map(\.agentID), [manager.id])
+        let outsider = try await makeAgent(store, name: "团队外成员")
+        do {
+            _ = try await store.setProjectManager(
+                ownerUserID: "alice", roomID: room.id, agentID: outsider.id
+            )
+            XCTFail("A non-member was appointed")
+        } catch {
+            XCTAssertEqual(error as? AgentGroupChatError, .notMember)
+        }
     }
 
 }

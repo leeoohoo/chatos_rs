@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+chatos_device_policy = { path = "../../crates/chatos_device_policy" }
+chatos_memory_core = { path = "../../crates/chatos_memory_core" }
 async-trait = "0.1"
 chatos_ai_runtime = { path = "../../crates/chatos_ai_runtime" }
 chatos_mcp_runtime = { path = "../../crates/chatos_mcp_runtime" }

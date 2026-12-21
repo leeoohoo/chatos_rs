@@ -382,7 +382,7 @@ function TeamTodoAuthorization({ plan }: { plan: AgentTeamTodo["executionPlan"] 
         <code>授权快照：{plan.selectionRevision}</code>
         {plan.selectedAtUnixMs > 0 && <time> · {formatTeamMessageTime(plan.selectedAtUnixMs)}</time>}
       </footer>
-      <p className="agent-team-todo-authorization__note">这里展示任务创建时锁定的执行授权；Agent 职业与项目规则不属于本任务单独授权。</p>
+      <p className="agent-team-todo-authorization__note">这里展示任务创建时锁定的执行授权。</p>
     </TeamTodoDetailBlock>
   );
 }

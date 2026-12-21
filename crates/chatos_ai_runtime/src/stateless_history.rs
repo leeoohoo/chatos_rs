@@ -44,7 +44,8 @@ pub fn memory_response_output(items: &[Value]) -> Vec<Value> {
         .iter()
         .filter_map(|item| {
             if item["type"] == "chatos_compacted_input"
-                || (item["type"] == "reasoning" && item.get("chatos_native").is_some())
+                || (matches!(item["type"].as_str(), Some("reasoning" | "compaction"))
+                    && item.get("chatos_native").is_some())
             {
                 return None;
             }

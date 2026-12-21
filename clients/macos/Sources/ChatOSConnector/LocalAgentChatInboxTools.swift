@@ -93,7 +93,6 @@ extension LocalAgentChatToolProvider {
                 memberResponses.append(.init(
                     agentReference: await references.agentReference(agentID: member.agentID),
                     name: profile?.draft.name ?? "Agent",
-                    profession: profile?.draft.professionKey ?? LocalAgentSkillCatalog.legacyProfessionKey,
                     role: member.draft.role,
                     responsibility: member.draft.responsibility,
                     isProjectManager: room.projectManagerAgentID == member.agentID
@@ -116,7 +115,6 @@ extension LocalAgentChatToolProvider {
             agentResponses.append(.init(
                 agentReference: await references.agentReference(agentID: profile.id),
                 name: profile.draft.name,
-                profession: profile.draft.professionKey,
                 isCurrentAgent: profile.id == context.agentID,
                 teams: (teamNamesByAgentID[profile.id] ?? []).sorted()
             ))
@@ -398,10 +396,16 @@ extension LocalAgentChatToolProvider {
               try await store.canReadAgentHistory(context: context, roomID: trigger.roomID) else { return nil }
         let before = AgentMessageRepository.Cursor(createdAtUnixMs: trigger.createdAtUnixMs, messageID: trigger.id)
         let includeUnassigned = context.selectedProjects?.isEmpty != false
-        let history = try await store.agentHistory(
-            context: context, roomID: trigger.roomID, before: before,
-            includeUnassigned: includeUnassigned, limit: 8
-        )
+        // Explicit replies may quote a message. Automatic history must not
+        // reintroduce raw evidence excluded by the device Memory projection.
+        let history = if await managerInboxSession.usesDeviceHistory {
+            [] as [LocalAgentHistoryEntry]
+        } else {
+            try await store.agentHistory(
+                context: context, roomID: trigger.roomID, before: before,
+                includeUnassigned: includeUnassigned, limit: 8
+            )
+        }
         var recent: [MessageResponse] = []
         var quote: MessageResponse?
         for entry in history.reversed() {
@@ -422,13 +426,16 @@ extension LocalAgentChatToolProvider {
         return .init(
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent,
-            quotedMessage: quote
+            quotedMessage: quote,
+            voiceContext: try await store.voiceReference(context: context, trigger: trigger)
         )
     }
 
 }
 
 actor LocalAgentManagerInboxSession {
+    private(set) var usesDeviceHistory = false
+    func useDeviceHistory() { usesDeviceHistory = true }
     private var didReadAllUnread = false
     private var readThroughMessageIDsByRoom: [String: String] = [:]
 

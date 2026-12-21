@@ -26,6 +26,9 @@ impl AppState {
         changes: BTreeMap<String, Value>,
         user: &CurrentUser,
     ) -> Result<ConfigDraftRecord, String> {
+        if changes.keys().any(|key| is_retired_config_key(key)) {
+            return Err("Cannot save retired configuration keys".to_string());
+        }
         let active = self.store.get_active(environment).await?;
         let now = Utc::now().to_rfc3339();
         let existing = self.store.get_draft(environment).await?;
@@ -308,20 +311,6 @@ impl AppState {
                 .unwrap_or(&definition.default_value);
             validate_definition(definition, value, &mut errors);
         }
-        let elevated = values
-            .get(MEMORY_ENGINE_PRESSURE_QUEUE_ELEVATED_MESSAGES_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let critical = values
-            .get(MEMORY_ENGINE_PRESSURE_QUEUE_CRITICAL_MESSAGES_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if let (Some(elevated), Some(critical)) = (elevated, critical) {
-            if critical <= elevated {
-                errors.push(
-                    "memory_engine.pressure.queue_critical_messages must be greater than memory_engine.pressure.queue_elevated_messages"
-                        .to_string(),
-                );
-            }
-        }
         let controller_interval_ms = values
             .get(PLATFORM_PRESSURE_CONTROLLER_INTERVAL_MS_CONFIG_KEY)
             .and_then(Value::as_i64);
@@ -341,36 +330,10 @@ impl AppState {
         validate_model_capability_config(values, &mut errors);
         validate_mtls_url(
             values,
-            MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL_CONFIG_KEY,
-            "User Service",
-            &mut errors,
-        );
-        validate_mtls_url(
-            values,
             SHARED_PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL_CONFIG_KEY,
             "Plugin Management",
             &mut errors,
         );
-        validate_mtls_url(
-            values,
-            CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY,
-            "Memory Engine",
-            &mut errors,
-        );
-        let memory_engine_public_port = values
-            .get(MEMORY_ENGINE_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let memory_engine_internal_mtls_port = values
-            .get(MEMORY_ENGINE_INTERNAL_MTLS_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if memory_engine_public_port.is_some()
-            && memory_engine_public_port == memory_engine_internal_mtls_port
-        {
-            errors.push(
-                "memory_engine.runtime.internal_mtls_port must differ from memory_engine.runtime.port"
-                    .to_string(),
-            );
-        }
         let user_service_public_port = values
             .get(USER_SERVICE_PORT_CONFIG_KEY)
             .and_then(Value::as_i64);
@@ -461,13 +424,13 @@ fn validate_model_capability_config(values: &BTreeMap<String, Value>, errors: &m
 }
 
 fn validate_postgres_pool_budget(values: &BTreeMap<String, Value>, errors: &mut Vec<String>) {
-    let mut pool_budget = 0_i64;
+    // One sync process uses PostgresConfig::new directly, outside the managed pools.
+    let mut pool_budget = i64::from(chatos_postgres::PostgresConfig::DEFAULT_MAX_CONNECTIONS);
     for namespace in [
         "configuration_center",
         "user_service",
         "plugin_management",
         "local_connector",
-        "memory_engine",
     ] {
         let max_key = format!("{namespace}.postgres.pool.max_connections");
         let min_key = format!("{namespace}.postgres.pool.min_connections");
@@ -584,7 +547,6 @@ mod postgres_budget_tests {
             ("user_service", 1),
             ("plugin_management", 1),
             ("local_connector", 1),
-            ("memory_engine", 2),
         ] {
             values.insert(
                 format!("{namespace}.postgres.pool.max_connections"),
@@ -610,15 +572,29 @@ mod postgres_budget_tests {
     }
 
     #[test]
+    fn includes_a_single_unmanaged_sync_pool() {
+        let mut values = values_with_pool_defaults();
+        let needed = 4 * 10 + 40 + chatos_postgres::PostgresConfig::DEFAULT_MAX_CONNECTIONS;
+        let key = "platform.postgres.server_max_connections";
+        let mut errors = Vec::new();
+        values.insert(key.into(), json!(needed));
+        validate_postgres_pool_budget(&values, &mut errors);
+        assert!(errors.is_empty());
+        values.insert(key.into(), json!(needed - 1));
+        validate_postgres_pool_budget(&values, &mut errors);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
     fn rejects_over_budget_and_invalid_minimum() {
         let mut values = values_with_pool_defaults();
         values.insert(
-            "memory_engine.postgres.pool.max_connections".to_string(),
-            json!(61),
+            "user_service.postgres.pool.max_connections".to_string(),
+            json!(121),
         );
         values.insert(
-            "memory_engine.postgres.pool.min_connections".to_string(),
-            json!(62),
+            "user_service.postgres.pool.min_connections".to_string(),
+            json!(122),
         );
         let mut errors = Vec::new();
         validate_postgres_pool_budget(&values, &mut errors);

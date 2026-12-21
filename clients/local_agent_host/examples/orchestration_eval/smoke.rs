@@ -31,8 +31,19 @@ fn read(path: &str) -> ReplayStep {
         json!({"skill_ref": SKILL, "relative_path": path, "max_chars": 50000}),
     )
 }
+fn requirements(source: &str, requires_change: bool) -> Value {
+    json!([{"requirement_id": "R1", "source_quote": source,
+        "interpreted_requirement": source, "requires_change": requires_change}])
+}
+
 fn task(title: &str, objective: &str, output: &str, allowed: &Capabilities) -> Value {
-    json!({"title": title, "objective": objective, "expected_outputs": [output],
+    let mut item = task_item(title, objective, output, allowed);
+    item.as_object_mut().unwrap().remove("requirement_refs");
+    item["requirements"] = requirements(objective, item["requires_execution"] == true);
+    item
+}
+fn task_item(title: &str, objective: &str, output: &str, allowed: &Capabilities) -> Value {
+    json!({"requirement_refs":["R1"],"title": title, "objective": objective, "expected_outputs": [output],
         "context_summary": "Isolated task-orchestration evaluation using only the supplied scenario.",
         "acceptance_criteria": [format!("{output}以实际项目证据核验，保留请求的范围与原始资料")],
         "requires_execution": allowed.builtins.iter().any(|s| s == "CodeMaintainerWrite"),
@@ -90,14 +101,14 @@ fn steps(case: &Scenario, allowed: &Capabilities, seed_id: Option<&str>) -> Vec<
                 "src/export",
             ),
         );
-        let mut a = task(
+        let mut a = task_item(
             first.0,
             &format!("{}；只负责 {}", case.prompt, first.0),
             first.1,
             allowed,
         );
         a["client_ref"] = json!("first");
-        let mut b = task(
+        let mut b = task_item(
             second.0,
             &format!("{}；只负责 {}", case.prompt, second.0),
             second.1,
@@ -107,7 +118,7 @@ fn steps(case: &Scenario, allowed: &Capabilities, seed_id: Option<&str>) -> Vec<
         a["owned_paths"] = json!([first.2]);
         b["owned_paths"] = json!([second.2]);
         // Use a read-only consolidation node, independent of writer ownership.
-        let mut sink = task(
+        let mut sink = task_item(
             "统一检查",
             "依据两个上游实际交付逐条核验需求与一致性，不再修改文件",
             "统一交付检查报告",
@@ -122,7 +133,7 @@ fn steps(case: &Scenario, allowed: &Capabilities, seed_id: Option<&str>) -> Vec<
         let mut tasks = vec![a, b, sink];
         if case.id == "graph-campaign" {
             tasks.clear();
-            let mut brief = task(
+            let mut brief = task_item(
                 "统一受众与口径",
                 "阅读 product-brief.md，确定可引用事实、核心卖点与各渠道受众，不发布",
                 "共享受众与事实口径报告",
@@ -154,13 +165,13 @@ fn steps(case: &Scenario, allowed: &Capabilities, seed_id: Option<&str>) -> Vec<
                     "根据共享事实口径写五条社交短文并保存，不发布",
                 ),
             ] {
-                let mut item = task(title, objective, path, allowed);
+                let mut item = task_item(title, objective, path, allowed);
                 item["client_ref"] = json!(reference);
                 item["owned_paths"] = json!([path]);
                 item["prerequisite_refs"] = json!(["brief"]);
                 tasks.push(item);
             }
-            let mut sink = task(
+            let mut sink = task_item(
                 "跨渠道一致性检查",
                 "等待官网、邮件、社交交付，核对事实与口径、条数及范围，不发布",
                 "首发内容统一验收报告",
@@ -175,7 +186,7 @@ fn steps(case: &Scenario, allowed: &Capabilities, seed_id: Option<&str>) -> Vec<
             tasks.push(sink);
         }
         out.push(call("create_tasks_with_prerequisites", json!({
-            "graph_goal": case.prompt, "decomposition_rationale": "不同文件产物分开负责，可安全并行，最终等待全部产物统一验收", "tasks": tasks})));
+            "requirements": requirements(&case.prompt, true), "graph_goal": case.prompt, "decomposition_rationale": "不同文件产物分开负责，可安全并行，最终等待全部产物统一验收", "tasks": tasks})));
     }
     if case.bounds().2 != 0 {
         out.push(call("wait_for_task_completion", json!({})));
@@ -227,6 +238,16 @@ pub async fn run(
     snapshots: &[LocalCapabilityPolicySnapshot],
     config: &ModelRuntimeConfig,
 ) -> Result<(Vec<CaseReport>, Vec<NegativeControl>), String> {
+    // Exercise even non-sampled seeds against the real tool contract, offline.
+    for case in data.scenarios.iter().filter(|c| c.seed.is_some()) {
+        let mut session = Session::new(snapshots, config.clone(), case.initial_prompt()).await?;
+        if let Some(seed) = &case.seed {
+            session
+                .seed_followup(seed, &case.prompt)
+                .await
+                .map_err(|e| format!("{}: {e}", case.id))?;
+        }
+    }
     let mut reports = Vec::new();
     for id in [
         "answer-dev",
@@ -243,12 +264,7 @@ pub async fn run(
             .iter()
             .find(|s| s.id == id)
             .ok_or("missing_smoke_case")?;
-        let initial = if case.seed.is_some() {
-            "请执行下面的原始工作"
-        } else {
-            &case.prompt
-        };
-        let mut session = Session::new(snapshots, config.clone(), initial).await?;
+        let mut session = Session::new(snapshots, config.clone(), case.initial_prompt()).await?;
         if let Some(seed) = &case.seed {
             session.seed_followup(seed, &case.prompt).await?;
         }
@@ -271,13 +287,13 @@ pub async fn run(
         "配置报告",
         &data.capability_profiles["read"],
     );
-    let mut left = task(
+    let mut left = task_item(
         "修改一",
         "修改 src",
         "src 修改",
         &data.capability_profiles["write"],
     );
-    let mut right = task(
+    let mut right = task_item(
         "修改二",
         "修改 src/config",
         "config 修改",
@@ -287,7 +303,7 @@ pub async fn run(
     left["owned_paths"] = json!(["src"]);
     right["client_ref"] = json!("b");
     right["owned_paths"] = json!(["src/config"]);
-    let invalid_graph = json!({"graph_goal": "交叠写入", "decomposition_rationale": "控制样例",
+    let invalid_graph = json!({"requirements": requirements("交叠写入",true), "graph_goal": "交叠写入", "decomposition_rationale": "控制样例",
         "tasks": [left, right]});
     let mut repaired_graph = invalid_graph.clone();
     repaired_graph["tasks"][1]["owned_paths"] = json!(["src-other"]);
@@ -397,7 +413,7 @@ pub async fn run(
     missing_contract
         .as_object_mut()
         .unwrap()
-        .remove("acceptance_criteria");
+        .remove("requirements");
     let corrected_single = task(
         "Read",
         "Read configuration",
@@ -459,7 +475,7 @@ pub async fn run(
         .iter()
         .find(|case| case.id == "followup-status")
         .ok_or("missing_followup_case")?;
-    let mut session = Session::new(snapshots, config.clone(), "Original inspection").await?;
+    let mut session = Session::new(snapshots, config.clone(), case.initial_prompt()).await?;
     session
         .seed_followup(case.seed.as_ref().ok_or("missing_seed")?, &case.prompt)
         .await?;

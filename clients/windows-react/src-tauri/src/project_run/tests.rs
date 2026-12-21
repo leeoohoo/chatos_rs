@@ -120,8 +120,8 @@ fn resolved_projection_enforces_owner_project_workspace_and_hides_absolute_paths
         .execute(
             "INSERT INTO local_project_records(\
              id, owner_user_id, name, description, workspace_id, relative_root, \
-             project_type_key, revision, status, created_at_unix_ms, updated_at_unix_ms\
-             ) VALUES (?1, ?2, 'Project', '', ?3, '', 'software_development', 1, 'active', 1, 1)",
+             revision, status, created_at_unix_ms, updated_at_unix_ms\
+             ) VALUES (?1, ?2, 'Project', '', ?3, '', 1, 'active', 1, 1)",
             params!["project", "owner", "workspace"],
         )
         .unwrap();

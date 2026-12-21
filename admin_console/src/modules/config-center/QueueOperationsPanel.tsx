@@ -8,7 +8,6 @@ import {
   InputNumber,
   Modal,
   Row,
-  Select,
   Space,
   Statistic,
   Table,
@@ -28,17 +27,14 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
   const queryClient = useQueryClient();
   const [replayTarget, setReplayTarget] = useState<QueueOperationsStream | null>(null);
   const [replayItemId, setReplayItemId] = useState('');
-  const [replayTenantId, setReplayTenantId] = useState('');
-  const [replaySourceId, setReplaySourceId] = useState('');
   const [replayVersion, setReplayVersion] = useState<number | null>(null);
-  const [replayEventType, setReplayEventType] = useState<string>();
   const [replayReason, setReplayReason] = useState('');
   const query = useQuery({
     queryKey: ['config-center', 'queue-operations', environment],
     queryFn: () => api.queueOperations(environment),
     refetchInterval: 10000,
   });
-  const streams = query.data?.streams || [];
+  const streams = query.data?.streams.filter((stream) => stream.service !== 'memory-engine') || [];
   const unavailable = streams.filter((stream) => !stream.runtime.available).length;
   const deadLetters = streams.reduce(
     (total, stream) => total + queueRuntime(stream, 'dead_letter').messages,
@@ -58,12 +54,7 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
         service: replayTarget?.service || '',
         stream: replayTarget?.stream || '',
         item_id: replayItemId.trim(),
-        tenant_id: replayTarget?.service === 'memory-engine' ? replayTenantId.trim() : undefined,
-        source_id: replayTarget?.service === 'memory-engine' ? replaySourceId.trim() : undefined,
-        version: ['memory-engine', 'plugin-management'].includes(replayTarget?.service || '')
-          ? replayVersion || undefined
-          : undefined,
-        event_type: replayTarget?.stream === 'subject_memory' ? replayEventType : undefined,
+        version: replayVersion || undefined,
         reason: replayReason.trim(),
       }),
     onSuccess: async (result) => {
@@ -74,10 +65,7 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
       );
       setReplayTarget(null);
       setReplayItemId('');
-      setReplayTenantId('');
-      setReplaySourceId('');
       setReplayVersion(null);
-      setReplayEventType(undefined);
       setReplayReason('');
       await queryClient.invalidateQueries({ queryKey: ['config-center', 'queue-operations', environment] });
       await queryClient.invalidateQueries({ queryKey: ['config-center', 'audit'] });
@@ -165,10 +153,6 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
               width: 110,
               render: (_, stream) => {
                 const supported =
-                  (
-                    stream.service === 'memory-engine' &&
-                    ['summary', 'rollup', 'subject_memory'].includes(stream.stream)
-                  ) ||
                   (stream.service === 'plugin-management' && stream.stream === 'catalog_sync');
                 return (
                   <Button
@@ -178,10 +162,7 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
                     onClick={() => {
                       setReplayTarget(stream);
                       setReplayItemId('');
-                      setReplayTenantId('');
-                      setReplaySourceId('');
                       setReplayVersion(null);
-                      setReplayEventType(undefined);
                       setReplayReason('');
                     }}
                   >
@@ -194,7 +175,7 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
         />
       </Card>
       <Modal
-        title={queueReplayTitle(replayTarget)}
+        title="人工重放 Plugin Catalog 死信"
         open={Boolean(replayTarget)}
         okText="确认重放"
         cancelText="取消"
@@ -204,13 +185,6 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
           disabled:
             replayItemId.trim().length === 0 ||
             replayReason.trim().length < 8 ||
-            (replayTarget?.service === 'memory-engine' &&
-              (
-                replayTenantId.trim().length === 0 ||
-                replaySourceId.trim().length === 0 ||
-                !replayVersion ||
-                (replayTarget.stream === 'subject_memory' && !replayEventType)
-              )) ||
             (replayTarget?.service === 'plugin-management' && !replayVersion),
         }}
         onCancel={() => setReplayTarget(null)}
@@ -218,41 +192,8 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
       >
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           <Typography.Text type="secondary">
-            {queueReplayDescription(replayTarget)}
+            仅恢复 Marketplace ID 和旧版本完全匹配的目录任务，确认新版本发布后再归档原死信。
           </Typography.Text>
-          {replayTarget?.service === 'memory-engine' && (
-            <>
-              <Input
-                value={replayTenantId}
-                onChange={(event) => setReplayTenantId(event.target.value)}
-                placeholder="Tenant ID"
-              />
-              <Input
-                value={replaySourceId}
-                onChange={(event) => setReplaySourceId(event.target.value)}
-                placeholder="Source ID"
-              />
-              <InputNumber
-                value={replayVersion}
-                onChange={setReplayVersion}
-                min={1}
-                precision={0}
-                placeholder="Dead-letter version"
-                style={{ width: '100%' }}
-              />
-              {replayTarget.stream === 'subject_memory' && (
-                <Select
-                  value={replayEventType}
-                  onChange={setReplayEventType}
-                  placeholder="选择 Subject Memory 事件类型"
-                  options={[
-                    { value: 'source_available', label: '摘要来源事件 (source_available)' },
-                    { value: 'scope_requested', label: '记忆范围事件 (scope_requested)' },
-                  ]}
-                />
-              )}
-            </>
-          )}
           {replayTarget?.service === 'plugin-management' && (
             <InputNumber
               value={replayVersion}
@@ -266,7 +207,7 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
           <Input
             value={replayItemId}
             onChange={(event) => setReplayItemId(event.target.value)}
-            placeholder={queueReplayItemPlaceholder(replayTarget)}
+            placeholder="Marketplace ID"
           />
           <Input.TextArea
             value={replayReason}
@@ -280,30 +221,6 @@ export function QueueOperationsPanel({ environment }: QueueOperationsPanelProps)
       </Modal>
     </Space>
   );
-}
-
-function queueReplayItemPlaceholder(stream: QueueOperationsStream | null) {
-  if (!stream) return '业务 ID';
-  if (stream.service === 'plugin-management') return 'Marketplace ID';
-  if (stream.stream === 'summary') return 'Thread ID';
-  if (stream.stream === 'rollup') return 'Summary ID';
-  return 'Summary ID 或 Scope Key';
-}
-
-function queueReplayTitle(stream: QueueOperationsStream | null) {
-  if (stream?.service === 'memory-engine') return '人工重放 Memory Engine 死信';
-  if (stream?.service === 'plugin-management') return '人工重放 Plugin Catalog 死信';
-  return '人工重放死信';
-}
-
-function queueReplayDescription(stream: QueueOperationsStream | null) {
-  if (stream?.service === 'memory-engine') {
-    return '系统只会重放租户、来源、业务 ID 和旧版本完全匹配的死信；新 Outbox 经确认发布后，才归档对应旧消息。';
-  }
-  if (stream?.service === 'plugin-management') {
-    return '系统只会恢复 Marketplace ID 与旧版本完全匹配的 Catalog Outbox；新版本确认发布后，才归档对应旧 DLQ 消息。';
-  }
-  return '系统会重建匹配的 Outbox，并在确认发布后归档对应旧 DLQ 消息。';
 }
 
 function queueRuntime(stream: QueueOperationsStream, role: 'main' | 'retry' | 'dead_letter') {

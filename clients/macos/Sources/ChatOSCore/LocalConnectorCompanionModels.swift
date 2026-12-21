@@ -84,7 +84,6 @@ public struct LocalConnectorCompanionAgentSummary: Codable, Sendable, Equatable,
     public let id: String
     public let name: String
     public let description: String
-    public let professionKey: String
     public let status: String
     public let heartbeatEnabled: Bool
     public let lastHeartbeatAtUnixMs: Int64?
@@ -94,7 +93,6 @@ public struct LocalConnectorCompanionAgentSummary: Codable, Sendable, Equatable,
         id: String,
         name: String,
         description: String,
-        professionKey: String,
         status: String,
         heartbeatEnabled: Bool,
         lastHeartbeatAtUnixMs: Int64?,
@@ -103,7 +101,6 @@ public struct LocalConnectorCompanionAgentSummary: Codable, Sendable, Equatable,
         self.id = id
         self.name = name
         self.description = description
-        self.professionKey = professionKey
         self.status = status
         self.heartbeatEnabled = heartbeatEnabled
         self.lastHeartbeatAtUnixMs = lastHeartbeatAtUnixMs
@@ -112,7 +109,6 @@ public struct LocalConnectorCompanionAgentSummary: Codable, Sendable, Equatable,
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, status
-        case professionKey = "profession_key"
         case heartbeatEnabled = "heartbeat_enabled"
         case lastHeartbeatAtUnixMs = "last_heartbeat_at_unix_ms"
         case updatedAtUnixMs = "updated_at_unix_ms"

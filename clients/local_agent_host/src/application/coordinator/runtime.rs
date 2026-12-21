@@ -1,5 +1,49 @@
 impl LocalAgentHostCoordinator {
+    // Retry failures of the outbox itself separately from individual
+    // deliveries. No message bodies or database diagnostics enter health.
     async fn run_memory_until_shutdown(
+        &self,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Result<(), LocalAgentCoordinatorError> {
+        let mut delay = Duration::from_millis(100);
+        loop {
+            if *shutdown.borrow() {
+                return Ok(());
+            }
+            let since = Instant::now();
+            match self.run_memory_loop(shutdown.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(LocalAgentCoordinatorError::MemorySync(_)) => {
+                    self.record_memory_worker_error();
+                }
+                Err(error) => return Err(error),
+            }
+            if since.elapsed() >= Duration::from_secs(5) {
+                delay = Duration::from_millis(100);
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() { return Ok(()); }
+                }
+            }
+            delay = (delay * 2).min(Duration::from_secs(5));
+        }
+    }
+
+    fn record_memory_worker_error(&self) {
+        let previous = self
+            .memory_worker_errors
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if previous == 0 || (previous + 1).is_power_of_two() {
+            eprintln!(
+                "Local memory outbox failed, retrying (failure count {})",
+                previous + 1
+            );
+        }
+    }
+
+    async fn run_memory_loop(
         &self,
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), LocalAgentCoordinatorError> {
@@ -48,6 +92,9 @@ impl LocalAgentHostCoordinator {
                     // the next eligible row, throttling consecutive failures
                     // when the remote service is unavailable. Only Idle waits
                     // for a durable retry deadline or a new outbox revision.
+                    if tick.is_err() {
+                        self.record_memory_worker_error();
+                    }
                     if tick.is_ok() {
                         self.signal_activity();
                         if failure_backoff.is_zero() {
@@ -281,6 +328,9 @@ impl LocalAgentHostCoordinator {
                 .saturating_sub(active_work_items),
             queued_ready_work_items,
             accepting_new_work: *self.accepting_new_work.borrow(),
+            memory_worker_errors: self
+                .memory_worker_errors
+                .load(std::sync::atomic::Ordering::Relaxed),
             active_memory_sync_items,
             admission_in_flight_work_items,
         };

@@ -30,6 +30,8 @@ impl CommandReceiptPolicy {
             HostCommand::Health
             | HostCommand::SetSchedulerPressure(_)
             | HostCommand::SetSchedulerAdmission(_)
+            | HostCommand::DeviceTransfer(_)
+            | HostCommand::DeviceAgentMemory(_) // coordinator owns idempotent imports
             | HostCommand::GetMemorySyncStatus(_)
             | HostCommand::GetModelConfigSnapshot(_)
             | HostCommand::ListLatestModelConfigSnapshots(_)
@@ -46,6 +48,8 @@ impl CommandReceiptPolicy {
             | HostCommand::WaitEvents(_)
             | HostCommand::ListTaskGraphs(_)
             | HostCommand::GetTaskGraph(_)
+            | HostCommand::LocateTaskMessage(_)
+            | HostCommand::ListTaskReviews(_)
             | HostCommand::GetTaskGraphForTask(_)
             | HostCommand::GetMessageTaskGraph(_)
             | HostCommand::GetTaskRuns(_)
@@ -57,6 +61,7 @@ impl CommandReceiptPolicy {
             | HostCommand::ListPluginHookInvocations(_)
             | HostCommand::ResolveAgentTeamHookContext(_)
             | HostCommand::GetConversation(_)
+            | HostCommand::GetConversationSnapshot(_)
             | HostCommand::GetConversationContext(_)
             | HostCommand::GetConversationAttachment(_)
             | HostCommand::InterpretAttachmentImage(_)
@@ -92,6 +97,7 @@ impl CommandReceiptPolicy {
             | HostCommand::CancelRun(_)
             | HostCommand::CreateTaskGraph(_)
             | HostCommand::CreateDirectProjectTaskGraph(_)
+            | HostCommand::ReviewTaskDelivery(_)
             | HostCommand::CancelTask(_)
             | HostCommand::ResolveTaskFollowup(_)
             | HostCommand::RetryTask(_)

@@ -248,7 +248,7 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(aliceAgentIDs, [agent.id])
     }
 
-    func testArchiveProjectManagerTransfersAuthorityOnlyToAnotherManager() async throws {
+    func testArchiveProjectManagerKeepsRoutingWithoutTransferringAuthority() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try SQLiteAgentGroupChatStore(databaseURL: url)
@@ -258,8 +258,7 @@ extension SQLiteAgentGroupChatStoreTests {
                 draft: .init(
                     name: name,
                     rolePrompt: "管理项目。",
-                    modelConfigID: "model-1",
-                    professionKey: "project_manager"
+                    modelConfigID: "model-1"
                 )
             )
         }
@@ -287,7 +286,7 @@ extension SQLiteAgentGroupChatStoreTests {
         let activeRooms = try await store.listRooms(ownerUserID: "alice")
         let loadedRoom = try XCTUnwrap(activeRooms.first)
         XCTAssertEqual(loadedRoom.defaultAgentID, replacementManager.id)
-        XCTAssertEqual(loadedRoom.projectManagerAgentID, replacementManager.id)
+        XCTAssertNil(loadedRoom.projectManagerAgentID)
     }
 
     func testHumanAgentDirectReusesConversationAndRoutesWithoutProjectTeam() async throws {
@@ -532,8 +531,7 @@ extension SQLiteAgentGroupChatStoreTests {
         let manager = try await store.createAgent(
             ownerUserID: "alice",
             draft: .init(
-                name: "项目经理", rolePrompt: "协作调度", modelConfigID: "model-1",
-                professionKey: "project_manager"
+                name: "项目经理", rolePrompt: "协作调度", modelConfigID: "model-1"
             )
         )
         let writer = try await makeAgent(store, name: "旧默认成员")

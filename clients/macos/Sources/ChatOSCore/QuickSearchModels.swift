@@ -17,6 +17,10 @@ public enum QuickSearchBuiltInAction: String, Sendable, Hashable {
 }
 
 public enum QuickSearchAction: Sendable, Hashable {
+    case copyCalculation(String)
+    case openConversation(String)
+    case openAgent(owner: String, id: String)
+    case openRoom(owner: String, id: String)
     case openProject(String)
     case openContact(String)
     case openApplication(URL)
@@ -62,13 +66,18 @@ public enum QuickSearchRanking {
         recencyBoost: Double = 0,
         frequencyBoost: Double = 0
     ) -> Double? {
-        let normalizedQuery = normalize(query)
+        scoreNormalized(query: normalize(query), title: normalize(title), subtitle: normalize(subtitle ?? ""),
+                        providerWeight: providerWeight, recencyBoost: recencyBoost, frequencyBoost: frequencyBoost)
+    }
+
+    public static func scoreNormalized(
+        query normalizedQuery: String, title normalizedTitle: String, subtitle normalizedSubtitle: String,
+        providerWeight: Double, recencyBoost: Double, frequencyBoost: Double
+    ) -> Double? {
         guard !normalizedQuery.isEmpty else {
             return providerWeight + recencyBoost + frequencyBoost
         }
 
-        let normalizedTitle = normalize(title)
-        let normalizedSubtitle = normalize(subtitle ?? "")
         let titleScore = textualScore(query: normalizedQuery, candidate: normalizedTitle)
         let subtitleScore = textualScore(query: normalizedQuery, candidate: normalizedSubtitle)
             .map { $0 * 0.45 }
@@ -116,7 +125,7 @@ public enum QuickSearchRanking {
         return max(40, 170 - gapPenalty)
     }
 
-    private static func normalize(_ value: String) -> String {
+    public static func normalize(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

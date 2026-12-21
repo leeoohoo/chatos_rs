@@ -28,8 +28,7 @@ func resolveTeamProposalProject(
         let project = try await projectsService.createInDefaultWorkspace(
             ownerUserID: ownerUserID,
             name: newProjectName,
-            description: draft.newProjectDescription,
-            projectTypeKey: draft.newProjectTypeKey ?? LocalAgentSkillCatalog.legacyProjectTypeKey
+            description: draft.newProjectDescription
         )
         return (project, project.id)
     }

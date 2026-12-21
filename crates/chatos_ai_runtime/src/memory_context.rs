@@ -147,9 +147,33 @@ impl MemoryScope {
     }
 }
 
+/// In-process, owner-bound adapter. It must never retry against a remote service.
+#[async_trait]
+pub trait DeviceMemory: Send + Sync {
+    async fn compose(
+        &self,
+        scope: &MemoryScope,
+    ) -> Result<ComposeContextResponse, ComposeContextError>;
+    async fn ensure_thread(
+        &self,
+        scope: &MemoryScope,
+        record: &SaveRecordInput,
+    ) -> Result<(), String>;
+    async fn request_summary(
+        &self,
+        scope: &MemoryScope,
+    ) -> Result<RunThreadActiveSummaryResponse, String>;
+}
+
+#[derive(Clone)]
+enum Backend {
+    Device(Arc<dyn DeviceMemory>),
+    Remote(MemoryEngineClient),
+}
+
 #[derive(Clone)]
 pub struct MemoryContextComposer {
-    client: MemoryEngineClient,
+    backend: Backend,
     source_id: Option<String>,
     assertion_provider: Option<Arc<dyn RuntimeContextAssertionProvider>>,
     resilient_cache: Option<Arc<dyn MemoryContextCache>>,
@@ -167,6 +191,15 @@ pub trait MemoryContextCache: Send + Sync {
 }
 
 impl MemoryContextComposer {
+    pub fn on_device(source_id: String, memory: Arc<dyn DeviceMemory>) -> Self {
+        Self {
+            backend: Backend::Device(memory),
+            source_id: Some(source_id),
+            assertion_provider: None,
+            resilient_cache: None,
+        }
+    }
+
     pub fn new_direct(
         base_url: impl Into<String>,
         timeout: Duration,
@@ -174,7 +207,11 @@ impl MemoryContextComposer {
     ) -> Result<Self, String> {
         let source_id = source_id.into();
         Ok(Self {
-            client: MemoryEngineClient::new_direct(base_url, timeout, source_id.clone())?,
+            backend: Backend::Remote(MemoryEngineClient::new_direct(
+                base_url,
+                timeout,
+                source_id.clone(),
+            )?),
             source_id: Some(source_id),
             assertion_provider: None,
             resilient_cache: None,
@@ -184,7 +221,7 @@ impl MemoryContextComposer {
     pub fn from_client(client: MemoryEngineClient) -> Self {
         let source_id = client.source_id().map(str::to_string);
         Self {
-            client,
+            backend: Backend::Remote(client),
             source_id,
             assertion_provider: None,
             resilient_cache: None,
@@ -221,6 +258,12 @@ impl MemoryContextComposer {
         &self,
         scope: &MemoryScope,
     ) -> Result<ComposeContextResponse, ComposeContextError> {
+        if let Backend::Device(device) = &self.backend {
+            self.validate_scope_source(scope)?;
+            let response = device.compose(scope).await?;
+            self.start_background_compaction(scope, &response);
+            return Ok(response);
+        }
         let response = match self.compose_once(scope).await {
             Ok(response) => response,
             Err(ComposeContextError::Other(error)) => {
@@ -284,8 +327,10 @@ impl MemoryContextComposer {
             .issue_assertion(scope, memory_engine_sdk::MEMORY_RECALL_EPOCH_OPERATION)
             .await
             .ok()?;
-        let current = self
-            .client
+        let Backend::Remote(client) = &self.backend else {
+            return None;
+        };
+        let current = client
             .memory_recall_epoch(&memory_engine_sdk::MemoryReviewContext {
                 tenant_id: scope.tenant_id.clone(),
                 source_id: source.to_owned(),
@@ -333,7 +378,10 @@ impl MemoryContextComposer {
     ) -> Result<ComposeContextResponse, ComposeContextError> {
         self.validate_scope_source(scope)?;
         let runtime_context_assertion = self.issue_assertion(scope, "compose").await?;
-        self.client
+        let Backend::Remote(client) = &self.backend else {
+            return Err("remote memory is disabled".to_string().into());
+        };
+        client
             .compose_context_checked(&SdkComposeContextRequest {
                 tenant_id: scope.tenant_id.clone(),
                 subject_id: scope.subject_id.clone(),
@@ -377,8 +425,12 @@ impl MemoryContextComposer {
         }
         let thread_kind = metadata_string(metadata, "thread_kind")
             .ok_or_else(|| "Memory record requires metadata.thread_kind".to_string())?;
+        let client = match &self.backend {
+            Backend::Device(device) => return device.ensure_thread(scope, record).await,
+            Backend::Remote(client) => client,
+        };
         upsert_canonical_memory_thread(
-            &self.client,
+            client,
             scope.tenant_id.as_str(),
             scope.thread_id.as_str(),
             agent_id,
@@ -432,8 +484,12 @@ impl MemoryContextComposer {
     ) -> Result<RunThreadActiveSummaryResponse, String> {
         self.validate_scope_source(scope)?;
         let project_partition_key = scope.project_partition_key()?;
+        let client = match &self.backend {
+            Backend::Device(device) => return device.request_summary(scope).await,
+            Backend::Remote(client) => client,
+        };
         let runtime_context_assertion = self.issue_assertion(scope, "summarize").await?;
-        self.client
+        client
             .run_thread_active_summary(
                 scope.thread_id.as_str(),
                 scope.tenant_id.as_str(),

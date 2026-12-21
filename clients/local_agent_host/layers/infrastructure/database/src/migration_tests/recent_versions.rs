@@ -8,7 +8,8 @@ async fn version_sixty_preserves_existing_graph_bindings_and_allows_additional_r
     let storage = SqliteClientStorage::connect_memory().await.unwrap();
     let mut connection = storage.pool.acquire().await.unwrap();
     for statement in [
-        "DELETE FROM client_schema_migrations WHERE version = 60",
+        "DROP INDEX local_tasks_project_graph",
+        "DELETE FROM client_schema_migrations WHERE version >= 60",
         "DROP INDEX local_requirement_plans_confirmed_scope",
         "DROP TABLE local_plan_execution_bindings",
         "CREATE TABLE local_plan_execution_bindings (\

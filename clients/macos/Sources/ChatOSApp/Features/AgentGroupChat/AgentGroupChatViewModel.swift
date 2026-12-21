@@ -256,12 +256,12 @@ final class AgentGroupChatViewModel: ObservableObject {
         do {
             let store = try await resolveStore()
             let agents = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
-            let teams = try await store.listRooms(ownerUserID: ownerUserID, includeArchived: false)
-            let room = try await store.activeRoom(ownerUserID: ownerUserID, projectID: projectID)
-            let members: [ProjectAgentRoomMember]
+            let (teams, room, members) = try await store.activeProjectTeams(
+                ownerUserID: ownerUserID,
+                projectID: projectID
+            )
             let messagePage: ProjectAgentMessagePage?
             if let room {
-                members = try await store.listMembers(ownerUserID: ownerUserID, roomID: room.id)
                 messagePage = try await store.pageRecentMessages(
                     ownerUserID: ownerUserID,
                     roomID: room.id,
@@ -269,7 +269,6 @@ final class AgentGroupChatViewModel: ObservableObject {
                     limit: messagePageSize
                 )
             } else {
-                members = []
                 messagePage = nil
             }
             publishIfChanged(agents, at: \.agents)

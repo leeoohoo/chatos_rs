@@ -82,6 +82,12 @@ enum LocalAgentTurnProcessMapper {
         case "model_response_saved": ("模型响应已保存，正在处理", nil, .streaming, .update)
         case "model_transport_phase" where payload["phase"]?.string == "request_started":
             ("已请求模型，等待响应", nil, .streaming, .update)
+        case "model_transport_phase" where payload["phase"]?.string == "compaction_started":
+            ("正在压缩对话上下文", nil, .streaming, .update)
+        case "model_transport_phase" where payload["phase"]?.string == "compaction_received":
+            ("已收到上下文压缩结果，等待模型输出", nil, .streaming, .update)
+        case "model_transport_phase" where payload["phase"]?.string == "compaction_skipped":
+            ("已保留原文，等待模型响应", nil, .streaming, .update)
         case "model_transport_phase" where payload["phase"]?.string == "first_model_output":
             ("模型开始返回内容", nil, .streaming, .reasoning)
         case "claim_expired_requeued" where payload["resume_saved_response"] == .bool(true):

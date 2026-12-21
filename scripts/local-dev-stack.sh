@@ -34,7 +34,6 @@ DOCKER_APP_SERVICES=(
   configuration-center-backend
   user-service-backend
   memory-engine-backend
-  memory-engine-worker
   plugin-management-backend
   local-connector-service-backend
   official-website-backend
@@ -45,8 +44,7 @@ DOCKER_APP_SERVICES=(
 BACKEND_SERVICES=(
   "configuration-center-backend|configuration-center|config_center_service/backend/Cargo.toml|/health|39270|config_center_service_backend|-"
   "user-service-backend|user-service|user_service/backend/Cargo.toml|/api/health|39190|user_service_backend|-"
-  "memory-engine-backend|memory-engine|memory_engine/backend/Cargo.toml|/health|7081|memory_engine|MEMORY_ENGINE_API_ENABLED=true MEMORY_ENGINE_WORKER_ENABLED=false"
-  "memory-engine-worker|memory-engine|memory_engine/backend/Cargo.toml|-|-|memory_engine|MEMORY_ENGINE_API_ENABLED=false MEMORY_ENGINE_WORKER_ENABLED=true"
+  "memory-engine-backend|memory-engine|memory_engine/backend/Cargo.toml|/health|7081|memory_engine|-"
   "plugin-management-backend|plugin-management-service|plugin_management_service/backend/Cargo.toml|/api/health|39260|plugin_management_service_backend|-"
   "local-connector-service-backend|local-connector-service|local_connector_service/backend/Cargo.toml|/api/health|39230|local_connector_service_backend|-"
   "official-website-backend|official-website|official_website_service/backend/Cargo.toml|/health|39250|official_website_service_backend|-"

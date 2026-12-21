@@ -16,7 +16,7 @@ public enum NativePasteService {
     }
 
     @discardableResult
-    public static func postPasteShortcut() -> Bool {
+    public static func postPasteShortcut(to target: pid_t? = nil) -> Bool {
         guard hasAccessibilityAccess else { return false }
         let source = CGEventSource(stateID: .combinedSessionState)
         guard let keyDown = CGEvent(
@@ -32,8 +32,13 @@ public enum NativePasteService {
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        keyDown.post(tap: .cghidEventTap)
-        keyUp.post(tap: .cghidEventTap)
+        if let target {
+            keyDown.postToPid(target)
+            keyUp.postToPid(target)
+        } else {
+            keyDown.post(tap: .cghidEventTap)
+            keyUp.post(tap: .cghidEventTap)
+        }
         return true
     }
 }

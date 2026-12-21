@@ -10,9 +10,7 @@ import { ModuleErrorBoundary } from '../../shared/components/ModuleErrorBoundary
 
 const UserServiceModule = lazy(() => import('../../modules/user-service/ModuleRoutes'));
 const PluginManagementModule = lazy(() => import('../../modules/plugin-management/ModuleRoutes'));
-const MemoryEngineModule = lazy(() => import('../../modules/memory-engine/ModuleRoutes'));
 const ConfigCenterModule = lazy(() => import('../../modules/config-center/ModuleRoutes'));
-const UserModelsPage = lazy(() => import('../../modules/user-service/pages/ModelsPage').then((module) => ({ default: module.ModelsPage })));
 
 function ModuleBoundary({ className, children }: { className: string; children: React.ReactNode }) {
   const location = useLocation();
@@ -40,14 +38,10 @@ export function AppRoutes() {
     <Routes>
       <Route element={<AdminLayout />}>
         <Route index element={<Navigate to={defaultPath} replace />} />
-        <Route path="users/models" element={isSuperAdmin(user.role)
-          ? <ModuleBoundary className="user-service-module"><UserModelsPage /></ModuleBoundary>
-          : <AccessDenied defaultPath={defaultPath} />} />
         <Route path="users/*" element={isSuperAdmin(user.role)
           ? <ModuleBoundary className="user-service-module"><UserServiceModule /></ModuleBoundary>
           : <AccessDenied defaultPath={defaultPath} />} />
         <Route path="plugins/*" element={<ModuleBoundary className="plugin-management-module"><PluginManagementModule /></ModuleBoundary>} />
-        <Route path="memory/*" element={<ModuleBoundary className="memory-engine-module"><MemoryEngineModule /></ModuleBoundary>} />
         <Route path="config/*" element={isSuperAdmin(user.role)
           ? <ModuleBoundary className="config-center-module"><ConfigCenterModule /></ModuleBoundary>
           : <AccessDenied defaultPath={defaultPath} />} />

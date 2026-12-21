@@ -145,41 +145,15 @@ restart_selected_release_with_retries() {
   return 1
 }
 
-prepare_stopped_memory_worker() {
-  local target_release="$1"
-  docker stop chatos-rs-memory-engine-worker-1 >/dev/null 2>&1 || true
-  (
-    cd "$target_release"
-    docker compose \
-      -f docker/compose.yml \
-      -f docker/compose.platform.yml \
-      --env-file docker/bootstrap.conf \
-      up --no-start --no-build --pull never --no-deps --force-recreate memory-engine-worker
-  )
-  if [[ "$(docker inspect -f '{{.State.Status}}' chatos-rs-memory-engine-worker-1)" != "created" ]]; then
-    echo "[ERROR] Memory Engine worker was not left stopped after release preparation" >&2
-    return 1
-  fi
-  echo "[OK] Memory Engine worker is prepared on the new image and remains stopped"
-}
-
-restore_memory_worker_runtime_state() {
-  if (( prepare_memory_worker_stopped == 0 || memory_worker_was_running == 0 )); then
-    return 0
-  fi
-
-  echo "[INFO] restoring the pre-deployment Memory Engine worker runtime state"
-  write_deploy_status running worker "Starting and verifying the Memory Engine worker"
-  docker start chatos-rs-memory-engine-worker-1 >/dev/null
-  # A successful docker start only proves that the process was spawned. Give the
-  # entrypoint time to fail closed before declaring the deployment complete.
-  sleep 3
-  if [[ "$(docker inspect -f '{{.State.Running}}' chatos-rs-memory-engine-worker-1)" != "true" ]]; then
-    echo "[ERROR] Memory Engine worker did not remain running after release cutover" >&2
-    docker logs --tail 100 chatos-rs-memory-engine-worker-1 >&2 || true
-    return 1
-  fi
-  echo "[OK] Memory Engine worker is running on the new release image"
+retire_memory_workers() {
+  local ids id
+  ids="$(docker ps -aq --filter label=com.docker.compose.project=chatos-rs \
+    --filter label=com.docker.compose.service=memory-engine-worker)"
+  for id in $ids; do
+    echo "[INFO] retiring obsolete Memory Engine worker $id"
+    docker stop --time 45 "$id" >/dev/null
+    docker rm "$id" >/dev/null
+  done
 }
 
 wait_for_http_probe() {
@@ -197,7 +171,7 @@ wait_for_http_probe() {
         echo "[OK] deployment probe $label returned HTTP $status"
         return 0
         ;;
-      unauthorized:401)
+      unauthorized:401|not_found:404)
         echo "[OK] deployment probe $label returned expected HTTP $status"
         return 0
         ;;
@@ -239,12 +213,6 @@ rollback() {
       fi
     else
       start_release_with_retries "$previous_release" || true
-    fi
-    if (( prepare_memory_worker_stopped == 1 )); then
-      prepare_stopped_memory_worker "$previous_release" || true
-      if (( memory_worker_was_running == 1 )); then
-        docker start chatos-rs-memory-engine-worker-1 >/dev/null || true
-      fi
     fi
   fi
   if [[ -n "$nginx_backup" && -f "$nginx_backup" ]]; then

@@ -11,50 +11,6 @@ fn pending(root: &Path) -> PendingSelection {
 }
 
 #[test]
-fn catalog_matches_the_macos_project_type_keys() {
-    assert_eq!(PROJECT_TYPES.len(), 27);
-    assert_eq!(PROJECT_TYPES[0].key, LEGACY_PROJECT_TYPE);
-    let keys = PROJECT_TYPES
-        .iter()
-        .map(|value| value.key)
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(keys.len(), PROJECT_TYPES.len());
-    assert!(validate_project_type("desktop_application").is_ok());
-    assert!(validate_project_type("invented").is_err());
-
-    let macos_catalog: Value = serde_json::from_str(include_str!(
-        "../../../../macos/Sources/ChatOSCore/AgentSkills/Catalog/ChatOSSkillCatalog.json"
-    ))
-    .unwrap();
-    let macos_types = macos_catalog["projectTypes"].as_array().unwrap();
-    let windows_projection = PROJECT_TYPES
-        .iter()
-        .map(|value| {
-            (
-                value.key,
-                value.label,
-                value.description,
-                value.category_key,
-                value.category_label,
-            )
-        })
-        .collect::<Vec<_>>();
-    let macos_projection = macos_types
-        .iter()
-        .map(|value| {
-            (
-                value["key"].as_str().unwrap(),
-                value["label"].as_str().unwrap(),
-                value["description"].as_str().unwrap(),
-                value["category_key"].as_str().unwrap(),
-                value["category_label"].as_str().unwrap(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(windows_projection, macos_projection);
-}
-
-#[test]
 fn selection_tokens_are_owner_and_presentation_scoped() {
     let directory = tempfile::tempdir().unwrap();
     let manager = ProjectCreationManager::default();
@@ -106,7 +62,6 @@ fn project_commit_persists_registry_and_grant_without_exposing_path() {
         &pending(root.path()),
         "Local",
         "Description",
-        LEGACY_PROJECT_TYPE,
     )
     .unwrap();
     assert_eq!(created.name, "Local");
@@ -166,7 +121,6 @@ fn active_and_archived_projects_block_duplicate_roots_but_removed_projects_do_no
             &pending(root.path()),
             "First",
             "",
-            LEGACY_PROJECT_TYPE,
         )
         .unwrap();
         let database = app_data.path().join("NativeConnector/Projects.sqlite3");
@@ -181,7 +135,6 @@ fn active_and_archived_projects_block_duplicate_roots_but_removed_projects_do_no
             &pending(root.path()),
             "Second",
             "",
-            LEGACY_PROJECT_TYPE,
         );
         assert_eq!(second.is_ok(), status == "removed", "status {status}");
     }
@@ -203,7 +156,6 @@ fn journal_recovery_completes_a_registry_only_commit_even_if_root_is_offline() {
             id: "recovered-project".into(),
             name: "Recovered".into(),
             description: "".into(),
-            project_type_key: LEGACY_PROJECT_TYPE.into(),
             created_at_unix_ms: 1,
         },
     };

@@ -4,8 +4,9 @@ use crate::{
     model_selection::is_generation_only_model,
 };
 use chatos_local_agent_protocol::{
-    GetConversationRuntimeSettingsCommand, HostCommand, HostResult, ListRemoteConnectionsCommand,
-    LocalConversationRuntimeSettings, PutConversationRuntimeSettingsCommand,
+    GetConversationRuntimeSettingsCommand, GetModelConfigSnapshotCommand, HostCommand, HostResult,
+    ListRemoteConnectionsCommand, LocalConversationRuntimeSettings,
+    PutConversationRuntimeSettingsCommand,
 };
 use serde::Serialize;
 use tauri::State;
@@ -153,6 +154,87 @@ pub async fn select_conversation_remote_connection(
     present_snapshot(&host, &owner_user_id, updated, models).await
 }
 
+pub(crate) async fn settings_for_send(
+    host: &HostManager,
+    owner: &str,
+    conversation: &str,
+    models: &[ControlPlaneModelOption],
+) -> Result<LocalConversationRuntimeSettings, String> {
+    let settings = ensure_settings(host, owner, conversation, models).await?;
+    selected_model(&settings, models)?;
+    Ok(settings)
+}
+
+async fn model_snapshot(
+    host: &HostManager,
+    owner: &str,
+    id: &str,
+    revision: &str,
+) -> Result<Option<chatos_local_agent_protocol::LocalModelConfigSnapshot>, String> {
+    match host
+        .execute_detailed(HostCommand::GetModelConfigSnapshot(
+            GetModelConfigSnapshotCommand {
+                owner_user_id: owner.into(),
+                model_config_ref: id.into(),
+                model_config_revision: revision.into(),
+            },
+        ))
+        .await
+    {
+        Ok(HostResult::ModelConfigSnapshot { snapshot })
+            if snapshot.owner_user_id == owner
+                && snapshot.model_config_ref == id
+                && snapshot.model_config_revision == revision =>
+        {
+            Ok(Some(snapshot))
+        }
+        Ok(_) => Err("本机模型配置与会话不匹配。".into()),
+        Err(error) if error.code.as_deref() == Some("not_found") => Ok(None),
+        Err(error) => Err(error.message),
+    }
+}
+
+async fn current_option<'a>(
+    host: &HostManager,
+    settings: &LocalConversationRuntimeSettings,
+    models: &'a [ControlPlaneModelOption],
+) -> Result<Option<&'a ControlPlaneModelOption>, String> {
+    let id = &settings.selected_model_config_ref;
+    if let Some(model) = models.iter().find(|m| &m.id == id) {
+        return Ok(Some(model));
+    }
+    // Never redirect a deleted device connection or guess between providers.
+    if id.starts_with("device-") {
+        return Ok(None);
+    }
+    let owner = &settings.owner_user_id;
+    let Some(old) =
+        model_snapshot(host, owner, id, &settings.selected_model_config_revision).await?
+    else {
+        return Ok(None);
+    };
+    let mut matched = None;
+    for candidate in models
+        .iter()
+        .filter(|m| m.id.starts_with("device-") && m.model_name == old.model)
+    {
+        let Some(current) =
+            model_snapshot(host, owner, &candidate.id, &candidate.model_config_revision).await?
+        else {
+            continue;
+        };
+        if current.model == old.model
+            && current.base_url.trim_end_matches('/') == old.base_url.trim_end_matches('/')
+        {
+            if matched.is_some() {
+                return Ok(None);
+            }
+            matched = Some(candidate);
+        }
+    }
+    Ok(matched)
+}
+
 async fn ensure_settings(
     host: &HostManager,
     owner_user_id: &str,
@@ -165,15 +247,9 @@ async fn ensure_settings(
                 return Ok(settings);
             }
 
-            // Keep a conversation usable when the control plane rotates the
-            // capability revision for the same model. macOS reconciles this
-            // case on load; rejecting it here leaves the composer disabled
-            // until the user performs an unrelated model change.
-            let Some(current_model) = models
-                .iter()
-                .find(|model| model.id == settings.selected_model_config_ref)
-            else {
-                return Err("会话所选模型版本已不可用，请刷新本地配置。".into());
+            let Some(current_model) = current_option(host, &settings, models).await? else {
+                // The picker can still replace this selection using its original version.
+                return Ok(settings);
             };
             let level = reconciled_thinking_level(current_model, &settings);
             let reasoning_enabled = level != "none" && current_model.supports_reasoning;
@@ -293,7 +369,6 @@ async fn present_snapshot(
     settings: LocalConversationRuntimeSettings,
     models: Vec<ControlPlaneModelOption>,
 ) -> Result<ConversationRuntimeSettingsSnapshot, String> {
-    selected_model(&settings, &models)?;
     Ok(ConversationRuntimeSettingsSnapshot {
         settings: PresentedRuntimeSettings {
             selected_model_id: settings.selected_model_config_ref,
@@ -340,7 +415,7 @@ fn selected_model<'a>(
             model.id == settings.selected_model_config_ref
                 && model.model_config_revision == settings.selected_model_config_revision
         })
-        .ok_or_else(|| "会话所选模型版本已不可用，请刷新本地配置。".into())
+        .ok_or_else(|| "原模型已不可用，请在输入框上方重新选择模型。".into())
 }
 
 fn default_model(models: &[ControlPlaneModelOption]) -> Option<&ControlPlaneModelOption> {

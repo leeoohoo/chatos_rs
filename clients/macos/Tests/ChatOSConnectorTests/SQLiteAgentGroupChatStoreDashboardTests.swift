@@ -23,8 +23,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "维护项目总览。",
-                modelConfigID: "model-1",
-                professionKey: "project_manager"
+                modelConfigID: "model-1"
             )
         )
         let worker = try await makeAgent(store, name: "执行者")
@@ -245,8 +244,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "维护任务与资产。",
-                modelConfigID: "model-1",
-                professionKey: "project_manager"
+                modelConfigID: "model-1"
             )
         )
         let worker = try await makeAgent(store, name: "执行者")
@@ -360,8 +358,7 @@ extension SQLiteAgentGroupChatStoreTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "审核团队资产。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
+                modelConfigID: "model"
             )
         )
         let worker = try await makeAgent(store, name: "执行者")

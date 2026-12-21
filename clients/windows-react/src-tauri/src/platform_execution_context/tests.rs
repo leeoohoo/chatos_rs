@@ -271,7 +271,7 @@ fn write_registry(
     connection
         .execute(
             "INSERT INTO local_project_records VALUES (?1, ?2, 'Project', '', ?3, ?4, \
-         'software_development', 1, 'active', 1, 1)",
+         1, 'active', 1, 1)",
             rusqlite::params![owner, project, workspace, relative_root],
         )
         .unwrap();

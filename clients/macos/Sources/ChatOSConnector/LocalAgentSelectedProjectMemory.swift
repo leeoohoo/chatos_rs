@@ -6,6 +6,7 @@ import Foundation
 /// project-owned summaries/facts from independently scoped compose responses.
 struct LocalAgentSelectedProjectMemory: AgentMemoryServicing {
     let primary: any AgentMemoryServicing
+    var usesDeviceMemory: Bool { primary.usesDeviceMemory }
     let services: any AgentServiceProviding
     let scope: AgentMemoryScope
     let projects: [ProjectAgentMessageProject]

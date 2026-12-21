@@ -9,17 +9,6 @@ import type {
 } from '../models/api'
 import { apiRequest } from './api-client'
 
-function uuid(): string {
-  const bytes = new Uint8Array(16)
-  for (let index = 0; index < bytes.length; index += 1) {
-    bytes[index] = Math.floor(Math.random() * 256)
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
 export const conversationService = {
   resources(deviceId: string): Promise<CompanionResource[]> {
     return apiRequest({
@@ -70,22 +59,21 @@ export const conversationService = {
     })
   },
 
-  send(deviceId: string, id: string, content: string): Promise<SendMessageResponse> {
-    const turnId = uuid()
+  send(deviceId: string, id: string, content: string, turnId: string, clientMessageId: string, reviewTaskId?: string): Promise<SendMessageResponse> {
     return apiRequest({
       surface: 'local',
       path: `${base(deviceId)}/conversations/${encodeURIComponent(id)}/messages`,
       method: 'POST',
-      data: { content, turn_id: turnId },
+      data: { content, turn_id: turnId, client_message_id: clientMessageId, ...(reviewTaskId ? { review_task_id: reviewTaskId } : {}) },
     })
   },
 
-  guidance(deviceId: string, id: string, turnId: string, content: string): Promise<GuidanceResponse> {
+  guidance(deviceId: string, id: string, turnId: string, content: string, clientMessageId: string, reviewTaskId?: string): Promise<GuidanceResponse> {
     return apiRequest({
       surface: 'local',
       path: `${base(deviceId)}/conversations/${encodeURIComponent(id)}/guidance`,
       method: 'POST',
-      data: { turn_id: turnId, content },
+      data: { turn_id: turnId, content, client_message_id: clientMessageId, ...(reviewTaskId ? { review_task_id: reviewTaskId } : {}) },
     })
   },
 

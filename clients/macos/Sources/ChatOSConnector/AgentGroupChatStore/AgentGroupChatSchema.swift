@@ -12,7 +12,6 @@ enum AgentGroupChatSchema {
             role_prompt TEXT NOT NULL,
             model_config_id TEXT NOT NULL,
             thinking_level TEXT,
-            profession_key TEXT NOT NULL DEFAULT 'general_member',
             default_plugin_ids_json TEXT NOT NULL,
             default_skill_ids_json TEXT NOT NULL,
             heartbeat_enabled INTEGER NOT NULL DEFAULT 0 CHECK(heartbeat_enabled IN (0, 1)),
@@ -81,6 +80,8 @@ enum AgentGroupChatSchema {
             hop_count INTEGER NOT NULL CHECK(hop_count >= 0),
             created_at_unix_ms INTEGER NOT NULL,
             project_selection_json TEXT,
+            voice_call_id TEXT,
+            voice_task_reference TEXT,
             PRIMARY KEY(owner_user_id, id),
             FOREIGN KEY(owner_user_id, room_id)
                 REFERENCES project_agent_rooms(owner_user_id, id),
@@ -92,6 +93,13 @@ enum AgentGroupChatSchema {
         );
         CREATE INDEX IF NOT EXISTS project_agent_messages_room_order
             ON project_agent_messages(owner_user_id, room_id, created_at_unix_ms, id);
+        CREATE TABLE IF NOT EXISTS local_agent_direct_memory_queue (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_user_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            UNIQUE(owner_user_id, message_id),
+            FOREIGN KEY(owner_user_id, message_id) REFERENCES project_agent_messages(owner_user_id, id) ON DELETE CASCADE
+        );
 
         CREATE TABLE IF NOT EXISTS project_agent_message_mentions (
             owner_user_id TEXT NOT NULL,
@@ -396,6 +404,16 @@ enum AgentGroupChatSchema {
         \(AgentGroupChatMigrations.teamAssetsDefinition)
         \(AgentGroupChatMigrations.teamAssetReviewsDefinition)
 
+        CREATE TABLE IF NOT EXISTS local_agent_todo_attempt_history (
+            owner_user_id TEXT NOT NULL,
+            todo_id TEXT NOT NULL,
+            delivery_id TEXT NOT NULL,
+            todo_json TEXT NOT NULL,
+            snapshots_json TEXT NOT NULL,
+            archived_at_unix_ms INTEGER NOT NULL,
+            PRIMARY KEY(owner_user_id, todo_id, delivery_id)
+        );
+
         CREATE TABLE IF NOT EXISTS local_agent_todo_asset_snapshots (
             owner_user_id TEXT NOT NULL,
             todo_id TEXT NOT NULL,
@@ -412,6 +430,21 @@ enum AgentGroupChatSchema {
             FOREIGN KEY(owner_user_id, asset_id)
                 REFERENCES local_agent_team_assets(owner_user_id, id)
         );
+
+        CREATE TABLE IF NOT EXISTS local_project_delivery_reviews (
+            owner_user_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK(sequence > 0),
+            basis TEXT NOT NULL,
+            approved INTEGER NOT NULL CHECK(approved IN (0, 1)),
+            note TEXT NOT NULL,
+            created_at_unix_ms INTEGER NOT NULL,
+            PRIMARY KEY(owner_user_id, project_id, item_id, sequence)
+        );
+
+        CREATE INDEX IF NOT EXISTS local_delivery_review_basis
+            ON local_project_delivery_reviews(owner_user_id, basis);
 
         CREATE TABLE IF NOT EXISTS local_agent_project_dashboards (
             owner_user_id TEXT NOT NULL,

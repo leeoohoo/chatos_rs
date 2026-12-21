@@ -395,6 +395,35 @@ pub struct GetConversationCommand {
     pub conversation_id: String,
 }
 
+/// Bounded companion read for a summary, an active-turn poll, or an exact receipt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GetConversationSnapshotCommand {
+    pub owner_user_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub include_message_count: bool,
+    pub message_id: Option<String>,
+}
+
+impl GetConversationSnapshotCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("conversation_id", &self.conversation_id)?;
+        if let Some(id) = &self.message_id {
+            validate_identifier("message_id", id)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LocalConversationSnapshot {
+    pub conversation: LocalConversationRecord,
+    pub active_turn: Option<LocalConversationTurnRecord>,
+    pub message_count: Option<u64>,
+    pub message: Option<LocalConversationMessageRecord>,
+}
+
 /// Context reads never include message bodies. Older v53 clients request all
 /// Turns by default, while subscriptions only need the scoped header.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

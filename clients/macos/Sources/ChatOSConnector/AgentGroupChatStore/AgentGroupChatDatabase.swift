@@ -123,15 +123,23 @@ enum AgentGroupChatDatabase {
         body: () throws -> T
     ) throws -> T {
         preparedStatement()
-        try execute(handle, "BEGIN IMMEDIATE")
+        // Store operations are synchronous and actor-isolated. A composed
+        // mutation can reuse their validation without committing its outer write.
+        let nested = sqlite3_get_autocommit(handle) == 0
+        try execute(handle, nested ? "SAVEPOINT store_operation" : "BEGIN IMMEDIATE")
         do {
             let result = try body()
             preparedStatement()
-            try execute(handle, "COMMIT")
+            try execute(handle, nested ? "RELEASE store_operation" : "COMMIT")
             return result
         } catch {
             preparedStatement()
-            try? execute(handle, "ROLLBACK")
+            if nested {
+                try? execute(handle, "ROLLBACK TO store_operation")
+                try? execute(handle, "RELEASE store_operation")
+            } else {
+                try? execute(handle, "ROLLBACK")
+            }
             throw error
         }
     }

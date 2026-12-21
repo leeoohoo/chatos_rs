@@ -7,6 +7,7 @@ fn text_model() -> GatewayModelConfig {
         owner_user_id: "alice".into(),
         name: "Text".into(),
         provider: "openai".into(),
+        prompt_vendor: None,
         model: "gpt-6.1-sol".into(),
         api_key: Some("test-key".into()),
         base_url: Some("https://relay.example/v1/responses".into()),
@@ -105,9 +106,9 @@ fn validates_workflow_text_capability_and_output_budget() {
     missing_revision.model_capability_revision = Some("  ".into());
     assert!(validate_workflow_text_capability(&missing_revision).is_err());
 
-    let mut invalid_budget = model;
-    invalid_budget.max_output_tokens = Some(8_001);
-    assert!(validate_workflow_text_capability(&invalid_budget).is_err());
+    let mut explicit = model;
+    explicit.max_output_tokens = Some(8_001);
+    assert!(validate_workflow_text_capability(&explicit).is_ok());
 }
 
 #[test]
@@ -264,4 +265,15 @@ fn preserves_assets_created_after_the_previous_manifest_until_a_later_save() {
     value.updated_at_unix_ms += 1;
     assert!(store.save("alice", &value).unwrap());
     assert!(!concurrent_asset.exists());
+}
+
+#[test]
+fn device_text_workflow_accepts_an_id_only_catalog() {
+    let mut model = text_model();
+    model.model_capability_revision = Some("device-v2-0".into());
+    model.context_window_tokens = Some(0);
+    model.output_reserve_tokens = Some(0);
+    model.max_output_tokens = None;
+    let (_, window, reserve, _) = validate_workflow_text_capability(&model).unwrap();
+    assert_eq!((window, reserve), (0, 0));
 }

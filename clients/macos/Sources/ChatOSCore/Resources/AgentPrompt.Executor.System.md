@@ -9,4 +9,3 @@
 {{executor_instructions}}
 
 {{compact_communication_skill}}
-{{profession_skill}}

@@ -134,10 +134,7 @@ export interface QueueReplayResponse {
   service: string;
   stream: string;
   item_id: string;
-  tenant_id?: string | null;
-  source_id?: string | null;
   version?: number | null;
-  event_type?: string | null;
   event_enqueued: boolean;
   dead_letter_archived: boolean;
 }
@@ -146,9 +143,6 @@ export interface QueueReplayRequest {
   service: string;
   stream: string;
   item_id: string;
-  tenant_id?: string;
-  source_id?: string;
   version?: number;
-  event_type?: string;
   reason: string;
 }

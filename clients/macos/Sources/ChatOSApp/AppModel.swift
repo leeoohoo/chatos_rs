@@ -37,6 +37,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     var localAgentRuntimeState: LocalAgentRuntimeState { hostLifecycle.runtimeState }
     var historyStore: ConversationHistoryStore { conversations.historyStore }
 
+    let memorySync = DeviceSyncController()
     let apiClient: ChatOSAPIClient
     let authentication: AuthenticationViewModel
     let localConnectorControl: LocalConnectorControlCenterViewModel
@@ -104,7 +105,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
     let projectRunService: NativeProjectRunService
     let agentGroupChatService: NativeAgentGroupChatService
     let agentServices: any AgentServiceProviding
-    let agentSkillLibrary: LocalAgentSkillLibrary
     let agentGroupChatScheduler: LocalAgentGroupChatScheduler
     let machineResourceSnapshotProvider: NativeClientMachineResourceSnapshotProvider
     let machineResourcePressureMonitor: ClientMachineResourcePressureMonitor
@@ -156,8 +156,15 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             upstream: remoteConnectionMetadataService,
             connectorStateURL: RuntimeConfiguration.nativeConnectorStateURL
         )
-        let mediaService = ChatOSMediaGenerationService(client: apiClient)
-        let remoteAgentServices = ChatOSStoryPlanningService(client: apiClient)
+        let deviceModels = NativeDeviceModelReader()
+        let mediaService = ChatOSMediaGenerationService(client: apiClient, deviceModels: deviceModels)
+        let remoteAgentServices = ChatOSStoryPlanningService(
+            client: apiClient, deviceModels: deviceModels,
+            deviceMemory: { scope in
+                guard let localAgentHost else { throw AgentContextError.unavailable }
+                return NativeDeviceAgentMemory(host: localAgentHost, scope: scope)
+            }
+        )
         let localConnectorService = try NativeLocalConnectorService(
             configuration: .init(
                 gatewayBaseURL: RuntimeConfiguration.localConnectorCloudBaseURL,
@@ -171,10 +178,11 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                     tenantID: tenantID, profile: "approval", projectID: projectID,
                     runID: runID, runtimeScope: runtimeScope
                 )
-                let memory = try await ChatOSMemoryEngineService(client: apiClient, scope: scope)
+                let memory = try await remoteAgentServices.makeAgentMemory(scope: scope)
                 return AgentMemoryContextProvider(scope: scope, service: memory)
             }
         )
+        deviceModels.connector = localConnectorService
         let localProjectsService = NativeLocalProjectsService(
             connector: localConnectorService,
             databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
@@ -358,36 +366,17 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                 }
             }
         )
-        let agentSkillLibrary = LocalAgentSkillLibrary(
-            fileURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-                .appendingPathComponent("AgentSkillOverrides.json")
-        )
         self.agentGroupChatService = agentGroupChatService
-        self.agentSkillLibrary = agentSkillLibrary
         let agentGroupChatScheduler = LocalAgentGroupChatScheduler(
             service: agentGroupChatService,
             services: agentServices,
             runtime: AgentWorkerProcessClient(),
             nativeExecutor: localAgentTeamExecutor,
             directPluginConnector: localConnectorService,
+            directProjectTasks: directProjectTasks,
             progressiveCommunication: true,
             maximumConcurrentExecutions: RuntimeConfiguration.swiftAgentMaximumConcurrentRuns,
             machineResourceGovernor: .shared,
-            projectTypeKeyProvider: { ownerUserID, projectID in
-                try await localProjectsService.registry().get(
-                    ownerUserID: ownerUserID,
-                    id: projectID
-                )?.draft.projectTypeKey
-            },
-            professionProvider: { ownerUserID, key in
-                agentSkillLibrary.profession(ownerUserID: ownerUserID, key: key)
-            },
-            projectTypeProvider: { ownerUserID, key in
-                agentSkillLibrary.projectType(ownerUserID: ownerUserID, key: key)
-            },
-            professionCatalogProvider: { ownerUserID in
-                agentSkillLibrary.professions(ownerUserID: ownerUserID)
-            },
             todoPluginCatalogProvider: { ownerUserID in
                 try await localConnectorService.installedAgentPlugins(
                     ownerUserID: ownerUserID
@@ -460,9 +449,6 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                     providers.append(LocalAgentProjectToolProvider(
                         store: store,
                         projects: projects,
-                        projectTypes: agentSkillLibrary.projectTypes(
-                            ownerUserID: runContext.ownerUserID
-                        ),
                         projectsService: localProjectsService,
                         context: runContext,
                         productSkillSession: productSkillSession,
@@ -529,8 +515,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             groupChatService: agentGroupChatService,
             projectsService: localProjectsService,
             connectorService: localConnectorService,
-            agentServices: agentServices,
-            skillLibrary: agentSkillLibrary
+            agentServices: agentServices
         )
         let remoteFileService = NativeRemoteFileService(runtime: remoteConnectionService)
         self.remoteConnectionMetadataService = remoteConnectionMetadataService
@@ -578,6 +563,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         localConnectorControl.setServicePreparationTask(connectorServicePreparationTask)
         localConnectorControl.setModelConfigurationChangedHandler { [weak self] in
             guard let self, let ownerUserID = authenticatedUserID else { return }
+            mediaStudio.reloadModels()
             refreshLocalAgentControlPlane(ownerUserID: ownerUserID, force: true)
         }
         localConnectorControl.setPluginConfigurationChangedHandler { [weak self] in
@@ -587,6 +573,13 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         machineResourcePressureMonitor.start()
         Task { await machineConcurrencyAllocator.start() }
         authentication.start()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self else { return }
+                await memorySync.run(self, .automatic)
+            }
+        }
     }
 
 }

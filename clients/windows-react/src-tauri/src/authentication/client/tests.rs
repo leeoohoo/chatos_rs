@@ -105,10 +105,7 @@ fn managed_runtime_config_decodes_native_agent_settings() {
     let settings = config.native_agent_runtime_settings.unwrap();
     assert_eq!(settings.maximum_model_calls, 725);
     assert_eq!(settings.maximum_request_retries, 3);
-    assert_eq!(
-        settings.context_window_tokens - settings.output_reserve_tokens,
-        1460000
-    );
+    assert_eq!(settings.maximum_no_progress_rounds, 9);
 }
 
 #[test]
@@ -141,8 +138,7 @@ fn managed_runtime_config_decodes_current_gateway_shape_without_model_limits() {
         .as_ref()
         .expect("native runtime settings");
     assert_eq!(settings.maximum_model_calls, 600);
-    assert_eq!(settings.context_window_tokens, 2_000_000);
-    assert_eq!(settings.output_reserve_tokens, 30_000);
+    assert_eq!(settings.maximum_no_progress_rounds, 8);
     assert_eq!(
         config
             .local_task_execution_settings

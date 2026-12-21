@@ -156,6 +156,13 @@ impl LocalAgentRuntime {
             HostCommand::CreateConversation(command) => Ok(HostResult::Conversation {
                 conversation: self.create_conversation(idempotency, command).await?,
             }),
+            HostCommand::GetConversationSnapshot(command) => Ok(HostResult::ConversationSnapshot {
+                snapshot: self
+                    .store
+                    .get_conversation_snapshot(&command)
+                    .await?
+                    .ok_or(ClientStorageError::NotFound(command.conversation_id))?,
+            }),
             HostCommand::GetConversation(command) => Ok(HostResult::Conversation {
                 conversation: self
                     .store

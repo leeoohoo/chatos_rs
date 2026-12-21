@@ -82,8 +82,6 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     var pluginSourceGeneration = 0
     var pluginIntegrityRepairTask: Task<Void, Never>?
     var customPluginRuntimeHealth: [String: NativeCustomPluginRuntimeHealth] = [:]
-    var modelCatalogCache: NativeModelCatalogCache?
-    var modelCatalogRefresh: NativeModelCatalogRefresh?
     var modelCatalogGeneration = 0
     var gatewayConnected = false
     var webSocket: URLSessionWebSocketTask?
@@ -154,12 +152,9 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
             historyURL: configuration.stateURL.deletingLastPathComponent()
                 .appendingPathComponent("activity-history.json")
         )
-        self.secretStore = NativeConnectorSecretStore(
-            rootURL: configuration.stateURL.deletingLastPathComponent()
-                .appendingPathComponent("Secrets", isDirectory: true),
-            migrateLegacyKeychain: true
-        )
         let connectorRootURL = configuration.stateURL.deletingLastPathComponent()
+        let secretsURL = connectorRootURL.appendingPathComponent("Secrets", isDirectory: true)
+        self.secretStore = NativeConnectorSecretStore(rootURL: secretsURL, migrateLegacyKeychain: true)
         let pluginInstallationRootURL = connectorRootURL
             .appendingPathComponent("Plugins", isDirectory: true)
         let pluginRuntimeRootURL = connectorRootURL
@@ -168,9 +163,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         self.customPluginStateSaver = customPluginStateSaver
         self.pluginRuntimeRootURL = pluginRuntimeRootURL
         self.localAgentModelCredentialStore = NativeLocalAgentModelCredentialStore(
-            rootURL: connectorRootURL
-                .appendingPathComponent("Secrets", isDirectory: true)
-                .appendingPathComponent("LocalAgentModels", isDirectory: true)
+            rootURL: NativeLocalAgentModelCredentialStore.rootURL(in: secretsURL)
         )
         self.pluginApplicationRuntime = NativePluginApplicationRuntime(
             processStateURL: pluginRuntimeRootURL
@@ -229,12 +222,16 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
         await syncTrustedPluginHookBundles()
     }
 
+    var currentApprovalModelID: String? {
+        try? deviceModels().read().settings.commandApprovalModelConfigID
+    }
+
     public func configureLocalApprovalAgent(
         ownerUserID: String,
         bootstrap: NativeLocalAgentBootstrapResult
     ) {
         localApprovalAgentRuntime = nil
-        guard let modelConfigID = state.commandApprovalModelConfigID?.trimmedNonEmpty else {
+        guard let modelConfigID = currentApprovalModelID?.trimmedNonEmpty else {
             localApprovalAgentUnavailableReason = "本机审批 Agent 尚未配置模型。"
             return
         }
@@ -263,7 +260,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
                 ownerUserID: ownerUserID,
                 model: .init(snapshot: snapshot, apiKey: credential),
                 systemPrompt: LocalAgentPromptCatalog.render(.approvalSystem),
-                thinkingLevel: state.commandApprovalThinkingLevel?.trimmedNonEmpty
+                thinkingLevel: try? deviceModels().read().settings.commandApprovalThinkingLevel
             )
             localApprovalAgentUnavailableReason = ""
         } catch {
@@ -530,7 +527,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
             )
         }
         if mode == .autoApproval,
-           state.commandApprovalModelConfigID?.trimmedNonEmpty == nil {
+           currentApprovalModelID?.trimmedNonEmpty == nil {
             throw NativeConnectorError.server(
                 status: 409,
                 message: "请先在 AI 模型配置中选择本机审批 Agent 模型。"

@@ -36,6 +36,7 @@ private enum ScreenshotAnnotation {
     case arrow(start: CGPoint, end: CGPoint, color: NSColor, lineWidth: CGFloat)
     case highlight(rect: CGRect, color: NSColor)
     case mosaic(rect: CGRect)
+    case redaction([CGRect])
     case text(origin: CGPoint, value: String, color: NSColor, fontSize: CGFloat)
     case number(center: CGPoint, value: Int, color: NSColor, diameter: CGFloat)
 }
@@ -55,7 +56,20 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
 
     private let sourceImage: CGImage
     private let displayImage: NSImage
-    private let mosaicImage: NSImage
+    private lazy var mosaicImage = Self.makeMosaicImage(from: sourceImage)
+    var selectionRect: CGRect = .zero {
+        didSet {
+            // With no marks, only the overlay changes during a drag.
+            if !annotations.isEmpty { setNeedsDisplay(oldValue.union(selectionRect)) }
+        }
+    }
+
+    // Keep every mark in frozen display pixels. Only the export origin changes as the user drags.
+    private var pixelSelection: CGRect {
+        let start = imagePoint(from: selectionRect.origin)
+        let end = imagePoint(from: CGPoint(x: selectionRect.maxX, y: selectionRect.maxY))
+        return normalizedRect(from: start, to: end).integral
+    }
     private var annotations: [ScreenshotAnnotation] = []
     private var redoAnnotations: [ScreenshotAnnotation] = []
     private var workingAnnotation: ScreenshotAnnotation?
@@ -69,7 +83,6 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
             cgImage: image,
             size: NSSize(width: image.width, height: image.height)
         )
-        mosaicImage = Self.makeMosaicImage(from: image)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -101,7 +114,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
     }
 
     override func resetCursorRects() {
-        addCursorRect(imageFrame, cursor: tool == .pen ? .crosshair : .crosshair)
+        addCursorRect(selectionRect, cursor: .crosshair)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -117,7 +130,10 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
             respectFlipped: true,
             hints: [.interpolation: NSImageInterpolation.high]
         )
-        for annotation in annotations {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: selectionRect).addClip()
+        for annotation in renderingOrder {
             draw(annotation, in: frame)
         }
         if let workingAnnotation {
@@ -127,7 +143,14 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
 
     override func mouseDown(with event: NSEvent) {
         let viewPoint = convert(event.locationInWindow, from: nil)
-        guard imageFrame.contains(viewPoint) else { return }
+        guard selectionRect.contains(viewPoint) else { return }
+        if let pickPoint {
+            self.pickPoint = nil
+            let point = imagePoint(from: viewPoint)
+            let crop = pixelSelection
+            pickPoint(CGPoint(x: point.x - crop.minX, y: point.y - crop.minY))
+            return
+        }
         if tool == .text {
             beginTextEditing(at: viewPoint)
             return
@@ -238,7 +261,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
             workingAnnotation = .mosaic(
                 rect: normalizedRect(from: dragOrigin, to: point)
             )
-        case .text, .number:
+        case .text, .number, .redaction:
             break
         case nil:
             break
@@ -264,7 +287,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
             shouldKeep = hypot(end.x - start.x, end.y - start.y) >= 4
         case let .highlight(rect, _), let .mosaic(rect):
             shouldKeep = rect.width >= 2 && rect.height >= 2
-        case .text, .number:
+        case .text, .number, .redaction:
             shouldKeep = false
         }
         if shouldKeep, let completed = self.workingAnnotation {
@@ -273,6 +296,26 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
         }
         self.workingAnnotation = nil
         dragOrigin = nil
+        needsDisplay = true
+        onAnnotationsChanged?()
+    }
+
+    private var renderingOrder: [ScreenshotAnnotation] {
+        var masks: [ScreenshotAnnotation] = []
+        let visible = annotations.filter {
+            if case .redaction = $0 { masks.append($0); return false }
+            return true
+        }
+        return visible + masks
+    }
+
+    var pickPoint: ((CGPoint) -> Void)?
+
+    func redact(_ rects: [CGRect]) {
+        guard !rects.isEmpty else { return }
+        let crop = pixelSelection
+        annotations.append(.redaction(rects.map { $0.offsetBy(dx: crop.minX, dy: crop.minY) }))
+        redoAnnotations.removeAll()
         needsDisplay = true
         onAnnotationsChanged?()
     }
@@ -310,8 +353,14 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
 
     func renderedImage() -> CGImage? {
         commitActiveTextEditing()
-        let width = sourceImage.width
-        let height = sourceImage.height
+        guard !selectionRect.isEmpty else { return nil }
+        let crop = pixelSelection
+        if annotations.isEmpty {
+            return sourceImage.cropping(to: CGRect(x: crop.minX, y: CGFloat(sourceImage.height) - crop.maxY,
+                                                  width: crop.width, height: crop.height))
+        }
+        let width = Int(crop.width)
+        let height = Int(crop.height)
         guard let representation = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: width,
@@ -332,9 +381,11 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = graphicsContext
         graphicsContext.imageInterpolation = .high
-        displayImage.draw(in: NSRect(origin: .zero, size: size))
-        for annotation in annotations {
-            draw(annotation, in: NSRect(origin: .zero, size: size))
+        let frame = CGRect(x: -crop.minX, y: -crop.minY, width: CGFloat(sourceImage.width),
+                           height: CGFloat(sourceImage.height))
+        displayImage.draw(in: frame)
+        for annotation in renderingOrder {
+            draw(annotation, in: frame)
         }
         graphicsContext.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
@@ -342,7 +393,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
     }
 
     private var defaultLineWidth: CGFloat {
-        max(3, CGFloat(sourceImage.width) / 360)
+        max(3, pixelSelection.width / 360)
     }
 
     private var activeLineWidth: CGFloat {
@@ -350,7 +401,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
     }
 
     private var defaultNumberDiameter: CGFloat {
-        max(32, CGFloat(sourceImage.width) / 28)
+        max(32, pixelSelection.width / 28)
     }
 
     private var nextNumber: Int {
@@ -373,8 +424,8 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
     private func imagePoint(from viewPoint: CGPoint) -> CGPoint {
         let frame = imageFrame
         return CGPoint(
-            x: (viewPoint.x - frame.minX) / frame.width * CGFloat(sourceImage.width),
-            y: (viewPoint.y - frame.minY) / frame.height * CGFloat(sourceImage.height)
+            x: (viewPoint.x - frame.minX) * (CGFloat(sourceImage.width) / frame.width),
+            y: (viewPoint.y - frame.minY) * (CGFloat(sourceImage.height) / frame.height)
         )
     }
 
@@ -386,7 +437,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
     }
 
     private func clampedToImage(_ point: CGPoint) -> CGPoint {
-        let frame = imageFrame
+        let frame = selectionRect
         return CGPoint(
             x: min(max(point.x, frame.minX), frame.maxX),
             y: min(max(point.y, frame.minY), frame.maxY)
@@ -469,6 +520,13 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
                 xRadius: 4,
                 yRadius: 4
             ).fill()
+        case let .redaction(rects):
+            NSColor.black.setFill()
+            for rect in rects {
+                let start = viewPoint(from: rect.origin, in: frame)
+                let end = viewPoint(from: CGPoint(x: rect.maxX, y: rect.maxY), in: frame)
+                normalizedRect(from: start, to: end).integral.fill()
+            }
         case let .mosaic(rect):
             let start = viewPoint(from: rect.origin, in: frame)
             let end = viewPoint(
@@ -568,10 +626,10 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
 
     private func beginTextEditing(at point: CGPoint) {
         commitActiveTextEditing()
-        let width = min(280, max(120, bounds.maxX - point.x))
+        let width = min(280, selectionRect.width, max(120, selectionRect.maxX - point.x))
         let origin = CGPoint(
-            x: min(max(point.x, bounds.minX), bounds.maxX - width),
-            y: min(max(point.y - 4, bounds.minY), bounds.maxY - 30)
+            x: min(point.x, selectionRect.maxX - width),
+            y: max(selectionRect.minY, min(point.y - 4, selectionRect.maxY - 30))
         )
         let field = NSTextField(frame: NSRect(
             origin: origin,
@@ -620,7 +678,7 @@ final class ScreenshotAnnotationView: NSView, NSTextFieldDelegate {
         commitActiveTextEditing()
     }
 
-    private func commitActiveTextEditing() {
+    func commitActiveTextEditing() {
         guard let field = activeTextField else { return }
         let origin = activeTextOrigin ?? .zero
         let color = field.textColor ?? annotationColor

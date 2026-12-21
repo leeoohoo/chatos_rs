@@ -1,239 +1,139 @@
+<img align="right" src="./official_website_service/frontend/public/brand/jiguli-logo.png" width="86" alt="叽咕狸">
+
 # ChatOS
 
-[English](./README.md) · 简体中文
+[English](./README.md) · 简体中文　|　[叽咕狸官网](https://jgoool.com/) · [macOS 界面截图](./clients/macos/docs/screenshots/README.md) · [从源码运行](#从源码运行)
 
-> 让 AI 进入项目，把事情做完。
+ChatOS 是一款让你和 AI 团队在同一个项目目录里工作的桌面应用。你可以让一个 Agent 读代码、改文档、跑测试，也可以组建团队，把开发、文档和验收分给不同成员。在项目里就能看任务进度、检查 Git 差异、核对交付文件。
 
-ChatOS 是一个让 AI 在真实项目环境中持续工作的原生桌面工作台。它不只回答问题，还能围绕项目读取上下文、拆解需求、执行后台任务，调用本机文件、Git、终端和插件，并把执行过程、权限请求与最终结果完整呈现给用户。
+项目文件和任务记录保存在电脑上。桌面端直接请求你配置的模型供应商，发送的上下文可能包含文件片段和命令输出。详见[数据与权限](#数据与权限)。
 
-原生客户端拥有会话、任务和执行。云端仅保留认证、模型配置、持久记忆、Plugin Marketplace、版本发布和 Companion Relay。Local Agent Host 与 Local Connector 只在用户明确授权的设备和工作区内执行操作。
+## 第一个项目
 
-## 产品界面
+官网以**叽咕狸（Chatterfox）**的名称提供邀请测试。使用邀请码和邮箱验证码[注册账号](https://jgoool.com/#register)，在[下载区](https://jgoool.com/#download)查看可用的 macOS 版本。如果还没有公开安装包，请向邀请人获取测试包。Windows 客户端可从源码构建，暂未开放官方下载。
 
-官网与公开资料只展示用户实际使用的原生客户端，不使用 Memory Engine 或内部管理控制台截图代替产品界面。
+以下步骤以当前 macOS 源码为例，测试包中的功能可能有所不同。
 
-| 客户端区域 | 当前能力 |
+1. **连接模型。** 登录后打开「设置 → AI 模型配置 → 管理供应商」，填写 Base URL 和 API Key。保存后确认模型列表可用。首次使用建议选一个支持工具调用的对话模型。
+2. **选定项目目录。** 点击「新建项目」，在已授权的工作区中进入目标文件夹。当前目录会直接成为项目根目录。需要单独的文件夹时，先新建并进入它。
+3. **发送任务。** 打开项目的「用户消息」，选择模型。可以从一个已有 README 的代码仓库开始，试试下面这条请求。
+
+> 对照构建脚本和 CI 配置，检查 README 中的启动命令。先列出失效的命令和判断依据，等我确认后再修改。只改 README，最后给出 Git 差异，说明哪些命令实际跑过。
+
+先核对它引用的脚本，再决定是否允许修改。执行期间可以补充要求、回应审批或停止任务。完成后，在「项目目录」查看 Git 差异。对于已创建的任务，打开「交付中心」可以对照验收标准检查文件、执行结果和核验证据，确认交付或变更要求。
+
+## 适合哪些工作
+
+| 场景 | 在 ChatOS 中怎么做 |
 | --- | --- |
-| 项目工作区 | 项目目录、用户消息、项目设置、Git、终端与运行配置 |
-| AI 创作 | 图片、视频、剧情模式与创作记录 |
-| Agent | Agent 管理、私聊与项目团队协作 |
-| 桌面能力 | 应用、远端连接、桌面宠物、快速搜索、剪贴板、截图与录屏 |
+| 维护代码 | 搜索文件和符号，查看定义与引用，在终端运行命令，按项目保存运行配置并查看日志。 |
+| 收集桌面资料 | 在 macOS 上使用全局搜索、剪贴板历史、长截图、图片标注和录屏整理素材。 |
+| 组织团队 | 在 Agent 中为项目创建团队。「项目交付团队」模板会创建项目经理、开发、文档和验收四位成员，也可以手动组建。 |
+| 跟进长任务 | 从消息打开任务依赖图，定位卡住的步骤，检查工具调用和运行记录，给失败的任务补充说明后重试。 |
+| 制作内容 | 在 AI 创作中生成图片和视频，按剧情组织角色、场景、首尾帧与视频片段。需要供应商提供对应模型。 |
+| 语音沟通 | 在 Apple 芯片 Mac 上与 Agent [语音通话](./clients/voice_worker/README.md)。本机处理语音识别和播报，通话中提交的任务可在挂断后继续执行。 |
+| 离开电脑后跟进 | 在「设置 → 微信小程序」绑定 [WeChat Companion](./clients/wechat-miniprogram/README.md)。电脑保持在线时，可以用手机查看会话、回复提问、追加要求或停止运行。 |
 
-## 现在的项目是什么
+### 用插件扩展工作区
 
-- **原生桌面客户端：** 生产版 macOS 客户端使用 SwiftUI；替代 Windows 客户端正以 macOS 产品基线为依据，使用 Tauri、React 和 TypeScript 从零重建。已经退役的 Electron 与旧 C# 客户端都不再是产品运行时。
-- **云端控制面：** 认证、模型配置、持久记忆、Plugin Marketplace 元数据与版本、Companion Relay 由服务端提供。
-- **设备侧能力执行：** 每个项目绑定一个明确授权的本机工作区。文件、Git、命令、本地 MCP、插件应用和设备权限通过原生客户端内置的 Local Connector 执行。
-- **可观察的后台任务：** 复杂需求可以进入可恢复的任务生命周期，持续保留进度、日志、工具调用、审批、重试和最终结果。
-- **长期项目上下文：** 会话摘要、项目事实和角色记忆可以跨会话继续使用。
-- **可扩展本机能力：** 插件平台支持 MCP Server、Skill、受管理产物以及客户端内的本地应用界面。
+在「设置 → 插件与 Skills」查看已安装的能力和权限。仓库中的[第一方插件](./plugins/README.md)可以提供 MCP 工具、操作指引和本地应用界面。
 
-ChatOS 不会把设备侧操作静默切换到服务端文件系统或另一台机器。绑定的 Local Connector 离线时，相关操作会明确等待或失败。
+- [Browser](./plugins/browser/README.md) 操作受管理的浏览器或你主动共享的 Chrome 标签页。[Computer Use](./plugins/computer-use/README.md) 根据截图操作桌面应用。
+- [Document](./plugins/document/README.md) 处理 Word、Excel、PowerPoint 和 PDF。[Diagram Studio](./plugins/diagram-studio/README.md) 编辑结构化图表，支持 PlantUML。
+- [Solution Studio](./plugins/solution-studio/README.md) 把需求整理成方案和有依赖关系的任务。[Plan Loop](./plugins/plan-loop/README.md) 帮助 Agent 按已确认的计划执行和复查。
+- [Web Design Scout](./plugins/web-design-scout/README.md) 管理设计参考和候选稿。[Web Design Studio](./plugins/web-design-studio/README.md) 提供可编辑的响应式网页画板。
 
-## 架构
+## 数据与权限
 
 ```mermaid
 flowchart LR
-    U[用户] --> C[macOS / Windows 原生客户端]
-    C --> A[Local Agent Host]
-    A --> W[已授权工作区]
-    A --> X[Git / 终端 / 本地 MCP / 插件应用]
-    C --> G[APISIX 统一网关]
-    G --> I[认证与模型配置]
-    G --> M[持久记忆]
-    G --> P[Plugin Marketplace]
-    G --> L[Companion Relay]
-    L --> C
-    G --> H[Harness 仓库与集成平面]
+    subgraph device["你的电脑"]
+        app["桌面客户端"] <--> host["Local Agent Host"]
+        host <--> db[("本机 SQLite")]
+        app <--> connector["Local Connector"]
+        connector --> tools["项目文件、Git、终端与插件"]
+    end
+    host --> model["你选择的模型供应商"]
+    app -.-> sync["可选的加密记忆同步"]
+    app <--> relay["Companion Relay"] <--> phone["微信小程序"]
 ```
 
-这条边界是当前架构的核心：
+- **本机执行。** [Local Agent Host](./clients/local_agent_host/ARCHITECTURE.md) 用 Rust 实现，负责任务调度、对话历史和工具调用记录。桌面端通过 Local Connector 访问本机资源。设备离线时，云端不会接管本机命令。
+- **操作授权。** 在「设置 → 权限控制」检查文件权限和审批策略。初次体验可以将文件权限设为「只读」，审批策略设为「按需审批」，审批人选「用户」。项目可以覆盖默认策略，请在允许写入前核对目录。
+- **模型请求。** API Key 保存在 macOS 钥匙串或 Windows 凭据管理器。对话和记忆总结都可能产生模型费用。使用在线模型前，请确认哪些项目内容可以发给供应商。
+- **记忆与同步。** 会话正文、摘要和项目事实保存在本机 SQLite 中，本机正文为明文。可选的端到端加密同步只同步记忆及其来源记录。附件、任务进度、权限和模型密钥保留在原设备。启用前请离线保存恢复码，详见[本机记忆与恢复](./clients/local_agent_host/DEVICE_MEMORY.md)。
 
-- 云端只是账号、配置、持久 Memory、Plugin Marketplace 元数据和 Relay 状态的事实来源。
-- 原生客户端是会话、任务、项目、本机凭据、工作区授权和设备能力的唯一权威。
-- Local Connector 主动建立出站连接，只开放用户授权的工作区和能力。
-- Harness 负责仓库、同步、CI 与集成，不是项目文件或命令执行的回退环境。
+## 从源码运行
 
-## 产品能力
+以下命令均从仓库根目录执行。仓库用 [rust-toolchain.toml](./rust-toolchain.toml) 固定 Rust 1.94.0。使用官方测试包和账号时，无需自行部署服务。
 
-### 对话、计划与任务
+### 1. 启动本地服务
 
-ChatOS 支持直接对话和后台任务。用户可以检查中间输出、发送补充引导、审批敏感操作、停止执行，并在失败后重试。
-
-### 项目工作区
-
-原生客户端提供项目文件浏览、全文搜索、查看与编辑、Git 状态与 Diff、终端、运行配置、实时日志和项目资源创建。所有工作区操作都保持在已授权的本机边界内。
-
-### 项目上下文与记忆
-
-客户端拥有的每个项目按项目身份隔离会话、任务、运行记录和可复用上下文。记忆系统通过会话摘要与分层项目记忆支持长期协作，而不是无限堆积单个聊天记录；模型、Skill 和工具能力由平台配置与本机运行环境共同提供。
-
-### 原生桌面能力
-
-macOS 客户端已经包含项目工作区、任务视图、插件应用、Local Connector 管理、可选桌面宠物，以及完全在本机运行的全局快速搜索、剪贴板历史、区域/长截图和录屏等效率工具。
-
-替代 Windows 客户端以当前 macOS 的真实行为和苹果主题视觉语言为基准，使用 React 实现 UI、Tauri 承载桌面边界，并复用 Rust Local Agent Host 中的平台无关业务能力。已删除的 C# 客户端、WinUI 实现和 Network Guard 均不是迁移输入。
-
-详细说明见 [clients/README.md](./clients/README.md)、[clients/macos/README.md](./clients/macos/README.md) 和 [Windows React 实施方案](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md)。
-
-## 第一方插件
-
-| 插件 | 用途 |
-| --- | --- |
-| [Browser](./plugins/browser/README.md) | 基于 CDP 操作受管理 Chromium，或用户明确共享的 Chrome 标签页。 |
-| [Computer Use](./plugins/computer-use/README.md) | 以真实截图为事实来源；macOS 与 Windows 独立发布，共享工具与 Skills。 |
-| [Document Tools](./plugins/document/README.md) | 在工作区边界内检查、渲染、创建和编辑 Word、Excel、PowerPoint 与 PDF。 |
-| [Diagram Studio](./plugins/diagram-studio/README.md) | 带本地可视化工作台、可由 AI 编辑并支持 PlantUML 互操作的图表工具。 |
-
-插件可以同时声明 MCP Server、Skill、权限、受管理产物和本地应用界面。需要隔离运行数据的插件会按用户和项目建立独立数据目录。
-
-## 仓库结构
-
-| 路径 | 职责 |
-| --- | --- |
-| `clients/macos` | Swift 6.2 / SwiftUI 原生客户端与 macOS Local Connector。 |
-| `clients/windows-react` | Tauri 2 / React / TypeScript 替代 Windows 客户端及其实施方案。 |
-| `clients/local_agent_host` | 由原生客户端内嵌的 Rust 任务、工具、调度与执行宿主。 |
-| `memory_engine/backend` | 会话摘要与分层项目/主题记忆。 |
-| `plugin_management_service/backend` | 插件目录、版本、安装包与运行能力元数据。 |
-| `local_connector_service/backend` | 原生 Local Connector 的云端路由与协调。 |
-| `user_service/backend` | 账号、认证、模型供应商与用户设置。 |
-| `config_center_service/backend` | 动态服务配置与版本发布。 |
-| `plugins` | 第一方插件及其打包元数据。 |
-| `crates` | Rust 共享协议、SDK、运行时、认证、工作区与可观测性库。 |
-| `admin_console` | React 管理控制台。 |
-| `official_website_service` | 官网、注册和客户端版本分发。 |
-| `docker` | Compose 拓扑、部署脚本、网关与可观测性配置。 |
-
-会话、任务、工具、终端、工作区和插件执行完全通过 `clients/local_agent_host` 落在原生客户端，云端不运行会话或任务执行时。
-
-根 Rust workspace 定义在 [Cargo.toml](./Cargo.toml)。Memory Engine 保持独立 Rust workspace，由 Makefile 显式构建和测试。
-
-## 启动云端服务
-
-### 前置依赖
-
-- Docker Engine 与 Docker Compose v2
-- Bash 与 OpenSSL
-- `make`（推荐）
-
-### 使用预构建镜像
+**首次本地开发**建议用 `make local-dev`。Docker 运行 PostgreSQL、网关等基础服务，Rust 后端和前端开发服务器在宿主机上运行。准备好 Docker Engine、Docker Compose v2 或更高版本、Rust、Node.js 与 npm、Python 3、Bash、Make、curl 和 OpenSSL。请在隔离的开发环境运行，部分服务会监听所有网络接口。
 
 ```bash
-cp docker/bootstrap.conf.example docker/bootstrap.conf
-# 共享环境或生产环境必须先替换示例凭据。
-make docker-up
-```
-
-默认部署会拉取预构建镜像。启动后常用入口：
-
-- 产品官网：<http://localhost:39251>
-- 统一 API 网关：<http://localhost:9080>
-- Harness：<http://localhost:3000>
-- Grafana：<http://localhost:3001>
-
-常用运维命令：
-
-```bash
-make docker-ps
-make docker-logs
-make docker-fast
-make docker-down
-```
-
-`make docker-reset` 还会删除 Compose volumes，包括持久化数据库；只有明确需要清空本机环境时才应使用。
-
-### 从当前源码构建
-
-```bash
-make dev
-```
-
-只重建部分 Compose 服务：
-
-```bash
-make docker-rebuild SERVICES="local-connector-service-backend memory-engine-backend"
-```
-
-需要更快地调试后端与管理前端时，可以使用宿主机开发栈：
-
-```bash
+test -f docker/bootstrap.conf || cp docker/bootstrap.conf.example docker/bootstrap.conf
+make docker-config
 make local-dev
 make local-dev-status
-make local-dev-logs SERVICE=local-connector-service-backend
-make local-dev-stop
+curl -fsS http://127.0.0.1:9080/api/user/health
 ```
 
-更完整的部署说明见 [INSTALL_GUIDE.zh-CN.md](./INSTALL_GUIDE.zh-CN.md)。
+最后一条命令返回 `"status":"ok"` 表示网关已能访问账号服务。空库首次启动时，[本地开发脚本](./scripts/local-dev-stack/environment.sh)默认允许创建初始管理员。用该环境的管理员账号登录[本地管理台](http://localhost:39200)，创建供桌面端使用的普通账号。用 `make local-dev-logs SERVICE=user-service-backend` 排查登录问题，`make local-dev-stop` 停止宿主机进程。
 
-## 运行原生客户端
+**已有用户数据的 Docker 环境**可以用 `make dev` 从源码构建整套服务，或用 `make docker-up` 拉取预构建镜像。这两种方式默认不在空库创建管理员。用 `make docker-ps` 查看状态，`make docker-logs` 查看日志，`make docker-down` 停止服务并保留数据卷。**`make docker-reset` 会删除数据卷，包括数据库。**
 
-### macOS
+示例凭据仅供本机开发。请勿提交 `docker/bootstrap.conf`。生产部署需更换凭据并单独提供服务间 mTLS 证书，详见[安装指南](./INSTALL_GUIDE.zh-CN.md)和[部署命令](./DEPLOY_COMMANDS.zh-CN.md)。
 
-要求 macOS 14+ 与 Swift 6.2+：
+### 2. 运行桌面客户端
+
+**macOS** 需要 macOS 14+、Swift 6.2+ 和 Xcode 工具链。当前打包脚本要求 Apple 芯片和原生 arm64 终端。首次打包会下载并校验语音运行库，同时构建 Rust Host 和辅助进程。
 
 ```bash
-swift run --package-path clients/macos ChatOSSwift
-make test-macos-client
-clients/macos/scripts/package-debug-app.sh
+./clients/macos/scripts/package-debug-app.sh
+CHATOS_DEPLOYMENT_PROFILE=local ./clients/macos/.build/debug/ChatOS.app/Contents/MacOS/ChatOSSwift
 ```
 
-源码运行默认连接 `http://127.0.0.1:9080`。可以通过 `CHATOS_API_BASE_URL` 和 `CHATOS_LOCAL_CONNECTOR_CLOUD_BASE_URL` 指向其他环境。
+直接双击打包后的应用默认连接 `production`。上面的命令使用 `local`，按[环境配置](./clients/macos/Support/ChatOSSwift-Info.plist)同时切换 API 和 Connector 地址。两个环境的本机状态与密钥相互隔离。
 
-### Windows
+**Windows** 使用 Tauri 2、React 和 TypeScript。请在 Windows 上准备 Node.js 24、npm、Rust MSVC 工具链、Visual Studio C++ 构建工具和 WebView2。用 PowerShell 启动开发版。
 
-旧 C# 客户端及其安装器已经删除。Tauri 2 / React 替代客户端正在 `clients/windows-react` 下实施；完成工程骨架里程碑后再公布构建命令。详见 [实施方案](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md)。
-
-## 构建与验证
-
-仓库固定使用 Rust `1.94.0`，并安装 Clippy 与 rustfmt。
-
-```bash
-make build          # Rust 服务及管理控制台/官网前端
-make smoke          # 仓库规则、脚本与 Compose 配置检查
-make verify-fast    # 质量规则与 Rust lint
-make test           # smoke 与核心服务测试
-make verify         # 完整 Rust 与前端验证
+```powershell
+npm --prefix clients/windows-react ci
+$env:CHATOS_CONNECTOR_BASE_URL = "http://127.0.0.1:9080/api/connector"
+npm --prefix clients/windows-react run tauri -- dev
 ```
 
-原生客户端与插件使用平台相关目标：
+[Tauri 启动脚本](./clients/windows-react/src-tauri/tauri.conf.json)会先构建并复制 Local Agent Host。单独执行 `npm --prefix clients/windows-react run dev` 只启动 Vite 页面。生成 Windows 安装包可使用 `npm --prefix clients/windows-react run tauri -- build --bundles nsis`。
 
-```bash
-make test-macos-client
-make test-browser-plugin
-make test-document-plugin
-npm --prefix plugins/diagram-studio test
-```
+### 3. 验证改动
 
-`make test-plugins` 会一起运行 Browser、Computer Use 和 Document 三套插件测试；Diagram Studio 使用独立的 npm 测试目标。请只运行当前宿主机支持的目标；Windows Computer Use 的验证必须在 Windows 上完成，Windows React 客户端验证将在 Tauri 工程骨架完成后加入。
+按改动范围选用命令。检查官网和管理台前，请先用 `npm ci` 在 `official_website_service/frontend` 和 `admin_console` 中分别安装依赖。
 
-## 配置与安全边界
+| 命令 | 检查范围 |
+| --- | --- |
+| `make smoke` | 仓库规则、脚本语法和 Compose 配置，需要 Python 3 和 Docker Compose |
+| `cargo test --locked -p chatos_local_agent_host` | 本机任务与会话运行时 |
+| `make test-macos-client` | Swift 客户端 |
+| `npm --prefix clients/windows-react test` | Windows 前端 |
+| `cargo test --locked --manifest-path clients/windows-react/src-tauri/Cargo.toml` | Tauri 桌面层 |
+| `make test` | 基础检查、账号服务、Connector 服务和记忆服务 |
+| `make verify` | 代码质量、Rust 格式与 Clippy、Rust 测试、官网和管理台前端 |
 
-- `docker/bootstrap.conf` 只保存 Configuration Center 可用前所需的基础设施引导值，不得提交。
-- 业务设置、模型配置、服务策略和版本发布统一通过 Configuration Center 管理。
-- 根目录 [.env.example](./.env.example) 用于宿主机 Local Connector 设置，不是云端服务配置文件。
-- 生产部署必须替换全部示例凭据，并在 Git 之外提供每个服务独立的 mTLS 材料。
-- 项目文件、终端、Git、插件和设备操作同时受到工作区授权与权限策略约束。
-- 模型推理所需内容仍可能发送给用户或部署方配置的模型供应商。
+更多构建和插件测试命令见 [Makefile](./Makefile) 和 [CI 工作流](./.github/workflows/ci.yml)。
 
-## 当前状态
+## 源码导航
 
-ChatOS 仍在快速开发中，需要留意：
+| 模块 | 入口 |
+| --- | --- |
+| 桌面与移动端 | [macOS](./clients/macos/README.md) · [Windows](./clients/windows-react/) · [微信小程序](./clients/wechat-miniprogram/README.md) |
+| 任务与模型 | [Local Agent Host](./clients/local_agent_host/) · [跨端协议](./clients/contracts/local-agent/) · [模型运行时](./crates/chatos_ai_runtime/) · [记忆核心](./crates/chatos_memory_core/) |
+| 账号与设备 | [用户认证](./user_service/backend/) · [设备连接与 Companion 中继](./local_connector_service/backend/) · [加密记忆同步](./memory_engine/backend/) |
+| 配置与分发 | [配置中心](./config_center_service/backend/) · [插件市场](./plugin_management_service/backend/) · [官网与客户端发布](./official_website_service/README.md) |
+| 运维 | [管理台](./admin_console/) · [Docker Compose](./docker/compose.yml) · [APISIX 路由](./docker/apisix/apisix.yaml) |
 
-- 本机操作要求项目绑定的原生 Local Connector 在线。
-- macOS 与 Windows 共享协议和产品目标，但平台专属能力可能不会在同一时间完成。
-- Browser 的 Existing Chrome Bridge 正式分发仍依赖 Chrome Web Store 固定扩展 ID；受管理浏览器模式可以独立使用。
-- 已退役 Electron 客户端的历史数据不会自动成为当前云原生产品的权威状态。
+[根 Cargo 工作区](./Cargo.toml)包含 Local Agent Host、共享库和部分后端服务。用户服务、记忆服务和 Windows Tauri 工程各自维护 Cargo 工作区。
 
-## 更多文档
+## 许可
 
-- [安装与部署指南](./INSTALL_GUIDE.zh-CN.md)
-- [macOS 客户端架构与实施文档](./clients/macos/docs/README.md)
-- [macOS 深度重构与 Windows React 客户端实施方案](./clients/windows-react/docs/01-macos-first-refactor-and-windows-react-plan.md)
-- [插件总览](./plugins/README.md)
-- [SDK 使用说明](./SDK_USAGE.md)
-- [第三方组件说明](./THIRD_PARTY_NOTICES.md)
-
-## License
-
-主仓库使用 [PolyForm Noncommercial License 1.0.0](./LICENSE)。部分第一方插件和第三方组件使用各自的许可证，详见对应目录与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+主仓库采用 [PolyForm Noncommercial 1.0.0](./LICENSE)，仅授权非商业用途。部分插件和第三方组件有独立许可，详见各自目录和[第三方声明](./THIRD_PARTY_NOTICES.md)。

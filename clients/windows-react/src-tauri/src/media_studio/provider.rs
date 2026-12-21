@@ -446,6 +446,7 @@ mod tests {
             owner_user_id: "alice".into(),
             name: "Image".into(),
             provider: "openai".into(),
+            prompt_vendor: None,
             model: "gpt-image-1".into(),
             api_key: Some("must-not-cross".into()),
             base_url: Some("https://provider.example/v1/responses".into()),

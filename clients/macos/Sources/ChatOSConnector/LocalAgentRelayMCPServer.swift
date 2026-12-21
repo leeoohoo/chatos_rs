@@ -137,8 +137,6 @@ public actor LocalAgentRelayMCPServer {
 
     public func connect(
         context: LocalAgentChatRunContext,
-        professions: [LocalAgentProfessionDefinition] = LocalAgentSkillCatalog.professions,
-        progressiveSkillSnapshot: LocalAgentProgressiveSkillSnapshot? = nil,
         progressiveCommunication: Bool = false,
         todoPluginOptions: [LocalAgentTodoPluginOption] = [],
         productSkillSession: ProductToolSkillSession = .init()
@@ -148,8 +146,6 @@ public actor LocalAgentRelayMCPServer {
         return try LocalAgentChatToolProvider(
             store: store,
             context: context,
-            professions: professions,
-            progressiveSkillSnapshot: progressiveSkillSnapshot,
             progressiveCommunication: progressiveCommunication,
             productSkillSession: productSkillSession,
             todoPluginOptions: todoPluginOptions,

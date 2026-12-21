@@ -14,9 +14,9 @@ struct AgentRustModelPipe: Sendable {
         guard let provider else { return false }
         // Older catalogs sometimes used vendor labels on a Responses gateway.
         // Only a transport key can select a native vendor endpoint.
-        return ["openai_responses", "responses_compatible", "openai_compatible",
+        return ["auto_responses", "openai_responses", "responses_compatible", "openai_compatible",
                 "chat_compatible", "deepseek_chat", "deepseek_responses",
-                "kimi_chat", "glm_chat", "anthropic_messages", "gemini_generate_content",
+                "kimi_chat", "kimi_responses", "glm_chat", "glm_responses", "anthropic_messages", "gemini_generate_content",
                 "deepseek", "kimi", "glm"].contains(provider)
     }
 

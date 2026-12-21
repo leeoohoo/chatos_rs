@@ -391,6 +391,15 @@ async fn slow_remote_memory_sync_does_not_block_local_model_scheduling() {
 
 #[tokio::test]
 async fn model_commit_wakes_idle_memory_sync_for_final_response() {
+    check_memory_wakeup(false).await;
+}
+
+#[tokio::test]
+async fn memory_wakeup_survives_one_deadline_read_error() {
+    check_memory_wakeup(true).await;
+}
+
+async fn check_memory_wakeup(inject_error: bool) {
     let storage = Arc::new(
         SqliteClientStorage::connect_memory()
             .await
@@ -451,6 +460,8 @@ async fn model_commit_wakes_idle_memory_sync_for_final_response() {
         "user-1",
     )
     .expect("Memory worker");
+    let fail_next = memory_worker.fail_next_deadline.clone();
+    fail_next.store(inject_error, std::sync::atomic::Ordering::SeqCst);
     let coordinator = Arc::new(
         LocalAgentHostCoordinator::new(Arc::clone(&runtime), "user-1", Some(scheduler), None)
             .expect("coordinator")
@@ -470,12 +481,32 @@ async fn model_commit_wakes_idle_memory_sync_for_final_response() {
     // that worker time to observe an empty queue and wait for a committed
     // activity revision before the model commit publishes the final response.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    if inject_error {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while fail_next.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("deadline read attempted");
+    }
     model_release.notify_one();
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), memory_started.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(3), memory_started.notified())
         .await
         .expect("committed outbox revision woke Memory sync immediately");
 
+    let health = coordinator
+        .handle_request(envelope("health-memory-retry", HostCommand::Health))
+        .await;
+    let Some(HostResult::Health {
+        scheduler: Some(snapshot),
+        ..
+    }) = health.result
+    else {
+        panic!("missing scheduler health snapshot");
+    };
+    assert_eq!(snapshot.memory_worker_errors, u64::from(inject_error));
     memory_release.notify_one();
     shutdown_sender.send(true).expect("shutdown");
     coordinator.wake();

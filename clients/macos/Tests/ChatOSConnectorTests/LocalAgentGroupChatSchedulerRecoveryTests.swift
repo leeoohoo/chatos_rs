@@ -349,8 +349,7 @@ extension LocalAgentGroupChatSchedulerTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "管理并执行任务。",
-                modelConfigID: "local-model",
-                professionKey: "project_manager"
+                modelConfigID: "local-model"
             )
         )
         let team = try await store.createManagedRoom(
@@ -473,8 +472,7 @@ extension LocalAgentGroupChatSchedulerTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "管理并执行任务。",
-                modelConfigID: "local-model",
-                professionKey: "project_manager"
+                modelConfigID: "local-model"
             )
         )
         let team = try await store.createManagedRoom(

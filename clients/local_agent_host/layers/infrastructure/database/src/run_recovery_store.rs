@@ -131,6 +131,34 @@ async fn recover_interrupted_memory_replays(
     Ok(recovered)
 }
 
+impl SqliteClientStorage {
+    /// Only at worker startup after acquiring exclusive ownership of the database.
+    /// Leave open tool batches alone. Normal recovery restores saved responses and
+    /// checks dispatch retry limits before a new model attempt can be scheduled.
+    pub async fn expire_previous_host_model_claims(
+        &self,
+        owner_user_id: &str,
+        now_unix_ms: i64,
+    ) -> Result<u64, ClientStorageError> {
+        let mut connection = self.acquire_write().await.db()?;
+        let result = sqlx::query(
+            "UPDATE local_agent_runs SET claim_until_unix_ms = ? \
+             WHERE owner_user_id = ? AND status = 'model_running' \
+               AND claim_until_unix_ms > ? AND pending_tool_batch_json IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM local_agent_tool_invocations inv \
+                 WHERE inv.run_id = local_agent_runs.run_id \
+                   AND inv.status IN ('pending', 'running', 'needs_review'))",
+        )
+        .bind(now_unix_ms)
+        .bind(owner_user_id)
+        .bind(now_unix_ms)
+        .execute(&mut *connection)
+        .await
+        .db()?;
+        Ok(result.rows_affected())
+    }
+}
+
 pub(super) async fn recover_expired_claims(
     connection: &mut SqliteConnection,
     owner_user_id: &str,

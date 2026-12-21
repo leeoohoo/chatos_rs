@@ -15,19 +15,26 @@ PROFILES = {
     "openai_responses": ("OPENAI", "https://api.openai.com/v1"),
     "deepseek_responses": ("DEEPSEEK", "https://api.deepseek.com"),
     "deepseek_chat": ("DEEPSEEK", "https://api.deepseek.com"),
+    "kimi_responses": ("KIMI", "https://api.moonshot.cn/v1"),
+    "glm_responses": ("GLM", "https://open.bigmodel.cn/api/v1"),
     "kimi_chat": ("KIMI", "https://api.moonshot.cn/v1"),
     "glm_chat": ("GLM", "https://open.bigmodel.cn/api/paas/v4"),
     "anthropic_messages": ("ANTHROPIC", "https://api.anthropic.com/v1"),
     "gemini_generate_content": ("GEMINI", "https://generativelanguage.googleapis.com/v1beta"),
 }
-LOCAL = [*PROFILES, "responses_compatible", "chat_compatible", "gpt"]
+LOCAL = [*PROFILES, "auto_responses", "responses_compatible", "chat_compatible", "gpt"]
 
 
-def invoke(host, provider, url, key, model, items, tools, live=False):
+def invoke(host, provider, url, key, model, items, tools, live=False, window=0):
     header = dict(provider=provider, base_url=url, api_key=key, revision="smoke",
-                  window=8192, reserve=1024 if not live else 256, threshold=2200,
+                  window=window, reserve=0,
                   estimator="json", timeout_ms=45000)
     body = dict(model=model, input=items, tools=tools, stream=True)
+    if provider == "anthropic_messages":
+        body["max_output_tokens"] = 12_345  # Published by the test provider, mandatory for Messages.
+    if live:
+        # A paid smoke check explicitly asks for a short reply.
+        body["max_output_tokens"] = 256
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
     result = subprocess.run([host, "--model-request-stdio"], timeout=55, check=True,
                             input=json.dumps(header) + "\n" + json.dumps(body),
@@ -64,11 +71,23 @@ class Provider(BaseHTTPRequestHandler):
         key = "mock-secret-" + profile
         wire = json.dumps(body)
         assert "_meta" not in wire and "chatos_native" not in wire
-        assert ("context_management" in body) == (profile in ("gpt", "openai_responses"))
+        for field in ("context_management", "compact_threshold", "context_window_tokens",
+                      "output_reserve_tokens", "tool_choice", "prompt_cache_key", "reasoning", "reasoning_effort"):
+            assert field not in body, (profile, field)
+        # No output limit was configured. Test the final wire body, including
+        # auxiliary summaries and the second turn after a tool result.
+        assert "max_output_tokens" not in body and "max_completion_tokens" not in body
+        assert "maxOutputTokens" not in body.get("generationConfig", {})
+        assert "temperature" not in body
+        if profile == "anthropic_messages":
+            assert body["max_tokens"] == 12_345
+        else:
+            assert "max_tokens" not in body
         tool = "read" in wire and "file-result" not in wire
         if profile == "anthropic_messages":
             assert endpoint == "/messages" and self.headers["x-api-key"] == key
             assert self.headers["anthropic-version"] and "authorization" not in self.headers
+            assert "anthropic-beta" not in self.headers
             if not body["stream"]:
                 assert "tools" not in body
                 return self.send(dict(type="message", id="summary", stop_reason="end_turn",
@@ -123,6 +142,10 @@ class Provider(BaseHTTPRequestHandler):
             return self.send([dict(choices=[dict(delta=delta, finish_reason="tool_calls" if tool else "stop")]),
                               dict(choices=[], usage=dict(prompt_tokens=15, completion_tokens=7))])
         assert endpoint == "/responses"
+        if profile in ("kimi_responses", "deepseek_responses"):
+            assert "store" not in body
+        if profile in ("glm_responses", "kimi_responses"):
+            assert "include" not in body and "prompt_cache_retention" not in body
         text = "ok" if body["stream"] else "earlier notes"
         if tool and body["stream"]:
             item = dict(type="function_call", name="read", call_id="r", arguments='{"file":"a"}')
@@ -131,19 +154,21 @@ class Provider(BaseHTTPRequestHandler):
         return self.send(dict(id="resp", status="completed", output=[item], usage=dict(input_tokens=15, output_tokens=7)))
 
 
-def offline(host, port, profile):
+def offline(host, port, profile, window):
     items = [dict(role="user", content="old"), dict(role="assistant", content="x"*9000),
              dict(role="user", content="inspect")]
     tools = [dict(type="function", name="read", parameters={"type":"object"})]
     def call():
         return invoke(host, profile, f"http://127.0.0.1:{port}/{profile}",
-                      "mock-secret-"+profile, "demo", items, tools)
+                      "mock-secret-"+profile, "demo", items, tools, window=window)
     response, _ = call()
     output = response["output"]
-    if profile not in ("openai_responses", "gpt"):
+    if window:
         assert output[0]["type"] == "chatos_compacted_input"
         items = output.pop(0)["items"]
         assert "earlier notes" in json.dumps(items)
+    else:
+        assert all(item["type"] != "chatos_compacted_input" for item in output)
     calls = [i for i in output if i["type"] == "function_call"]
     assert len(calls) == 1 and json.loads(calls[0]["arguments"]) == {"file": "a"}
     items.extend(output)
@@ -172,7 +197,8 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-                list(pool.map(lambda p: offline(args.host, server.server_port, p), LOCAL))
+                for window in (0, 3_000):
+                    list(pool.map(lambda p: offline(args.host, server.server_port, p, window), LOCAL))
             if args.swift:
                 env = dict(os.environ, CHATOS_LOCAL_AGENT_HOST_PATH=str(args.host.resolve()),
                            CHATOS_TEST_MODEL_PORT=str(server.server_port))

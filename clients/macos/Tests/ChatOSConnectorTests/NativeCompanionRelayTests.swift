@@ -39,7 +39,6 @@ final class NativeCompanionRelayTests: XCTestCase {
             id: "agent-1",
             name: "开发 Agent",
             description: "负责实现功能",
-            professionKey: "software_engineer",
             status: "active",
             heartbeatEnabled: true,
             lastHeartbeatAtUnixMs: 123,
@@ -49,7 +48,7 @@ final class NativeCompanionRelayTests: XCTestCase {
             JSONSerialization.jsonObject(with: JSONEncoder().encode(summary)) as? [String: Any]
         )
 
-        XCTAssertEqual(object["profession_key"] as? String, "software_engineer")
+        XCTAssertNil(object["profession_key"])
         XCTAssertEqual(object["heartbeat_enabled"] as? Bool, true)
         XCTAssertEqual(object["updated_at_unix_ms"] as? Int, 456)
         XCTAssertNil(object["role_prompt"])

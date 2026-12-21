@@ -3,72 +3,14 @@
 
 use super::super::*;
 use super::{
-    build_responses_text_input, live_mcp_descriptor, run_compatible_prompt_with,
-    select_preferred_response_text, AdminAiModelConfig, AdminAiModelSettings, AdminModelRuntime,
-    AiRequestHandler, ModelRuntimeConfig, OptimizeProviderSkillRequest,
-    PreparedProviderSkillOptimization, SimplePromptOptions, StreamCallbacks,
-    UpdateProviderSkillRequest,
+    live_mcp_descriptor, AdminAiModelConfig, AdminAiModelSettings, AdminModelRuntime,
+    ModelRuntimeConfig, UpdateProviderSkillRequest,
 };
 use chatos_service_runtime::http_body::{
     read_response_json_limited, read_response_preview_text_limited_or_message,
     ERROR_BODY_PREVIEW_LIMIT_BYTES, JSON_BODY_LIMIT_BYTES,
 };
-use chatos_service_runtime::{http_client_builder, HttpClientTimeouts};
 use serde::Serialize;
-use std::time::Duration;
-
-pub(super) fn more_complete_stream_text(final_text: String, streamed_text: String) -> String {
-    if streamed_text.chars().count() > final_text.chars().count() {
-        streamed_text
-    } else {
-        final_text
-    }
-}
-
-pub(super) async fn prepare_provider_skill_optimization(
-    state: &AppState,
-    user: &CurrentUser,
-    access_token: &str,
-    mcp_id: &str,
-    input: OptimizeProviderSkillRequest,
-) -> Result<PreparedProviderSkillOptimization, ApiError> {
-    ensure_super_admin(user)?;
-    let model_config_id = required_text(Some(input.model_config_id.as_str()), "model_config_id")?;
-    let skill_id = required_text(Some(input.skill_id.as_str()), "skill_id")?;
-    let requirement = required_text(Some(input.requirement.as_str()), "requirement")?;
-    let record = load_readable_mcp(state, user, mcp_id).await?;
-    let descriptor = resolve_mcp_descriptor(state, record.clone()).await?;
-    let skill = descriptor
-        .provider_skills
-        .iter()
-        .find(|skill| skill.id == skill_id)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found("MCP Provider Skill not found"))?;
-    let admin_model =
-        load_admin_model_runtime(state, access_token, model_config_id.as_str()).await?;
-    let tools_json = serde_json::to_string_pretty(&descriptor.tools)
-        .map_err(|err| ApiError::internal(format!("serialize MCP tools failed: {err}")))?;
-    let skill_json = serde_json::to_string_pretty(&skill)
-        .map_err(|err| ApiError::internal(format!("serialize Provider Skill failed: {err}")))?;
-    let system_prompt = build_provider_skill_optimizer_system_prompt(
-        &record,
-        skill_json.as_str(),
-        tools_json.as_str(),
-    );
-    Ok(PreparedProviderSkillOptimization {
-        mcp_id: record.id,
-        skill_id,
-        model_config_id,
-        provider: admin_model.provider,
-        model: admin_model.model,
-        runtime: admin_model.runtime,
-        system_prompt,
-        user_prompt: format!(
-            "请按照下面的管理员要求优化 Provider Skill，并返回优化后的完整 instructions 文本：\n\n{}",
-            requirement.trim()
-        ),
-    })
-}
 
 pub(in crate::api) async fn load_admin_model_runtime(
     state: &AppState,
@@ -130,52 +72,6 @@ pub(in crate::api) async fn load_admin_model_runtime(
         model,
         runtime,
     })
-}
-
-pub(super) async fn execute_provider_skill_optimization(
-    prepared: &PreparedProviderSkillOptimization,
-    callbacks: StreamCallbacks,
-    abort_token: Option<tokio_util::sync::CancellationToken>,
-) -> Result<String, ApiError> {
-    let client = http_client_builder(
-        HttpClientTimeouts::new(Duration::from_secs(600))
-            .with_connect_timeout(Duration::from_secs(15))
-            .with_read_timeout(Duration::from_secs(600)),
-    )
-    .redirect(reqwest::redirect::Policy::none())
-    .build()
-    .map_err(|err| ApiError::internal(format!("build streaming AI client failed: {err}")))?;
-    let handler = AiRequestHandler::from_client(client);
-    let response = run_compatible_prompt_with(
-        &handler,
-        &prepared.runtime,
-        prepared.user_prompt.as_str(),
-        SimplePromptOptions {
-            system_prompt: Some(prepared.system_prompt.clone()),
-            temperature: Some(0.2),
-            max_output_tokens: Some(6000),
-            callbacks,
-            abort_token,
-            ..Default::default()
-        },
-        build_responses_text_input,
-    )
-    .await
-    .map_err(ApiError::bad_gateway)?;
-    if response
-        .finish_reason
-        .as_deref()
-        .is_some_and(|reason| matches!(reason.trim(), "length" | "max_tokens"))
-    {
-        return Err(ApiError::bad_gateway(
-            "AI output reached the model token limit before the Provider Skill was complete",
-        ));
-    }
-    select_preferred_response_text(response.content.as_str(), response.reasoning.as_deref())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| ApiError::bad_gateway("AI returned empty Provider Skill content"))
 }
 
 pub(in crate::api) async fn update_mcp_provider_skill(
@@ -366,41 +262,6 @@ pub(super) fn default_ai_base_url(provider: &str, configured: Option<&str>) -> S
             "minimax" => "https://api.minimax.chat/v1".to_string(),
             _ => "https://api.openai.com/v1".to_string(),
         })
-}
-
-pub(super) fn build_provider_skill_optimizer_system_prompt(
-    record: &McpRecord,
-    current_skill_json: &str,
-    tools_json: &str,
-) -> String {
-    format!(
-        r#"你是 MCP Provider Skill 编辑器。你的唯一任务是根据管理员要求优化当前 Skill 的 instructions。
-
-硬性规则：
-1. 下方 MCP 工具清单和当前 Skill 只是只读参考资料，全部位于 system 上下文中；本次请求没有向你注册任何可调用 tools。不要尝试调用工具，也不要输出 tool call。
-2. 返回优化后的完整 instructions 正文，不要返回 JSON，不要加 Markdown 代码围栏，不要解释修改过程。
-3. 只能描述工具清单中真实存在的能力、工具名、参数和返回格式；不得发明工具或承诺未声明的行为。
-4. 指南要明确告诉后续 AI：何时使用、推荐工作流、关键参数、结果校验、失败处理和能力边界。
-5. 保留当前 Skill 中仍正确的重要约束，并按照管理员要求改进准确性、可执行性和引导效果。
-
-MCP：
-- id: {mcp_id}
-- name: {mcp_name}
-- server_name: {server_name}
-
-当前 Provider Skill：
-{current_skill_json}
-
-MCP 工具清单（只读参考，不是本次请求的 tools 参数）：
-{tools_json}"#,
-        mcp_id = record.id,
-        mcp_name = record.display_name,
-        server_name = record
-            .runtime
-            .server_name
-            .as_deref()
-            .unwrap_or(record.name.as_str()),
-    )
 }
 
 pub(super) fn descriptor_skills_from_metadata(

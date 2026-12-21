@@ -5,7 +5,6 @@ import SwiftUI
 struct AgentProfileDetails: View, Equatable {
     let agent: LocalAgentProfile
     let modelAvailability: AgentModelAvailability
-    let professionLabel: String
     let isPreparingEditor: Bool
     let isDeleting: Bool
     let onEdit: @MainActor () -> Void
@@ -13,7 +12,6 @@ struct AgentProfileDetails: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.agent == rhs.agent && lhs.modelAvailability == rhs.modelAvailability
-            && lhs.professionLabel == rhs.professionLabel
             && lhs.isPreparingEditor == rhs.isPreparingEditor && lhs.isDeleting == rhs.isDeleting
     }
 
@@ -85,10 +83,6 @@ struct AgentProfileDetails: View, Equatable {
             .font(.caption)
             LabeledContent("思考等级") {
                 Text(agent.draft.thinkingLevel ?? "跟随模型默认")
-            }
-            .font(.caption)
-            LabeledContent("职业") {
-                Text(professionLabel)
             }
             .font(.caption)
             LabeledContent("主动巡检") {

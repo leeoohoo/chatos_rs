@@ -67,7 +67,17 @@ impl LocalAgentRunStore for SqliteClientStorage {
         observed_at_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        let event_type = if payload.get("diagnostic").is_some() {
+        // The process projection exposes only the phase and Run version.
+        let compaction = matches!(
+            payload["phase"].as_str(),
+            Some(
+                "compaction_started"
+                    | "compaction_progress"
+                    | "compaction_received"
+                    | "compaction_skipped"
+            )
+        );
+        let event_type = if payload.get("diagnostic").is_some() && !compaction {
             "model_step_diagnostic"
         } else {
             "model_transport_phase"

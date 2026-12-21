@@ -9,7 +9,6 @@ use std::{collections::HashMap, sync::LazyLock};
 pub struct ModelReasoningCapabilities {
     pub model: String,
     pub levels: Vec<String>,
-    pub default_level: String,
     legacy_aliases: HashMap<String, String>,
 }
 
@@ -61,7 +60,7 @@ mod tests {
             "gpt-6.1-sol-2026-10-09",
         ] {
             let caps = capabilities_for_model(model).unwrap();
-            assert_eq!(caps.default_level, "medium");
+            assert_eq!(caps.normalized(None), None);
             for level in &caps.levels {
                 assert_eq!(caps.normalized(Some(level)), Some(level.clone()));
             }

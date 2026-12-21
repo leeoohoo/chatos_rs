@@ -3,8 +3,8 @@
 
 use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
 use chatos_local_agent_protocol::{
-    LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary, LocalTaskRecord,
-    TaskGraphProgress,
+    LocalDeliveryTask, LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary,
+    LocalTaskRecord, TaskGraphProgress,
 };
 use sqlx::Row;
 
@@ -12,6 +12,7 @@ pub(super) async fn list_graphs(
     storage: &SqliteClientStorage,
     owner_user_id: &str,
     scope: LocalTaskGraphListScope,
+    project_id: Option<&str>,
     source_entity_type: Option<&str>,
     source_entity_id: Option<&str>,
     before_updated_at_unix_ms: Option<i64>,
@@ -32,7 +33,7 @@ pub(super) async fn list_graphs(
         LocalTaskGraphListScope::All => "",
     };
     let cursor_filter = if before_updated_at_unix_ms.is_some() {
-        " AND (updated_at_unix_ms < ? OR (updated_at_unix_ms = ? AND graph_id < ?))"
+        " AND (updated_at_unix_ms, graph_id) < (?, ?)"
     } else {
         ""
     };
@@ -40,6 +41,31 @@ pub(super) async fn list_graphs(
         " AND g.source_entity_type = ? AND g.source_entity_id = ?"
     } else {
         ""
+    };
+    // Filter before cursor/limit, without parsing Task inputs on unfiltered requests.
+    let project_filter = if project_id.is_some() {
+        " AND json_valid(t.input_json) AND json_extract(t.input_json, '$.project_id') = ?"
+    } else {
+        ""
+    };
+    // The delivery center requests All without a source filter. Seek first,
+    // then aggregate the page plus one sentinel. CROSS JOIN keeps the bounded
+    // page outermost even when SQLite estimates the project index as cheaper.
+    let page_project = project_id
+        .filter(|_| scope == LocalTaskGraphListScope::All && source_entity_type.is_none());
+    let graph_source = if page_project.is_some() {
+        format!("(SELECT graph_id FROM local_project_graph_activity
+                   WHERE owner_user_id=? AND project_id=?{cursor_filter}
+                   ORDER BY updated_at_unix_ms DESC,graph_id DESC LIMIT ?) page
+                 CROSS JOIN local_task_graphs g ON g.graph_id=page.graph_id
+                 CROSS JOIN local_tasks t INDEXED BY local_tasks_graph_status ON t.graph_id=g.graph_id")
+    } else {
+        "local_task_graphs g JOIN local_tasks t ON t.graph_id=g.graph_id".to_string()
+    };
+    let (outer_cursor, outer_limit) = if page_project.is_some() {
+        ("", "")
+    } else {
+        (cursor_filter, " LIMIT ?")
     };
     let sql = format!(
         "WITH summaries AS (\
@@ -53,27 +79,37 @@ pub(super) async fn list_graphs(
              MAX(t.status = 'failed') AS has_failed, \
              MAX(t.status = 'cancelled') AS has_cancelled, \
              MAX(t.status = 'blocked') AS has_blocked \
-           FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id \
-           WHERE g.owner_user_id = ?{source_filter} GROUP BY g.graph_id\
+           FROM {graph_source} \
+           WHERE g.owner_user_id = ?{source_filter}{project_filter} GROUP BY g.graph_id\
          ) SELECT graph_id, owner_user_id, source_entity_type, source_entity_id, \
            has_waiting, has_running, has_run, has_failed, has_cancelled, has_blocked, \
            task_count, succeeded_task_count, created_at_unix_ms, updated_at_unix_ms \
-         FROM summaries WHERE 1 = 1{scope_filter}{cursor_filter} \
-         ORDER BY updated_at_unix_ms DESC, graph_id DESC LIMIT ?"
+         FROM summaries WHERE 1 = 1{scope_filter}{outer_cursor} \
+         ORDER BY updated_at_unix_ms DESC, graph_id DESC{outer_limit}"
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner_user_id);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if let Some(project) = page_project {
+        query = query.bind(owner_user_id).bind(project);
+        if let (Some(ts), Some(id)) = (before_updated_at_unix_ms, before_graph_id) {
+            query = query.bind(ts).bind(id);
+        }
+        query = query.bind(i64::from(limit) + 1);
+    }
+    query = query.bind(owner_user_id);
     if let (Some(entity_type), Some(entity_id)) = (source_entity_type, source_entity_id) {
         query = query.bind(entity_type).bind(entity_id);
     }
-    if let (Some(timestamp), Some(graph_id)) = (before_updated_at_unix_ms, before_graph_id) {
-        query = query.bind(timestamp).bind(timestamp).bind(graph_id);
+    if let Some(project) = project_id {
+        query = query.bind(project);
     }
-    let mut connection = storage.pool.acquire().await.db()?;
-    let rows = query
-        .bind(i64::from(limit) + 1)
-        .fetch_all(&mut *connection)
-        .await
-        .db()?;
+    if page_project.is_none() {
+        if let (Some(ts), Some(id)) = (before_updated_at_unix_ms, before_graph_id) {
+            query = query.bind(ts).bind(id);
+        }
+        query = query.bind(i64::from(limit) + 1);
+    }
+    let mut connection = storage.pool.begin().await.db()?;
+    let rows = query.fetch_all(&mut *connection).await.db()?;
     let mut graphs = rows
         .into_iter()
         .map(|row| {
@@ -106,8 +142,14 @@ pub(super) async fn list_graphs(
         super::continuation_row(&graphs, has_more)?
             .map(|last| (last.updated_at_unix_ms, last.graph_id.clone()))
             .unzip();
+    let delivery_tasks = match project_id {
+        Some(project) => delivery_tasks(&mut connection, owner_user_id, project, &graphs).await?,
+        None => None,
+    };
+    connection.commit().await.db()?;
     Ok(LocalTaskGraphPage {
         graphs,
+        delivery_tasks,
         next_before_updated_at_unix_ms,
         next_before_graph_id,
     })
@@ -219,4 +261,92 @@ pub(super) async fn prerequisites(
             ))
         })
         .collect()
+}
+
+async fn delivery_tasks(
+    connection: &mut sqlx::SqliteConnection,
+    owner: &str,
+    project: &str,
+    graphs: &[LocalTaskGraphSummary],
+) -> Result<Option<Vec<LocalDeliveryTask>>, ClientStorageError> {
+    // Keep a bounded fallback to the original per-graph detail API.
+    if graphs.iter().map(|g| u64::from(g.task_count)).sum::<u64>() > 256 {
+        return Ok(None);
+    }
+    let ids = graphs.iter().map(|g| &g.graph_id).collect::<Vec<_>>();
+    // Keep the page outermost. Otherwise SQLite can scan every matching
+    // project task and walk the JSON array once for each of those tasks.
+    let rows = sqlx::query(
+        "SELECT g.owner_user_id, t.graph_id, t.task_id, t.title, t.status, t.version, t.active_run_id, \
+          t.updated_at_unix_ms, t.input_json, f.state AS followup_review_state, \
+          r.terminal_outcome_json AS latest_terminal_outcome_json \
+         FROM json_each(?) page CROSS JOIN local_task_graphs g ON g.graph_id=page.value \
+         CROSS JOIN local_tasks t ON t.graph_id=g.graph_id \
+         LEFT JOIN local_task_followup_reviews f ON f.task_id=t.task_id \
+         LEFT JOIN local_agent_runs r ON r.run_id=t.terminal_run_id AND r.owner_user_id=g.owner_user_id \
+         WHERE g.owner_user_id=? AND json_valid(t.input_json) AND json_extract(t.input_json,'$.project_id')=? \
+         ORDER BY page.key,t.task_id",
+    )
+    .bind(serde_json::to_string(&ids)?)
+    .bind(owner)
+    .bind(project)
+    .fetch_all(connection)
+    .await
+    .db()?;
+    let mut tasks = Vec::with_capacity(rows.len());
+    let mut bytes = 0;
+    for row in rows {
+        let mut input = super::task_followup_gate::task_input(&row)?;
+        if let Some(fields) = input.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "project_id"
+                        | "agent_name"
+                        | "objective"
+                        | "expected_outputs"
+                        | "acceptance_criteria"
+                        | "followup_review_state"
+                )
+            });
+        }
+        let status: String = row.try_get("status").db()?;
+        let outcome = row
+            .try_get::<Option<&str>, _>("latest_terminal_outcome_json")
+            .db()?
+            .map(serde_json::from_str)
+            .transpose()?;
+        let display = chatos_local_agent_domain::task_presentation::delivery_status(
+            &status,
+            &input,
+            row.try_get::<Option<&str>, _>("active_run_id")
+                .db()?
+                .is_some(),
+            outcome.as_ref(),
+        );
+        let task = LocalDeliveryTask {
+            owner_user_id: row.try_get("owner_user_id").db()?,
+            graph_id: row.try_get("graph_id").db()?,
+            task_id: row.try_get("task_id").db()?,
+            title: row.try_get("title").db()?,
+            input,
+            status,
+            display_status: Some(display),
+            version: row
+                .try_get::<i64, _>("version")
+                .db()?
+                .try_into()
+                .map_err(|_| ClientStorageError::InvalidState("invalid task version".into()))?,
+            updated_at_unix_ms: row.try_get("updated_at_unix_ms").db()?,
+            result_summary: outcome
+                .as_ref()
+                .and_then(super::task_result::terminal_outcome_text),
+        };
+        bytes += serde_json::to_vec(&task)?.len();
+        if bytes > 2 * 1024 * 1024 {
+            return Ok(None);
+        }
+        tasks.push(task);
+    }
+    Ok(Some(tasks))
 }

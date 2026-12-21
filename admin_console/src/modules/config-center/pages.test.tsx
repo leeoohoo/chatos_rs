@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PoliciesSection } from '../memory-engine/app/sections/PoliciesSection';
 import { api } from './api';
 import { ConfigEditor } from './pages';
 import type { ConfigDefinition } from './types';
@@ -30,15 +29,12 @@ function mount(path = '/config/definitions?area=platform-shared&search=shared.ai
     <AntdApp><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[path]}><Routes>
         <Route path="/config/definitions" element={<ConfigEditor environment="production" />} />
-        <Route path="/memory/policies" element={<PoliciesSection
-          policies={[]} loading={false} selectedKey="summary" onSelect={vi.fn()} onReload={vi.fn()}
-        />} />
       </Routes></MemoryRouter>
     </QueryClientProvider></AntdApp>,
   );
 }
 
-describe('configuration JSON editing and policy navigation', () => {
+describe('configuration JSON editing and service navigation', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     localStorage.clear();
@@ -52,14 +48,30 @@ describe('configuration JSON editing and policy navigation', () => {
     vi.mocked(api.draft).mockResolvedValue({ environment: 'production', active_revision: 14 });
   });
 
-  it('opens the published shared JSON from the policy page rather than showing an empty string', async () => {
+  it('links directly to the published JSON even with a different saved service', async () => {
     localStorage.setItem('chatos.configuration-center.config-area', 'user-service');
-    mount('/memory/policies');
-    fireEvent.click(screen.getByRole('link', { name: '查看并修改配置中心的统一容量' }));
+    mount();
     const input = await screen.findByRole('textbox', { name: definition.display_name });
     expect(JSON.parse((input as HTMLTextAreaElement).value)).toEqual(published);
     expect(screen.queryByText('其他服务参数')).toBeNull();
     expect((screen.getByRole('button', { name: /保\s*存\s*草\s*稿/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('ignores retired memory definitions, stale tabs and draft keys during upgrades', async () => {
+    const oldKey = 'memory_engine.worker.enabled';
+    vi.mocked(api.catalog).mockResolvedValue([
+      definition, { ...definition, service_name: 'memory-engine', key: oldKey },
+      { ...definition, service_name: 'configuration-center', key: 'configuration_center.downstream.memory_engine_base_url' },
+    ]);
+    vi.mocked(api.draft).mockResolvedValue({
+      environment: 'production', active_revision: 14, draft: { changes: { [oldKey]: true } },
+    } as never);
+    vi.mocked(api.saveDraft).mockResolvedValue({} as never);
+    mount('/config/definitions?area=memory-engine');
+    await screen.findByRole('textbox', { name: definition.display_name });
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /保\s*存\s*草\s*稿/ }));
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledWith('production', {}));
   });
 
   it('blocks saving and publishing invalid JSON, then saves corrected JSON as an object', async () => {

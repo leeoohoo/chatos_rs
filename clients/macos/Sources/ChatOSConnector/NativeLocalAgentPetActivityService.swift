@@ -198,6 +198,8 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             return ("正在接收模型输出", output.since)
         }
         switch latest.phase {
+        case "compaction_started", "compaction_progress": return ("正在压缩对话上下文", latest.since)
+        case "compaction_skipped": return ("已保留原文，等待模型响应", latest.since)
         case "compaction_received": return ("已收到上下文压缩结果，等待模型输出", latest.since)
         case "first_response_event": return ("已收到模型事件，等待正文或工具调用", latest.since)
         case "response_headers": return ("已连接，等待模型响应内容", latest.since)

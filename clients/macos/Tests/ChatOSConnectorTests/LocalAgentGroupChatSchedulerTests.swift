@@ -116,7 +116,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         XCTAssertFalse(LocalAgentGroupChatScheduler.isAutomaticTriggerRecoveryEligible(checkpoint))
     }
 
-    func testDirectConversationInjectsSelectedProfessionLanguageWithoutProjectType() async throws {
+    func testDirectConversationUsesRolePromptWithoutIdentitySkills() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("local-agent-direct-skill-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -127,8 +127,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
             draft: .init(
                 name: "研究员",
                 rolePrompt: "完成研究任务。",
-                modelConfigID: "local-model",
-                professionKey: "research_specialist"
+                modelConfigID: "local-model"
             )
         )
         let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
@@ -141,33 +140,10 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         let delivery = try XCTUnwrap(post.deliveries.first)
         let settingsSuite = "local-agent-direct-skill-tests-\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: settingsSuite) }
-        let skillLibrary = LocalAgentSkillLibrary(
-            fileURL: folder.appendingPathComponent("skill-overrides.json")
-        )
-        try skillLibrary.updateProfessionBilingual(
-            ownerUserID: "alice",
-            key: "research_specialist",
-            label: "专项研究员",
-            description: "完成专项研究",
-            skillMarkdown: "# 当前账户自定义职业规则\n必须给出可核验结论。",
-            labelEN: "Specialist Researcher",
-            descriptionEN: "Conduct focused research",
-            skillMarkdownEN: "# Account-specific research role\nProvide verifiable conclusions."
-        )
         let scheduler = LocalAgentGroupChatScheduler(
             service: service,
             services: SchedulerTestServices(),
             settings: .init(suiteName: settingsSuite),
-            projectTypeKeyProvider: { _, _ in
-                XCTFail("私聊不应读取项目类型")
-                return "web_application"
-            },
-            professionProvider: { ownerUserID, key in
-                skillLibrary.profession(ownerUserID: ownerUserID, key: key)
-            },
-            professionCatalogProvider: { ownerUserID in
-                skillLibrary.professions(ownerUserID: ownerUserID)
-            },
             contextLanguageProvider: { _ in .english }
         )
         _ = try await scheduler.drainConversation(ownerUserID: "alice", roomID: room.id)
@@ -179,16 +155,17 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         XCTAssertNil(memoryScope.projectSubjectID)
         XCTAssertNil(memoryScope.projectAggregationSubjectID)
         let system = run.checkpoint.messages.first?.content ?? ""
-        XCTAssertTrue(system.contains(#"name="chatos-profession-research-specialist""#))
-        XCTAssertFalse(system.contains("Account-specific research role"))
-        XCTAssertEqual(run.progressiveSkillSnapshot?.skills.count, 1)
-        XCTAssertTrue(
-            run.progressiveSkillSnapshot?.skills.first?.instructions.contains(
-                "Account-specific research role"
-            ) == true
+        XCTAssertTrue(system.contains("完成研究任务。"))
+        XCTAssertFalse(system.contains("chatos-profession-"))
+        let encoded = try JSONEncoder().encode(run)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(legacy["progressiveSkillSnapshot"])
+        legacy["progressiveSkillSnapshot"] = ["skills": [["instructions": "已停用的职业规则"]]]
+        let resumed = try JSONDecoder().decode(
+            LocalAgentGroupChatRun.self, from: JSONSerialization.data(withJSONObject: legacy)
         )
+        XCTAssertEqual(resumed, run)
         XCTAssertTrue(system.contains("agent_skill_activate"))
-        XCTAssertFalse(system.contains("当前账户自定义职业规则"))
         XCTAssertFalse(system.contains("chatos-project-type-"))
         XCTAssertTrue(system.contains(#"name="chatos-compact-communication""#))
         XCTAssertTrue(system.contains("Lead with the conclusion"))
@@ -304,8 +281,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
                 description: "实现客户端功能",
                 rolePrompt: "先读取群聊，再给出可执行答复。",
                 modelConfigID: "local-model",
-                thinkingLevel: "high",
-                professionKey: "desktop_engineer"
+                thinkingLevel: "high"
             )
         )
         let room = try await store.createRoom(
@@ -337,8 +313,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         let scheduler = LocalAgentGroupChatScheduler(
             service: nativeService,
             services: SchedulerTestServices(expectedThinkingLevel: "high"),
-            settings: .init(suiteName: settingsSuite),
-            projectTypeKeyProvider: { _, _ in "desktop_application" }
+            settings: .init(suiteName: settingsSuite)
         )
         let changes = await nativeService.changes(ownerUserID: "alice", roomID: room.id)
         let roomUpdateReceived = expectation(description: "delivery completion invalidates room")
@@ -377,12 +352,8 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         XCTAssertNotNil(savedRun?.checkpoint.memory)
         XCTAssertFalse(savedRun?.events.contains(where: { $0.kind == "memory_unavailable" }) == true)
         let system = savedRun?.checkpoint.messages.first?.content ?? ""
-        XCTAssertTrue(system.contains(#"name="chatos-profession-desktop-engineer""#))
+        XCTAssertFalse(system.contains("chatos-profession-"))
         XCTAssertFalse(system.contains("AS-project_type-desktop_application"))
-        XCTAssertEqual(savedRun?.progressiveSkillSnapshot?.skills.map(\.name), [
-            "chatos-profession-desktop-engineer",
-        ])
-        XCTAssertFalse(system.contains("Desktop Application Playbook"))
         XCTAssertTrue(system.contains(#"name="chatos-compact-communication""#))
         XCTAssertEqual(savedRun?.checkpoint.instructionBundleItems.first?.audience, "manager")
         let wakeMessage = savedRun?.checkpoint.messages.dropFirst().first?.content ?? ""

@@ -106,7 +106,7 @@ extension NativeLocalConnectorService {
                     allowsSessionApproval: false
                 )
             }
-            guard let modelID = state.commandApprovalModelConfigID else {
+            guard let modelID = currentApprovalModelID else {
                 return await requestUserApproval(
                     requestID: requestID,
                     command: command,

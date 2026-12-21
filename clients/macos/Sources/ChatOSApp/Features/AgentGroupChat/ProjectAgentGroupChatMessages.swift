@@ -151,7 +151,7 @@ extension ProjectAgentGroupChatView {
             return AgentChatMentionCandidate(
                 id: item.member.agentID,
                 name: profile.draft.name,
-                subtitle: profession(profile.draft.professionKey)?.label
+                subtitle: item.member.draft.role
             )
         }
     }

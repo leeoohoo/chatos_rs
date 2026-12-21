@@ -108,16 +108,16 @@ public actor NativeLocalProjectsService:
                 )
             } catch NativeConnectorError.workspaceUnavailable {
                 continue
-            } catch ProjectRegistryError.revisionConflict {
+            } catch ProjectRegistryError.revisionConflict, ProjectRegistryError.duplicateDirectory {
                 continue
             }
         }
     }
 
     public func create(ownerUserID: String, draft: LocalProjectDraft) async throws -> WorkspaceProject {
-        let binding = try await connector.validateLocalProjectDirectory(ownerUserID: ownerUserID, draft: draft)
+        let binding = try await connector.projectDirectoryWithAliases(ownerUserID: ownerUserID, draft: draft)
         try Task.checkCancellation()
-        let record = try await registry().create(ownerUserID: ownerUserID, draft: draft)
+        let record = try await registry().create(ownerUserID: ownerUserID, draft: draft, aliases: binding.aliases)
         // Do not turn a successful write into an apparent failure if pairing changes after commit.
         let deviceID = try? await connector.localProjectDeviceID(ownerUserID: ownerUserID)
         return WorkspaceProject(id: record.id, name: draft.name,
@@ -132,8 +132,7 @@ public actor NativeLocalProjectsService:
     public func createInDefaultWorkspace(
         ownerUserID: String,
         name: String,
-        description: String = "",
-        projectTypeKey: String = LocalAgentSkillCatalog.legacyProjectTypeKey
+        description: String = ""
     ) async throws -> WorkspaceProject {
         try ProjectRegistryValidation.identifier(name, field: "name")
         let status = try await connector.fetchStatus()
@@ -181,8 +180,7 @@ public actor NativeLocalProjectsService:
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     description: description.trimmingCharacters(in: .whitespacesAndNewlines),
                     workspaceID: workspace.id,
-                    relativeRoot: relativeRoot,
-                    projectTypeKey: projectTypeKey
+                    relativeRoot: relativeRoot
                 )
                 do {
                     return try await create(ownerUserID: ownerUserID, draft: draft)
@@ -227,8 +225,7 @@ public actor NativeLocalProjectsService:
         ownerUserID: String,
         absolutePath: String,
         name: String?,
-        description: String = "",
-        projectTypeKey: String = LocalAgentSkillCatalog.legacyProjectTypeKey
+        description: String = ""
     ) async throws -> PreparedLocalProjectImport {
         _ = try await connector.localProjectDeviceID(ownerUserID: ownerUserID)
         let requestedPath = absolutePath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,8 +263,7 @@ public actor NativeLocalProjectsService:
             name: projectName,
             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
             workspaceID: workspace.id,
-            relativeRoot: relativePath == "." ? "" : relativePath,
-            projectTypeKey: projectTypeKey
+            relativeRoot: relativePath == "." ? "" : relativePath
         )
         try draft.validate()
         return .init(draft: draft, absolutePath: requestedURL.path)
@@ -284,18 +280,9 @@ public actor NativeLocalProjectsService:
             ownerUserID: ownerUserID,
             absolutePath: absolutePath,
             name: draft.name,
-            description: draft.description,
-            projectTypeKey: draft.projectTypeKey
+            description: draft.description
         )
         guard prepared.draft == draft, prepared.absolutePath == absolutePath else {
-            throw ProjectRegistryError.revisionConflict
-        }
-        let existing = try await registry().list(ownerUserID: ownerUserID, includeInactive: true)
-        guard !existing.contains(where: {
-            $0.status != .removed
-                && $0.draft.workspaceID == draft.workspaceID
-                && $0.draft.relativeRoot == draft.relativeRoot
-        }) else {
             throw ProjectRegistryError.revisionConflict
         }
         return try await create(ownerUserID: ownerUserID, draft: draft)
@@ -305,8 +292,7 @@ public actor NativeLocalProjectsService:
         guard let old = try await registry().get(ownerUserID: ownerUserID, id: id) else { throw ProjectRegistryError.notFound }
         let draft = LocalProjectDraft(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                                       description: old.draft.description, workspaceID: old.draft.workspaceID,
-                                      relativeRoot: old.draft.relativeRoot,
-                                      projectTypeKey: old.draft.projectTypeKey)
+                                      relativeRoot: old.draft.relativeRoot)
         _ = try await registry().update(ownerUserID: ownerUserID, id: id, expectedRevision: expectedRevision,
                                        draft: draft, status: old.status)
     }
@@ -360,8 +346,7 @@ public actor NativeLocalProjectsService:
                 name: record.draft.name,
                 description: record.draft.description,
                 workspaceID: resolved.workspace.id,
-                relativeRoot: resolved.relativePath == "." ? "" : resolved.relativePath,
-                projectTypeKey: record.draft.projectTypeKey
+                relativeRoot: resolved.relativePath == "." ? "" : resolved.relativePath
             )
             return try await registry.update(
                 ownerUserID: ownerUserID,
@@ -396,7 +381,7 @@ public actor NativeLocalProjectsService:
             }
     }
 
-    private static func relativePath(
+    fileprivate static func relativePath(
         of targetURL: URL,
         inside workspace: LocalConnectorWorkspace
     ) -> String? {
@@ -439,6 +424,20 @@ extension NativeLocalConnectorService {
         }
         if let deviceID = state.deviceID { try ProjectRegistryValidation.routeIdentifier(deviceID, field: "deviceID") }
         return state.deviceID
+    }
+
+    func projectDirectoryWithAliases(
+        ownerUserID: String, draft: LocalProjectDraft
+    ) throws -> (absolutePath: String, aliases: [String: String]) {
+        let binding = try validateLocalProjectDirectory(ownerUserID: ownerUserID, draft: draft)
+        var aliases: [String: String] = [:]
+        let url = URL(fileURLWithPath: binding.absolutePath, isDirectory: true)
+        for workspace in state.workspaces {
+            guard let path = NativeLocalProjectsService.relativePath(of: url, inside: workspace) else { continue }
+            let root = path == "." ? "" : path
+            if workspace.id != draft.workspaceID || root != draft.relativeRoot { aliases[workspace.id] = root }
+        }
+        return (binding.absolutePath, aliases)
     }
 
     func validateLocalProjectDirectory(ownerUserID: String, draft: LocalProjectDraft) throws -> ProjectDirectoryBinding {

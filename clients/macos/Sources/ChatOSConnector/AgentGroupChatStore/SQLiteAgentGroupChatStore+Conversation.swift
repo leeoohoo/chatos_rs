@@ -159,43 +159,51 @@ extension SQLiteAgentGroupChatStore {
         )
         try draft.validate()
         return try transaction {
-            guard try readActiveRoom(ownerUserID: ownerUserID, projectID: projectID) == nil else {
-                throw AgentGroupChatError.conflict
-            }
-            guard let manager = try readAgent(
-                ownerUserID: ownerUserID,
-                agentID: projectManagerAgentID
-            ), manager.status == .active,
-            manager.draft.professionKey == "project_manager" else {
-                throw AgentGroupChatError.invalidField("projectManagerProfession")
-            }
-            let timestamp = Self.now()
-            let room = ProjectAgentRoom(
-                id: UUID().uuidString.lowercased(),
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                draft: draft,
-                defaultAgentID: projectManagerAgentID,
-                projectManagerAgentID: projectManagerAgentID,
-                createdAtUnixMs: timestamp,
-                updatedAtUnixMs: timestamp
-            )
-            try room.validate()
-            try insertConversation(room)
-            try insertDirectMember(
-                ownerUserID: ownerUserID,
-                roomID: room.id,
-                agent: manager,
-                nowUnixMs: timestamp
-            )
-            try enqueueTeamAssetMaintenanceNotification(
-                ownerUserID: ownerUserID,
-                roomID: room.id,
-                projectManagerAgentID: projectManagerAgentID,
-                nowUnixMs: timestamp
-            )
-            return room
+            try insertManagedRoom(ownerUserID: ownerUserID, projectID: projectID,
+                                  draft: draft, projectManagerAgentID: projectManagerAgentID)
         }
+    }
+
+    /// The caller owns the transaction, including any newly provisioned profiles.
+    func insertManagedRoom(
+        ownerUserID: String, projectID: String, draft: ProjectAgentRoomDraft,
+        projectManagerAgentID: String
+    ) throws -> ProjectAgentRoom {
+        guard try readActiveRoom(ownerUserID: ownerUserID, projectID: projectID) == nil else {
+            throw AgentGroupChatError.conflict
+        }
+        guard let manager = try readAgent(
+            ownerUserID: ownerUserID,
+            agentID: projectManagerAgentID
+        ), manager.status == .active else {
+            throw AgentGroupChatError.notMember
+        }
+        let timestamp = Self.now()
+        let room = ProjectAgentRoom(
+            id: UUID().uuidString.lowercased(),
+            ownerUserID: ownerUserID,
+            projectID: projectID,
+            draft: draft,
+            defaultAgentID: projectManagerAgentID,
+            projectManagerAgentID: projectManagerAgentID,
+            createdAtUnixMs: timestamp,
+            updatedAtUnixMs: timestamp
+        )
+        try room.validate()
+        try insertConversation(room)
+        try insertDirectMember(
+            ownerUserID: ownerUserID,
+            roomID: room.id,
+            agent: manager,
+            nowUnixMs: timestamp
+        )
+        try enqueueTeamAssetMaintenanceNotification(
+            ownerUserID: ownerUserID,
+            roomID: room.id,
+            projectManagerAgentID: projectManagerAgentID,
+            nowUnixMs: timestamp
+        )
+        return room
     }
 
     public func openHumanAgentDirect(
@@ -325,6 +333,26 @@ extension SQLiteAgentGroupChatStore {
             includeArchived: includeArchived,
             preparedStatement: recordPreparedStatement
         )
+    }
+
+    /// Resolve the selected team from the owner's active rooms before reading its members.
+    public func activeProjectTeams(
+        ownerUserID: String,
+        projectID: String
+    ) throws -> (teams: [ProjectAgentRoom], room: ProjectAgentRoom?, members: [ProjectAgentRoomMember]) {
+        try AgentGroupChatValidation.identifier(projectID, field: "projectID")
+        let teams = try listRooms(ownerUserID: ownerUserID, includeArchived: false)
+        // Match SQLite's binary project_id comparison even for canonically equivalent strings.
+        guard let room = teams.first(where: { $0.projectID.utf8.elementsEqual(projectID.utf8) }) else {
+            return (teams, nil, [])
+        }
+        let members = try AgentConversationRepository.listMembers(
+            database,
+            ownerUserID: ownerUserID,
+            roomID: room.id,
+            preparedStatement: recordPreparedStatement
+        )
+        return (teams, room, members)
     }
 
     public func archiveRoom(
@@ -531,8 +559,8 @@ extension SQLiteAgentGroupChatStore {
             guard try readAgent(
                 ownerUserID: ownerUserID,
                 agentID: agentID
-            )?.draft.professionKey == "project_manager" else {
-                throw AgentGroupChatError.invalidField("projectManagerProfession")
+            )?.status == .active else {
+                throw AgentGroupChatError.notMember
             }
             let now = max(Self.now(), room.updatedAtUnixMs)
             try execute(

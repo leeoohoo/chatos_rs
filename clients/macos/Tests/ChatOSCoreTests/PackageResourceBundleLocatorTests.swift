@@ -69,6 +69,19 @@ final class PackageResourceBundleLocatorTests: XCTestCase {
         }
     }
 
+    func testSwiftPMProductWinsOverStaleEmbeddedTestCopy() throws {
+        let root = try temporaryDirectory()
+        let tests = try makeContainer(at: root.appendingPathComponent("PackageTests.xctest"))
+        let resources = try XCTUnwrap(tests.resourceURL)
+        for name in resourceNames {
+            try makeResource(at: resources.appendingPathComponent(name))
+            let expected = root.appendingPathComponent(name)
+            try makeResource(at: expected)
+            let result = ChatOSPackageResourceBundleLocator.locate(named: name, in: [tests])
+            XCTAssertEqual(result?.bundleURL.standardizedFileURL, expected.standardizedFileURL)
+        }
+    }
+
     func testContainedResourcesTakePriorityOverXCTestSiblings() throws {
         let root = try temporaryDirectory()
         let tests = try makeContainer(at: root.appendingPathComponent("PackageTests.xctest"))

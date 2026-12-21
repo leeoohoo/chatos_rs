@@ -41,9 +41,8 @@ final class ConversationRuntimeControls {
     }
 
     var selectedModelOption: ConversationModelOption? {
-        guard let selectedModelID else { return availableModels.first }
+        guard let selectedModelID else { return nil }
         return availableModels.first(where: { $0.id == selectedModelID })
-            ?? availableModels.first
     }
 
     var reasoningLevels: [String] {
@@ -190,7 +189,7 @@ final class ConversationRuntimeControls {
            availableModels.contains(where: { $0.id == requestedID }) {
             selectedModelID = requestedID
         } else {
-            selectedModelID = availableModels.first?.id
+            selectedModelID = nil
         }
         selectedRemoteConnectionID = settings.remoteConnectionID
         selectedThinkingLevel = settings.selectedThinkingLevel

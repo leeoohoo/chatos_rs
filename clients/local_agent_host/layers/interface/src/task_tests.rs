@@ -473,6 +473,7 @@ fn validates_task_run_page_limit() {
 #[test]
 fn validates_task_graph_list_cursor_and_owner() {
     let valid = ListTaskGraphsCommand {
+        project_id: None,
         owner_user_id: "user-1".to_string(),
         scope: LocalTaskGraphListScope::Active,
         source_entity_type: Some("conversation_turn".to_string()),
@@ -489,6 +490,7 @@ fn validates_task_graph_list_cursor_and_owner() {
     .validate()
     .is_err());
     assert!(ListTaskGraphsCommand {
+        project_id: None,
         owner_user_id: String::new(),
         ..valid.clone()
     }

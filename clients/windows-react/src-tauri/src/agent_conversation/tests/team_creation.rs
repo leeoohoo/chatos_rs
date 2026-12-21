@@ -12,7 +12,7 @@ fn team_creation_requires_an_active_account_scoped_project() {
         .execute(
             "INSERT INTO local_project_records VALUES \
                  ('alice', 'project-1', 'Alpha', '', 'workspace-1', '', \
-                  'software_development', 1, 'active', 1, 1)",
+                  1, 'active', 1, 1)",
             [],
         )
         .unwrap();
@@ -20,7 +20,7 @@ fn team_creation_requires_an_active_account_scoped_project() {
         .execute(
             "INSERT INTO local_project_records VALUES \
                  ('alice', 'removed', 'Removed', '', 'workspace-1', '', \
-                  'software_development', 1, 'removed', 1, 1)",
+                  1, 'removed', 1, 1)",
             [],
         )
         .unwrap();

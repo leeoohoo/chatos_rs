@@ -7,13 +7,14 @@ final class AgentChatModelClientTests: XCTestCase {
     func testNativeWorkerResumesSignedToolCallsThroughRust() async throws {
         guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"],
               let portNumber = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }
-        let budget = try AgentModelCapabilitySnapshot(revision: "fixture", contextWindowTokens: 8192,
-            outputReserveTokens: 1024, protocolOverheadEstimatorID: "json", tokenizerID: nil)
-        for profile in ["anthropic_messages", "gemini_generate_content", "deepseek_chat"] {
+        let budget = try AgentModelCapabilitySnapshot(revision: "device-v2-3000", contextWindowTokens: 3000,
+            outputReserveTokens: 0, protocolOverheadEstimatorID: "json", tokenizerID: nil)
+        for (profile, model) in [("anthropic_messages", "demo"), ("anthropic_messages", "claude-sonnet-4-6"),
+                                 ("gemini_generate_content", "demo"), ("deepseek_chat", "demo")] {
             let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(portNumber)/\(profile)"))
             let config = try AgentWorkerModelTransportConfiguration.responses(.init(
-                baseURL: url, model: "demo", apiKey: "mock-secret-\(profile)", thinking: nil,
-                maximumOutputTokens: 1024, temperature: nil, promptCacheKey: "demo", compactionThreshold: 2200,
+                baseURL: url, model: model, apiKey: "mock-secret-\(profile)", thinking: nil,
+                maximumOutputTokens: profile == "anthropic_messages" ? 12_345 : nil, temperature: nil,
                 provider: profile, capability: budget))
             XCTAssertFalse(config.usesServerSideCompaction)
             let client = try config.makeModelClient()
@@ -27,6 +28,7 @@ final class AgentChatModelClientTests: XCTestCase {
             let text = String(decoding: transcript, as: UTF8.self)
             XCTAssertFalse(text.contains("chatos_native"))
             XCTAssertFalse(text.contains("chatos_compacted_input"))
+            XCTAssertFalse(text.contains("compaction"))
             XCTAssertTrue(text.contains("function_call"))
             let call = try XCTUnwrap(first.toolCalls.first)
             XCTAssertEqual(call.name, "read")
@@ -268,7 +270,7 @@ final class AgentChatModelClientTests: XCTestCase {
         XCTAssertEqual(history[2]["call_id"] as? String, "call_1")
         XCTAssertEqual(history[3]["type"] as? String, "function_call_output")
         XCTAssertEqual(history[3]["call_id"] as? String, "call_1")
-        XCTAssertEqual(secondBody["prompt_cache_key"] as? String, "chatos-native:gpt-test")
+        XCTAssertNil(secondBody["prompt_cache_key"])
     }
 
     func testImageRequestContinuesAfterStreamedCompactionAndToolCall() async throws {
@@ -515,7 +517,7 @@ final class AgentChatModelClientTests: XCTestCase {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret")
                 let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
                 XCTAssertEqual(payload["max_tokens"] as? Int, 1_200)
-                XCTAssertEqual(payload["tool_choice"] as? String, "auto")
+                XCTAssertNil(payload["tool_choice"])
                 let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
                 XCTAssertEqual(messages.last?["tool_call_id"] as? String, "original")
                 return (Data(#"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"next","function":{"name":"finish","arguments":"{}"}}]}}]}"#.utf8), 200)

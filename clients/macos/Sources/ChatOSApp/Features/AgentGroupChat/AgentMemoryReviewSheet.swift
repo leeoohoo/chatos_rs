@@ -1,4 +1,6 @@
 import ChatOSAPI
+import ChatOSCore
+import ChatOSConnector
 import ChatOSAgentRuntime
 import SwiftUI
 
@@ -122,7 +124,7 @@ struct AgentMemoryReviewSheet: View {
                         pendingFact = nil
                         Task { await change(fact, action: .correct(text)) }
                     }
-                    .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || replacement.count > 2000)
+                    .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
                 }
             }
@@ -146,12 +148,50 @@ struct AgentMemoryReviewSheet: View {
         }
     }
 
-    private func service() async throws -> ChatOSMemoryEngineService {
-        let scope = try AgentMemoryScope(
+    private func reviewScope() throws -> AgentMemoryScope {
+        try AgentMemoryScope(
             tenantID: tenantID, agentID: agentID, projectID: projectID,
             runID: UUID(), runtimeScope: "memory-review"
         )
-        return try await ChatOSMemoryEngineService(client: model.apiClient, scope: scope)
+    }
+
+    private struct LocalResponse<T: Decodable>: Decodable {
+        let type, thread_id: String
+        let context: T
+    }
+
+    private struct Receipt: Decodable {
+        let operation_id: UUID
+        let revision: Int64
+    }
+
+    private func local<T: Decodable>(_ layer: MemoryReviewScope, edit: Edit? = nil) async throws -> T {
+        let scope = try reviewScope()
+        guard let host = model.localAgentHost, model.authenticatedUserID == tenantID else {
+            throw AgentRuntimeError.scopeMismatch
+        }
+        var operation: [String: Any] = ["kind": "review", "scope": layer.rawValue]
+        if let edit {
+            operation["kind"] = "change"
+            operation["fact_id"] = edit.fact.id
+            operation["operation_id"] = edit.operationID.uuidString
+            operation["expected_revision"] = edit.fact.revision
+            operation["action"] = try JSONSerialization.jsonObject(with: edit.action.encodedAction())
+        }
+        var command: [String: Any] = [
+            "type": "device_agent_memory", "tenant_id": tenantID, "source_id": scope.sourceID,
+            "thread_id": scope.threadID, "subject_id": scope.subjectID, "operation": operation,
+        ]
+        command["project_subject_id"] = scope.projectSubjectID
+        let data = try await host.request(command: JSONSerialization.data(withJSONObject: command))
+        let reply = try JSONDecoder().decode(LocalResponse<T>.self, from: data)
+        guard model.authenticatedUserID == tenantID, reply.type == "device_agent_memory",
+              reply.thread_id == scope.threadID else { throw AgentRuntimeError.scopeMismatch }
+        return reply.context
+    }
+
+    private func read(_ layer: MemoryReviewScope) async throws -> [MemoryReviewFact] {
+        try await local(layer)
     }
 
     private func load() async {
@@ -160,7 +200,7 @@ struct AgentMemoryReviewSheet: View {
         errorMessage = nil
         defer { loading = false }
         do {
-            let result = try await service().reviewMemory(in: scope)
+            let result = try await read(scope)
             if scope == selectedScope { facts = result }
         } catch {
             facts = []
@@ -179,10 +219,12 @@ struct AgentMemoryReviewSheet: View {
         retryableEdit = edit
         defer { loading = false }
         do {
-            let client = try await service()
-            try await client.changeMemory(edit.fact, in: edit.scope, action: edit.action, operationID: edit.operationID)
+            let receipt: Receipt = try await local(edit.scope, edit: edit)
+            guard receipt.operation_id == edit.operationID, receipt.revision > edit.fact.revision else {
+                throw ChatOSAPIError.invalidResponse
+            }
             retryableEdit = nil
-            facts = try await client.reviewMemory(in: edit.scope)
+            facts = try await read(edit.scope)
         } catch {
             errorMessage = error.localizedDescription
         }

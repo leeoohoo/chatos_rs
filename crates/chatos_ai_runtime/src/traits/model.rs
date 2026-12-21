@@ -39,6 +39,10 @@ pub struct RuntimeMessage {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelRuntimeConfig {
+    /// Enabled by the desktop host, never by a serialized server request.
+    /// Catalog sizes guide recall and compaction, not admission to inference.
+    #[serde(skip)]
+    pub provider_managed_limits: bool,
     pub model_capability_revision: String,
     pub context_window_tokens: usize,
     pub output_reserve_tokens: usize,
@@ -61,7 +65,6 @@ pub struct ModelRuntimeConfig {
     pub request_body_limit_bytes: Option<usize>,
     pub max_transient_retries: Option<usize>,
     /// Compaction trigger, independent of which side performs compaction.
-    /// Runtime-managed connections reserve additional space before the limit.
     pub responses_compaction_threshold: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<JsonSchemaOutputFormat>,
@@ -113,16 +116,17 @@ impl ModelRuntimeConfig {
     pub fn validate_model_capability(&self) -> Result<(), String> {
         if self.model_capability_revision.trim().is_empty()
             || self.protocol_overhead_estimator_id.trim().is_empty()
-            || self.context_window_tokens == 0
-            || self.output_reserve_tokens == 0
-            || self.output_reserve_tokens >= self.context_window_tokens
+            || (!self.provider_managed_limits && self.output_reserve_tokens == 0)
+            || (self.output_reserve_tokens > 0
+                && self.output_reserve_tokens >= self.context_window_tokens)
         {
             return Err("published model capability snapshot is required".to_string());
         }
-        if self
-            .max_output_tokens
-            .is_some_and(|value| value <= 0 || value as usize > self.output_reserve_tokens)
-        {
+        if self.max_output_tokens.is_some_and(|value| {
+            value <= 0
+                || (!self.provider_managed_limits
+                    && value as u128 > self.output_reserve_tokens as u128)
+        }) {
             return Err("max_output_tokens must not exceed output_reserve_tokens".to_string());
         }
         Ok(())
@@ -155,7 +159,11 @@ impl ModelRuntimeConfig {
             .context_window_tokens
             .checked_sub(self.output_reserve_tokens)
             .filter(|limit| *limit >= 2_048);
-        let responses_compaction_threshold = if supports_responses {
+        let responses_compaction_threshold = if self.provider_managed_limits {
+            // A reported input size is local planning metadata, not permission
+            // to opt the user into a provider-specific compaction feature.
+            None
+        } else if supports_responses {
             published_input_limit.map(|input_limit| {
                 self.responses_compaction_threshold
                     .unwrap_or(input_limit)
@@ -165,6 +173,7 @@ impl ModelRuntimeConfig {
             None
         };
         ModelRequest {
+            provider_managed_limits: self.provider_managed_limits,
             model_capability_revision: self.model_capability_revision.clone(),
             context_window_tokens: self.context_window_tokens,
             output_reserve_tokens: self.output_reserve_tokens,
@@ -179,11 +188,15 @@ impl ModelRuntimeConfig {
             instructions: self.instructions.clone(),
             tools,
             temperature: self.temperature,
-            max_output_tokens: self.max_output_tokens.or_else(|| {
-                i64::try_from(self.output_reserve_tokens)
-                    .ok()
-                    .filter(|output| *output > 0)
-            }),
+            max_output_tokens: if self.provider_managed_limits {
+                self.max_output_tokens
+            } else {
+                self.max_output_tokens.or_else(|| {
+                    i64::try_from(self.output_reserve_tokens)
+                        .ok()
+                        .filter(|output| *output > 0)
+                })
+            },
             thinking_level: self.thinking_level.clone(),
             prompt_cache_key: self.prompt_cache_key.clone(),
             previous_response_id: self.previous_response_id.clone(),
@@ -199,6 +212,7 @@ impl ModelRuntimeConfig {
 
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
+    pub provider_managed_limits: bool,
     pub model_capability_revision: String,
     pub context_window_tokens: usize,
     pub output_reserve_tokens: usize,
@@ -236,6 +250,7 @@ impl ModelRequest {
         input: Value,
     ) -> Self {
         Self {
+            provider_managed_limits: false,
             model_capability_revision: String::new(),
             context_window_tokens: 0,
             output_reserve_tokens: 0,

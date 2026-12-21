@@ -1,3 +1,5 @@
+pub(crate) mod agent_migrations;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

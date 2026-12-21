@@ -12,14 +12,14 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Form, Popconfirm, Space, Table, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 
 import { api } from '../api/client';
 import { CompactId, DateTimeCell } from '../components/DisplayCells';
 import { EnabledTag, RuntimeKindTag, VisibilityTag } from '../components/Tags';
 import { useI18n } from '../i18n/I18nProvider';
 import { mcpDisplayName } from '../i18n/labels';
-import type { CurrentUser, McpProviderSkill, McpRecord, RuntimeKind } from '../types';
+import type { CurrentUser, McpRecord, RuntimeKind } from '../types';
 import {
   adminRuntimeKinds,
   buildMcpPayload,
@@ -36,7 +36,6 @@ interface McpCatalogPageProps {
 export function McpCatalogPage({ user }: McpCatalogPageProps) {
   const { t } = useI18n();
   const [form] = Form.useForm();
-  const [optimizeForm] = Form.useForm();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<McpRecord | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -44,17 +43,8 @@ export function McpCatalogPage({ user }: McpCatalogPageProps) {
     record: McpRecord;
     view: 'skills' | 'tools';
   } | null>(null);
-  const [activeProviderSkillId, setActiveProviderSkillId] = useState<string | null>(null);
-  const [optimizeTarget, setOptimizeTarget] = useState<{
-    record: McpRecord;
-    skill: McpProviderSkill;
-  } | null>(null);
-  const [optimizedInstructions, setOptimizedInstructions] = useState('');
-  const [optimizationThinking, setOptimizationThinking] = useState('');
-  const [optimizeStreaming, setOptimizeStreaming] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(12);
-  const optimizeAbortRef = useRef<AbortController | null>(null);
   const isAdmin = user.role === 'super_admin';
   const runtimeKinds = adminRuntimeKinds;
   const runtimeKind = Form.useWatch('runtime_kind', form) as RuntimeKind | undefined;
@@ -74,29 +64,6 @@ export function McpCatalogPage({ user }: McpCatalogPageProps) {
     queryKey: ['plugin-management', 'mcp-descriptor', descriptorModal?.record.id],
     queryFn: () => api.getMcpDescriptor(descriptorModal!.record.id),
     enabled: Boolean(descriptorModal),
-  });
-
-  const aiModelsQuery = useQuery({
-    queryKey: ['plugin-management', 'admin-ai-models'],
-    queryFn: api.listAdminAiModels,
-    enabled: isAdmin && Boolean(optimizeTarget),
-  });
-
-  const saveOptimizedSkillMutation = useMutation({
-    mutationFn: () =>
-      api.updateMcpProviderSkill(
-        optimizeTarget!.record.id,
-        optimizeTarget!.skill.id,
-        optimizedInstructions,
-      ),
-    onSuccess: async () => {
-      message.success(t('mcp.aiSaved'));
-      setOptimizeTarget(null);
-      setOptimizedInstructions('');
-      optimizeForm.resetFields();
-      await queryClient.invalidateQueries({ queryKey: ['plugin-management', 'mcp-descriptor'] });
-    },
-    onError: (error) => message.error((error as Error).message),
   });
 
   const saveMutation = useMutation({
@@ -200,7 +167,6 @@ export function McpCatalogPage({ user }: McpCatalogPageProps) {
               icon={<BookOutlined />}
               size="small"
               onClick={() => {
-                setActiveProviderSkillId(null);
                 setDescriptorModal({ record, view: 'skills' });
               }}
             >
@@ -268,88 +234,8 @@ export function McpCatalogPage({ user }: McpCatalogPageProps) {
     form.resetFields();
   }
 
-  async function streamProviderSkillOptimization(values: {
-    model_config_id: string;
-    requirement: string;
-  }) {
-    if (!optimizeTarget) {
-      return;
-    }
-    optimizeAbortRef.current?.abort();
-    const controller = new AbortController();
-    optimizeAbortRef.current = controller;
-    setOptimizedInstructions('');
-    setOptimizationThinking('');
-    setOptimizeStreaming(true);
-    let completed = false;
-    try {
-      await api.optimizeMcpProviderSkillStream(
-        optimizeTarget.record.id,
-        {
-          model_config_id: values.model_config_id,
-          skill_id: optimizeTarget.skill.id,
-          requirement: values.requirement,
-        },
-        (event) => {
-          if (event.type === 'chunk') {
-            setOptimizedInstructions((current) => current + event.delta);
-          } else if (event.type === 'thinking') {
-            setOptimizationThinking((current) => `${current}${event.delta}`.slice(-3000));
-          } else if (event.type === 'done') {
-            completed = true;
-            setOptimizedInstructions((current) =>
-              event.optimized_instructions.length >= current.length
-                ? event.optimized_instructions
-                : current,
-            );
-          }
-        },
-        controller.signal,
-      );
-      if (!completed) {
-        throw new Error('AI stream ended before the final result was received');
-      }
-      message.success(t('mcp.aiOptimized'));
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        message.error(error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      if (optimizeAbortRef.current === controller) {
-        optimizeAbortRef.current = null;
-      }
-      setOptimizeStreaming(false);
-    }
-  }
-
   function closeDescriptorModal() {
     setDescriptorModal(null);
-    setActiveProviderSkillId(null);
-  }
-
-  function startOptimizeForActiveSkill() {
-    if (!descriptorModal || descriptorModal.view !== 'skills') {
-      return;
-    }
-    const skills = descriptorQuery.data?.provider_skills || [];
-    const skill = skills.find((item) => item.id === activeProviderSkillId) || skills[0];
-    if (!skill) {
-      return;
-    }
-    setOptimizeTarget({ record: descriptorModal.record, skill });
-    setOptimizedInstructions('');
-    setOptimizationThinking('');
-    optimizeForm.resetFields();
-  }
-
-  function closeOptimizeModal() {
-    optimizeAbortRef.current?.abort();
-    optimizeAbortRef.current = null;
-    setOptimizeTarget(null);
-    setOptimizedInstructions('');
-    setOptimizationThinking('');
-    setOptimizeStreaming(false);
-    optimizeForm.resetFields();
   }
 
   return (
@@ -383,9 +269,8 @@ export function McpCatalogPage({ user }: McpCatalogPageProps) {
           },
         }}
       />
-      {modalOpen || descriptorModal || optimizeTarget ? <Suspense fallback={null}><McpCatalogDialogs
+      {modalOpen || descriptorModal ? <Suspense fallback={null}><McpCatalogDialogs
         form={form}
-        optimizeForm={optimizeForm}
         editing={editing}
         editingSystemManaged={editingSystemManaged}
         modalOpen={modalOpen}
@@ -399,20 +284,7 @@ export function McpCatalogPage({ user }: McpCatalogPageProps) {
         descriptorData={descriptorQuery.data}
         descriptorLoading={descriptorQuery.isLoading}
         descriptorError={descriptorQuery.error}
-        setActiveProviderSkillId={setActiveProviderSkillId}
         onCloseDescriptor={closeDescriptorModal}
-        onStartOptimize={startOptimizeForActiveSkill}
-        optimizeTarget={optimizeTarget}
-        aiModels={aiModelsQuery.data}
-        aiModelsLoading={aiModelsQuery.isLoading}
-        optimizedInstructions={optimizedInstructions}
-        setOptimizedInstructions={setOptimizedInstructions}
-        optimizationThinking={optimizationThinking}
-        optimizeStreaming={optimizeStreaming}
-        onCloseOptimize={closeOptimizeModal}
-        onStream={streamProviderSkillOptimization}
-        onSaveOptimized={() => saveOptimizedSkillMutation.mutate()}
-        saveOptimizedPending={saveOptimizedSkillMutation.isPending}
       /></Suspense> : null}
     </div>
   );

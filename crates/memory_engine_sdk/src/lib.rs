@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
+pub mod archive;
 #[cfg(feature = "client")]
 mod client;
 mod models;
+pub mod replication;
 mod runtime_context;
 mod token_estimator;
 

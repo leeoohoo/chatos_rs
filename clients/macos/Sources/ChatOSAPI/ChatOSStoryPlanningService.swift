@@ -8,14 +8,22 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
     private let client: ChatOSAPIClient
     private let transport: any HTTPTransport
     private let workerModelTransportEnabled: Bool
-    public init(client: ChatOSAPIClient, transport: any HTTPTransport = URLSessionHTTPTransport()) {
+    private let deviceModels: (any DeviceModelReading)?
+    public typealias DeviceMemoryFactory = @Sendable (AgentMemoryScope) throws -> any AgentMemoryServicing
+    private let deviceMemory: DeviceMemoryFactory?
+
+    public init(client: ChatOSAPIClient, transport: any HTTPTransport = URLSessionHTTPTransport(),
+                deviceModels: (any DeviceModelReading)? = nil, deviceMemory: DeviceMemoryFactory? = nil) {
+        self.deviceModels = deviceModels
+        self.deviceMemory = deviceMemory
         self.client = client
         self.transport = transport
         self.workerModelTransportEnabled = transport is URLSessionHTTPTransport
     }
 
     public func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {
-        try await ChatOSMemoryEngineService(client: client, scope: scope)
+        guard let deviceMemory else { throw AgentContextError.unavailable }
+        return try deviceMemory(scope)
     }
 
     public func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient {
@@ -60,17 +68,14 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             protocolOverheadEstimatorID: config.protocolOverheadEstimatorID ?? "",
             tokenizerID: config.tokenizerID
         )
-        guard config.maxOutputTokens.map({ $0 > 0 && $0 <= capability.outputReserveTokens }) ?? true else {
+        if let limit = config.maxOutputTokens, limit <= 0 {
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
-        let maximumOutputTokens = config.maxOutputTokens ?? capability.outputReserveTokens
-        let promptCacheKey = "story-agent:\(configID):\(resolvedThinking ?? "default")"
+        let maximumOutputTokens = config.maxOutputTokens
         let model: any AgentModelClient = try AgentResponsesModelClient(
             baseURL: url, model: config.model, apiKey: key,
             thinking: resolvedThinking,
             maximumOutputTokens: maximumOutputTokens,
-            promptCacheKey: promptCacheKey,
-            compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens,
             capabilitySnapshot: capability,
             provider: config.provider,
             transport: send, streamTransport: stream
@@ -83,8 +88,6 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
                 thinking: resolvedThinking,
                 maximumOutputTokens: maximumOutputTokens,
                 temperature: nil,
-                promptCacheKey: promptCacheKey,
-                compactionThreshold: capability.contextWindowTokens - capability.outputReserveTokens,
                 provider: config.provider, capability: capability
             ))
         } else {
@@ -118,7 +121,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
         }
         let model = try AgentResponsesModelClient(
             baseURL: url, model: config.model, apiKey: key,
-            promptCacheKey: "story-plan:\(request.modelConfigID)",
+            maximumOutputTokens: config.maxOutputTokens,
             capabilitySnapshot: try config.capabilityIfPublished(), provider: config.provider, transport: send
         )
         let response = try await model.complete(
@@ -183,7 +186,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             protocolOverheadEstimatorID: config.protocolOverheadEstimatorID ?? "",
             tokenizerID: config.tokenizerID
         )
-        guard config.maxOutputTokens.map({ $0 > 0 && $0 <= capability.outputReserveTokens }) ?? true else {
+        if let limit = config.maxOutputTokens, limit <= 0 {
             throw AgentRuntimeError.modelConfigurationUnavailable
         }
         let model = try AgentResponsesModelClient(
@@ -191,8 +194,7 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
             model: config.model,
             apiKey: key,
             thinking: config.taskThinkingLevel,
-            maximumOutputTokens: config.maxOutputTokens ?? capability.outputReserveTokens,
-            promptCacheKey: "media-workflow:\(request.modelConfigID):\(config.taskThinkingLevel ?? "default")",
+            maximumOutputTokens: config.maxOutputTokens,
             capabilitySnapshot: capability, provider: config.provider, transport: send
         )
         let response = try await model.complete(
@@ -221,17 +223,18 @@ public struct ChatOSStoryPlanningService: StoryPlanningServicing, AgentServicePr
         id: String,
         expectedAuthenticationSessionID: UUID? = nil
     ) async throws -> Config {
-        do {
-            return try await client.request(
-                "/model-configs/\(id.urlPathEncoded)?include_secret=true",
-                service: .userService,
-                expectedAuthenticationSessionID: expectedAuthenticationSessionID
-            )
-        } catch ChatOSAPIError.server(let statusCode, _) where statusCode == 404 {
-            throw AgentRuntimeError.modelConfigurationUnavailable
-        } catch ChatOSAPIError.serverDetail(let statusCode, _, _, _) where statusCode == 404 {
-            throw AgentRuntimeError.modelConfigurationUnavailable
+        guard let deviceModels else { throw AgentRuntimeError.modelConfigurationUnavailable }
+        let session = try await client.currentAuthenticationSessionID()
+        if let expectedAuthenticationSessionID, session != expectedAuthenticationSessionID {
+            throw ChatOSAPIError.unauthorized
         }
+        let local = try await deviceModels.resolveModel(id: id)
+        guard try await client.currentAuthenticationSessionID() == session else { throw ChatOSAPIError.unauthorized }
+        return Config(enabled: true, model: local.model, provider: local.provider, apiKey: local.apiKey,
+                      baseURL: local.baseURL, taskThinkingLevel: local.taskThinkingLevel,
+                      maxOutputTokens: local.maxOutputTokens, modelCapabilityRevision: local.revision,
+                      contextWindowTokens: local.contextWindowTokens, outputReserveTokens: local.outputReserveTokens,
+                      protocolOverheadEstimatorID: "responses-json-v1", supportsImages: local.supportsImages)
     }
 }
 

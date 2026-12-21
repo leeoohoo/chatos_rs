@@ -183,16 +183,8 @@ async fn run() -> Result<bool, String> {
                 "Evaluating {} (planning only; semantic review remains required)",
                 case.id
             );
-            let mut session = runtime::Session::new(
-                &snapshots,
-                config.clone(),
-                if case.seed.is_some() {
-                    "请执行下面的原始工作"
-                } else {
-                    &case.prompt
-                },
-            )
-            .await?;
+            let mut session =
+                runtime::Session::new(&snapshots, config.clone(), case.initial_prompt()).await?;
             if let Some(seed) = &case.seed {
                 session.seed_followup(seed, &case.prompt).await?;
             }

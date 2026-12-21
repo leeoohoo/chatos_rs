@@ -5,12 +5,13 @@ use chatos_ai_runtime::AiRuntime;
 use chatos_local_agent_host::{
     application::LocalAgentRuntime, infrastructure::SqliteClientStorage, serve_reader_writer,
     ChildEnvironmentModelCredentialResolver, LocalAgentHostAssembly, LocalAgentHostCoordinator,
-    LocalControlPlaneSnapshot, LocalMemoryRuntimeConfig,
+    LocalControlPlaneSnapshot,
 };
 use std::{env, error::Error, future::Future, io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 mod database_owner;
+mod device_memory;
 mod model_stdio;
 
 // A process-lifetime owner, rather than a stack guard in the async main future.
@@ -43,14 +44,17 @@ struct Options {
 }
 
 struct MemoryOptions {
-    base_url: String,
+    summary_model: Option<String>,
     source_id: String,
-    timeout_ms: u64,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // One-shot native Agent requests use inherited pipes and no database.
+    if env::args().skip(1).eq(["--device-models-stdio"]) {
+        model_stdio::discover().await;
+        return Ok(());
+    }
     if env::args().skip(1).eq(["--model-request-stdio"]) {
         model_stdio::serve().await;
         return Ok(());
@@ -84,22 +88,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "database has no parent"))?
         .join("HookData");
-    // The bootstrap process exists only to read persisted control-plane state before the
-    // Keychain-backed Memory credential has been restored. It cannot execute durable work, so
-    // construct the Memory runtime only for the credentialled worker process.
+    // Bootstrap is read-only with respect to Memory. Only a worker owns projection.
+    let mut summary_worker = None;
     let active_memory = options
         .workers_enabled
         .then_some(options.memory.as_ref())
         .flatten();
     let (runner, memory_services) = match active_memory {
         Some(memory) => {
-            let config = LocalMemoryRuntimeConfig::new(
-                memory.base_url.clone(),
-                memory.source_id.clone(),
-                Duration::from_millis(memory.timeout_ms),
+            let (services, worker) = device_memory::assemble(
+                storage.clone(),
+                &options.owner_user_id,
+                &memory.source_id,
+                memory.summary_model.as_deref(),
             )
-            .with_access_token(non_empty_env("CHATOS_MEMORY_ACCESS_TOKEN"));
-            let services = config.build_services(storage.clone(), options.owner_user_id.clone())?;
+            .await?;
+            summary_worker = worker;
             (
                 Arc::new(services.runner),
                 Some((
@@ -135,6 +139,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .with_conversation_transcript_source(Arc::clone(transcript_source)),
         None => LocalAgentRuntime::new(storage.clone()),
     });
+    // DatabaseOwner fences the previous Host. Never do this in a bootstrap
+    // process, a live scheduler tick, or a shared runtime initialization.
+    if options.workers_enabled {
+        storage
+            .expire_previous_host_model_claims(
+                &options.owner_user_id,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?;
+    }
     let recovered = runtime.initialize(&options.owner_user_id).await?;
     if recovered > 0 {
         eprintln!("Local Agent Host recovered {recovered} expired claim(s) for the active owner");
@@ -188,6 +202,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 coordinator,
                 serve_stdio_until_parent_exit(assembly.coordinator()),
                 options.workers_enabled,
+                summary_worker,
             )
             .await?;
         }
@@ -197,6 +212,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 coordinator,
                 chatos_local_agent_host::unix::serve(&path, assembly.coordinator()),
                 options.workers_enabled,
+                summary_worker,
             )
             .await?;
         }
@@ -206,6 +222,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 coordinator,
                 chatos_local_agent_host::windows::serve(&name, assembly.coordinator()),
                 options.workers_enabled,
+                summary_worker,
             )
             .await?;
         }
@@ -255,9 +272,9 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     let mut isolated_project_terminals = false;
     let mut read_only_tools = Vec::new();
     let mut approval_exempt_tools = Vec::new();
-    let mut memory_base_url = None;
+    let mut local = false;
+    let mut summary_model = None;
     let mut memory_source_id = None;
-    let mut memory_timeout_ms = 30_000;
     let mut maximum_concurrent_work_items = default_maximum_concurrent_work_items();
     let mut initial_concurrent_work_items = None;
     let mut index = 0;
@@ -281,25 +298,16 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
                 approval_exempt_tools
                     .push(required_value(&arguments, index, "--approval-exempt-tool")?.into());
             }
-            "--memory-base-url" => {
+            "--memory-local" => local = true,
+            "--memory-summary-model" => {
                 index += 1;
-                memory_base_url =
-                    Some(required_value(&arguments, index, "--memory-base-url")?.to_string());
+                summary_model =
+                    Some(required_value(&arguments, index, "--memory-summary-model")?.to_owned());
             }
             "--memory-source-id" => {
                 index += 1;
                 memory_source_id =
                     Some(required_value(&arguments, index, "--memory-source-id")?.to_string());
-            }
-            "--memory-timeout-ms" => {
-                index += 1;
-                let value = required_value(&arguments, index, "--memory-timeout-ms")?;
-                memory_timeout_ms = value
-                    .parse::<u64>()
-                    .map_err(|_| "--memory-timeout-ms must be an integer".to_string())?;
-                if !(1..=300_000).contains(&memory_timeout_ms) {
-                    return Err("--memory-timeout-ms must be between 1 and 300000".to_string());
-                }
             }
             "--max-concurrent-work-items" => {
                 index += 1;
@@ -339,25 +347,17 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
         }
         index += 1;
     }
-    let memory = match (memory_base_url, memory_source_id) {
-        (Some(base_url), Some(source_id)) => Some(MemoryOptions {
-            base_url,
-            source_id,
-            timeout_ms: memory_timeout_ms,
-        }),
-        (None, None) => None,
-        _ => {
-            return Err(
-                "--memory-base-url and --memory-source-id must be provided together".to_string(),
-            )
-        }
-    };
-    if workers_enabled && memory.is_none() {
-        return Err(
-            "--memory-base-url and --memory-source-id are required when workers are enabled"
-                .to_string(),
-        );
+    if !local && summary_model.is_some() {
+        return Err("--memory-summary-model requires --memory-local".into());
     }
+    let memory = match (local, memory_source_id) {
+        (false, None) if !workers_enabled => None,
+        (true, Some(source_id)) => Some(MemoryOptions {
+            summary_model,
+            source_id,
+        }),
+        _ => return Err("specify --memory-local and --memory-source-id".into()),
+    };
     let initial_concurrent_work_items =
         initial_concurrent_work_items.unwrap_or(maximum_concurrent_work_items);
     if !(1..=maximum_concurrent_work_items).contains(&initial_concurrent_work_items) {
@@ -419,9 +419,9 @@ fn print_help() {
     eprintln!("  --owner-user-id <id>  Scope IPC and workers to the signed-in account");
     eprintln!("  --read-only-tool <name>  Mark a native tool as replay-safe; repeat as needed");
     eprintln!("  --approval-exempt-tool <name>  Keep a side-effecting tool claimable without first-execution approval; repeat as needed");
-    eprintln!("  --memory-base-url <url>  Enable retained Memory compose and record sync");
-    eprintln!("  --memory-source-id <id>  Memory source paired with --memory-base-url");
-    eprintln!("  --memory-timeout-ms <ms>  Memory request timeout (default: 30000)");
+    eprintln!("  --memory-local  Keep Host memory on device.");
+    eprintln!("  --memory-summary-model <id>  Locally provisioned model for background summaries");
+    eprintln!("  --memory-source-id <id>  Source for local memory");
     eprintln!("  --max-concurrent-work-items <count>  Shared model/tool concurrency (1..16; adaptive default)");
     eprintln!("  --initial-concurrent-work-items <count>  Initial scheduler target (1..maximum)");
     eprintln!(
@@ -440,6 +440,7 @@ async fn serve_with_coordinator<F>(
     coordinator: Arc<LocalAgentHostCoordinator>,
     serve: F,
     workers_enabled: bool,
+    summary_worker: Option<chatos_local_agent_host::infrastructure::DeviceSummaryWorker>,
 ) -> Result<(), Box<dyn Error>>
 where
     F: Future<Output = Result<(), chatos_local_agent_host::HostTransportError>>,
@@ -449,11 +450,15 @@ where
         return Ok(());
     }
     let (shutdown, receiver) = watch::channel(false);
+    let summary = summary_worker.map(|worker| {
+        let stopped = receiver.clone();
+        tokio::spawn(async move { worker.run_until_shutdown(stopped).await })
+    });
     let mut coordinator_task = tokio::spawn({
         let coordinator = Arc::clone(&coordinator);
         async move { coordinator.run_until_shutdown(receiver).await }
     });
-    tokio::select! {
+    let result = tokio::select! {
         serve_result = serve => {
             let _ = shutdown.send(true);
             await_coordinator_shutdown(coordinator_task, COORDINATOR_SHUTDOWN_GRACE).await?;
@@ -465,7 +470,11 @@ where
             coordinator_result??;
             Err(io::Error::other("Local Agent coordinator stopped unexpectedly").into())
         }
+    };
+    if let Some(task) = summary {
+        task.await?;
     }
+    result
 }
 
 async fn await_coordinator_shutdown(
@@ -630,8 +639,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_complete_optional_memory_configuration() {
-        let options = parse_options(
+    fn rejects_retired_memory_server_arguments() {
+        let retired = parse_options(
             [
                 "--database",
                 "/tmp/local-agent.sqlite",
@@ -640,34 +649,13 @@ mod tests {
                 "--memory-base-url",
                 "https://memory.example.test",
                 "--memory-source-id",
-                "local_agent",
-                "--memory-timeout-ms",
-                "12000",
-                "--stdio",
-            ]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        )
-        .expect("options");
-        let memory = options.memory.expect("memory");
-        assert_eq!(memory.source_id, "local_agent");
-        assert_eq!(memory.timeout_ms, 12_000);
-
-        let incomplete = parse_options(
-            [
-                "--database",
-                "/tmp/local-agent.sqlite",
-                "--owner-user-id",
-                "user-1",
-                "--memory-base-url",
-                "https://memory.example.test",
+                "chatos",
                 "--stdio",
             ]
             .into_iter()
             .map(str::to_string)
             .collect(),
         );
-        assert!(incomplete.is_err());
+        assert!(retired.is_err());
     }
 }

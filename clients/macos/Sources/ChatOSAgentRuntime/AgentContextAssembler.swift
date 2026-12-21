@@ -44,7 +44,9 @@ enum AgentContextAssembler {
                 throw AgentContextError.invalidHistory
             }
             if let index = indices[record.id] {
-                guard messagesAreEquivalent(all[index], record.message),
+                let expected = memory.deviceMemory == true
+                    ? AgentMessage(role: all[index].role, content: all[index].content) : all[index]
+                guard messagesAreEquivalent(expected, record.message),
                       selected.insert(index).inserted else {
                     throw AgentContextError.invalidHistory
                 }
@@ -62,7 +64,15 @@ enum AgentContextAssembler {
             retained.append(record)
         }
         if context.blocks.allSatisfy({ $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-            guard all.indices.filter({ $0 >= pins && $0 < currentTurn }).allSatisfy(selected.contains) else {
+            let required = all.indices.filter { index in
+                guard index >= pins, index < currentTurn else { return false }
+                if memory.deviceMemory == true {
+                    let message = all[index]
+                    return [.user, .assistant].contains(message.role) && message.toolCalls.isEmpty && message.toolCallID == nil
+                }
+                return true
+            }
+            guard required.allSatisfy(selected.contains) else {
                 throw AgentContextError.invalidHistory
             }
         }

@@ -5,18 +5,18 @@ import XCTest
 @testable import ChatOSAPI
 
 final class ChatOSStoryPlanningServiceTests: XCTestCase {
-    func testAgentFactoryUsesAutomaticFunctionChoiceAndVisibleOutputReserve() async throws {
+    func testAgentFactoryOmitsDefaultToolChoiceAndOutputLimit() async throws {
         let transport = StoryPlanningTransport()
         let policy = AgentRunPolicy()
         let model = try await makeService(transport).makeAgentModel(configID: "text-model", policy: policy)
         let definition = AgentToolDefinition(name: request.toolName, description: "test", schema: request.schema)
         _ = try await model.complete(messages: [.init(role: .user, content: "story")], tools: [definition], timeout: 42)
         let calls = await transport.requests()
-        XCTAssertEqual(calls[1].url.absoluteString, "https://relay.example/prefix/v1/responses")
-        XCTAssertEqual(calls[1].timeoutInterval, 42)
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[1].body)) as? [String: Any])
-        XCTAssertEqual(body["tool_choice"] as? String, "auto")
-        XCTAssertEqual(body["max_output_tokens"] as? Int, 30_000)
+        XCTAssertEqual(calls[0].url.absoluteString, "https://relay.example/prefix/v1/responses")
+        XCTAssertEqual(calls[0].timeoutInterval, 42)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any])
+        XCTAssertNil(body["tool_choice"])
+        XCTAssertNil(body["max_output_tokens"])
         XCTAssertEqual(body["model"] as? String, "chosen-text-model")
     }
 
@@ -28,9 +28,9 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
                                              timeout: 42, onEvent: { _ in })
         XCTAssertEqual(message.toolCalls.first?.name, "story_save_outline")
         let calls = await transport.requests()
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[1].body)) as? [String: Any])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any])
         XCTAssertEqual(body["stream"] as? Bool, true)
-        XCTAssertEqual(calls[1].headers["Accept"], "text/event-stream")
+        XCTAssertEqual(calls[0].headers["Accept"], "text/event-stream")
     }
 
     func testAgentFactoryAppliesPerAgentThinkingLevel() async throws {
@@ -51,7 +51,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         )
         let calls = await transport.requests()
         let body = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: XCTUnwrap(calls[1].body)) as? [String: Any]
+            JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any]
         )
         XCTAssertEqual((body["reasoning"] as? [String: Any])?["effort"] as? String, "high")
     }
@@ -63,7 +63,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
             accessToken: "alice",
             transport: transport
         )
-        let model = try await ChatOSStoryPlanningService(client: client).makeAgentModel(
+        let model = try await ChatOSStoryPlanningService(client: client, deviceModels: transport).makeAgentModel(
             configID: "text-model",
             policy: .init(),
             thinkingLevel: "high"
@@ -74,7 +74,8 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         XCTAssertEqual(configuration.baseURL.absoluteString, "https://relay.example/prefix/v1/")
         XCTAssertEqual(configuration.model, "chosen-text-model")
         XCTAssertEqual(configuration.thinking, "high")
-        XCTAssertEqual(configuration.promptCacheKey, "story-agent:text-model:high")
+        XCTAssertNil(configuration.promptCacheKey)
+        XCTAssertNil(configuration.compactionThreshold)
 
         try await model.validateWorkerTransportAuthorization()
         try await client.setAccessToken("bob")
@@ -93,12 +94,12 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         )
     }
 
-    func testStoryAgentUsesOfficialResponsesCompaction() async throws {
+    func testStoryAgentDoesNotInventCompactionThreshold() async throws {
         let transport = StoryPlanningTransport(scenario: "official")
         let model = try await makeService(transport).makeAgentModel(
             configID: "text-model", policy: .init()
         )
-        XCTAssertTrue(model.usesServerSideCompaction)
+        XCTAssertFalse(model.usesServerSideCompaction)
         _ = try await model.complete(
             messages: [.init(role: .user, content: "story")],
             tools: [AgentToolDefinition(
@@ -107,14 +108,12 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
             timeout: 42
         )
         let calls = await transport.requests()
-        XCTAssertEqual(calls[1].url.absoluteString, "https://api.openai.com/v1/responses")
+        XCTAssertEqual(calls[0].url.absoluteString, "https://api.openai.com/v1/responses")
         let body = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: XCTUnwrap(calls[1].body)) as? [String: Any]
+            JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any]
         )
-        XCTAssertEqual(
-            ((body["context_management"] as? [[String: Any]])?.first?["compact_threshold"] as? Int),
-            170_000
-        )
+        XCTAssertNil(body["context_management"])
+        XCTAssertNil(body["prompt_cache_key"])
         XCTAssertNotNil(body["input"])
         XCTAssertNil(body["messages"])
     }
@@ -128,15 +127,15 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
             timeout: 30
         )
         let nativeCalls = await native.requests()
-        XCTAssertEqual(nativeCalls.count, 2)
-        XCTAssertEqual(nativeCalls[1].url.path, "/prefix/v1/responses")
+        XCTAssertEqual(nativeCalls.count, 1)
+        XCTAssertEqual(nativeCalls[0].url.path, "/prefix/v1/responses")
         let transport = StoryPlanningTransport()
         let client = ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://app.example")!), accessToken: "alice", transport: transport)
-        let model = try await ChatOSStoryPlanningService(client: client, transport: transport).makeAgentModel(configID: "text", policy: .init())
+        let model = try await ChatOSStoryPlanningService(client: client, transport: transport, deviceModels: transport).makeAgentModel(configID: "text", policy: .init())
         try await client.setAccessToken("bob")
         do { _ = try await model.complete(messages: [], tools: [], timeout: 30); XCTFail("Old account model must not be called") } catch {}
         let calls = await transport.requests()
-        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.count, 0)
     }
 
     func testMissingBoundModelIsReportedWithoutAutomaticFallback() async throws {
@@ -154,8 +153,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("客户端不会自动换用其他模型"))
         }
         let calls = await transport.requests()
-        XCTAssertEqual(calls.count, 1, "Missing binding must not call or fall back to another model")
-        XCTAssertTrue(calls[0].url.path.contains("deleted-model"))
+        XCTAssertEqual(calls.count, 0, "Missing binding must not call or fall back to another model")
     }
 
     func testUsesConfiguredModelAndAllowsOnlyTheCurrentPlanningTool() async throws {
@@ -164,17 +162,17 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         let result = try await service.plan(request)
         XCTAssertEqual(String(decoding: result, as: UTF8.self), #"{"summary":"test"}"#)
         let calls = await transport.requests()
-        XCTAssertEqual(calls.count, 2)
-        XCTAssertEqual(calls[0].url.query, "include_secret=true")
-        XCTAssertEqual(calls[1].url.absoluteString, "https://relay.example/prefix/v1/responses")
-        XCTAssertEqual(calls[1].headers["Authorization"], "Bearer model-secret")
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[1].body)) as? [String: Any])
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertNil(calls[0].url.query)
+        XCTAssertEqual(calls[0].url.absoluteString, "https://relay.example/prefix/v1/responses")
+        XCTAssertEqual(calls[0].headers["Authorization"], "Bearer model-secret")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any])
         XCTAssertEqual(body["model"] as? String, "chosen-text-model")
         let tools = try XCTUnwrap(body["tools"] as? [[String: Any]])
         XCTAssertEqual(tools.count, 1)
         XCTAssertEqual(tools[0]["name"] as? String, "story_save_outline")
         XCTAssertEqual(body["stream"] as? Bool, false)
-        XCTAssertFalse(String(decoding: calls[1].body!, as: UTF8.self).contains("model-secret"))
+        XCTAssertFalse(String(decoding: calls[0].body!, as: UTF8.self).contains("model-secret"))
     }
 
     func testUnexpectedToolsAndTruncatedOutputAreRejected() async throws {
@@ -185,7 +183,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
                 XCTFail("Should reject \(scenario)")
             } catch {
                 let calls = await transport.requests()
-                XCTAssertEqual(calls.count, 2, "No automatic retry or extra tool execution")
+                XCTAssertEqual(calls.count, 1, "No automatic retry or extra tool execution")
             }
         }
     }
@@ -195,8 +193,8 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         let result = try await makeService(transport).plan(request)
         XCTAssertEqual(String(decoding: result, as: UTF8.self), #"{"summary":"test"}"#)
         let calls = await transport.requests()
-        XCTAssertEqual(calls.count, 2)
-        XCTAssertEqual(calls[1].url.path, "/prefix/v1/responses")
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls[0].url.path, "/prefix/v1/responses")
     }
 
     func testMediaWorkflowUsesConfiguredQualityAndGenericChatInstructions() async throws {
@@ -215,7 +213,7 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
         XCTAssertEqual(output, "完整专业提示词")
         let calls = await transport.requests()
         let body = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: XCTUnwrap(calls[1].body)) as? [String: Any]
+            JSONSerialization.jsonObject(with: XCTUnwrap(calls[0].body)) as? [String: Any]
         )
         XCTAssertEqual(body["max_output_tokens"] as? Int, 12_000)
         XCTAssertEqual((body["reasoning"] as? [String: Any])?["effort"] as? String, "medium")
@@ -241,46 +239,31 @@ final class ChatOSStoryPlanningServiceTests: XCTestCase {
     }
     private func makeService(_ transport: StoryPlanningTransport) -> ChatOSStoryPlanningService {
         let client = ChatOSAPIClient(configuration: .init(baseURL: URL(string: "https://app.example")!), accessToken: "token", transport: transport)
-        return .init(client: client, transport: transport)
+        return .init(client: client, transport: transport, deviceModels: transport)
     }
 }
 
-private actor StoryPlanningTransport: HTTPTransport {
+private actor StoryPlanningTransport: HTTPTransport, DeviceModelReading {
     private var calls: [HTTPRequest] = []
     private let scenario: String
     init(scenario: String = "valid") { self.scenario = scenario }
     func requests() -> [HTTPRequest] { calls }
+    func availableModels() async throws -> [MediaGenerationModel] { [] }
+    func resolveModel(id: String) async throws -> DeviceModelConnection {
+        guard scenario != "missing-model" else { throw AgentRuntimeError.modelConfigurationUnavailable }
+        let workflow = scenario == "workflow-text"
+        return .init(
+            model: "chosen-text-model", provider: scenario == "native" ? "anthropic" : "gpt",
+            baseURL: scenario == "official" ? "https://api.openai.com/v1" : "https://relay.example/prefix/v1/",
+            apiKey: "model-secret", revision: "story-test-capability-v1",
+            contextWindowTokens: 200_000, outputReserveTokens: 30_000, supportsImages: workflow,
+            taskThinkingLevel: workflow ? "medium" : nil, maxOutputTokens: workflow ? 12_000 : nil
+        )
+    }
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         calls.append(request)
         let body: [String: Any]
-        if request.url.path.contains("model-configs") {
-            if scenario == "missing-model" {
-                return .init(
-                    statusCode: 404,
-                    headers: [:],
-                    body: Data(#"{"detail":"load ai model config via user_service failed"}"#.utf8)
-                )
-            }
-            var config: [String: Any] = [
-                "enabled": true,
-                "provider": scenario == "native" ? "anthropic" : "gpt",
-                "model": "chosen-text-model",
-                "model_capability_revision": "story-test-capability-v1",
-                "context_window_tokens": 200_000,
-                "output_reserve_tokens": 30_000,
-                "protocol_overhead_estimator_id": "responses-json-v1",
-                "base_url": scenario == "official"
-                    ? "https://api.openai.com/v1"
-                    : "https://relay.example/prefix/v1/",
-                "api_key": "model-secret",
-            ]
-            if scenario == "workflow-text" {
-                config["task_thinking_level"] = "medium"
-                config["max_output_tokens"] = 12_000
-                config["supports_images"] = true
-            }
-            body = config
-        } else if request.url.path.hasSuffix("/responses") {
+        if request.url.path.hasSuffix("/responses") {
             if scenario == "workflow-text" {
                 body = [
                     "id": "resp_workflow_text",

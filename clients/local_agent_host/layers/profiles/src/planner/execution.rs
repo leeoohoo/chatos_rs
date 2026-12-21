@@ -18,7 +18,10 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 &claim.run.model_config_revision,
             )
             .await?;
-        transient.model_config.max_output_tokens = None;
+        if !transient.model_config.provider_managed_limits {
+            transient.model_config.max_output_tokens = None;
+        }
+        transient.model_config.provider_managed_limits = true;
         transient.model_config.validate_model_capability()?;
         apply_run_thinking_level(&mut transient.model_config, &claim.run.input)?;
         let mut capabilities = self
@@ -334,6 +337,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
         }
         if self.profile_key == MAIN_CHAT_PROFILE_KEY {
             refresh_task_followup_review(&mut current_input_items, pending_review);
+            discovery::prepare(claim, &mut current_input_items, &mut capabilities.tools);
         }
         let async_handoff_confirmed = self.profile_key == MAIN_CHAT_PROFILE_KEY
             && completed_async_task_handoff(claim.run.continuation_input.as_ref())
@@ -371,6 +375,13 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 .model_config
                 .context_window_tokens
                 .saturating_sub(transient.model_config.output_reserve_tokens);
+            let available = if transient.model_config.provider_managed_limits
+                && transient.model_config.context_window_tokens == 0
+            {
+                chatos_local_agent_protocol::MAX_DEVICE_COMPOSE_TOKENS
+            } else {
+                available
+            };
             memory.scope.policy = Some(ComposeContextPolicy {
                 max_memory_tokens: available,
                 max_recent_record_tokens: available,
@@ -398,9 +409,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 .with_record_options(memory.record_options.clone())
                 .with_user_record(memory.user_record.clone());
         }
-        let mut request = spec.into_contextual_turn_request();
-        // Use the provider's output limit for local chat and task requests.
-        request.model_request.max_output_tokens = None;
+        let request = spec.into_contextual_turn_request();
         Ok(PreparedLocalAiStep {
             runner: transient.runner,
             request,

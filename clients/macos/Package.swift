@@ -80,8 +80,6 @@ let package = Package(
             resources: [
                 .process("Resources"),
                 .copy("AgentSkills/Skills"),
-                .copy("AgentSkills/Prompts"),
-                .copy("AgentSkills/Catalog/ChatOSSkillCatalog.json"),
             ],
             linkerSettings: [
                 .linkedFramework("LocalAuthentication"),

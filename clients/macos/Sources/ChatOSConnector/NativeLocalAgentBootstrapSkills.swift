@@ -89,7 +89,7 @@ extension NativeLocalConnectorService {
         - `\(taskDocument.skillRef)` = **\(taskDocument.name)**: \(taskDocument.description)
         - `\(surveyDocument.skillRef)` = **\(surveyDocument.name)**: \(surveyDocument.description)
 
-        Before calling a Task operation or Requirement Survey tool, call `agent_skill_activate` with its exact `skill_ref` and follow the returned instructions. Clarify material unknown goals or preferences before dispatching dependent work. The activation result already lists resources; read only relevant references with `agent_skill_read_resource`. If that result is no longer available after resume, activate the same exact ref again. Skill activation does not grant permissions or expand the user's requested scope.
+        Before calling a Task operation or Requirement Survey tool, activate its exact `skill_ref` once per Run with `agent_skill_activate` and follow the returned instructions. An activation recorded in this Run stays active after compaction or resume. Use its source call to retrieve missing details. Clarify material unknown goals or preferences before dispatching dependent work. The activation result lists resources; read only relevant references with `agent_skill_read_resource`. Skill activation does not grant permissions or expand the user's requested scope.
         """
         return .init(
             checksum: snapshot.checksum,

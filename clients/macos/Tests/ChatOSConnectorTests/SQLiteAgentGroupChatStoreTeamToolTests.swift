@@ -48,7 +48,6 @@ extension SQLiteAgentGroupChatStoreTests {
             name: "团队负责人",
             canAccessLocalProjects: true
         )
-        XCTAssertEqual(agent.draft.professionKey, "general_member")
         let room = try await makeRoom(store, projectID: "source-project")
         _ = try await store.addMember(
             ownerUserID: "alice",
@@ -155,11 +154,8 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertEqual(coverage.coveredTools, 4)
         XCTAssertFalse(definitions.map(\.name).contains("team_propose"))
         for definition in definitions {
-            XCTAssertTrue(
-                definition.description.contains("不要求")
-                    && definition.description.contains("项目经理"),
-                definition.name
-            )
+            XCTAssertTrue(definition.description.contains("查看项目并创建团队"), definition.name)
+            XCTAssertFalse(String(decoding: definition.schema, as: UTF8.self).contains("project_type"))
         }
         let catalog = try await provider.execute(.init(
             id: "project-catalog-call",
@@ -172,7 +168,7 @@ extension SQLiteAgentGroupChatStoreTests {
         let gatedProposal = try await provider.execute(.init(
             id: "proposal-before-skill-activation",
             name: "team_propose_new_project",
-            arguments: #"{"project_name":"不应创建","project_type":"software_development","team_name":"未激活"}"#
+            arguments: #"{"project_name":"不应创建","team_name":"未激活"}"#
         ))
         XCTAssertTrue(gatedProposal.isError)
         XCTAssertTrue(gatedProposal.content.contains("agent_skill_activate"))
@@ -198,7 +194,7 @@ extension SQLiteAgentGroupChatStoreTests {
         XCTAssertFalse(newProjectSchema.contains("absolute_path"))
         XCTAssertFalse(newProjectSchema.contains("project_option"))
         XCTAssertThrowsError(try AgentSchemaValidator.validate(
-            arguments: #"{"project_name":"错误混参","project_type":"software_development","team_name":"团队","absolute_path":"/"}"#,
+            arguments: #"{"project_name":"错误混参","team_name":"团队","absolute_path":"/"}"#,
             schema: newProjectDefinition.schema
         ))
         let importDefinition = try XCTUnwrap(definitions.first {
@@ -211,7 +207,7 @@ extension SQLiteAgentGroupChatStoreTests {
         let rejectedRepositoryURL = try await provider.execute(.init(
             id: "remote-repository-must-not-be-imported",
             name: "team_propose_import_directory",
-            arguments: #"{"absolute_path":"https://github.com/TencentCloud/CubeSandbox.git","project_type":"software_development","team_name":"错误团队"}"#
+            arguments: #"{"absolute_path":"https://github.com/TencentCloud/CubeSandbox.git","team_name":"错误团队"}"#
         ))
         XCTAssertTrue(rejectedRepositoryURL.isError)
         XCTAssertTrue(rejectedRepositoryURL.content.contains("不是本机路径"))

@@ -128,8 +128,7 @@ extension LocalAgentChatToolProviderTests {
             draft: .init(
                 name: "项目经理",
                 rolePrompt: "管理团队任务。",
-                modelConfigID: "model",
-                professionKey: "project_manager"
+                modelConfigID: "model"
             )
         )
         let assignee = try await store.createAgent(

@@ -10,7 +10,7 @@ pub(super) fn load_todo_assignee_options(
     let mut statement = connection
         .prepare(
             r#"
-            SELECT profile.id, profile.name, profile.profession_key, member.role,
+            SELECT profile.id, profile.name, member.role,
                    CASE WHEN room.project_manager_agent_id = profile.id THEN 1 ELSE 0 END
             FROM project_agent_room_members member
             JOIN local_agent_profiles profile
@@ -36,9 +36,8 @@ pub(super) fn load_todo_assignee_options(
                     &agent_id,
                 ),
                 "name": row.get::<_, String>(1)?,
-                "profession": row.get::<_, String>(2)?,
-                "role": row.get::<_, String>(3)?,
-                "is_project_manager": row.get::<_, i64>(4)? == 1,
+                "role": row.get::<_, String>(2)?,
+                "is_project_manager": row.get::<_, i64>(3)? == 1,
                 "is_current_agent": agent_id == current_agent_id,
             }))
         })

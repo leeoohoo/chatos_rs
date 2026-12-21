@@ -150,6 +150,7 @@ impl LocalAgentRuntime {
                 .list_task_graphs(
                     &command.owner_user_id,
                     LocalTaskGraphListScope::All,
+                    None,
                     Some("conversation_turn"),
                     Some(&command.source_turn_id),
                     before_timestamp,

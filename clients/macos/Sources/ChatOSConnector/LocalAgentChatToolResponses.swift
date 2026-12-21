@@ -154,11 +154,13 @@ extension LocalAgentChatToolProvider {
         let trigger: MessageResponse
         let recentHistory: [MessageResponse]
         let quotedMessage: MessageResponse?
+        let voiceContext: String?
 
         enum CodingKeys: String, CodingKey {
             case trigger
             case recentHistory = "recent_history"
             case quotedMessage = "quoted_message"
+            case voiceContext = "voice_context"
         }
     }
 
@@ -196,13 +198,12 @@ extension LocalAgentChatToolProvider {
     struct WorkspaceAgentResponse: Encodable {
         let agentReference: String
         let name: String
-        let profession: String
         let isCurrentAgent: Bool
         let teams: [String]
 
         enum CodingKeys: String, CodingKey {
             case agentReference = "agent_ref"
-            case name, profession
+            case name
             case isCurrentAgent = "is_current_agent"
             case teams
         }
@@ -230,14 +231,13 @@ extension LocalAgentChatToolProvider {
     struct WorkspaceTeamMemberResponse: Encodable {
         let agentReference: String
         let name: String
-        let profession: String
         let role: String
         let responsibility: String
         let isProjectManager: Bool
 
         enum CodingKeys: String, CodingKey {
             case agentReference = "agent_ref"
-            case name, profession, role, responsibility
+            case name, role, responsibility
             case isProjectManager = "is_project_manager"
         }
     }
@@ -397,7 +397,6 @@ extension LocalAgentChatToolProvider {
     struct TodoAssigneeOptionResponse: Encodable {
         let assigneeReference: String
         let name: String
-        let profession: String
         let role: String
         let responsibility: String
         let allowedPluginReferences: [String]
@@ -405,7 +404,7 @@ extension LocalAgentChatToolProvider {
 
         enum CodingKeys: String, CodingKey {
             case assigneeReference = "assignee_ref"
-            case name, profession, role, responsibility
+            case name, role, responsibility
             case allowedPluginReferences = "allowed_plugin_refs"
             case isProjectManager = "is_project_manager"
         }

@@ -108,11 +108,13 @@ public struct LocalAgentTaskGraphSummary: Decodable, Sendable, Equatable {
 
 public struct LocalAgentTaskGraphPage: Decodable, Sendable, Equatable {
     public let graphs: [LocalAgentTaskGraphSummary]
+    let deliveryTasks: [DeliveryTaskRow]?
     public let nextBeforeUpdatedAtUnixMs: Int64?
     public let nextBeforeGraphID: String?
 
     private enum CodingKeys: String, CodingKey {
         case graphs
+        case deliveryTasks = "delivery_tasks"
         case nextBeforeUpdatedAtUnixMs = "next_before_updated_at_unix_ms"
         case nextBeforeGraphID = "next_before_graph_id"
     }
@@ -196,7 +198,7 @@ public struct LocalAgentMessageTaskGraph: Decodable, Sendable, Equatable {
 }
 
 public struct NativeLocalAgentTaskClient: Sendable {
-    private let host: any LocalAgentHostClientServicing
+    let host: any LocalAgentHostClientServicing
 
     public init(host: any LocalAgentHostClientServicing) {
         self.host = host
@@ -204,6 +206,7 @@ public struct NativeLocalAgentTaskClient: Sendable {
 
     public func listGraphs(
         ownerUserID: String,
+        projectID: String? = nil,
         sourceEntityType: String? = nil,
         sourceEntityID: String? = nil,
         beforeUpdatedAtUnixMs: Int64? = nil,
@@ -214,6 +217,7 @@ public struct NativeLocalAgentTaskClient: Sendable {
             type: "list_task_graphs",
             ownerUserID: ownerUserID,
             scope: "all",
+            projectID: projectID,
             sourceEntityType: sourceEntityType,
             sourceEntityID: sourceEntityID,
             beforeUpdatedAtUnixMs: beforeUpdatedAtUnixMs,
@@ -404,6 +408,7 @@ private struct ListGraphsCommand: Encodable, Sendable {
     let type: String
     let ownerUserID: String
     let scope: String
+    let projectID: String?
     let sourceEntityType: String?
     let sourceEntityID: String?
     let beforeUpdatedAtUnixMs: Int64?
@@ -412,6 +417,7 @@ private struct ListGraphsCommand: Encodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, scope, limit
+        case projectID = "project_id"
         case ownerUserID = "owner_user_id"
         case sourceEntityType = "source_entity_type"
         case sourceEntityID = "source_entity_id"

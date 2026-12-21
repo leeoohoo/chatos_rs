@@ -290,3 +290,101 @@ async fn coordinator_executes_independent_tool_calls_concurrently() {
 
     assert_eq!(started.load(Ordering::SeqCst), 4);
 }
+
+struct FanoutProbeProfile(mpsc::UnboundedSender<String>, Arc<Notify>);
+#[async_trait]
+impl LocalAgentProfile for FanoutProbeProfile {
+    async fn execute_step(
+        &self,
+        claim: &LocalAgentRunClaim,
+    ) -> Result<LocalAgentStepOutcome, String> {
+        let name = claim.run.owner_entity_id.clone();
+        self.0.send(name.clone()).unwrap();
+        // Let the other worker reach its idle wait before the root commits.
+        // Keep the first child busy until the other slot claims its sibling.
+        if name == "root" {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        } else {
+            self.1.notified().await;
+        }
+        Ok(LocalAgentStepOutcome::Succeed {
+            output: json!({"run_id":claim.run.run_id}),
+        })
+    }
+}
+#[tokio::test]
+async fn ready_siblings_start_without_external_wakeup() {
+    use chatos_local_agent_protocol::{CreateTaskGraphCommand, LocalTaskDependency, LocalTaskSpec};
+    let runtime = Arc::new(LocalAgentRuntime::new(Arc::new(
+        SqliteClientStorage::connect_memory().await.unwrap(),
+    )));
+    runtime.initialize("user-1").await.unwrap();
+    let request = |id: &str, command| HostRequestEnvelope {
+        protocol_version: LOCAL_AGENT_PROTOCOL_VERSION,
+        command_id: id.into(),
+        command,
+    };
+    runtime
+        .try_handle(request(
+            "create-probe",
+            HostCommand::CreateTaskGraph(CreateTaskGraphCommand {
+                graph_id: "probe".into(),
+                owner_user_id: "user-1".into(),
+                source_entity_type: "conversation".into(),
+                source_entity_id: "conv".into(),
+                tasks: ["root", "left", "right"]
+                    .iter()
+                    .map(|id| LocalTaskSpec {
+                        task_id: id.to_string(),
+                        title: id.to_string(),
+                        profile_key: "probe".into(),
+                        model_config_ref: "model".into(),
+                        model_config_revision: "m1".into(),
+                        capability_policy_revision: "p1".into(),
+                        input: json!({"message":"test"}),
+                        max_iterations: 4,
+                    })
+                    .collect(),
+                dependencies: ["left", "right"]
+                    .iter()
+                    .map(|id| LocalTaskDependency {
+                        task_id: id.to_string(),
+                        prerequisite_task_id: "root".into(),
+                    })
+                    .collect(),
+            }),
+        ))
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let mut profiles = LocalAgentProfileRegistry::new();
+    profiles
+        .register("probe", FanoutProbeProfile(tx, release.clone()))
+        .unwrap();
+    let scheduler =
+        LocalAgentScheduler::new(runtime.clone(), profiles, "user-1", "worker").unwrap();
+    let co = Arc::new(
+        LocalAgentHostCoordinator::new(runtime.clone(), "user-1", Some(scheduler), None)
+            .unwrap()
+            .with_maximum_concurrent_work_items(2)
+            .unwrap(),
+    );
+    let (_stop, watcher) = watch::channel(false);
+    let c = co.clone();
+    let handle = tokio::spawn(async move { c.run_until_shutdown(watcher).await });
+    let mut starts = Vec::new();
+    for _ in 0..3 {
+        starts.push(
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("both children should start without an external wake")
+                .expect("observer closed"),
+        );
+    }
+    handle.abort();
+    let _ = handle.await;
+    assert_eq!(starts[0], "root");
+    starts[1..].sort();
+    assert_eq!(&starts[1..], &["left", "right"]);
+}

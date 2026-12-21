@@ -12,7 +12,6 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
     public let rolePrompt: String
     public let modelConfigID: String
     public let thinkingLevel: String?
-    public let professionKey: String
     public let defaultPluginIDs: [String]
     public let defaultSkillIDs: [String]
     public let heartbeatEnabled: Bool
@@ -26,7 +25,6 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
         rolePrompt: String,
         modelConfigID: String,
         thinkingLevel: String? = nil,
-        professionKey: String = LocalAgentSkillCatalog.legacyProfessionKey,
         defaultPluginIDs: [String] = [],
         defaultSkillIDs: [String] = [],
         heartbeatEnabled: Bool = false,
@@ -39,7 +37,6 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
         self.rolePrompt = rolePrompt
         self.modelConfigID = modelConfigID
         self.thinkingLevel = thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        self.professionKey = professionKey
         self.defaultPluginIDs = defaultPluginIDs
         self.defaultSkillIDs = defaultSkillIDs
         self.heartbeatEnabled = heartbeatEnabled
@@ -60,7 +57,6 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
                 throw AgentGroupChatError.invalidField("thinkingLevel")
             }
         }
-        _ = try LocalAgentSkillCatalog.requireProfession(key: professionKey)
         try AgentGroupChatValidation.identifiers(defaultPluginIDs, field: "defaultPluginIDs", maximumCount: 100)
         try AgentGroupChatValidation.identifiers(defaultSkillIDs, field: "defaultSkillIDs", maximumCount: 100)
         guard (60...86_400).contains(heartbeatIntervalSeconds) else {
@@ -74,7 +70,7 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, avatarData, description, rolePrompt, modelConfigID, thinkingLevel, professionKey
+        case name, avatarData, description, rolePrompt, modelConfigID, thinkingLevel
         case defaultPluginIDs, defaultSkillIDs
         case heartbeatEnabled, heartbeatIntervalSeconds, heartbeatPrompt
     }
@@ -88,8 +84,6 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
             rolePrompt: try values.decode(String.self, forKey: .rolePrompt),
             modelConfigID: try values.decode(String.self, forKey: .modelConfigID),
             thinkingLevel: try values.decodeIfPresent(String.self, forKey: .thinkingLevel),
-            professionKey: try values.decodeIfPresent(String.self, forKey: .professionKey)
-                ?? LocalAgentSkillCatalog.legacyProfessionKey,
             defaultPluginIDs: try values.decodeIfPresent([String].self, forKey: .defaultPluginIDs) ?? [],
             defaultSkillIDs: try values.decodeIfPresent([String].self, forKey: .defaultSkillIDs) ?? [],
             heartbeatEnabled: try values.decodeIfPresent(Bool.self, forKey: .heartbeatEnabled) ?? false,
@@ -112,7 +106,6 @@ public struct LocalAgentDraft: Codable, Sendable, Equatable {
     public let rolePrompt: String
     public let modelConfigID: String
     public let thinkingLevel: String?
-    public let professionKey: String
     public let rationale: String
 
     public init(
@@ -122,7 +115,6 @@ public struct LocalAgentDraft: Codable, Sendable, Equatable {
         rolePrompt: String,
         modelConfigID: String,
         thinkingLevel: String? = nil,
-        professionKey: String = LocalAgentSkillCatalog.legacyProfessionKey,
         rationale: String = ""
     ) {
         self.name = name
@@ -132,7 +124,6 @@ public struct LocalAgentDraft: Codable, Sendable, Equatable {
         self.modelConfigID = modelConfigID
         self.thinkingLevel = thinkingLevel?
             .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        self.professionKey = professionKey
         self.rationale = rationale
     }
 
@@ -151,13 +142,12 @@ public struct LocalAgentDraft: Codable, Sendable, Equatable {
                 throw AgentGroupChatError.invalidField("thinkingLevel")
             }
         }
-        _ = try LocalAgentSkillCatalog.requireProfession(key: professionKey)
         try AgentGroupChatValidation.optionalText(rationale, field: "rationale", maximumLength: 4_000)
     }
 
     private enum CodingKeys: String, CodingKey {
         case name, role, responsibility, rolePrompt, modelConfigID, thinkingLevel
-        case professionKey, rationale
+        case rationale
     }
 
     public init(from decoder: Decoder) throws {
@@ -169,8 +159,6 @@ public struct LocalAgentDraft: Codable, Sendable, Equatable {
             rolePrompt: try values.decode(String.self, forKey: .rolePrompt),
             modelConfigID: try values.decode(String.self, forKey: .modelConfigID),
             thinkingLevel: try values.decodeIfPresent(String.self, forKey: .thinkingLevel),
-            professionKey: try values.decodeIfPresent(String.self, forKey: .professionKey)
-                ?? LocalAgentSkillCatalog.legacyProfessionKey,
             rationale: try values.decodeIfPresent(String.self, forKey: .rationale) ?? ""
         )
     }
@@ -181,8 +169,7 @@ public struct LocalAgentDraft: Codable, Sendable, Equatable {
             description: responsibility,
             rolePrompt: rolePrompt,
             modelConfigID: modelConfigID,
-            thinkingLevel: thinkingLevel,
-            professionKey: professionKey
+            thinkingLevel: thinkingLevel
         )
     }
 

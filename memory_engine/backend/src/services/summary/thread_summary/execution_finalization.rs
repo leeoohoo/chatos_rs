@@ -12,6 +12,7 @@ pub(crate) async fn execute_prepared_thread_summary_job(
     let ThreadSummaryExecutionContext {
         thread,
         mut settings,
+        dispatch_version,
         pending_before_count,
         selection,
     } = ctx;
@@ -183,6 +184,7 @@ pub(crate) async fn execute_prepared_thread_summary_job(
             pipeline_revision: THREAD_SUMMARY_PIPELINE_REVISION,
         },
         generation_output_commits::ThreadL0GenerationFinalization {
+            dispatch_version,
             record_ids: record_ids.as_slice(),
             job_result,
         },

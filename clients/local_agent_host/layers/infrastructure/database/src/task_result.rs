@@ -64,7 +64,7 @@ pub(super) fn decode_result_summary(row: &SqliteRow) -> Result<Option<String>, C
     Ok(terminal_outcome_text(&outcome))
 }
 
-fn terminal_outcome_text(outcome: &Value) -> Option<String> {
+pub(super) fn terminal_outcome_text(outcome: &Value) -> Option<String> {
     if let Some(text) = outcome.as_str().and_then(non_empty) {
         return Some(text.to_string());
     }

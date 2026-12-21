@@ -13,9 +13,7 @@ pub(super) fn validate_mutation_input(input: &AgentProfileMutationInput) -> Resu
             return Err(invalid_input());
         }
     }
-    if !PROFESSION_KEYS.contains(&input.profession_key.as_str())
-        || !(60..=86_400).contains(&input.heartbeat_interval_seconds)
-    {
+    if !(60..=86_400).contains(&input.heartbeat_interval_seconds) {
         return Err(invalid_input());
     }
     validate_text(input.heartbeat_prompt.trim(), 8_000, true).map_err(|_| invalid_input())?;

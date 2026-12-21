@@ -312,6 +312,36 @@ fn compatible_stdio_mcp_rejects_secrets_shell_commands_and_remote_transports() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn plugin_copy_keeps_owner_execute_only_for_executable_launchers() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    let copied = directory.path().join("copy");
+    fs::create_dir_all(source.join("bin")).unwrap();
+    fs::create_dir(&copied).unwrap();
+    for (file, mode) in [
+        ("bin/compat-node.exe", 0o755),
+        ("bin/data", 0o644),
+        ("README", 0o755),
+    ] {
+        fs::write(source.join(file), b"fixture").unwrap();
+        fs::set_permissions(source.join(file), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let fingerprint = snapshot_local_tree(&source, Some(&copied)).unwrap();
+    assert_eq!(fingerprint, snapshot_local_tree(&copied, None).unwrap());
+    let mode = |file: &str| {
+        fs::metadata(copied.join(file))
+            .unwrap()
+            .permissions()
+            .mode()
+    };
+    assert_eq!(mode("bin/compat-node.exe") & 0o7111, 0o100);
+    assert_eq!(mode("bin/data") & 0o111, 0);
+    assert_eq!(mode("README") & 0o111, 0);
+}
+
 #[tokio::test]
 #[ignore = "requires local Node.js"]
 async fn compatible_node_mcp_config_smoke() {

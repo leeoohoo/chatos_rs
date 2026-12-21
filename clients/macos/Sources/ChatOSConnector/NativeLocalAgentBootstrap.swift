@@ -60,11 +60,13 @@ extension NativeLocalConnectorService {
     /// across launch, wake, and temporary gateway outages.
     public func restoreLocalAgentHost(
         _ host: NativeLocalAgentHostLifecycle,
-        ownerUserID: String,
-        memoryAccessToken: String?
+        ownerUserID: String
     ) async throws -> NativeLocalAgentBootstrapResult? {
         let controlPlane = NativeLocalAgentControlPlaneClient(host: host)
-        let persisted = try await controlPlane.latestModels(ownerUserID: ownerUserID)
+        let device = try deviceModels(owner: ownerUserID).read()
+        let persisted = try await controlPlane.latestModels(ownerUserID: ownerUserID).filter {
+            device.permits($0)
+        }
         let credentialStore = localAgentModelCredentialStore
         var environment = try NativeLocalAgentCredentialEnvironment.restoredModels(
             persisted, ownerUserID: ownerUserID, store: credentialStore
@@ -80,27 +82,21 @@ extension NativeLocalConnectorService {
                 continue
             }
             snapshots.append(snapshot)
-            let supportsReasoning = ModelReasoningCapabilities.forModel(snapshot.model) != nil
-                || snapshot.thinkingLevel?.trimmedNonEmpty != nil
             modelOptions.append(.init(
                 id: snapshot.modelConfigRef,
                 displayName: snapshot.model,
                 modelName: snapshot.model,
                 provider: snapshot.provider,
                 thinkingLevel: Self.modelThinkingLevel(snapshot.thinkingLevel, model: snapshot.model),
-                supportsReasoning: supportsReasoning,
-                thinkingLevels: supportsReasoning
-                    ? Self.thinkingLevels(provider: snapshot.provider, model: snapshot.model)
-                    : []
+                supportsReasoning: true,
+                thinkingLevels: Self.thinkingLevels(provider: snapshot.provider, model: snapshot.model)
             ))
         }
         guard !snapshots.isEmpty else { return nil }
         let defaultConversationModelConfigRef = Self.defaultConversationModelConfigRef(
             in: snapshots
         )
-        if let memoryAccessToken = memoryAccessToken?.trimmedNonEmpty {
-            environment["CHATOS_MEMORY_ACCESS_TOKEN"] = memoryAccessToken
-        }
+        environment.merge(device.summaryEnvironment(snapshots)) { _, value in value }
         try await host.refreshCredentials(
             ownerUserID: ownerUserID,
             credentialEnvironment: environment
@@ -132,14 +128,12 @@ extension NativeLocalConnectorService {
 
     public func bootstrapLocalAgentHost(
         _ host: NativeLocalAgentHostLifecycle,
-        ownerUserID: String,
-        memoryAccessToken: String?
+        ownerUserID: String
     ) async throws -> NativeLocalAgentBootstrapResult {
         do {
             return try await bootstrapLocalAgentHostWithCurrentPairing(
                 host,
-                ownerUserID: ownerUserID,
-                memoryAccessToken: memoryAccessToken
+                ownerUserID: ownerUserID
             )
         } catch NativeConnectorError.notPaired {
             // Connector credentials are deliberately independent from the primary desktop
@@ -148,21 +142,18 @@ extension NativeLocalConnectorService {
             _ = try await pairWithCurrentChatOSSession(deviceName: state.deviceName)
             return try await bootstrapLocalAgentHostWithCurrentPairing(
                 host,
-                ownerUserID: ownerUserID,
-                memoryAccessToken: memoryAccessToken
+                ownerUserID: ownerUserID
             )
         }
     }
 
     private func bootstrapLocalAgentHostWithCurrentPairing(
         _ host: NativeLocalAgentHostLifecycle,
-        ownerUserID: String,
-        memoryAccessToken: String?
+        ownerUserID: String
     ) async throws -> NativeLocalAgentBootstrapResult {
         guard state.user?.id == ownerUserID else {
             throw NativeConnectorError.notPaired
         }
-        let catalog = try await modelCatalogPayload(forceRefresh: false)
         let managedRuntime = try await managedRuntimeConfig()
         let configuredTaskMaxIterations = managedRuntime.localTaskExecutionSettings?.maxIterations
             ?? 600
@@ -170,8 +161,6 @@ extension NativeLocalConnectorService {
             throw NativeLocalAgentBootstrapError.executionAgentUnavailable
         }
         let taskMaxIterations = UInt32(configuredTaskMaxIterations)
-        let configs = catalog.required.filter { $0.isSelectableForChat }
-        let settings = catalog.optional
         let token = try requireAccessToken()
         let gateway = gateway
         let agentCapability: GatewayAgentCapabilityDTO?
@@ -195,22 +184,28 @@ extension NativeLocalConnectorService {
         }
         let credentialStore = localAgentModelCredentialStore
         let controlPlane = NativeLocalAgentControlPlaneClient(host: host)
-        let persisted = try await controlPlane.latestModels(ownerUserID: ownerUserID)
+        let device = try deviceModels(owner: ownerUserID).read()
+        let persisted = try await controlPlane.latestModels(ownerUserID: ownerUserID).filter {
+            device.permits($0)
+        }
         var environment = try NativeLocalAgentCredentialEnvironment.restoredModels(
             persisted, ownerUserID: ownerUserID, store: credentialStore
         )
         var refreshedCredentialVariables: Set<String> = []
         var snapshots: [LocalAgentModelConfigSnapshot] = []
         var modelOptions: [ConversationModelOption] = []
-        let resolvedConfigs = try await NativeLocalAgentBoundedLoader.load(
-            configs,
-            maximumConcurrentTasks: NativeLocalAgentConcurrencyPolicy.adaptiveDefault
-        ) { config in
-            try await gateway.modelConfig(
-                token: token,
-                id: config.id,
-                includeSecret: true
-            )
+        guard state.user?.id == ownerUserID else { throw NativeConnectorError.notPaired }
+        let catalog = try deviceModels(owner: ownerUserID).read().payload()
+        let settings = catalog.optional
+        var keys = [String: String]()
+        let resolvedConfigs = try catalog.required.filter(\.isSelectableForChat).map { config in
+            let id = NativeLocalAgentModelCredentialStore.credentialID(config.id)
+            if keys[id] == nil {
+                keys[id] = try credentialStore.loadWithoutUserInteraction(ownerUserID: ownerUserID, modelConfigRef: id)
+            }
+            var local = config
+            local.apiKey = keys[id]
+            return local
         }
         for resolved in resolvedConfigs {
             guard let credential = resolved.apiKey?.trimmedNonEmpty,
@@ -218,82 +213,49 @@ extension NativeLocalConnectorService {
                   let modelCapabilityRevision = resolved.modelCapabilityRevision?.trimmedNonEmpty,
                   let contextWindowTokens = resolved.contextWindowTokens.flatMap(UInt64.init(exactly:)),
                   let outputReserveTokens = resolved.outputReserveTokens.flatMap(UInt64.init(exactly:)),
-                  outputReserveTokens > 0,
-                  outputReserveTokens < contextWindowTokens,
+                  (modelCapabilityRevision.hasPrefix("device-v2-") && outputReserveTokens == 0)
+                    || (outputReserveTokens > 0 && outputReserveTokens < contextWindowTokens),
                   let protocolOverheadEstimatorID = resolved.protocolOverheadEstimatorID?.trimmedNonEmpty,
                   let parsedBaseURL = URL(string: baseURL),
                   parsedBaseURL.scheme == "https" || parsedBaseURL.scheme == "http",
                   !resolved.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 continue
             }
-            try credentialStore.saveWithoutUserInteraction(
-                credential,
-                ownerUserID: ownerUserID,
-                modelConfigRef: resolved.id
-            )
             let variable = credentialStore.environmentVariable(modelConfigRef: resolved.id)
-            guard refreshedCredentialVariables.insert(variable).inserted else {
+            guard refreshedCredentialVariables.insert(variable).inserted || environment[variable] == credential else {
                 throw NativeLocalAgentBootstrapError.credentialVariableCollision
             }
-            // The gateway response is already the authoritative credential. Reading the value
-            // back from the local credential store adds no validation.
             environment[variable] = credential
-            let snapshot = LocalAgentModelConfigSnapshot(
-                ownerUserID: ownerUserID,
-                modelConfigRef: resolved.id,
-                modelConfigRevision: modelRevision(
-                    resolved
-                ),
-                modelCapabilityRevision: modelCapabilityRevision,
-                contextWindowTokens: contextWindowTokens,
-                outputReserveTokens: outputReserveTokens,
-                protocolOverheadEstimatorID: protocolOverheadEstimatorID,
-                tokenizerID: resolved.tokenizerID?.trimmedNonEmpty,
-                credentialRef: "env:\(variable)",
-                baseURL: baseURL,
-                model: resolved.model,
-                provider: resolved.provider,
-                supportsResponses: resolved.supportsResponses ?? false,
-                supportsImages: resolved.supportsImages,
-                temperature: resolved.temperature,
-                maxOutputTokens: resolved.maxOutputTokens.map(Int64.init),
-                thinkingLevel: resolved.taskThinkingLevel,
-                maxTransientRetries: settings?.modelRequestMaxRetries.flatMap {
-                    UInt32(exactly: min(20, max(0, $0)))
-                },
-                responsesCompactionThreshold: resolved.responsesCompactionThreshold
-                    .flatMap(UInt64.init(exactly:))
+            let snapshot = Self.deviceModelSnapshot(
+                resolved, ownerUserID: ownerUserID, variable: variable, retries: settings?.modelRequestMaxRetries,
+                baseURL: baseURL, modelCapabilityRevision: modelCapabilityRevision,
+                contextWindowTokens: contextWindowTokens, outputReserveTokens: outputReserveTokens,
+                protocolOverheadEstimatorID: protocolOverheadEstimatorID
             )
             snapshots.append(snapshot)
-            let supportsReasoning = ModelReasoningCapabilities.forModel(resolved.model) != nil
-                || (resolved.supportsReasoning ?? (resolved.taskThinkingLevel?.trimmedNonEmpty != nil))
             modelOptions.append(.init(
                 id: resolved.id,
                 displayName: resolved.name.trimmedNonEmpty ?? resolved.model,
                 modelName: resolved.model,
                 provider: resolved.provider,
                 thinkingLevel: Self.modelThinkingLevel(resolved.taskThinkingLevel, model: resolved.model),
-                supportsReasoning: supportsReasoning,
-                thinkingLevels: supportsReasoning
-                    ? Self.thinkingLevels(provider: resolved.provider, model: resolved.model)
-                    : []
+                supportsReasoning: true,
+                thinkingLevels: Self.thinkingLevels(provider: resolved.provider, model: resolved.model)
             ))
         }
         guard let defaultConversationModelConfigRef = snapshots.first?.modelConfigRef else {
+            try await host.refreshCredentials(ownerUserID: ownerUserID, credentialEnvironment: [:])
             throw NativeLocalAgentBootstrapError.noEnabledModel
         }
-        if let memoryAccessToken = memoryAccessToken?.trimmedNonEmpty {
-            environment["CHATOS_MEMORY_ACCESS_TOKEN"] = memoryAccessToken
-        }
+        // A device worker resolves its pinned summary revision during startup.
+        for snapshot in snapshots { try await controlPlane.publishModel(snapshot) }
+        environment.merge(device.summaryEnvironment(snapshots)) { _, value in value }
 
         try await host.refreshCredentials(
             ownerUserID: ownerUserID,
             credentialEnvironment: environment
         )
         environment.removeAll(keepingCapacity: false)
-        for snapshot in snapshots {
-            try await controlPlane.publishModel(snapshot)
-        }
         guard let agentCapability else {
             let capabilitiesByModel = try await publishSkillsOverPersistedCapabilities(
                 controlPlane: controlPlane,

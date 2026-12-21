@@ -5,7 +5,7 @@ description: Create, invite, remove, or safely delete ChatOS Agents when the cur
 
 # Agent staffing management
 
-Read current workspace and team membership before making a change. Use the client-provided profession catalog and current-run Agent/team references; never invent an Agent, model ID, team, or profession key.
+Read current workspace and team membership before making a change. Use current-run Agent and team references. Never invent an Agent, model ID, or team.
 
 - Create a new Agent only when a genuinely new reusable role is needed.
 - Invite an existing Agent when its current identity already fits the work.

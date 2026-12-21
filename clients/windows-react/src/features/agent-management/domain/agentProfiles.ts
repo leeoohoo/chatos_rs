@@ -1,45 +1,5 @@
 import { z } from "zod";
 
-export const agentProfessionLabels = {
-  project_manager: "项目经理",
-  product_manager: "产品经理",
-  technical_manager: "技术经理",
-  solution_architect: "解决方案架构师",
-  security_engineer: "安全工程师",
-  qa_engineer: "质量工程师",
-  software_engineer: "软件工程师",
-  fullstack_engineer: "全栈工程师",
-  frontend_engineer: "前端工程师",
-  backend_engineer: "后端工程师",
-  mobile_engineer: "移动端工程师",
-  desktop_engineer: "桌面端工程师",
-  game_engineer: "游戏工程师",
-  embedded_iot_engineer: "嵌入式与 IoT 工程师",
-  database_engineer: "数据库工程师",
-  devops_engineer: "DevOps 工程师",
-  data_engineer: "数据工程师",
-  data_analyst: "数据分析师",
-  machine_learning_engineer: "机器学习工程师",
-  research_specialist: "研究专员",
-  product_designer: "产品设计师",
-  ui_designer: "UI 设计师",
-  ux_designer: "UX 设计师",
-  game_designer: "游戏设计师",
-  technical_writer: "技术写作者",
-  business_analyst: "业务分析师",
-  implementation_consultant: "实施顾问",
-  erp_consultant: "ERP 顾问",
-  wms_consultant: "WMS 仓储顾问",
-  domain_expert: "领域专家",
-  operations_specialist: "运营专员",
-  growth_marketing_specialist: "增长与市场专员",
-  general_member: "通用成员",
-};
-
-export const agentProfessionKeySchema = z.enum(
-  Object.keys(agentProfessionLabels) as Array<keyof typeof agentProfessionLabels>,
-);
-
 export const agentThinkingLevelSchema = z.enum([
   "auto",
   "none",
@@ -58,7 +18,6 @@ export const agentProfileSummarySchema = z
     description: z.string().trim().max(2_000),
     modelConfigId: z.string().trim().min(1).max(512),
     thinkingLevel: agentThinkingLevelSchema.nullable(),
-    professionKey: agentProfessionKeySchema,
     heartbeatEnabled: z.boolean(),
     heartbeatIntervalSeconds: z.number().int().min(60).max(86_400),
     lastHeartbeatAtUnixMs: z.number().int().nonnegative().nullable(),
@@ -143,20 +102,9 @@ export const agentModelOptionSchema = z
   })
   .strict();
 
-export const agentProfessionOptionSchema = z
-  .object({
-    key: agentProfessionKeySchema,
-    label: z.string().trim().min(1).max(200),
-    description: z.string().trim().min(1).max(2_000),
-    categoryKey: z.string().trim().min(1).max(200),
-    categoryLabel: z.string().trim().min(1).max(200),
-  })
-  .strict();
-
 export const agentProfileEditorCatalogSchema = z
   .object({
     models: z.array(agentModelOptionSchema).max(1_000),
-    professions: z.array(agentProfessionOptionSchema).length(33),
     defaultRolePrompt: z.string().trim().min(1).max(32_000),
   })
   .strict();
@@ -223,7 +171,6 @@ export interface AgentProfileMutationInput {
   rolePrompt: string;
   modelConfigId: string;
   thinkingLevel: z.infer<typeof agentThinkingLevelSchema> | null;
-  professionKey: z.infer<typeof agentProfessionKeySchema>;
   canManageStaff: boolean;
   canAccessLocalProjects: boolean;
   heartbeatEnabled: boolean;

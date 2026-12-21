@@ -355,11 +355,18 @@ extension SQLiteAgentGroupChatStore {
             let detail = update.detail ?? existing.detail
             let priority = update.priority ?? existing.priority
             let status = update.status ?? existing.status
-            let blockedReason = update.blockedReason ?? existing.blockedReason
-            let result = update.result ?? existing.result
-            let executionContract = update.executionContract ?? existing.executionContract
+            let executionContract = update.executionContract ?? existing.contractForEdit(title: title, detail: detail)
+            let requirementsChanged = title != existing.title || detail != existing.detail
+                || executionContract != existing.executionContract
+            let reopened = status == .pending && [.completed, .cancelled].contains(existing.status)
+            if requirementsChanged, !reopened, ![.pending, .blocked].contains(existing.status) {
+                throw AgentGroupChatError.conflict
+            }
+            let reset = reopened || requirementsChanged
+            let blockedReason = update.blockedReason ?? (status == .pending ? "" : existing.blockedReason)
+            let result = reset ? "" : (update.result ?? existing.result)
             let acceptanceChecks: [LocalAgentTodoAcceptanceCheck]
-            if executionContract.acceptanceCriteria == existing.executionContract.acceptanceCriteria {
+            if !reset {
                 if existing.status == .blocked, status == .pending {
                     // Reopening explicitly asks the executor to reassess the old blocks.
                     // Otherwise a passed independent check can immediately finish the
@@ -378,9 +385,7 @@ extension SQLiteAgentGroupChatStore {
                     acceptanceChecks = existing.acceptanceChecks
                 }
             } else {
-                guard [.pending, .blocked].contains(existing.status) else {
-                    throw AgentGroupChatError.conflict
-                }
+                try archiveTodoAttempt(existing, nowUnixMs: nowUnixMs)
                 acceptanceChecks = executionContract.acceptanceCriteria.enumerated().map {
                     LocalAgentTodoAcceptanceCheck(
                         position: $0.offset + 1,
@@ -659,4 +664,18 @@ extension SQLiteAgentGroupChatStore {
         }
     }
 
+}
+
+extension LocalAgentTodo {
+    /// Keep the title/detail defaults in sync while leaving custom contract fields intact.
+    func contractForEdit(title: String, detail: String) -> LocalAgentTodoExecutionContract {
+        let contract = executionContract
+        return .init(
+            objective: contract.objective == self.title ? title : contract.objective,
+            scope: contract.scope == self.detail ? detail : contract.scope,
+            expectedOutputs: contract.expectedOutputs == [self.title] ? [title] : contract.expectedOutputs,
+            acceptanceCriteria: contract.acceptanceCriteria,
+            constraints: contract.constraints
+        )
+    }
 }

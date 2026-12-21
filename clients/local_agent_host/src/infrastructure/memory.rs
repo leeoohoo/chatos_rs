@@ -25,6 +25,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::{LocalMemoryContextCache, LocalMemoryOutboxWriter, LocalMemorySyncWorker};
 
+mod device;
+pub use device::DeviceSummaryWorker;
+
 const TRANSCRIPT_PROCESS_RECORD_CONCURRENCY: usize = 4;
 
 pub struct LocalMemoryRuntimeServices {
@@ -35,7 +38,14 @@ pub struct LocalMemoryRuntimeServices {
     pub source_id: String,
 }
 
-pub struct LocalMemoryProjectHistory {
+pub struct LocalMemoryProjectHistory(HistoryBackend);
+
+enum HistoryBackend {
+    Device(chatos_memory_core::LocalMemory),
+    Remote(Box<RemoteHistory>),
+}
+
+struct RemoteHistory {
     client: MemoryEngineClient,
     assertion_provider: LocalConnectorRuntimeContextAssertionProvider,
     outbox: Arc<dyn LocalMemoryOutboxStore>,
@@ -43,7 +53,47 @@ pub struct LocalMemoryProjectHistory {
 }
 
 impl LocalMemoryProjectHistory {
+    pub(crate) fn device(&self) -> Option<chatos_memory_core::LocalMemory> {
+        match &self.0 {
+            HistoryBackend::Device(db) => Some(db.clone()),
+            HistoryBackend::Remote(_) => None,
+        }
+    }
+
     pub(crate) async fn search(
+        &self,
+        tenant_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        thread_id: &str,
+        lookup: ProjectHistoryQuery,
+    ) -> Result<Value, String> {
+        match &self.0 {
+            HistoryBackend::Remote(remote) => {
+                remote
+                    .search(tenant_id, project_id, agent_id, thread_id, lookup)
+                    .await
+            }
+            HistoryBackend::Device(db) => {
+                if db.owner() != tenant_id {
+                    return Err("project history owner mismatch".into());
+                }
+                let partition = format!(
+                    "project:{}",
+                    project_id.strip_prefix("project:").unwrap_or(project_id)
+                );
+                let page = db
+                    .project_history(&partition, &lookup)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(page).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+impl RemoteHistory {
+    async fn search(
         &self,
         tenant_id: &str,
         project_id: &str,
@@ -478,12 +528,14 @@ impl LocalMemoryRuntimeConfig {
             transcript_source: Arc::new(MemoryConversationTranscriptSource {
                 client: Arc::new(client.clone()),
             }),
-            project_history: LocalMemoryProjectHistory {
-                client,
-                assertion_provider,
-                outbox: outbox_store,
-                source_id: source_id.clone(),
-            },
+            project_history: LocalMemoryProjectHistory(HistoryBackend::Remote(Box::new(
+                RemoteHistory {
+                    client,
+                    assertion_provider,
+                    outbox: outbox_store,
+                    source_id: source_id.clone(),
+                },
+            ))),
             source_id,
         })
     }

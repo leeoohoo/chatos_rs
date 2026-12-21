@@ -114,6 +114,13 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
                 """
             return try JSONDecoder().decode(LocalAgentEventRecord.self, from: Data(json.utf8))
         }
+        let start = try phase("compaction_started", version: 4, time: 1200)
+        let progress = try phase("compaction_progress", version: 4, time: 1300)
+        let done = try phase("compaction_received", version: 4, time: 1400)
+        let compacting = NativeLocalAgentPetActivityService.modelPhase(events: [progress, start], version: 4)
+        XCTAssertEqual(compacting?.detail, "正在压缩对话上下文")
+        XCTAssertEqual(LocalAgentTurnProcessMapper.map([start, progress, done]).map(\.title),
+                       ["正在压缩对话上下文", "已收到上下文压缩结果，等待模型输出"])
         let headers = try phase("response_headers", version: 4, time: 2000)
         let output = try phase("first_model_output", version: 4, time: 3000)
         let old = try phase("response_terminal", version: 3, time: 1000)

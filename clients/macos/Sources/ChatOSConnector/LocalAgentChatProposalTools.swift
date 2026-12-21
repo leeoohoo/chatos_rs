@@ -26,7 +26,6 @@ extension LocalAgentChatToolProvider {
             rolePrompt: try Self.requiredString(arguments, key: "role_prompt"),
             modelConfigID: currentProfile.draft.modelConfigID,
             thinkingLevel: thinkingLevel,
-            professionKey: try Self.requiredString(arguments, key: "profession_key"),
             rationale: try Self.optionalString(arguments, key: "rationale") ?? ""
         )
         try draft.validate()

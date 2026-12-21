@@ -28,17 +28,16 @@ extension SQLiteAgentGroupChatStore {
             """
             INSERT INTO local_agent_profiles (
                 owner_user_id, id, name, description, role_prompt, model_config_id,
-                thinking_level, profession_key, default_plugin_ids_json, default_skill_ids_json,
+                thinking_level, default_plugin_ids_json, default_skill_ids_json,
                 heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
                 last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                 status, created_at_unix_ms, updated_at_unix_ms, avatar_data
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
             """,
             [
                 .text(ownerUserID), .text(record.id), .text(draft.name),
                 .text(draft.description), .text(draft.rolePrompt), .text(draft.modelConfigID),
                 draft.thinkingLevel.map(Value.text) ?? .null,
-                .text(draft.professionKey),
                 .text(try encodeStrings(draft.defaultPluginIDs)),
                 .text(try encodeStrings(draft.defaultSkillIDs)),
                 .integer(draft.heartbeatEnabled ? 1 : 0),
@@ -233,7 +232,7 @@ extension SQLiteAgentGroupChatStore {
                 """
                 UPDATE local_agent_profiles
                 SET name = ?, description = ?, role_prompt = ?, model_config_id = ?,
-                    thinking_level = ?, profession_key = ?, default_plugin_ids_json = ?,
+                    thinking_level = ?, default_plugin_ids_json = ?,
                     default_skill_ids_json = ?, heartbeat_enabled = ?,
                     heartbeat_interval_seconds = ?, heartbeat_prompt = ?,
                     next_heartbeat_at_unix_ms = ?, avatar_data = ?, updated_at_unix_ms = ?
@@ -242,7 +241,7 @@ extension SQLiteAgentGroupChatStore {
                 [
                     .text(draft.name), .text(draft.description), .text(draft.rolePrompt),
                     .text(draft.modelConfigID), draft.thinkingLevel.map(Value.text) ?? .null,
-                    .text(draft.professionKey), .text(try encodeStrings(draft.defaultPluginIDs)),
+                    .text(try encodeStrings(draft.defaultPluginIDs)),
                     .text(try encodeStrings(draft.defaultSkillIDs)),
                     .integer(draft.heartbeatEnabled ? 1 : 0),
                     .integer(Int64(draft.heartbeatIntervalSeconds)), .text(draft.heartbeatPrompt),
@@ -345,23 +344,11 @@ extension SQLiteAgentGroupChatStore {
                 """,
                 [.integer(archivedAt), .text(ownerUserID), .text(agentID)]
             )
-            // Project-manager authority is never transferred to an arbitrary profession. Prefer
-            // another active project manager when one exists; otherwise leave the team unmanaged.
+            // Default routing may move, but management authority needs an explicit appointment.
             try execute(
                 """
                 UPDATE project_agent_rooms
-                SET project_manager_agent_id = (
-                        SELECT member.agent_id
-                        FROM project_agent_room_members member
-                        JOIN local_agent_profiles profile
-                          ON profile.owner_user_id = member.owner_user_id
-                         AND profile.id = member.agent_id
-                        WHERE member.owner_user_id = project_agent_rooms.owner_user_id
-                          AND member.room_id = project_agent_rooms.id
-                          AND member.status = 'active' AND profile.status = 'active'
-                          AND profile.profession_key = 'project_manager'
-                        ORDER BY member.joined_at_unix_ms, member.agent_id LIMIT 1
-                    ),
+                SET project_manager_agent_id = NULL,
                     updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND status = 'active'
                   AND conversation_kind = 'project_team' AND project_manager_agent_id = ?
@@ -412,7 +399,7 @@ extension SQLiteAgentGroupChatStore {
                 """
                 UPDATE local_agent_profiles
                 SET name = ?, description = ?, role_prompt = ?, model_config_id = ?,
-                    thinking_level = ?, profession_key = ?, default_plugin_ids_json = ?,
+                    thinking_level = ?, default_plugin_ids_json = ?,
                     default_skill_ids_json = ?, avatar_data = ?, updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND id = ? AND status = 'active'
                 """,
@@ -420,7 +407,6 @@ extension SQLiteAgentGroupChatStore {
                     .text(profileDraft.name), .text(profileDraft.description),
                     .text(profileDraft.rolePrompt), .text(profileDraft.modelConfigID),
                     profileDraft.thinkingLevel.map(Value.text) ?? .null,
-                    .text(profileDraft.professionKey),
                     .text(try encodeStrings(profileDraft.defaultPluginIDs)),
                     .text(try encodeStrings(profileDraft.defaultSkillIDs)),
                     .optionalBlob(profileDraft.avatarData), .integer(now),

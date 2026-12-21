@@ -166,7 +166,6 @@ extension NativeLocalConnectorService {
             id: profile.id,
             name: profile.draft.name,
             description: profile.draft.description,
-            professionKey: profile.draft.professionKey,
             status: profile.status.rawValue,
             heartbeatEnabled: profile.draft.heartbeatEnabled,
             lastHeartbeatAtUnixMs: profile.lastHeartbeatAtUnixMs,

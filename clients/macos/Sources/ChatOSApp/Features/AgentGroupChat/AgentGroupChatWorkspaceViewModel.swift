@@ -236,7 +236,6 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         rolePrompt: String,
         modelConfigID: String,
         thinkingLevel: String?,
-        professionKey: String,
         canManageStaff: Bool,
         canAccessLocalProjects: Bool,
         heartbeatEnabled: Bool,
@@ -273,7 +272,6 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             rolePrompt: rolePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
             modelConfigID: modelConfigID,
             thinkingLevel: normalizedThinkingLevel,
-            professionKey: professionKey,
             defaultPluginIDs: existing?.draft.defaultPluginIDs ?? [],
             defaultSkillIDs: permissions,
             heartbeatEnabled: heartbeatEnabled,
@@ -549,20 +547,37 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         }
     }
 
-    func createRoom(projectID: String, name: String, goal: String) async -> Bool {
+    func createRoom(
+        projectID: String, name: String, goal: String, projectManagerAgentID: String? = nil, deliveryModelID: String? = nil
+    ) async -> Bool {
         guard !isCreating else { return false }
         isCreating = true
         defer { isCreating = false }
         do {
             let store = try await resolveStore()
-            let room = try await store.createRoom(
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                draft: .init(
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    goal: goal.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
+            let draft = ProjectAgentRoomDraft(
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                goal: goal.trimmingCharacters(in: .whitespacesAndNewlines)
             )
+            let room: ProjectAgentRoom
+            if let deliveryModelID {
+                guard await refreshModelCatalog(reportErrors: true) else { return false }
+                guard availableModels.contains(where: { $0.id == deliveryModelID }) else {
+                    throw LocalAgentBuilderError.modelUnavailable
+                }
+                room = try await store.createDeliveryTeam(
+                    ownerUserID: ownerUserID, projectID: projectID, draft: draft, modelConfigID: deliveryModelID
+                )
+                await service.publishChange(.init(ownerUserID: ownerUserID, roomID: room.id, kind: .roomUpdated))
+                await load()
+            } else if let projectManagerAgentID {
+                room = try await store.createManagedRoom(
+                    ownerUserID: ownerUserID, projectID: projectID, draft: draft,
+                    projectManagerAgentID: projectManagerAgentID
+                )
+            } else {
+                room = try await store.createRoom(ownerUserID: ownerUserID, projectID: projectID, draft: draft)
+            }
             rooms = try await store.listRooms(ownerUserID: ownerUserID)
             selectedRoomID = room.id
             errorMessage = nil

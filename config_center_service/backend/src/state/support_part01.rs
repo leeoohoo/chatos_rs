@@ -109,20 +109,6 @@ pub(super) fn user_service_runtime_default_values(
         .collect()
 }
 
-pub(super) fn ensure_memory_engine_runtime_values(
-    values: &mut BTreeMap<String, Value>,
-    defaults: &BTreeMap<String, Value>,
-) -> Vec<String> {
-    let mut changed_keys = Vec::new();
-    for (key, fallback) in defaults {
-        if !values.contains_key(key) {
-            values.insert(key.clone(), fallback.clone());
-            changed_keys.push(key.clone());
-        }
-    }
-    changed_keys
-}
-
 pub(super) fn ensure_platform_pressure_values(
     values: &mut BTreeMap<String, Value>,
     defaults: &BTreeMap<String, Value>,
@@ -143,17 +129,6 @@ pub(super) fn ensure_internal_request_security_values(
 ) -> Vec<String> {
     let mut changed_keys = Vec::new();
     for (key, fallback) in defaults {
-        if key == CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL_CONFIG_KEY {
-            let uses_https = values
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value.trim().starts_with("https://"));
-            if !uses_https {
-                values.insert(key.clone(), fallback.clone());
-                changed_keys.push(key.clone());
-            }
-            continue;
-        }
         if !values.contains_key(key) {
             values.insert(key.clone(), fallback.clone());
             changed_keys.push(key.clone());
@@ -443,7 +418,6 @@ pub(super) fn known_services(definitions: &[ConfigDefinitionRecord]) -> BTreeSet
         "user-service",
         "plugin-management-service",
         "local-connector-service",
-        "memory-engine",
         "official-website",
     ]
     .into_iter()
@@ -452,7 +426,8 @@ pub(super) fn known_services(definitions: &[ConfigDefinitionRecord]) -> BTreeSet
     services.extend(
         definitions
             .iter()
-            .filter_map(|definition| definition.service_name.clone()),
+            .filter_map(|definition| definition.service_name.clone())
+            .filter(|service| !RETIRED_CONFIG_SERVICES.contains(&service.as_str())),
     );
     services
 }

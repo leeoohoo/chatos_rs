@@ -208,7 +208,7 @@ extension SQLiteAgentGroupChatStoreTests {
             rolePrompt: draft.rolePrompt,
             modelConfigID: "model-1",
             thinkingLevel: "medium",
-            professionKey: draft.professionKey,
+
             rationale: draft.rationale
         )
         let approval = try await store.approveAgentProposal(

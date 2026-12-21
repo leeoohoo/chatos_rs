@@ -122,6 +122,7 @@ export type CompanionTaskLastRun = {
 }
 
 export type CompanionTask = {
+  can_request_revision?: boolean
   id: string
   title: string
   description?: string
@@ -216,7 +217,6 @@ export type CompanionAgentSummary = {
   id: string
   name: string
   description: string
-  profession_key: string
   status: string
   heartbeat_enabled: boolean
   last_heartbeat_at_unix_ms?: number

@@ -4,6 +4,9 @@ import SwiftUI
 
 @MainActor
 final class RecordingControlPanelController {
+    var onPause: ((Bool) -> Void)?
+    private var item: NSStatusItem?
+    private var english = false
     var onStop: (() -> Void)?
 
     private var panel: NSPanel?
@@ -16,7 +19,7 @@ final class RecordingControlPanelController {
 
     func prepare(isEnglish: Bool) {
         guard panel == nil else { return }
-        let size = NSSize(width: 250, height: 54)
+        let size = NSSize(width: 310, height: 54)
         let panel = NSPanel(
             contentRect: NSRect(origin: origin(for: size), size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -33,19 +36,46 @@ final class RecordingControlPanelController {
         panel.contentView = NSHostingView(rootView: RecordingControlView(
             status: status,
             isEnglish: isEnglish,
+            onPause: { [weak self] in self?.togglePause() },
             onStop: { [weak self] in self?.onStop?() }
         ))
         self.panel = panel
     }
 
-    func present(isEnglish: Bool) {
+    @objc private func togglePause() {
+        status.togglePause()
+        onPause?(status.paused)
+        item?.menu?.items.first?.title = pauseLabel
+    }
+
+    private var pauseLabel: String {
+        status.paused ? (english ? "Resume" : "继续") : (english ? "Pause" : "暂停")
+    }
+
+    @objc private func stop() { onStop?() }
+
+    func present(isEnglish: Bool, menuOnly: Bool) {
+        english = isEnglish
+        status.start()
+        if menuOnly {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.button?.title = "🔴"
+            item.button?.toolTip = isEnglish ? "ChatOS Recording" : "ChatOS 录屏"
+            let menu = NSMenu()
+            menu.addItem(withTitle: pauseLabel, action: #selector(togglePause), keyEquivalent: "").target = self
+            menu.addItem(withTitle: english ? "Stop recording" : "停止录屏", action: #selector(stop), keyEquivalent: "").target = self
+            item.menu = menu
+            self.item = item
+            return
+        }
         prepare(isEnglish: isEnglish)
         guard let panel else { return }
-        status.start()
         panel.orderFrontRegardless()
     }
 
     func dismiss() {
+        if let item { NSStatusBar.system.removeStatusItem(item) }
+        item = nil
         status.stop()
         panel?.orderOut(nil)
         panel = nil
@@ -68,7 +98,16 @@ private final class RecordingControlStatus: ObservableObject {
     private var task: Task<Void, Never>?
     private var startedAt = Date()
 
+    @Published var paused = false
+
+    func togglePause() {
+        if paused { startedAt = Date().addingTimeInterval(-elapsed) }
+        else { elapsed = Date().timeIntervalSince(startedAt) }
+        paused.toggle()
+    }
+
     func start() {
+        paused = false
         startedAt = Date()
         elapsed = 0
         task?.cancel()
@@ -76,6 +115,7 @@ private final class RecordingControlStatus: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
+                if paused { continue }
                 elapsed = Date().timeIntervalSince(startedAt)
             }
         }
@@ -90,6 +130,7 @@ private final class RecordingControlStatus: ObservableObject {
 private struct RecordingControlView: View {
     @ObservedObject var status: RecordingControlStatus
     let isEnglish: Bool
+    let onPause: () -> Void
     let onStop: () -> Void
 
     var body: some View {
@@ -98,10 +139,13 @@ private struct RecordingControlView: View {
                 .shadow(color: .red.opacity(0.5), radius: 4)
             Text(formattedElapsed)
                 .font(.system(size: 14, weight: .semibold, design: .monospaced))
-            Text(isEnglish ? "Recording" : "正在录制")
+            Text(status.paused ? (isEnglish ? "Paused" : "已暂停") : (isEnglish ? "Recording" : "正在录制"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
             Spacer()
+            Button(action: onPause) {
+                Image(systemName: status.paused ? "play.fill" : "pause.fill")
+            }
             Button(action: onStop) {
                 Image(systemName: "stop.fill")
                     .foregroundStyle(.white)
@@ -112,7 +156,7 @@ private struct RecordingControlView: View {
             .help(isEnglish ? "Stop recording" : "停止录屏")
         }
         .padding(.horizontal, 14)
-        .frame(width: 250, height: 54)
+        .frame(width: 310, height: 54)
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.16), lineWidth: 1)

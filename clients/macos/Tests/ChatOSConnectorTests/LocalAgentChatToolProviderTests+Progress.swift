@@ -14,7 +14,6 @@ extension LocalAgentChatToolProviderTests {
             ownerUserID: "alice",
             draft: .init(name: "执行者", rolePrompt: "执行 Todo。", modelConfigID: "model")
         )
-        XCTAssertNotEqual(agent.draft.professionKey, "project_manager")
         let room = try await store.createRoom(
             ownerUserID: "alice",
             projectID: "todo-status-project",

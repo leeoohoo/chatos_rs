@@ -26,8 +26,7 @@ extension LocalAgentGroupChatSchedulerTests {
         let manager = try await store.createAgent(
             ownerUserID: "alice",
             draft: .init(
-                name: "项目经理", rolePrompt: "推进后续任务。", modelConfigID: "model-1",
-                professionKey: "project_manager"
+                name: "项目经理", rolePrompt: "推进后续任务。", modelConfigID: "model-1"
             )
         )
         let worker = try await store.createAgent(

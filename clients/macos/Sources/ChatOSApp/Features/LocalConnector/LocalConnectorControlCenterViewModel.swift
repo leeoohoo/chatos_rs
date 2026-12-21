@@ -559,7 +559,7 @@ final class LocalConnectorControlCenterViewModel: ObservableObject {
     }
 
     func createModelProvider(_ draft: LocalConnectorModelProviderDraft) {
-        performAction(successNotice: "供应商已添加，正在同步模型目录。") {
+        performAction(successNotice: "已添加本机模型。") {
             try await self.service.createModelProvider(draft)
             try Task.checkCancellation()
             async let providers = self.service.fetchModelProviders()

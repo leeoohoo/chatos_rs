@@ -88,6 +88,7 @@ async fn oversized_thread_record_uses_splitter_without_pending_decrement_on_fail
             cloud_resume_kind: None,
         },
         pending_before_count: 1,
+        dispatch_version: None,
         selection,
     };
     let job = start_thread_summary_job(
@@ -347,4 +348,116 @@ async fn late_success_callback_acknowledges_an_already_failed_summary_job() {
             .await
             .expect("late terminal callback is acknowledged");
     assert!(outcome.is_none());
+}
+
+#[tokio::test]
+async fn concurrent_summary_starts_commit_one_job_and_no_failed_placeholders() {
+    let Some(pool) = pool().await else { return };
+    let suffix = Uuid::new_v4().to_string();
+    let tenant = format!("tenant-{suffix}");
+    let source = format!("source-{suffix}");
+    let thread_id = format!("thread-{suffix}");
+    let thread = thread(&pool, &tenant, &source, &thread_id).await;
+    let request = BatchSyncRecordsRequest {
+        tenant_id: tenant.clone(),
+        source_id: source.clone(),
+        project_partition_key: "__none__".to_string(),
+        runtime_context_assertion: "repository-test".to_string(),
+        records: vec![UpsertRecordInput {
+            id: format!("record-{suffix}"),
+            external_record_id: None,
+            role: "user".to_string(),
+            record_type: "message".to_string(),
+            content: "one input".to_string(),
+            structured_payload: None,
+            metadata: Some(json!({"conversation_turn_id": format!("turn-{suffix}")})),
+            created_at: "2026-11-09T00:00:00Z".to_string(),
+        }],
+    };
+    crate::repositories::records::batch_sync_records(&test_config(), &pool, &thread_id, &request)
+        .await
+        .unwrap();
+    use crate::repositories::{derived_events, thread_partitions};
+    let events = derived_events::claim_publish_batch_for_scope(
+        &pool,
+        "concurrent-publisher",
+        300,
+        10,
+        Some(&tenant),
+        Some(&source),
+    )
+    .await
+    .unwrap();
+    let event = events
+        .iter()
+        .find(|e| e.event_kind == "thread_summary_requested")
+        .unwrap();
+    assert!(derived_events::mark_published(&pool, event).await.unwrap());
+    let records =
+        crate::repositories::records::list_pending_records(&pool, &tenant, &source, &thread_id, 10)
+            .await
+            .unwrap();
+    let ctx = ThreadSummaryExecutionContext {
+        thread,
+        settings: SummaryJobSettings {
+            token_limit: 500,
+            source_batch_token_limit: 500,
+            cloud_owner_entity_id: None,
+            cloud_resume_kind: None,
+        },
+        pending_before_count: 1,
+        dispatch_version: Some(event.dispatch_version),
+        selection: select_pending_records_for_summary(records, 500),
+    };
+    assert_eq!(ctx.selection.selected.len(), 1);
+    // A stale selection must not leave even the first record reserved.
+    let mut stale = ctx.clone();
+    let mut missing = stale.selection.selected[0].clone();
+    missing.id = format!("missing-{suffix}");
+    stale.selection.selected.push(missing);
+    let error = start_thread_summary_job(
+        &pool,
+        &tenant,
+        &source,
+        &thread_id,
+        &stale,
+        "database_worker",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("expected 2, claimed 1"), "{error}");
+    let pending =
+        crate::repositories::records::list_pending_records(&pool, &tenant, &source, &thread_id, 10)
+            .await
+            .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].summary_status, "pending");
+    let starts = futures_util::future::join_all((0..8).map(|_| {
+        start_thread_summary_job(&pool, &tenant, &source, &thread_id, &ctx, "database_worker")
+    }))
+    .await;
+    assert_eq!(starts.iter().filter(|job| job.is_ok()).count(), 1);
+    assert!(starts
+        .iter()
+        .filter_map(|job| job.as_ref().err())
+        .all(|error| error.contains("slot already occupied")));
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE status='failed') FROM engine_job_runs \
+         WHERE tenant_id=$1 AND source_id=$2 AND thread_id=$3 AND job_type='summary'",
+    )
+    .bind(&tenant)
+    .bind(&source)
+    .bind(&thread_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 0));
+    // A still-running job protects its partition even after the lease time.
+    sqlx::query("UPDATE engine_thread_summary_partitions SET summary_lock_expires_at=now() WHERE tenant_id=$1 AND thread_id=$2")
+        .bind(&tenant).bind(&thread_id).execute(&pool).await.unwrap();
+    let ready =
+        thread_partitions::list_ready_summary_dispatches(&pool, 1000, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+    assert!(!ready.iter().any(|d| d.thread_id == thread_id));
 }

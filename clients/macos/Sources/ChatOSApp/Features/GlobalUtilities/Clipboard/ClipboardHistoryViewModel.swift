@@ -19,6 +19,8 @@ enum ClipboardThumbnailPolicy {
 
 @MainActor
 final class ClipboardHistoryViewModel: ObservableObject {
+    @Published var group: String? { didSet { selectedIndex = 0 } }
+    var groups: [String] { Set(entries.compactMap(\.favoriteGroup)).sorted() }
     @Published var query = ""
     @Published private(set) var entries: [ClipboardHistoryEntry] = []
     @Published private(set) var selectedIndex = 0
@@ -36,12 +38,16 @@ final class ClipboardHistoryViewModel: ObservableObject {
     }
 
     private let store: ClipboardHistoryStore
+    private let pasteboard: NSPasteboard
+    var retentionDays = 30
+    private var restoring = false
     private var refreshTask: Task<Void, Never>?
     private var refreshGeneration: UUID?
     private var thumbnailTasks: [UUID: ThumbnailLoad] = [:]
     private var thumbnailRecency: [UUID] = []
 
-    init(store: ClipboardHistoryStore) {
+    init(store: ClipboardHistoryStore, pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
         self.store = store
     }
 
@@ -52,8 +58,11 @@ final class ClipboardHistoryViewModel: ObservableObject {
 
     var filteredEntries: [ClipboardHistoryEntry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return entries }
-        return entries.filter { entry in
+        let values = group.map { selected in entries.filter {
+            selected.isEmpty ? $0.isPinned : $0.favoriteGroup == selected
+        } } ?? entries
+        guard !trimmed.isEmpty else { return values }
+        return values.filter { entry in
             entry.textPreview?.localizedCaseInsensitiveContains(trimmed) == true
                 || entry.sourceApplicationBundleID?.localizedCaseInsensitiveContains(trimmed) == true
                 || entry.kind.rawValue.localizedCaseInsensitiveContains(trimmed)
@@ -61,6 +70,7 @@ final class ClipboardHistoryViewModel: ObservableObject {
     }
 
     func prepareForPresentation() {
+        group = nil
         query = ""
         selectedIndex = 0
         errorMessage = nil
@@ -85,9 +95,13 @@ final class ClipboardHistoryViewModel: ObservableObject {
                 let values = try await store.entries()
                 try Task.checkCancellation()
                 guard self?.refreshGeneration == generation else { return }
+                let selected = self?.selectedID
+                if let group = self?.group, !group.isEmpty, !values.contains(where: { $0.favoriteGroup == group }) {
+                    self?.group = nil
+                }
                 self?.entries = values
+                self?.reselect(selected)
                 self?.pruneThumbnailCache(validEntries: values)
-                self?.selectedIndex = min(self?.selectedIndex ?? 0, max(0, values.count - 1))
                 self?.errorMessage = nil
             } catch is CancellationError {
                 return
@@ -98,10 +112,31 @@ final class ClipboardHistoryViewModel: ObservableObject {
         }
     }
 
+    var selectedID: UUID? {
+        let values = filteredEntries
+        return values.indices.contains(selectedIndex) ? values[selectedIndex].id : nil
+    }
+
+    private func reselect(_ id: UUID?) {
+        let values = filteredEntries
+        selectedIndex = id.flatMap { id in values.firstIndex { $0.id == id } }
+            ?? min(selectedIndex, max(0, values.count - 1))
+    }
+
     func entryWasStored(_ entry: ClipboardHistoryEntry) {
-        entries.removeAll { $0.id == entry.id }
-        entries.insert(entry, at: entry.isPinned ? 0 : entries.firstIndex(where: { !$0.isPinned }) ?? entries.count)
-        selectedIndex = min(selectedIndex, max(0, filteredEntries.count - 1))
+        let selected = selectedID
+        let cutoff = Date().addingTimeInterval(-Double(retentionDays) * 86_400)
+        var next = entries.filter { $0.id != entry.id && ($0.isPinned || $0.updatedAt >= cutoff) }
+        let pinnedCount = next.prefix(while: \.isPinned).count
+        next.insert(entry, at: entry.isPinned ? 0 : pinnedCount)
+        let limit = pinnedCount + (entry.isPinned ? 1 : 0) + ClipboardHistoryStore.recentLimit
+        if next.count > limit {
+            next.removeLast(next.count - limit)
+            pruneThumbnailCache(validEntries: next)
+        }
+        if next.count < entries.count { pruneThumbnailCache(validEntries: next) }
+        entries = next
+        reselect(selected)
     }
 
     func thumbnail(for entry: ClipboardHistoryEntry) -> NSImage? {
@@ -164,22 +199,52 @@ final class ClipboardHistoryViewModel: ObservableObject {
         selectedIndex = index
     }
 
-    func restoreSelected() {
+    func restoreSelected(plainText: Bool = false) {
         let values = filteredEntries
         guard values.indices.contains(selectedIndex) else { return }
-        restore(values[selectedIndex])
+        restore(values[selectedIndex], plainText: plainText)
     }
 
-    func restore(_ entry: ClipboardHistoryEntry) {
+    func restore(_ entry: ClipboardHistoryEntry, plainText: Bool = false) {
+        guard !restoring else { return }
+        restoring = true
         Task { [weak self, store] in
+            guard let self else { return }
+            defer { restoring = false }
             do {
                 let payload = try await store.payload(for: entry)
-                try Self.writeToPasteboard(payload, entryID: entry.id)
-                self?.errorMessage = nil
-                self?.onRestoreSucceeded?()
+                let value: ClipboardHistoryPayload
+                switch (plainText, payload) {
+                case (true, .files(let files)): value = .text(files.map(\.path).joined(separator: "\n"))
+                case (true, .url(let url)): value = .text(url.absoluteString)
+                case (true, .image): return
+                default: value = payload
+                }
+                try writeToPasteboard(value, entryID: entry.id)
+                let change = pasteboard.changeCount
+                errorMessage = nil
+                // Copying succeeded even if the history was cleared in the meantime.
+                if let updated = try? await store.recordUse(id: entry.id) {
+                    entryWasStored(updated)
+                    reselect(entry.id)
+                }
+                guard pasteboard.changeCount == change,
+                      pasteboard.string(forType: ClipboardHistoryMonitor.restoredMarkerType) == entry.id.uuidString else { return }
+                onRestoreSucceeded?()
             } catch {
-                self?.errorMessage = error.localizedDescription
+                errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    func assignGroup(_ name: String, to id: UUID) {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                try await store.setPinned(true, id: id, group: trimmed)
+                refresh()
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
@@ -216,18 +281,11 @@ final class ClipboardHistoryViewModel: ObservableObject {
     }
 
     func clearHistory() {
-        Task { [weak self, store] in
+        Task {
             do {
                 try await store.clear()
-                self?.entries = []
-                self?.thumbnailTasks.values.forEach { $0.task.cancel() }
-                self?.thumbnailTasks.removeAll()
-                self?.imageThumbnails.removeAll()
-                self?.thumbnailRecency.removeAll()
-                self?.selectedIndex = 0
-            } catch {
-                self?.errorMessage = error.localizedDescription
-            }
+                refresh()
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
@@ -247,11 +305,10 @@ final class ClipboardHistoryViewModel: ObservableObject {
         return url.deletingPathExtension().lastPathComponent
     }
 
-    private static func writeToPasteboard(
+    private func writeToPasteboard(
         _ payload: ClipboardHistoryPayload,
         entryID: UUID
     ) throws {
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         let wrotePayload = switch payload {
         case let .text(value):
