@@ -47,6 +47,7 @@ final class ConversationSessionViewModel: ObservableObject {
 
     let composerState = ConversationComposerState()
     let timelineObservationState = ConversationTimelineObservationState()
+    let liveTasks = ConversationLiveTasks()
     private(set) var timelineItems: [ConversationTimelineItem]
     private(set) var timelineItemsBuildCount = 0
 
@@ -668,6 +669,7 @@ final class ConversationSessionViewModel: ObservableObject {
     }
 
     private func cancelTaskGraphAvailabilityRequests() {
+        liveTasks.stop(in: self)
         let activeTurnIDs = Set(taskGraphAvailabilityTasks.keys)
         taskGraphAvailabilityTasks.values.forEach { $0.cancel() }
         taskGraphAvailabilityTasks.removeAll()
@@ -722,19 +724,21 @@ final class ConversationSessionViewModel: ObservableObject {
         timelineObservationState.invalidate()
     }
 
-    private func rebuildTimelineItems() {
+    func rebuildTimelineItems() {
         let promptsByTurnID = Dictionary(uniqueKeysWithValues: turns.map {
             ($0.id, prompts(for: $0.id))
         })
         timelineItems = ConversationTimelineItem.build(
             turns: turns,
             promptsByTurnID: promptsByTurnID,
-            unattachedPrompts: unattachedPendingPrompts
+            unattachedPrompts: unattachedPendingPrompts,
+            liveTasks: liveTasks.cards
         )
         timelineItemsBuildCount += 1
     }
 
     private func preloadTaskGraphAvailability(for turns: [ConversationTurn]) {
+        if isActive && isLocalAgentRuntimeReady { liveTasks.sync(turns, in: self) }
         let currentTurnIDs = Set(turns.map(\.id))
         let cachedTurnIDs = Set(taskGraphAvailability.keys)
             .union(taskGraphAvailabilityTasks.keys)

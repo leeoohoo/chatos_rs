@@ -34,6 +34,7 @@ extension ConversationSessionViewModel {
                             // A task can start without a conversation writeback. Only recheck
                             // loaded candidates whose last page had no local graph.
                             let missing = turnIDs.intersection(self.missingTaskGraphTurnIDs)
+                            self.liveTasks.observe(turnIDs.subtracting(missing), in: self)
                             if !missing.isEmpty {
                                 self.enqueueLiveHistoryRefresh(missing, activation: activation)
                             }

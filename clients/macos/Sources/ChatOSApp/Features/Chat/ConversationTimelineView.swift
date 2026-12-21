@@ -182,15 +182,16 @@ private struct ConversationTimelineContentView: View {
                     // on macOS, including across the conversation header and title bar.
                     .clipped()
 
-                    if conversation.unreadNewerCount > 0 {
+                    if conversation.unreadNewerCount > 0 || !isPinnedToBottom {
                         Button(
-                            language.localized(
-                                "\(conversation.unreadNewerCount) 条新任务动态",
-                                english: "\(conversation.unreadNewerCount) new task updates"
-                            ),
+                            conversation.unreadNewerCount > 0
+                                ? language.localized(
+                                    "\(conversation.unreadNewerCount) 条新消息",
+                                    english: "\(conversation.unreadNewerCount) new messages"
+                                )
+                                : language.localized("回到最新消息", english: "Jump to Latest"),
                             systemImage: "arrow.down"
                         ) {
-                            conversation.markNewerContentRead()
                             scrollToBottom(using: proxy)
                         }
                         .buttonStyle(.borderedProminent)
@@ -223,14 +224,16 @@ private struct ConversationTimelineContentView: View {
                     positionInitialTimeline(using: proxy)
                     applyFocusRequest(using: proxy)
                 }
-                .onChange(of: timelineUpdateToken) { previous, current in
+                .onChange(of: isInspectingWorkspace) { _, inspecting in
+                    if !inspecting && isPinnedToBottom { scrollToBottomAfterLayout(using: proxy) }
+                }
+                .onChange(of: timelineUpdateToken) { _, _ in
                     guard !isInspectingWorkspace else { return }
                     guard hasPositionedInitialTimeline else {
                         positionInitialTimeline(using: proxy)
                         return
                     }
-                    guard conversation.unreadNewerCount == 0,
-                          previous.id != current.id || isPinnedToBottom else { return }
+                    guard isPinnedToBottom, conversation.unreadNewerCount == 0 else { return }
                     scrollToBottomAfterLayout(using: proxy)
                 }
                 .onChange(of: conversation.selectedTurnID) { _, selectedTurnID in
@@ -261,6 +264,7 @@ private struct ConversationTimelineContentView: View {
     private struct TimelineUpdate: Equatable {
         var id: String?
         var revision: Int64?
+        var count: Int
     }
 
     private var timelineUpdateToken: TimelineUpdate {
@@ -269,7 +273,7 @@ private struct ConversationTimelineContentView: View {
         case let .reply(turn, _), let .additionalUser(turn, _), let .user(turn, _): turn.revision
         case .prompt, nil: nil
         }
-        return TimelineUpdate(id: item?.id, revision: revision)
+        return TimelineUpdate(id: item?.id, revision: revision, count: conversation.timelineItems.count)
     }
 
     @ViewBuilder
@@ -299,6 +303,7 @@ private struct ConversationTimelineContentView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     TaskAgentReplyView(
                         reply: reply,
+                        live: conversation.liveTasks.card(for: reply, turnID: turn.id),
                         expandedSection: expandedSection(for: reply),
                         projectRootPath: projectRootPath,
                         onToggleInspector: { section in

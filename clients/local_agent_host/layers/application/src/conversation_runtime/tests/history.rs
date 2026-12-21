@@ -355,6 +355,7 @@ fn conversation_history_prefers_committed_callback_to_stale_memory_card() {
             pending_turn_ids: None,
             unavailable_turn_ids: Vec::new(),
             task_graph_turn_ids: None,
+            active_task_turn_ids: None,
             conversation: LocalConversationRecord {
                 conversation_id: "conversation-1".to_string(),
                 owner_user_id: "user-1".to_string(),

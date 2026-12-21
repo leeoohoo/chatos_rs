@@ -121,6 +121,7 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
     public var isTaskGraphAvailable: Bool
     // Page-local observation. Never persist this with the capability flag.
     public var hasStoredTaskGraph: Bool?
+    public var hasActiveTaskGraph: Bool?
     public var status: TurnStatus
     public var startedAt: Date
     public var completedAt: Date?
@@ -138,6 +139,7 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
         messageTaskLookup: MessageTaskLookup? = nil,
         isTaskGraphAvailable: Bool = true,
         hasStoredTaskGraph: Bool? = nil,
+        hasActiveTaskGraph: Bool? = nil,
         status: TurnStatus,
         startedAt: Date,
         completedAt: Date? = nil
@@ -154,6 +156,7 @@ public struct ConversationTurn: Identifiable, Codable, Sendable, Equatable {
         self.messageTaskLookup = messageTaskLookup
         self.isTaskGraphAvailable = isTaskGraphAvailable
         self.hasStoredTaskGraph = hasStoredTaskGraph
+        self.hasActiveTaskGraph = hasActiveTaskGraph
         self.status = status
         self.startedAt = startedAt
         self.completedAt = completedAt

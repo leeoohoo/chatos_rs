@@ -76,15 +76,26 @@ impl LocalAgentRuntime {
             .iter()
             .map(|turn| turn.turn_id.as_str())
             .collect::<Vec<_>>();
-        page.task_graph_turn_ids = self
+        if let Ok(presence) = self
             .store
-            .task_graph_turn_ids(
+            .task_graph_presence(
                 &page.conversation.owner_user_id,
                 &page.conversation.conversation_id,
                 &turn_ids,
             )
             .await
-            .ok();
+        {
+            let mut visible = Vec::with_capacity(presence.len());
+            let mut active = Vec::new();
+            for (id, unfinished) in presence {
+                if unfinished {
+                    active.push(id.clone());
+                }
+                visible.push(id);
+            }
+            page.task_graph_turn_ids = Some(visible);
+            page.active_task_turn_ids = Some(active);
+        }
         chatos_local_agent_domain::conversation_presentation::project_history(&mut page);
         Ok(page)
     }

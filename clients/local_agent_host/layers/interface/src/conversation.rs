@@ -700,6 +700,10 @@ pub struct LocalConversationHistoryPage {
     /// Absent for older hosts or when availability could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_graph_turn_ids: Option<Vec<String>>,
+    /// Subset of the visible graph turns with unfinished work. This is a
+    /// presentation hint, independent of the graph's notification policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_task_turn_ids: Option<Vec<String>>,
     pub conversation: LocalConversationRecord,
     pub turns: Vec<LocalConversationTurnRecord>,
     pub messages: Vec<LocalConversationMessageRecord>,

@@ -582,6 +582,24 @@ final class ConversationHistoryStoreTests: XCTestCase {
         XCTAssertTrue(snapshot.turns.isEmpty)
     }
 
+    func testBackfillAndReplacementGenerationsDoNotInflateUnreadCount() async {
+        let store = ConversationHistoryStore()
+        var current = turn(id: "current", sequence: 3)
+        current.assistantReplies = [.init(message: current.finalAssistantMessage!, replacementKey: "graph:one")]
+        await store.mergePage(.init(turns: [current], olderCursor: nil, hasOlder: false,
+                                    snapshotRevision: 1, requestGeneration: 1), sessionID: "session-a")
+        await store.setViewportAnchor(.init(turnID: current.id, relativeOffset: 0, isPinnedToBottom: false),
+                                      sessionID: "session-a")
+        current.revision += 1
+        current.assistantReplies = [.init(message: .init(id: "v2", role: .assistant, text: "updated", createdAt: Date()),
+                                          replacementKey: "graph:one")]
+        await store.mergePage(.init(turns: [turn(id: "older", sequence: 1), current], olderCursor: nil, hasOlder: false,
+                                    snapshotRevision: 2, requestGeneration: 2), sessionID: "session-a")
+        let snapshot = await store.snapshot(sessionID: "session-a")
+        XCTAssertEqual(snapshot.turns.count, 2)
+        XCTAssertEqual(snapshot.unreadNewerCount, 0)
+    }
+
     private func turn(
         id: String,
         sessionID: String = "session-a",

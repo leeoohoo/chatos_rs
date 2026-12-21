@@ -154,6 +154,7 @@ impl Transcript {
             pending_turn_ids: self.latest.then(|| visible_pending(&turns, self.pending)),
             unavailable_turn_ids,
             task_graph_turn_ids: None,
+            active_task_turn_ids: None,
             conversation,
             turns,
             messages: self.messages,

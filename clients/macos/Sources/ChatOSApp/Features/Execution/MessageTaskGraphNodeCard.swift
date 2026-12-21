@@ -176,24 +176,7 @@ struct MessageTaskGraphNodeCard: View {
         )
     }
 
-    private var currentActivity: MessageTaskRunActivity? {
-        if let activity = node.task.lastRun?.activity { return activity }
-        let waiting = node.task.prerequisiteTasks.filter { prerequisite in
-            !["completed", "succeeded", "success", "done"].contains(
-                prerequisite.status?.lowercased() ?? ""
-            )
-        }
-        guard !waiting.isEmpty,
-              ["pending", "ready", "queued"].contains(node.task.normalizedStatus) else {
-            return nil
-        }
-        let names = waiting.prefix(2).map { $0.title ?? $0.id }.joined(separator: "、")
-        return .init(
-            kind: .waitingDependency,
-            detail: names,
-            startedAt: node.task.updatedAt
-        )
-    }
+    private var currentActivity: MessageTaskRunActivity? { node.task.currentDisplayActivity }
 
     private var statusColor: Color {
         if node.task.writeLockBlocker != nil

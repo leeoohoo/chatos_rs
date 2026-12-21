@@ -85,6 +85,7 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         func decode(_ input: [String: Any]) throws -> LocalAgentConversationHistoryPage {
             try JSONDecoder().decode(LocalAgentConversationHistoryPage.self, from: JSONSerialization.data(withJSONObject: input))
         }
+        page["active_task_turn_ids"] = ["turn-1"]
         let projected = try decode(page)
         XCTAssertEqual(projected.nextBeforeCursor, "opaque-page-2")
         XCTAssertNil(projected.unavailableTurnIDs)
@@ -98,9 +99,11 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         let original = await service.mapTurns(try decode(page))
         XCTAssertEqual(turns, original)
         XCTAssertEqual(turns.map(\.hasStoredTaskGraph), [true, false])
+        XCTAssertEqual(turns.map(\.hasActiveTaskGraph), [true, false])
+        page.removeValue(forKey: "active_task_turn_ids")
         page.removeValue(forKey: "task_graph_turn_ids")
         let legacy = await service.mapTurns(try decode(page))
-        XCTAssertTrue(legacy.allSatisfy { $0.hasStoredTaskGraph == nil })
+        XCTAssertTrue(legacy.allSatisfy { $0.hasStoredTaskGraph == nil && $0.hasActiveTaskGraph == nil })
         let turn = try XCTUnwrap(turns.first)
         XCTAssertEqual(turn.assistantReplies.map(\.id), [
             "callback", "latest-main", "delivery", "legacy::task-A", "legacy::task-B", "review:2",

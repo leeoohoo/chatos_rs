@@ -476,6 +476,7 @@ struct LocalAgentVisibleReply: Decodable, Sendable, Equatable {
 public struct LocalAgentConversationHistoryPage: Decodable, Sendable, Equatable {
     let visibleReplies: [LocalAgentVisibleReply]?
     let taskGraphTurnIDs: Set<String>?
+    let activeTaskTurnIDs: Set<String>?
     let pendingTurnIDs: Set<String>?
     let unavailableTurnIDs: Set<String>?
     public let conversation: LocalAgentConversationRecord
@@ -489,6 +490,7 @@ public struct LocalAgentConversationHistoryPage: Decodable, Sendable, Equatable 
         case nextBeforeCursor = "next_before_cursor"
         case visibleReplies = "visible_replies"
         case taskGraphTurnIDs = "task_graph_turn_ids"
+        case activeTaskTurnIDs = "active_task_turn_ids"
         case pendingTurnIDs = "pending_turn_ids"
         case unavailableTurnIDs = "unavailable_turn_ids"
     }

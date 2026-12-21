@@ -699,6 +699,7 @@ public actor NativeLocalAgentConversationService:
                 ),
                 isTaskGraphAvailable: true,
                 hasStoredTaskGraph: page.taskGraphTurnIDs?.contains(turn.turnID),
+                hasActiveTaskGraph: page.activeTaskTurnIDs?.contains(turn.turnID),
                 status: status,
                 startedAt: Date(timeIntervalSince1970: Double(turn.createdAtUnixMs) / 1_000),
                 completedAt: status == .streaming ? nil

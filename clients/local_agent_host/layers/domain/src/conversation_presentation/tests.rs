@@ -74,3 +74,55 @@ fn display_text_uses_safe_fields_and_legacy_task_fallbacks() {
         "one\ntwo"
     );
 }
+
+#[test]
+fn group_delivery_recovers_complete_markdown_only_from_the_matching_visible_run() {
+    let mut page = fixture();
+    let mut callback = page.messages[3].clone();
+    callback.message_id = "report".into();
+    callback.metadata = json!({"graph_id":"g","task_runner_async":{
+        "task_id":"t","run_id":"r","event":"task.completed"
+    }});
+    let full = format!(
+        "|服务|结果|\n|---|---|\n|SSO|{}|\n|末行|通过|",
+        "详".repeat(17_000)
+    );
+    callback.content = json!(full);
+    let preview = crate::task_callback_display::truncate_chars(&full, 420);
+    let summary = format!("全部 1 个任务均已完成。\n\n- 构建 [已完成]：{preview}");
+    let mut group = callback.clone();
+    group.message_id = "task-graph:g:1".into();
+    group.metadata = json!({"graph_id":"g"});
+    group.content = json!({"type":"task_graph_terminal","summary":summary,"delivery_text":null,
+        "tasks":[{"task_id":"t","run_id":"r","status":"succeeded","display_status":"completed",
+        "title":"构建","summary":preview,"terminal_outcome":{"reasoning":"hidden"}}]});
+    let mut previous = callback.clone();
+    previous.message_id = "old".into();
+    previous.metadata["task_runner_async"]["run_id"] = json!("old");
+    previous.content = json!("wrong run");
+    page.messages = vec![group, callback, previous];
+    let raw = page.messages.clone();
+    project_history(&mut page);
+    let text = |page: &LocalConversationHistoryPage| {
+        page.visible_replies
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|r| r.message_id == "task-graph:g:1")
+            .unwrap()
+            .text
+            .clone()
+            .unwrap()
+    };
+    let expanded = text(&page);
+    assert!(expanded.ends_with(&full));
+    assert!(!expanded.contains("wrong run") && !expanded.contains("hidden"));
+    assert_eq!(page.messages, raw);
+    page.messages[0].content["delivery_text"] = json!("explicit delivery");
+    project_history(&mut page);
+    assert_eq!(text(&page), "explicit delivery");
+    page.messages[0].content["delivery_text"] = json!(summary);
+    page.messages[1].metadata["graph_id"] = json!("different");
+    project_history(&mut page);
+    assert_eq!(text(&page), summary);
+}

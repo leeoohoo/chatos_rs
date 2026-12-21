@@ -345,7 +345,9 @@ async fn history_observes_local_graphs_for_only_the_visible_turns_and_owner() {
             let HostResult::ConversationHistory { page } = result else {
                 panic!("history")
             };
-            page.task_graph_turn_ids.expect("availability")
+            let visible = page.task_graph_turn_ids.expect("availability");
+            assert_eq!(page.active_task_turn_ids.as_ref(), Some(&visible));
+            visible
         }
     };
     assert!(history("empty", vec![]).await.is_empty());
@@ -371,7 +373,7 @@ async fn history_observes_local_graphs_for_only_the_visible_turns_and_owner() {
     assert!(history("target", vec!["next".into()]).await.is_empty());
     for (owner, conversation) in [("user-2", "conv"), ("user-1", "other")] {
         assert!(storage
-            .task_graph_turn_ids(owner, conversation, &["turn"])
+            .task_graph_presence(owner, conversation, &["turn"])
             .await
             .unwrap()
             .is_empty());

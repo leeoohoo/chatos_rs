@@ -110,3 +110,24 @@ enum MessageTaskRunActivityPresentation {
         status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     }
 }
+
+extension MessageTask {
+    var currentDisplayActivity: MessageTaskRunActivity? {
+        if let activity = self.lastRun?.activity { return activity }
+        let waiting = self.prerequisiteTasks.filter { prerequisite in
+            !["completed", "succeeded", "success", "done"].contains(
+                prerequisite.status?.lowercased() ?? ""
+            )
+        }
+        guard !waiting.isEmpty,
+              ["pending", "ready", "queued"].contains(self.normalizedStatus) else {
+            return nil
+        }
+        let names = waiting.prefix(2).map { $0.title ?? $0.id }.joined(separator: "、")
+        return .init(
+            kind: .waitingDependency,
+            detail: names,
+            startedAt: self.updatedAt
+        )
+    }
+}

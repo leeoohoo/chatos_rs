@@ -206,6 +206,9 @@ public actor ConversationHistoryStore {
         into state: inout SessionState
     ) -> MergeResult {
         var result = MergeResult()
+        // A wider transcript page can fill in history above the current viewport.
+        // Backfilled turns are not new messages below the reader.
+        let anchor = state.viewportAnchor.flatMap { state.turnsByID[$0.turnID] }
 
         for incomingTurn in incomingTurns {
             var turn = incomingTurn
@@ -213,7 +216,9 @@ public actor ConversationHistoryStore {
 
             guard let existing = state.turnsByID[turn.id] else {
                 state.turnsByID[turn.id] = turn
-                result.newContentCount += 1
+                if anchor.map({ ConversationTurn.isOrderedBefore($0, turn) }) ?? true {
+                    result.newContentCount += 1
+                }
                 continue
             }
 
@@ -269,7 +274,9 @@ public actor ConversationHistoryStore {
 
     private static func visibleReplyIDs(for turn: ConversationTurn) -> Set<String> {
         if !turn.assistantReplies.isEmpty {
-            return Set(turn.assistantReplies.map(\.id))
+            return Set(turn.assistantReplies.map { reply in
+                reply.replacementKey.map { "replacement:\($0)" } ?? reply.id
+            })
         }
         return Set(turn.finalAssistantMessage.map { [$0.id] } ?? [])
     }

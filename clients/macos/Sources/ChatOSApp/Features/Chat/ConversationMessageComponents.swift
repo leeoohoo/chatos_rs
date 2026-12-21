@@ -205,6 +205,7 @@ enum TaskGraphDeliveryPresentation {
 struct TaskAgentReplyView: View {
     @Environment(\.chatLanguage) private var language
     let reply: ConversationAssistantReply
+    var live: ConversationLiveCard? = nil
     let expandedSection: TaskReplyInspectorSection?
     var projectRootPath: String? = nil
     let onToggleInspector: (TaskReplyInspectorSection) -> Void
@@ -220,15 +221,32 @@ struct TaskAgentReplyView: View {
                     Text(reply.message.createdAt, style: .time)
                         .appFont(.caption2)
                         .foregroundStyle(.tertiary)
-                    if let callback = reply.taskCallback {
+                    if let live {
+                        let title = MessageTaskRunActivityPresentation.title(
+                            forTaskStatus: live.status, fallback: live.activity?.kind,
+                            localized: { language.localized($0, english: $1) }
+                        ) ?? statusTitle(live.status)
+                        StatusCapsule(title: title, color: statusColor(live.status))
+                        if let start = live.startedAt {
+                            Text(start, style: .timer).appFont(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    } else if let callback = reply.taskCallback {
                         StatusCapsule(title: statusTitle(callback.status), color: statusColor(callback.status))
                     }
                     Spacer()
                 }
-                MarkdownDocumentView(
-                    markdown: reply.message.text,
-                    allowsTextSelection: true
-                )
+                if let live {
+                    Text(live.title).appFont(.callout.weight(.semibold)).textSelection(.enabled)
+                    if let detail = live.activity?.detail
+                        ?? MessageTaskRunActivityPresentation.operationLabel(live.activity?.operation) {
+                        Text(detail).appFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                } else {
+                    MarkdownDocumentView(
+                        markdown: reply.message.text,
+                        allowsTextSelection: true
+                    )
+                }
                 HStack(spacing: 14) {
                     inspectorButton(
                         title: "执行过程",

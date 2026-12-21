@@ -26,6 +26,8 @@ The [shared presentation fixture](fixtures/conversation-presentation-success.jso
 
 The optional `task_graph_turn_ids` lists the Turns on this page with at least one local task for the requested owner and conversation. An empty array means none of these Turns has a graph. If the Host omits the field (older Host or failed lookup), use the original on-demand checks. Apply the observation only to accepted Turns. A later page or task event can supersede it even at the same conversation version. Keep this separate from the client's ability to display tasks.
 
+The optional `active_task_turn_ids` is the subset of `task_graph_turn_ids` with unfinished tasks. Clients can use it to refresh live cards even when the notification policy suppresses start callbacks. An omitted field means the state is unknown. Live cards are transient UI and must never be persisted as messages.
+
 For a version or resource binding, send `get_conversation_context` with `header_only: true`. The Host reads the owner's conversation record and returns the existing `conversation` result with empty `turns`, `messages` and `attachments`. Omit the flag to inspect Turn state. Earlier v53 Hosts ignore the flag and return all Turns. Verify the returned owner and conversation before using either response.
 
 For a normal history page, the Host takes the conversation version and committed outbox snapshot before requesting Memory. It uses local Turns from the page overlays, including any that arrived during the remote read. Keep the earlier version so a concurrent change can still trigger a refresh.

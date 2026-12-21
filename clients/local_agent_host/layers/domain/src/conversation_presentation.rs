@@ -38,8 +38,25 @@ pub fn project_history(page: &mut LocalConversationHistoryPage) {
                 message.ordinal,
             )
         });
+        // Index only visible, user-facing reports in this turn. A retried task
+        // can have several runs and graph generations with the same task ID.
+        let reports = messages
+            .iter()
+            .filter_map(|message| {
+                let callback = &message.metadata["task_runner_async"];
+                if callback["event"] != "task.completed" {
+                    return None;
+                }
+                let key = (
+                    trimmed(&message.metadata["graph_id"])?,
+                    trimmed(&callback["task_id"])?,
+                    trimmed(&callback["run_id"])?,
+                );
+                Some((key, trimmed(&message.content)?))
+            })
+            .collect::<HashMap<_, _>>();
         for message in messages {
-            append_replies(message, &mut replies);
+            append_replies(message, &reports, &mut replies);
         }
     }
     page.visible_replies = Some(replies);
@@ -87,7 +104,46 @@ fn revision(value: &Value) -> Option<u64> {
     ((0.0..2_f64.powi(64)).contains(&number) && number.fract() == 0.0).then_some(number as u64)
 }
 
-fn append_replies(message: &Message, replies: &mut Vec<Reply>) {
+type TaskReports<'a> = HashMap<(&'a str, &'a str, &'a str), &'a str>;
+
+/// The stored summary deliberately limits each preview to 420 characters
+/// and the whole group to 16k. Expand from the already sanitized callbacks,
+/// never from raw outcomes, and keep Markdown blocks on their own lines.
+fn expanded_delivery(
+    message: &Message,
+    summary: &str,
+    tasks: &[Value],
+    reports: &TaskReports<'_>,
+) -> Option<String> {
+    let graph = graph_id(message)?;
+    if trimmed(&message.content["summary"]) != Some(summary) {
+        return None;
+    }
+    let headline = summary.split_once("\n\n")?.0;
+    let english = !super::task_callback_display::contains_cjk(&Value::String(headline.to_owned()));
+    let mut output = headline.to_owned();
+    let mut expanded = summary.chars().count() == 16_001 && summary.ends_with('…');
+    for task in tasks {
+        let title = trimmed(&task["title"])?;
+        let status = trimmed(&task["display_status"]).or_else(|| trimmed(&task["status"]))?;
+        let label = super::summary::localized_task_status(status, english);
+        output.push_str(&format!("\n\n### {title} [{label}]"));
+        let preview = trimmed(&task["summary"]);
+        let report = trimmed(&task["run_id"]).and_then(|run| {
+            reports
+                .get(&(graph, trimmed(&task["task_id"])?, run))
+                .copied()
+        });
+        if let Some(text) = report.or(preview) {
+            expanded |= report.is_some() && (report != preview || text.contains('\n'));
+            output.push_str("\n\n");
+            output.push_str(text);
+        }
+    }
+    expanded.then_some(output)
+}
+
+fn append_replies(message: &Message, reports: &TaskReports<'_>, replies: &mut Vec<Reply>) {
     let content = &message.content;
     let id = &message.message_id;
     let plan = if message.metadata["kind"] == "requirement_survey_status"
@@ -110,21 +166,22 @@ fn append_replies(message: &Message, replies: &mut Vec<Reply>) {
         task_index: None,
         expects_task_graph: callback || content["type"] == "task_graph_terminal",
     };
-    if !callback && content["type"] == "task_graph_terminal" && content["tasks"].is_array() {
+    if let Some(tasks) = content["tasks"]
+        .as_array()
+        .filter(|_| !callback && content["type"] == "task_graph_terminal")
+    {
         if let Some(summary) =
             trimmed(&content["delivery_text"]).or_else(|| trimmed(&content["summary"]))
         {
-            reply.text = Some(summary.to_owned());
+            reply.text = Some(
+                expanded_delivery(message, summary, tasks, reports)
+                    .unwrap_or_else(|| summary.to_owned()),
+            );
             replies.push(reply);
             return;
         }
         let start = replies.len();
-        for (index, task) in content["tasks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
+        for (index, task) in tasks.iter().enumerate() {
             let Some(task_id) = trimmed(&task["task_id"]) else {
                 continue;
             };

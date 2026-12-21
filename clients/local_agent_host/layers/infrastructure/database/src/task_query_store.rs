@@ -198,23 +198,27 @@ fn validate_page(
 
 // Keep the candidate set limited to the requested page. The source index can
 // seek each Turn directly, including when a conversation has a long history.
-pub(super) async fn graph_turn_ids(
+pub(super) async fn graph_presence(
     storage: &SqliteClientStorage,
     owner: &str,
     conversation: &str,
     turns: &[&str],
-) -> Result<Vec<String>, ClientStorageError> {
+) -> Result<Vec<(String, bool)>, ClientStorageError> {
     if turns.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_scalar(
-        "SELECT page.value FROM json_each(?) page WHERE EXISTS (\
-           SELECT 1 FROM local_task_graphs g JOIN local_tasks t ON t.graph_id=g.graph_id \
-           WHERE g.owner_user_id=? AND g.source_entity_type='conversation_turn' \
-             AND g.source_entity_id=page.value \
+    // Keep both probes short-circuiting. Terminal graphs need no JSON reads
+    // beyond the first matching task to establish graph presence.
+    sqlx::query_as(
+        "WITH scoped AS NOT MATERIALIZED (\
+           SELECT g.source_entity_id AS turn_id, t.status FROM local_task_graphs g \
+           JOIN local_tasks t ON t.graph_id=g.graph_id \
+           WHERE g.owner_user_id=?2 AND g.source_entity_type='conversation_turn' \
              AND json_type(t.input_json, '$.source_conversation_id')='text' \
-             AND trim(json_extract(t.input_json, '$.source_conversation_id'), char(9,10,11,12,13,32))=?\
-         ) ORDER BY page.key",
+             AND trim(json_extract(t.input_json, '$.source_conversation_id'), char(9,10,11,12,13,32))=?3\
+         ) SELECT page.value, EXISTS(SELECT 1 FROM scoped WHERE turn_id=page.value \
+              AND status IN ('pending','ready','running')) FROM json_each(?1) page \
+           WHERE EXISTS(SELECT 1 FROM scoped WHERE turn_id=page.value) ORDER BY page.key",
     )
     .bind(serde_json::to_string(turns)?)
     .bind(owner)

@@ -33,7 +33,8 @@ enum ConversationTimelineItem: Identifiable {
     static func build(
         turns: [ConversationTurn],
         promptsByTurnID: [String: [AskUserPrompt]],
-        unattachedPrompts: [AskUserPrompt]
+        unattachedPrompts: [AskUserPrompt],
+        liveTasks: [String: [ConversationLiveCard]] = [:]
     ) -> [ConversationTimelineItem] {
         ChatOSPerformanceSignpost.measure(.conversationTimelineBuild) {
             var messages: [PositionedMessage] = []
@@ -91,6 +92,15 @@ enum ConversationTimelineItem: Identifiable {
             }
 
             var items = messages.map(\.item)
+            // Live cards are not stored messages. Do not let their lack of an
+            // ordinal change how persisted messages from different turns sort.
+            for turn in turns {
+                guard let cards = liveTasks[turn.id] else { continue }
+                let replies = replies(for: turn)
+                for card in cards where !replies.contains(where: { card.matches($0.taskCallback) }) {
+                    items.append(.reply(turn: turn, reply: card.reply(for: turn)))
+                }
+            }
             let prompts = turns.flatMap { promptsByTurnID[$0.id] ?? [] } + unattachedPrompts
             for prompt in prompts.sorted(by: promptIsOrderedBefore) {
                 insert(prompt, into: &items, messages: messages)

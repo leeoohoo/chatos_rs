@@ -170,7 +170,7 @@ pub fn graph_summary_text(status: LocalTaskGraphStatus, tasks: &[Value], english
     )
 }
 
-fn localized_task_status(status: &str, english: bool) -> &'static str {
+pub(crate) fn localized_task_status(status: &str, english: bool) -> &'static str {
     match (english, status) {
         (true, "completed") => "completed",
         (true, "execution_failed") => "execution failed",

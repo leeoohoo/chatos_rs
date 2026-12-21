@@ -63,13 +63,13 @@ pub trait LocalAgentTaskStore: LocalDeliveryStore + Send + Sync {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
 
-    /// Read only the graph presence of the requested history turns, without loading Tasks or Runs.
-    async fn task_graph_turn_ids(
+    /// Return (turn ID, has unfinished tasks) for visible graphs without loading Tasks or Runs.
+    async fn task_graph_presence(
         &self,
         owner_user_id: &str,
         conversation_id: &str,
         turn_ids: &[&str],
-    ) -> Result<Vec<String>, ClientStorageError>;
+    ) -> Result<Vec<(String, bool)>, ClientStorageError>;
 
     /// Resolve one breadth of the graph under the same scope as get_task_for_conversation.
     /// For each visible Task, return its graph-local prerequisite IDs in stable order.

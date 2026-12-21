@@ -125,13 +125,13 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         Self::finish_write(&mut connection, result).await
     }
 
-    async fn task_graph_turn_ids(
+    async fn task_graph_presence(
         &self,
         owner_user_id: &str,
         conversation_id: &str,
         turn_ids: &[&str],
-    ) -> Result<Vec<String>, ClientStorageError> {
-        super::task_query_store::graph_turn_ids(self, owner_user_id, conversation_id, turn_ids)
+    ) -> Result<Vec<(String, bool)>, ClientStorageError> {
+        super::task_query_store::graph_presence(self, owner_user_id, conversation_id, turn_ids)
             .await
     }
 
