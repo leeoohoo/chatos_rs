@@ -104,9 +104,10 @@ extension NativePluginInstaller {
                 of: packageRoot.path + "/",
                 with: ""
             )
+            let runtime = try await NativePluginNodeRuntime.launcherPrefix(manifest: dependencyManifest)
             let launcher = """
             #!/bin/sh
-            exec /usr/bin/env node "$CHATOS_PLUGIN_ROOT/\(relativeEntry)" "$@"
+            \(runtime)exec /usr/bin/env node "$CHATOS_PLUGIN_ROOT/\(relativeEntry)" "$@"
             """
             try Data(launcher.utf8).write(to: launcherURL, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)

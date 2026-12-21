@@ -26,13 +26,15 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
         ) else {
             throw NativeLocalAgentPluginInstallerToolError.unsupportedTool
         }
+        let isInstall = invocation.toolName == NativeLocalAgentPlatformToolCatalog.pluginInstallerInstallNPMToolName
+            || invocation.toolName == NativeLocalAgentPlatformToolCatalog.pluginInstallerInstallSourceToolName
+            || invocation.toolName == NativeLocalAgentPlatformToolCatalog.pluginInstallerInstallMarketplaceToolName
         let authorizedUserMessage = try await authorizeInstallerConversation(
             ownerUserID: ownerUserID,
-            runID: invocation.runID
+            runID: invocation.runID,
+            installing: isInstall
         )
-        if invocation.toolName == NativeLocalAgentPlatformToolCatalog.pluginInstallerInstallNPMToolName
-            || invocation.toolName == NativeLocalAgentPlatformToolCatalog.pluginInstallerInstallSourceToolName
-            || invocation.toolName == NativeLocalAgentPlatformToolCatalog.pluginInstallerInstallMarketplaceToolName {
+        if isInstall {
             guard Self.hasExplicitInstallIntent(authorizedUserMessage) else {
                 throw NativeLocalAgentPluginInstallerToolError.explicitInstallIntentRequired
             }
@@ -46,6 +48,15 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
             throw NativeLocalAgentPlatformToolError.pluginInstallerRejected(
                 "更新前必须先查询已安装插件，并传入原插件的 replacing_plugin_id；不能新增一份代替更新"
             )
+        }
+        if isInstall, isUpdateRequest {
+            let id = isCustomInstall ? replacingID : Self.optionalString(arguments, "plugin_id")
+            let records = await connector.installerInstalledPlugins(query: nil)
+            guard let id, NativePluginUpdateScope.allows(id, request: authorizedUserMessage, installed: records) else {
+                throw NativeLocalAgentPlatformToolError.pluginInstallerRejected(
+                    "更新目标不在当前用户指定的范围内，或名称不唯一。请根据已安装列表核对插件名称和原 ID。"
+                )
+            }
         }
         switch invocation.toolName {
         case NativeLocalAgentPlatformToolCatalog.pluginInstallerDiscoverRepositoryToolName:
@@ -176,7 +187,8 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
 
     private func authorizeInstallerConversation(
         ownerUserID: String,
-        runID: String
+        runID: String,
+        installing: Bool
     ) async throws -> String {
         let run = try await runtime.run(ownerUserID: ownerUserID, runID: runID)
         guard run.ownerUserID == ownerUserID,
@@ -228,6 +240,11 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
         let currentOrdinal = detail.messages
             .filter { $0.turnID == run.ownerEntityID && $0.role == "user" }
             .map(\.ordinal).max()
+        if installing, let currentOrdinal, detail.messages.contains(where: {
+            $0.role == "user" && $0.turnID != run.ownerEntityID && $0.ordinal > currentOrdinal
+        }) {
+            throw NativeLocalAgentPlatformToolError.pluginInstallerRejected("用户已发送新消息，请按最新要求重新核对更新范围")
+        }
         let previousUserMessages = detail.messages
             .filter { message in
                 message.role == "user" && currentOrdinal.map { message.ordinal < $0 } == true
@@ -252,9 +269,14 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
                 in: value
             )
         }
-        guard !hasExplicitInstallIntent(current), isContinuation(current) else { return current }
+        var repeatUpdate = NativePluginUpdateScope.isShortUpdate(current)
+        guard repeatUpdate || (!hasExplicitInstallIntent(current) && isContinuation(current)) else { return current }
         for message in previous.reversed() {
-            if hasExplicitInstallIntent(message) { return message }
+            if NativePluginUpdateScope.isShortUpdate(message) { repeatUpdate = true; continue }
+            if hasExplicitInstallIntent(message) {
+                if repeatUpdate, !matches(#"更新|升级|\b(?:update|upgrade)\b"#, in: message.lowercased()) { return current }
+                return message
+            }
             if !isContinuation(message) { return current }
         }
         return current
@@ -281,6 +303,10 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
         guard !normalized.isEmpty else { return false }
 
         let deniedPatterns = [
+            #"(?:不|勿)\s*(?:更新|升级|安装|重装)|(?:除了|排除).*(?:更新|升级)|(?:更新|升级).*(?:不要|除外|排除|别动|不用|不动|不含|除了|保持原样)"#,
+            #"\b(?:not|except|exclude|skip|never|cancel|stop)\b.{0,60}\b(?:update|upgrade|install)\b|\b(?:update|upgrade)\b.{0,80}\b(?:except|exclude|skip|not)\b"#,
+            #"(?:取消|停止|禁止|不许|拒绝|不要再|暂缓|不确认|不能|不必|不允许|先别|暂时不|不再|不打算|不希望|不愿意).{0,12}(?:安装|重装|添加|接入|配置|启用|更新|升级)"#,
+            #"(?:更新|升级|安装).{0,20}(?:先不要|先别|取消|暂缓|算了|不需要)"#,
             #"(?:不要|不用|无需|别|暂不|先不|不想|不需要).{0,8}(?:安装|装上|添加|接入|配置|启用|更新|升级)"#,
             #"\b(?:do\s+not|don't|dont|without)\s+(?:install|add|set\s*up|configure|enable|update|upgrade)\b"#,
         ]
@@ -289,6 +315,9 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
         }
 
         let informationalPatterns = [
+            #"(?:更新|升级)(?:了?[吗么没]|情况|日志|记录|说明|进度|失败|结果|了什么|是否|状态|内容)"#,
+            #"(?:是否|能否|可以吗|确认一下是否|检查|查询|对比|比较|为什么).{0,18}(?:更新|升级)"#,
+            #"(?:更新|升级|\bupdate\b|\bupgrade\b).*(?:[吗么呢][？?。！!]*|[？?])$"#,
             #"(?:怎么|如何|哪里).{0,12}(?:安装|添加|接入|配置|启用)"#,
             #"(?:是否支持|能否支持).{0,8}(?:安装|添加|接入|配置|启用)"#,
             #"\b(?:how|where)\s+(?:do\s+i\s+|to\s+)?(?:install|add|set\s*up|configure|enable)\b"#,
@@ -301,8 +330,10 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
         }
 
         let affirmativePatterns = [
+            #"^(?:请\s*)?(?:你\s*)?(?:确认|只要|只需|仅需|仅|只|同意|允许|确定)\s*(?:更新|升级)(?:一下)?(?:\s*[\p{L}0-9@._-]|$)"#,
+            #"^(?:更新|升级)(?:一下)?(?:啊|呀|吧|嘛|啦|哦|哇)[\s。!！]*$"#,
             #"(?:重新|再|继续)(?:更新|升级|安装)"#,
-            #"^(?:更新|升级)(?:一下|这个|已有|已安装|\s|$)"#,
+            #"^(?:更新|升级)(?:一下|这个|已有|已安装|全部|所有|[a-z0-9@]|\s|$)"#,
             #"(?:请|麻烦|帮我|给我|我要|我想|现在|直接|可以|可否|能不能)?\s*(?:安装|装上|添加|接入|配置(?:并)?使用|启用)(?:一下|上)?"#,
             #"\b(?:please\s+)?(?:install|add|set\s*up|configure|enable)\b"#,
             #"(?:请|麻烦|帮我|给我|我要|我想|现在|直接|可以|可否|能不能).{0,8}(?:更新|升级)(?:一下)?"#,
@@ -507,6 +538,8 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
     ) async throws -> Value {
         do {
             return try await operation()
+        } catch let error as NativePluginRuntimeError {
+            throw NativeLocalAgentPlatformToolError.pluginInstallerRejected(error.installerDiagnostic)
         } catch let error as NativeConnectorError {
             if case let .pluginInstallation(message) = error {
                 throw NativeLocalAgentPlatformToolError.pluginInstallerRejected(message)
