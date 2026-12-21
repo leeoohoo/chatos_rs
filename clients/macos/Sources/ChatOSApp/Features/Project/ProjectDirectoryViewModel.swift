@@ -286,16 +286,39 @@ final class ProjectDirectoryViewModel: ObservableObject {
         }
     }
 
-    func openNavigationLocation(_ location: ProjectCodeNavigationLocation) async {
+    func openDocumentLink(_ link: URL, from document: String) async {
+        guard let rootPath, !isEditing, selectedFile?.path == document, selectedPath == document else { return }
+        do {
+            let file = try await service.readLinkedFile(link, from: document, within: rootPath)
+            guard !Task.isCancelled, !isEditing, selectedPath == document, selectedFile?.path == document,
+                  file.path != document else { return }
+            rememberCurrentLocation()
+            clearCodeNavigation(clearHistory: false)
+            selectedPath = file.path
+            selectedLine = nil
+            selectedFile = file
+            draft = file.content
+            errorMessage = nil
+        } catch {
+            guard !Task.isCancelled, selectedPath == document else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func rememberCurrentLocation() {
         if let currentPath = selectedFile?.path {
             let point = NavigationPoint(
                 path: currentPath,
                 displayPath: selectedFile?.name ?? currentPath,
-                line: selectedSymbol?.line ?? selectedLine ?? 1
+                line: selectedSymbol?.line ?? selectedLine
             )
             if navigationHistory.last != point { navigationHistory.append(point) }
             ProjectDirectoryMemoryPolicy.trimNavigationHistory(&navigationHistory)
         }
+    }
+
+    func openNavigationLocation(_ location: ProjectCodeNavigationLocation) async {
+        rememberCurrentLocation()
         let entry = ProjectFileEntry(
             name: URL(fileURLWithPath: location.relativePath).lastPathComponent,
             path: location.path,
@@ -692,7 +715,7 @@ final class ProjectDirectoryViewModel: ObservableObject {
 private struct NavigationPoint: Equatable {
     let path: String
     let displayPath: String
-    let line: Int
+    let line: Int?
 }
 
 private enum DirectorySearchResult<Value: Sendable>: Sendable {

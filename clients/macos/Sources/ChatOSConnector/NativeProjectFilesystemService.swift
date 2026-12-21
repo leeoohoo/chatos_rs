@@ -111,6 +111,35 @@ public struct NativeProjectFilesystemService: ProjectFilesystemServicing, Sendab
         }
     }
 
+    public func readLinkedFile(
+        _ link: URL, from document: String, within projectRoot: String
+    ) async throws -> ProjectFileContent {
+        let path = link.path(percentEncoded: false)
+        guard link.scheme == nil, link.host == nil, link.query == nil,
+              !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"), !path.contains("\\") else {
+            throw NativeWorkspaceFilesystemError.unsafePath
+        }
+        let root = try await connector.resolveProjectPath(projectRoot)
+        let source = try await connector.resolveProjectPath(document)
+        let base = root.absoluteURL.standardizedFileURL.path
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        let target = source.absoluteURL.deletingLastPathComponent().appendingPathComponent(path)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        // A single workspace grant may contain several independent projects.
+        guard source.absoluteURL.path.hasPrefix(prefix), target.path.hasPrefix(prefix) else {
+            throw NativeWorkspaceFilesystemError.unsafePath
+        }
+        let relative = String(target.path.dropFirst(prefix.count))
+        let projectPath = root.relativePath == "." ? relative : root.relativePath + "/" + relative
+        var logical = root.logicalPath(for: projectPath)
+        if let connectorPrefix = root.logicalPrefix, var components = URLComponents(string: connectorPrefix) {
+            components.path += "/" + projectPath
+            guard let encoded = components.string else { throw NativeWorkspaceFilesystemError.unsafePath }
+            logical = encoded
+        }
+        return try await readFile(path: logical)
+    }
+
     public func readFile(path: String) async throws -> ProjectFileContent {
         let resolved = try await connector.resolveProjectPath(path)
         let values = try resolved.absoluteURL.resourceValues(forKeys: [

@@ -125,10 +125,18 @@ public protocol ProjectFilesystemServicing: Sendable {
     func searchEntries(path: String, query: String, limit: Int) async throws -> [ProjectFileEntry]
     func searchContent(path: String, query: String, limit: Int) async throws -> [ProjectFileContentMatch]
     func readFile(path: String) async throws -> ProjectFileContent
+    func readLinkedFile(_ link: URL, from document: String, within root: String) async throws -> ProjectFileContent
     func writeFile(path: String, content: String) async throws
     func createFile(parentPath: String, name: String) async throws
     func createDirectory(parentPath: String, name: String) async throws
     func deleteEntry(path: String, recursive: Bool) async throws
     func copyEntryToPasteboard(path: String) async throws
     func openExternally(path: String, mode: ProjectFileExternalOpenMode) async throws
+}
+
+public extension ProjectFilesystemServicing {
+    func readLinkedFile(_ link: URL, from document: String, within root: String) async throws -> ProjectFileContent {
+        // Services without a project grant must not launch arbitrary relative URLs.
+        throw URLError(.unsupportedURL)
+    }
 }

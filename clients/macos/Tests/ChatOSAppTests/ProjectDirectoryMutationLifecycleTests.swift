@@ -101,6 +101,26 @@ final class ProjectDirectoryMutationLifecycleTests: XCTestCase {
         ])
     }
 
+    func testMarkdownNavigationPreservesPreviewOnBackAndOnFailure() async throws {
+        let model = ProjectDirectoryViewModel(
+            projectID: "project", rootPath: "/project", service: DeferredProjectFilesystem(),
+            codeNavigationService: MutationNoopCodeNavigation()
+        )
+        let prd = "/project/docs/PRD.md"
+        await model.toggle(entry(prd))
+        await model.openDocumentLink(try XCTUnwrap(URL(string: "missing.md")), from: prd)
+        XCTAssertEqual(model.selectedFile?.path, prd)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertFalse(model.canNavigateBack)
+        await model.openDocumentLink(try XCTUnwrap(URL(string: "AD.md")), from: prd)
+        XCTAssertEqual(model.selectedFile?.path, "/project/docs/AD.md")
+        XCTAssertNil(model.selectedLine)
+        XCTAssertTrue(model.canNavigateBack)
+        await model.navigateBack()
+        XCTAssertEqual(model.selectedFile?.path, prd)
+        XCTAssertNil(model.selectedLine)
+    }
+
     private func entry(_ path: String) -> ProjectFileEntry {
         .init(
             name: URL(fileURLWithPath: path).lastPathComponent,
@@ -149,6 +169,11 @@ private actor DeferredProjectFilesystem: ProjectFilesystemServicing {
 
     func searchEntries(path: String, query: String, limit: Int) async throws -> [ProjectFileEntry] { [] }
     func searchContent(path: String, query: String, limit: Int) async throws -> [ProjectFileContentMatch] { [] }
+
+    func readLinkedFile(_ link: URL, from document: String, within root: String) async throws -> ProjectFileContent {
+        guard link.path == "AD.md" else { throw URLError(.fileDoesNotExist) }
+        return try await readFile(path: root + "/docs/AD.md")
+    }
 
     func readFile(path: String) async throws -> ProjectFileContent {
         let content = files[path] ?? ""

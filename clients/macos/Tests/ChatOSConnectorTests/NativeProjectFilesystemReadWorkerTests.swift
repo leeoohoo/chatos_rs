@@ -63,6 +63,38 @@ final class NativeProjectFilesystemReadWorkerTests: XCTestCase {
         XCTAssertEqual(imageFile.sourceFileURL, imageURL)
     }
 
+    func testMarkdownLinksStayInsideProjectAndDecodePathsOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appendingPathComponent("project/docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        for name in ["AD.md", "PRD.md", "摘要 100%20.md", "../root.md", "../../outside.md"] {
+            try Data(name.utf8).write(to: docs.appendingPathComponent(name))
+        }
+        try FileManager.default.createSymbolicLink(
+            at: docs.appendingPathComponent("escape"), withDestinationURL: root.appendingPathComponent("outside.md")
+        )
+        let service = NativeProjectFilesystemService(
+            connector: try makeConnector(root: root), codeReadWorker: FilesystemCoreCodeReadWorker()
+        )
+        let project = "local://connector/device/workspace/project"
+        let prd = project + "/docs/PRD.md"
+        func follow(_ path: String) async throws -> ProjectFileContent {
+            let markdown = try AttributedString(markdown: "[open](\(path))")
+            return try await service.readLinkedFile(XCTUnwrap(markdown.runs.first?.link), from: prd, within: project)
+        }
+        let file = try await follow("AD.md")
+        XCTAssertEqual(file.path, project + "/docs/AD.md")
+        XCTAssertEqual(file.content, "AD.md")
+        let encoded = try await follow("./摘要%20100%2520.md#section")
+        XCTAssertEqual(encoded.content, "摘要 100%20.md")
+        let parent = try await follow("../root.md")
+        XCTAssertEqual(parent.content, "../root.md")
+        for bad in ["../../outside.md", "escape", "file:///tmp/document", "//server/path", "missing.md"] {
+            do { _ = try await follow(bad); XCTFail("Unexpected link: \(bad)") } catch {}
+        }
+    }
+
     func testProjectBrowserMutationsUseWorkerOperations() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("chatos-project-mutation-\(UUID().uuidString)", isDirectory: true)

@@ -43,7 +43,6 @@ struct ProjectFileEditorView: View {
         return viewModel.selectedSymbol != nil
             || viewModel.navigationResult != nil
             || viewModel.navigationError != nil
-            || viewModel.canNavigateBack
     }
 
     private var codeNavigationPanel: some View {
@@ -67,12 +66,7 @@ struct ProjectFileEditorView: View {
                 }
                 .disabled(viewModel.selectedSymbol == nil || viewModel.isNavigating)
 
-                Button(model.localized("返回", english: "Back"), systemImage: "chevron.backward") {
-                    Task { await viewModel.navigateBack() }
-                }
-                .keyboardShortcut("[", modifiers: .command)
-                .disabled(!viewModel.canNavigateBack || viewModel.isNavigating)
-                .help(model.localized("返回上一个位置（⌘[）", english: "Return to the previous location (⌘[)"))
+                backButton
 
                 if viewModel.isNavigating { ProgressView().controlSize(.small) }
                 Spacer()
@@ -151,8 +145,20 @@ struct ProjectFileEditorView: View {
         }
     }
 
+    private var backButton: some View {
+        Button(model.localized("返回", english: "Back"), systemImage: "chevron.backward") {
+            Task { await viewModel.navigateBack() }
+        }
+        .keyboardShortcut("[", modifiers: .command)
+        .disabled(!viewModel.canNavigateBack || viewModel.isNavigating || viewModel.isEditing)
+        .help(model.localized("返回上一个位置（⌘[）", english: "Return to the previous location (⌘[)"))
+    }
+
     private func header(_ file: ProjectFileContent) -> some View {
         HStack(spacing: 12) {
+            if viewModel.canNavigateBack && !viewModel.isEditing && !shouldShowCodeNavigation(for: file) {
+                backButton.labelStyle(.iconOnly)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(file.name).appFont(.headline)
                 Text(file.displayPath ?? file.name)
@@ -231,6 +237,15 @@ struct ProjectFileEditorView: View {
             if ["md", "markdown"].contains(URL(fileURLWithPath: file.name).pathExtension.lowercased()),
                viewModel.selectedLine == nil {
                 MarkdownReaderView(markdown: file.content)
+                    .id(file.path)
+                    .environment(\.openURL, OpenURLAction { url in
+                        if ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+                            return .systemAction
+                        }
+                        guard url.scheme == nil, !url.path.isEmpty else { return .discarded }
+                        Task { await viewModel.openDocumentLink(url, from: file.path) }
+                        return .handled
+                    })
                     .padding(24)
             } else {
                 CodePreviewView(
