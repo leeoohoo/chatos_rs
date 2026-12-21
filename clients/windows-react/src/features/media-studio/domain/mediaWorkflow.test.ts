@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   mediaWorkflowRunEventSchema,
+  mediaWorkflowListSchema,
   mediaWorkflowSchema,
   newMediaWorkflow,
   newMediaWorkflowNode,
@@ -31,6 +32,37 @@ describe("media workflow domain", () => {
       ...workflow,
       nodes: [{ ...workflow.nodes[0]!, videoSeconds: 16 }],
     }).success).toBe(false);
+  });
+
+  it.each(["1280x720", "720x1280", "1792x1024", "1024x1792"])(
+    "reads legacy %s defaults on every node kind without changing the stored input",
+    (videoSize) => {
+      const workflows = (["text", "image", "video"] as const).map((kind) => {
+        const workflow = newMediaWorkflow(`${kind}-model`, kind);
+        return { ...workflow, nodes: [{ ...workflow.nodes[0]!, videoSize, videoSeconds: 120 }] };
+      });
+      const parsed = mediaWorkflowListSchema.parse(workflows);
+
+      expect(parsed).toHaveLength(3);
+      for (const workflow of parsed) {
+        expect(workflow.nodes[0]).toMatchObject({ videoSize: "768P", videoSeconds: 15 });
+        expect(mediaWorkflowSchema.safeParse(workflow).success).toBe(true);
+      }
+      expect(workflows[1]!.nodes[0]).toMatchObject({ videoSize, videoSeconds: 120 });
+    },
+  );
+
+  it("keeps current persisted options and rejects unknown or out-of-range legacy values", () => {
+    const workflow = newMediaWorkflow("video-model", "video");
+    workflow.nodes[0]!.videoSize = "2K";
+    workflow.nodes[0]!.videoSeconds = 8;
+    expect(mediaWorkflowListSchema.parse([workflow])).toEqual([workflow]);
+
+    for (const invalid of [{ videoSize: "640x360" }, { videoSeconds: 0 }, { videoSeconds: 121 }, { apiKey: "secret" }]) {
+      expect(mediaWorkflowListSchema.safeParse([
+        { ...workflow, nodes: [{ ...workflow.nodes[0]!, ...invalid }] },
+      ]).success).toBe(false);
+    }
   });
 
   it("rejects a video node before another node", () => {

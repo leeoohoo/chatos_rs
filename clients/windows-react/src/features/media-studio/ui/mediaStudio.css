@@ -57,8 +57,8 @@
 
 .media-studio__segments {
   display: grid;
-  width: min(520px,100%);
-  grid-template-columns: repeat(5,minmax(0,1fr));
+  width: min(360px,100%);
+  grid-template-columns: repeat(3,minmax(0,1fr));
   margin-left: auto;
   border-radius: 9px;
   padding: 2px;

@@ -25,10 +25,10 @@ export function MediaWorkflowWorkspace({ ownerUserId, port }: { ownerUserId: str
   if (state.draft) {
     return <WorkflowEditor models={models} port={port} />;
   }
-  return <WorkflowList models={models} />;
+  return <WorkflowList models={models} port={port} />;
 }
 
-function WorkflowList({ models }: { models: MediaStudioModel[] }) {
+function WorkflowList({ models, port }: { models: MediaStudioModel[]; port: MediaStudioPort }) {
   const state = useMediaWorkflowStore();
   const initialModel = models.find((model) => model.workload === "image")
     ?? models.find((model) => model.workload === "chat");
@@ -38,9 +38,15 @@ function WorkflowList({ models }: { models: MediaStudioModel[] }) {
     <div className="media-workflow">
       <header className="media-workflow__toolbar">
         <div><h2>工作流</h2><p>把文本、图片和视频模型串成可重复运行的创作流程。</p></div>
-        <button className="media-primary-button" disabled={!initialModel} onClick={create} type="button">＋ 新建工作流</button>
+        <button className="media-primary-button" disabled={!initialModel || state.isLoading} onClick={create} type="button">＋ 新建工作流</button>
       </header>
-      {state.isLoading ? <div className="media-workflow__empty"><span className="mini-spinner" />正在读取工作流…</div> : state.workflows.length === 0 ? (
+      {state.loadErrorMessage && (
+        <div className={state.workflows.length === 0 ? "media-workflow__empty" : "media-workflow__error"} role="alert">
+          <strong>工作流未能加载</strong><span>{state.loadErrorMessage}</span>
+          <button onClick={() => void state.reload(port)} type="button">重试</button>
+        </div>
+      )}
+      {state.isLoading ? <div className="media-workflow__empty"><span className="mini-spinner" />正在读取工作流…</div> : state.workflows.length === 0 ? !state.loadErrorMessage && (
         <div className="media-workflow__empty"><strong>还没有工作流</strong><span>{initialModel ? "新建一个流程，从输入开始连接文本、图片或视频节点。" : "请先配置可用的文本或图片模型。"}</span><button disabled={!initialModel} onClick={create} type="button">新建工作流</button></div>
       ) : (
         <div className="media-workflow__grid">

@@ -66,7 +66,20 @@ export const mediaWorkflowSchema = z.object({
   });
 });
 
-export const mediaWorkflowListSchema = z.array(mediaWorkflowSchema).max(1_000);
+// Older manifests carry OpenAI video defaults even on text/image nodes. Migrate only
+// known persisted values; saving and running still use the strict current contract.
+const storedMediaWorkflowNodeSchema = mediaWorkflowNodeSchema.extend({
+  videoSize: z.union([
+    mediaWorkflowVideoSizeSchema,
+    z.enum(["1280x720", "720x1280", "1792x1024", "1024x1792"]).transform(() => "768P" as const),
+  ]),
+  videoSeconds: z.number().int().min(1).max(120).transform((seconds) => Math.min(15, Math.max(4, seconds))),
+});
+
+export const mediaWorkflowListSchema = z.array(z.object({
+  ...mediaWorkflowSchema.shape,
+  nodes: z.array(storedMediaWorkflowNodeSchema).min(1).max(8),
+}).strict().pipe(mediaWorkflowSchema)).max(1_000);
 
 export const mediaWorkflowNodeRunResultSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: boundedText }).strict(),

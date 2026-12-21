@@ -2,12 +2,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useMediaStudioStore } from "../application/mediaStudioStore";
 import { useMediaWorkflowStore } from "../application/mediaWorkflowStore";
+import { newMediaWorkflow } from "../domain/mediaWorkflow";
 import type {
   MediaStudioHistoryItem,
   MediaStudioModel,
 } from "../domain/mediaStudio";
 import type { MediaStudioPort } from "../ports/MediaStudioPort";
 import { MediaStudioView } from "./MediaStudioView";
+import { ImageWorkspace } from "./ImageWorkspace";
+import { VideoWorkspace } from "./VideoWorkspace";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const RECORD_ID = "22222222-2222-4222-8222-222222222222";
@@ -19,7 +22,7 @@ beforeEach(() => useMediaStudioStore.getState().reset(port()));
 afterEach(cleanup);
 
 describe("MediaStudioView", () => {
-  it("matches the macOS image workspace and generates from a frozen form", async () => {
+  it("keeps the legacy image workspace generation contract", async () => {
     const adapter = port({
       loadImageHistory: vi.fn(async () => ({ items: [], nextCursor: null, unreadableCount: 0 })),
       generateImage: vi.fn(async () => ({
@@ -27,11 +30,10 @@ describe("MediaStudioView", () => {
         item: historyItem(GENERATED_ID, "极简产品广告海报"),
       })),
     });
-    render(<MediaStudioView ownerUserId="alice" port={adapter} />);
+    await useMediaStudioStore.getState().activate(adapter, "alice");
+    render(<ImageWorkspace onChooseHistory={vi.fn()} onPreview={vi.fn()} onUseForVideo={vi.fn()} port={adapter} />);
 
     expect(await screen.findByRole("heading", { name: "创作画布" })).toBeVisible();
-    expect(screen.getByText("独立于聊天的图片与视频工作台")).toBeVisible();
-    expect(screen.getByRole("button", { name: "视频" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "产品海报" }));
     expect(screen.getByRole("textbox", { name: "提示词" }))
       .toHaveValue("极简产品广告海报，干净背景，工作室灯光，高级材质与留白");
@@ -50,38 +52,36 @@ describe("MediaStudioView", () => {
     expect(await screen.findByText("已完成")).toBeVisible();
   });
 
-  it("selects only current history assets through the native reference vault", async () => {
-    const adapter = port({
-      loadImageHistory: vi.fn(async () => ({
-        items: [historyItem(RECORD_ID, "quiet lake")],
-        nextCursor: null,
-        unreadableCount: 0,
-      })),
-      stageHistoryReferences: vi.fn(async () => ({
-        references: [{
-          id: REFERENCE_ID,
-          name: "generated.png",
-          mimeType: "image/png" as const,
-          byteSize: 1_024,
-          previewUrl: null,
-        }],
-        errors: [],
-      })),
-    });
+  it("matches the three macOS creation sections and opens workflows by default", async () => {
+    const adapter = port();
     render(<MediaStudioView ownerUserId="alice" port={adapter} />);
 
-    const choose = await screen.findByRole("button", { name: /从生成记录选择多张/ });
-    fireEvent.click(choose);
-    const dialog = screen.getByRole("dialog", { name: "从生成记录选择参考图" });
-    fireEvent.click(dialog.querySelector(".media-reference-sheet__grid button")!);
-    fireEvent.click(screen.getByRole("button", { name: "添加参考图" }));
+    const sections = within(screen.getByRole("group", { name: "创作类型" }));
+    expect(sections.getAllByRole("button").map((button) => button.textContent?.slice(1)))
+      .toEqual(["工作流", "剧情模式", "记录"]);
+    expect(sections.getByRole("button", { name: "工作流" })).toHaveAttribute("aria-pressed", "true");
+    expect(sections.queryByRole("button", { name: "图片" })).not.toBeInTheDocument();
+    expect(sections.queryByRole("button", { name: "视频" })).not.toBeInTheDocument();
+    expect(screen.getByText("可配置的文本、图片与视频生成流程")).toBeVisible();
+    expect(await screen.findByText("还没有工作流")).toBeVisible();
+    expect(adapter.listWorkflows).toHaveBeenCalledWith("alice");
+    expect(screen.queryByRole("heading", { name: "创作画布" })).not.toBeInTheDocument();
+  });
 
-    await waitFor(() => expect(adapter.stageHistoryReferences).toHaveBeenCalledWith({
-      ownerUserId: "alice",
-      presentationId: expect.any(String),
-      assets: [{ recordId: RECORD_ID, contentToken: CONTENT_TOKEN }],
-    }));
-    expect(screen.getByText("1 / 8")).toBeVisible();
+  it("distinguishes a workflow load failure from an empty list and retries without reentering", async () => {
+    const workflow = { ...newMediaWorkflow("image-model"), name: "已恢复的工作流" };
+    const listWorkflows = vi.fn<MediaStudioPort["listWorkflows"]>()
+      .mockRejectedValueOnce(new Error("无法读取工作流目录。"))
+      .mockResolvedValueOnce([workflow]);
+    const adapter = port({ listWorkflows });
+    render(<MediaStudioView ownerUserId="alice" port={adapter} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("工作流未能加载");
+    expect(screen.queryByText("还没有工作流")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: /已恢复的工作流/ })).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(listWorkflows).toHaveBeenCalledTimes(2);
   });
 
   it("hands a saved image directly to the video workspace like macOS", async () => {
@@ -101,6 +101,7 @@ describe("MediaStudioView", () => {
     });
     render(<MediaStudioView ownerUserId="alice" port={adapter} />);
 
+    fireEvent.click(screen.getByRole("button", { name: "记录" }));
     fireEvent.click(await screen.findByRole("button", { name: "▧ 用作视频首帧" }));
 
     expect(await screen.findByRole("heading", { name: "视频画布" })).toBeVisible();
@@ -110,6 +111,9 @@ describe("MediaStudioView", () => {
       assets: [{ recordId: RECORD_ID, contentToken: CONTENT_TOKEN }],
     }));
     expect(await screen.findByText("generated.png")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "视频" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "工作流" }));
+    expect(await screen.findByRole("heading", { name: "工作流" })).toBeVisible();
   });
 
   it("previews multiple images with navigation and zoom before video handoff", async () => {
@@ -136,6 +140,7 @@ describe("MediaStudioView", () => {
     });
     render(<MediaStudioView ownerUserId="alice" port={adapter} />);
 
+    fireEvent.click(screen.getByRole("button", { name: "记录" }));
     fireEvent.click(await screen.findByRole("button", { name: "预览 quiet lake 1" }));
     const dialog = screen.getByRole("dialog", { name: "图片预览" });
     expect(dialog).toHaveTextContent("1 / 2");
@@ -177,7 +182,8 @@ describe("MediaStudioView", () => {
         persistenceErrorMessage: "disk full",
       })),
     });
-    const rendered = render(<MediaStudioView ownerUserId="alice" port={adapter} />);
+    await useMediaStudioStore.getState().activate(adapter, "alice");
+    const rendered = render(<ImageWorkspace onChooseHistory={vi.fn()} onPreview={vi.fn()} onUseForVideo={vi.fn()} port={adapter} />);
     await screen.findByRole("heading", { name: "创作画布" });
     fireEvent.change(screen.getByRole("textbox", { name: "提示词" }), { target: { value: "Poster" } });
     fireEvent.click(screen.getByRole("button", { name: "生成图片" }));
@@ -187,6 +193,7 @@ describe("MediaStudioView", () => {
     expect(screen.getByRole("button", { name: "▧ 用作视频首帧" })).toBeDisabled();
     const presentationId = useMediaStudioStore.getState().presentationId;
     rendered.unmount();
+    useMediaStudioStore.getState().deactivate(adapter);
     await waitFor(() => expect(adapter.discardPresentation).toHaveBeenCalledWith({
       ownerUserId: "alice",
       presentationId,
@@ -215,13 +222,10 @@ describe("MediaStudioView", () => {
         revision: 2,
       })),
     });
-    render(<MediaStudioView ownerUserId="alice" port={adapter} />);
-
-    const videoTab = await screen.findByRole("button", { name: "视频" });
-    fireEvent.click(videoTab);
+    await useMediaStudioStore.getState().activate(adapter, "alice");
+    render(<VideoWorkspace onChooseHistory={vi.fn()} port={adapter} />);
     expect(screen.getByRole("heading", { name: "视频画布" })).toBeVisible();
     expect(screen.getByRole("complementary", { name: "视频设置" })).toHaveClass("media-studio-card", "media-settings");
-    expect(screen.getByRole("button", { name: "剧情模式" })).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: /添加参考音频/ }));
     expect(await screen.findByText("reference.m4a")).toBeVisible();
@@ -284,8 +288,9 @@ describe("MediaStudioView", () => {
     });
     render(<MediaStudioView ownerUserId="alice" port={adapter} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /工作流/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /新建工作流/ }));
+    const create = await screen.findByRole("button", { name: "＋ 新建工作流" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
     fireEvent.change(screen.getByRole("textbox", { name: "图片节点提示词" }), {
       target: { value: "draw a workflow image" },
     });
@@ -304,12 +309,9 @@ describe("MediaStudioView", () => {
     });
     render(<MediaStudioView ownerUserId="alice" port={adapter} />);
 
-    const imageWorkspaceSelect = await screen.findByRole("combobox", { name: "图片模型" });
-    expect([...imageWorkspaceSelect.querySelectorAll("option")].map((option) => option.value))
-      .toEqual(["image-model"]);
-
-    fireEvent.click(screen.getByRole("button", { name: /工作流/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /新建工作流/ }));
+    const create = await screen.findByRole("button", { name: "＋ 新建工作流" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
     expect(screen.getByRole("combobox", { name: "图片节点模型" })).toHaveValue("image-model");
 
     fireEvent.click(screen.getByRole("button", { name: "＋ 文本" }));

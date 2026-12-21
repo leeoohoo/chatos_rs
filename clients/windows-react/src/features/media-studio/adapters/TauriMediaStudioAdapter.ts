@@ -38,9 +38,13 @@ const historyReferenceSchema = z.object({
 
 export class TauriMediaStudioAdapter implements MediaStudioPort {
   async listWorkflows(ownerUserId: string) {
-    return mediaWorkflowListSchema.parse(
+    const result = mediaWorkflowListSchema.safeParse(
       await invoke("list_media_studio_workflows", { ownerUserId: ownerUserIdSchema.parse(ownerUserId) }),
     );
+    if (!result.success) {
+      throw new Error("本机工作流数据格式不兼容，暂时无法读取。原有文件已保留，请更新 ChatOS 后重试。");
+    }
+    return result.data;
   }
 
   async saveWorkflow(ownerUserId: string, workflow: MediaWorkflow) {

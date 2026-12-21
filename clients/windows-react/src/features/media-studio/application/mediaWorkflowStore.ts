@@ -28,8 +28,11 @@ interface MediaWorkflowState {
   runResult: import("../domain/mediaWorkflow").MediaWorkflowRunResult | null;
   activeRunRequestId: string | null;
   activeSaveRequestId: string | null;
+  activeLoadRequestId: string | null;
+  loadErrorMessage: string | null;
   errorMessage: string | null;
   activate(port: MediaStudioPort, ownerUserId: string): Promise<void>;
+  reload(port: MediaStudioPort): Promise<void>;
   create(modelConfigId?: string, kind?: MediaWorkflowNodeKind): void;
   open(workflow: MediaWorkflow): void;
   close(): void;
@@ -62,6 +65,8 @@ export const useMediaWorkflowStore = create<MediaWorkflowState>((set, get) => ({
   runResult: null,
   activeRunRequestId: null,
   activeSaveRequestId: null,
+  activeLoadRequestId: null,
+  loadErrorMessage: null,
   errorMessage: null,
 
   async activate(port, ownerInput) {
@@ -70,15 +75,27 @@ export const useMediaWorkflowStore = create<MediaWorkflowState>((set, get) => ({
       get().reset();
       return;
     }
-    if (get().ownerUserId === ownerUserId && !get().isLoading) return;
-    set({ ownerUserId, isLoading: true, errorMessage: null, selectedWorkflowId: null, draft: null, nodeStates: {}, runResult: null });
+    if (get().ownerUserId === ownerUserId) {
+      if (get().loadErrorMessage) await get().reload(port);
+      return;
+    }
+    get().reset();
+    set({ ownerUserId });
+    await get().reload(port);
+  },
+
+  async reload(port) {
+    const ownerUserId = get().ownerUserId;
+    if (!ownerUserId || get().isLoading) return;
+    const requestId = crypto.randomUUID();
+    set({ isLoading: true, loadErrorMessage: null, activeLoadRequestId: requestId });
     try {
       const workflows = await port.listWorkflows(ownerUserId);
-      if (get().ownerUserId !== ownerUserId) return;
-      set({ workflows, isLoading: false });
+      if (get().ownerUserId !== ownerUserId || get().activeLoadRequestId !== requestId) return;
+      set({ workflows, isLoading: false, activeLoadRequestId: null });
     } catch (error) {
-      if (get().ownerUserId !== ownerUserId) return;
-      set({ workflows: [], isLoading: false, errorMessage: errorMessage(error) });
+      if (get().ownerUserId !== ownerUserId || get().activeLoadRequestId !== requestId) return;
+      set({ isLoading: false, activeLoadRequestId: null, loadErrorMessage: errorMessage(error) });
     }
   },
 
@@ -247,7 +264,7 @@ export const useMediaWorkflowStore = create<MediaWorkflowState>((set, get) => ({
 
   dismissError() { set({ errorMessage: null }); },
   reset() {
-    set({ ownerUserId: null, workflows: [], selectedWorkflowId: null, draft: null, isLoading: false, isSaving: false, isRunning: false, nodeStates: {}, runResult: null, activeRunRequestId: null, activeSaveRequestId: null, errorMessage: null });
+    set({ ownerUserId: null, workflows: [], selectedWorkflowId: null, draft: null, isLoading: false, isSaving: false, isRunning: false, nodeStates: {}, runResult: null, activeRunRequestId: null, activeSaveRequestId: null, activeLoadRequestId: null, loadErrorMessage: null, errorMessage: null });
   },
 }));
 

@@ -31,12 +31,13 @@ interface MediaStudioViewProps {
 
 export function MediaStudioView({ ownerUserId, port, storyPort }: MediaStudioViewProps) {
   const store = useMediaStudioStore();
-  const [section, setSection] = useState<StudioSection>("image");
+  const [section, setSection] = useState<StudioSection>("workflow");
   const [historyPicker, setHistoryPicker] = useState<"image" | "video" | null>(null);
   const [preview, setPreview] = useState<ImagePreviewRequest | null>(null);
 
   const useAsVideoFirstFrame = (reference: MediaStudioHistoryReference) => {
     setPreview(null);
+    // Like macOS, history can still open the video workspace without a top-level video tab.
     setSection("video");
     void store.addHistoryVideoInput(port, reference);
   };
@@ -113,29 +114,15 @@ function StudioHeader({
     <header className="media-studio__header">
       <div className="media-studio__identity">
         <span aria-hidden="true" className="media-studio__mark">✦</span>
-        <span><strong>AI 创作</strong><small>独立于聊天的图片与视频工作台</small></span>
+        <span><strong>AI 创作</strong><small>可配置的文本、图片与视频生成流程</small></span>
       </div>
       <div className="media-studio__segments" aria-label="创作类型" role="group">
         <button
-          aria-pressed={section === "workflow"}
-          className={section === "workflow" ? "is-active" : ""}
+          aria-pressed={section === "workflow" || section === "image" || section === "video"}
+          className={section === "workflow" || section === "image" || section === "video" ? "is-active" : ""}
           onClick={() => onSelect("workflow")}
           type="button"
         ><span aria-hidden="true">⋈</span>工作流</button>
-        <button
-          aria-pressed={section === "image"}
-          className={section === "image" ? "is-active" : ""}
-          onClick={() => onSelect("image")}
-          type="button"
-        ><span aria-hidden="true">▧</span>图片</button>
-        <button
-          aria-pressed={section === "video"}
-          className={section === "video" ? "is-active" : ""}
-          onClick={() => onSelect("video")}
-          type="button"
-        >
-          <span aria-hidden="true">▶</span>视频
-        </button>
         <button
           aria-pressed={section === "story"}
           className={section === "story" ? "is-active" : ""}

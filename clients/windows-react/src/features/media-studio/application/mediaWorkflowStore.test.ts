@@ -19,6 +19,47 @@ beforeEach(() => {
 });
 
 describe("media workflow store", () => {
+  it("retries a failed load for the same account", async () => {
+    const workflow = newMediaWorkflow("image-model");
+    const port = mediaPort([workflow]);
+    port.listWorkflows = vi.fn<MediaStudioPort["listWorkflows"]>()
+      .mockRejectedValueOnce(new Error("无法读取工作流目录。"))
+      .mockResolvedValueOnce([workflow]);
+
+    await useMediaWorkflowStore.getState().activate(port, "alice");
+    expect(useMediaWorkflowStore.getState().loadErrorMessage).toBe("无法读取工作流目录。");
+    await useMediaWorkflowStore.getState().activate(port, "alice");
+    expect(useMediaWorkflowStore.getState().workflows).toEqual([workflow]);
+    expect(useMediaWorkflowStore.getState().loadErrorMessage).toBeNull();
+  });
+
+  it("preserves the previously loaded list when refreshing fails", async () => {
+    const workflow = newMediaWorkflow("image-model");
+    const port = mediaPort([workflow]);
+    await useMediaWorkflowStore.getState().activate(port, "alice");
+    port.listWorkflows = vi.fn(async () => { throw new Error("读取失败"); });
+    await useMediaWorkflowStore.getState().reload(port);
+    expect(useMediaWorkflowStore.getState().workflows).toEqual([workflow]);
+    expect(useMediaWorkflowStore.getState().loadErrorMessage).toBe("读取失败");
+  });
+
+  it("ignores a stale load after resetting and reopening the same account", async () => {
+    const oldWorkflow = newMediaWorkflow("image-model");
+    const currentWorkflow = { ...newMediaWorkflow("image-model"), name: "current" };
+    const port = mediaPort([currentWorkflow]);
+    let finishOldLoad: ((workflows: typeof oldWorkflow[]) => void) | undefined;
+    port.listWorkflows = vi.fn<MediaStudioPort["listWorkflows"]>()
+      .mockImplementationOnce(() => new Promise((resolve) => { finishOldLoad = resolve; }))
+      .mockResolvedValueOnce([currentWorkflow]);
+    const first = useMediaWorkflowStore.getState().activate(port, "alice");
+    useMediaWorkflowStore.getState().reset();
+    await useMediaWorkflowStore.getState().activate(port, "alice");
+    finishOldLoad!([oldWorkflow]);
+    await first;
+
+    expect(useMediaWorkflowStore.getState().workflows).toEqual([currentWorkflow]);
+  });
+
   it("keeps workflows account scoped and persists an edited draft", async () => {
     const workflow = newMediaWorkflow("image-model");
     workflow.nodes[0]!.prompt = "draw a lake";

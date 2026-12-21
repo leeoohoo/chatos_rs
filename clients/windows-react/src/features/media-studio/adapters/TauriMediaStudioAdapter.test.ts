@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MediaWorkflow } from "../domain/mediaWorkflow";
+import { newMediaWorkflow, type MediaWorkflow } from "../domain/mediaWorkflow";
 import { TauriMediaStudioAdapter } from "./TauriMediaStudioAdapter";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -101,6 +101,32 @@ describe("TauriMediaStudioAdapter", () => {
         clientRequestId: result.clientRequestId,
       },
     });
+  });
+
+  it("recovers the mixed legacy list from the reported videoSize error", async () => {
+    const current = newMediaWorkflow("video-model", "video");
+    const text = newMediaWorkflow("text-model", "text");
+    const image = newMediaWorkflow("image-model", "image");
+    vi.mocked(invoke).mockResolvedValueOnce([
+      current,
+      { ...text, nodes: [{ ...text.nodes[0]!, videoSize: "1280x720" }] },
+      { ...image, nodes: [{ ...image.nodes[0]!, videoSize: "1280x720" }] },
+    ]);
+
+    await expect(new TauriMediaStudioAdapter().listWorkflows(OWNER_ID))
+      .resolves.toEqual([current, text, image]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports incompatible persisted data without displaying raw schema errors or accepting it on save", async () => {
+    const workflow = newMediaWorkflow("image-model");
+    const incompatible = { ...workflow, nodes: [{ ...workflow.nodes[0]!, videoSize: "640x360" }] };
+    const adapter = new TauriMediaStudioAdapter();
+    vi.mocked(invoke).mockResolvedValueOnce([incompatible]);
+
+    await expect(adapter.listWorkflows(OWNER_ID)).rejects.toThrow("原有文件已保留");
+    await expect(adapter.saveWorkflow(OWNER_ID, incompatible as MediaWorkflow)).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("filters workflow node events to the exact owner and run", async () => {
