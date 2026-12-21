@@ -18,6 +18,7 @@ public struct ClipboardHistoryEntry: Identifiable, Codable, Sendable, Hashable {
     public let payloadReference: String
     public let byteCount: Int64
     public let isPinned: Bool
+    public let favoriteGroup: String?
 
     public init(
         id: UUID,
@@ -29,7 +30,8 @@ public struct ClipboardHistoryEntry: Identifiable, Codable, Sendable, Hashable {
         sourceApplicationBundleID: String?,
         payloadReference: String,
         byteCount: Int64,
-        isPinned: Bool
+        isPinned: Bool,
+        favoriteGroup: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -41,6 +43,7 @@ public struct ClipboardHistoryEntry: Identifiable, Codable, Sendable, Hashable {
         self.payloadReference = payloadReference
         self.byteCount = byteCount
         self.isPinned = isPinned
+        self.favoriteGroup = favoriteGroup
     }
 }
 

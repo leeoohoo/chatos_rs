@@ -3,6 +3,7 @@ import ChatOSConnector
 import Foundation
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class ScreenRecordingCoordinator {
@@ -22,10 +23,15 @@ final class ScreenRecordingCoordinator {
     private let controlPanel = RecordingControlPanelController()
     private let resultToast = RecordingResultToastController()
     private var state: State = .idle
+    private var overlay: ScreenSelectionOverlayController?
+    private var interruption: String?
+    private var shutdown: (() -> Void)?
     private var temporaryOutputURL: URL?
 
     init(context: any GlobalUtilityContext) {
         self.context = context
+        pickerViewModel.onRegion = { [weak self] in self?.selectRegion() }
+        controlPanel.onPause = { [service] paused in Task { await service.setPaused(paused) } }
         pickerViewModel.onStart = { [weak self] target, capturesAudio in
             self?.beginRecording(target: target, capturesSystemAudio: capturesAudio)
         }
@@ -79,15 +85,59 @@ final class ScreenRecordingCoordinator {
         pickerPanel.present()
     }
 
+    func finishBeforeExit(_ completion: @escaping () -> Void) -> Bool {
+        guard state == .recording || state == .finishing || (state == .preparing && temporaryOutputURL != nil)
+        else { return false }
+        shutdown = completion
+        if state == .recording { stopRecording() }
+        return true
+    }
+
+    private func selectRegion() {
+        guard state == .selecting else { return }
+        state = .preparing
+        pickerPanel.closeAndRestorePreviousApplication()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let images = try await NativeScreenCaptureService().capture(regions: ScreenshotCoordinator.screenRegions())
+                let overlay = ScreenSelectionOverlayController(
+                    isEnglish: context?.globalUtilityIsEnglish == true, frozenCaptures: images
+                )
+                overlay.onCancel = { [weak self] in
+                    self?.overlay = nil
+                    self?.state = .idle
+                }
+                overlay.onComplete = { [weak self] selection in
+                    guard let self else { return }
+                    self.overlay = nil
+                    let region = selection.captureRegion
+                    guard let target = pickerViewModel.targets.first(where: {
+                        $0.kind == .display && $0.nativeID == region.displayID
+                    }) else { state = .idle; return }
+                    state = .selecting
+                    beginRecording(target: target, capturesSystemAudio: pickerViewModel.capturesSystemAudio, region: region)
+                }
+                self.overlay = overlay
+                overlay.present()
+            } catch {
+                state = .idle
+                presentError(localized("无法框选区域", "Region unavailable"), detail: error.localizedDescription)
+            }
+        }
+    }
+
     private func beginRecording(
         target: NativeScreenRecordingTarget,
-        capturesSystemAudio: Bool
+        capturesSystemAudio: Bool,
+        region: NativeScreenCaptureRegion? = nil
     ) {
         guard state == .selecting else { return }
         pickerViewModel.cancelLoading()
         state = .preparing
         let isEnglish = context?.globalUtilityIsEnglish == true
-        controlPanel.prepare(isEnglish: isEnglish)
+        interruption = nil
         pickerPanel.closeAndRestorePreviousApplication()
         let temporaryURL = Self.recordingTemporaryDirectory
             .appendingPathComponent(UUID().uuidString)
@@ -100,19 +150,27 @@ final class ScreenRecordingCoordinator {
                 try await service.start(
                     target: target,
                     outputURL: temporaryURL,
-                    capturesSystemAudio: capturesSystemAudio
-                )
+                    capturesSystemAudio: capturesSystemAudio,
+                    microphone: pickerViewModel.microphone,
+                    region: region,
+                    quality: pickerViewModel.quality
+                ) { [weak self] reason in
+                    Task { @MainActor in
+                        guard let self, self.temporaryOutputURL == temporaryURL,
+                              self.state == .preparing || self.state == .recording else { return }
+                        self.interruption = reason
+                        self.stopRecording()
+                    }
+                }
                 state = .recording
-                controlPanel.present(isEnglish: isEnglish)
+                if interruption != nil || shutdown != nil { stopRecording(); return }
+                controlPanel.present(isEnglish: isEnglish, menuOnly: pickerViewModel.hideControls)
             } catch {
                 state = .idle
-                try? FileManager.default.removeItem(at: temporaryURL)
+                defer { shutdown?() }
                 temporaryOutputURL = nil
                 controlPanel.dismiss()
-                presentError(
-                    localized("无法开始录屏", "Unable to Start Recording"),
-                    detail: error.localizedDescription
-                )
+                recover(temporaryURL, error: error)
             }
         }
     }
@@ -123,37 +181,69 @@ final class ScreenRecordingCoordinator {
         controlPanel.dismiss()
         Task { [weak self, service] in
             guard let self else { return }
+            defer { shutdown?() }
             do {
                 let temporaryURL = try await service.stop()
-                let finalURL = try moveToRecordingDirectory(temporaryURL)
+                let finalURL = try await AppCancellableDetachedWork.run {
+                    try Self.moveToRecordingDirectory(temporaryURL)
+                }
                 state = .idle
                 temporaryOutputURL = nil
                 resultToast.present(
                     url: finalURL,
                     isEnglish: context?.globalUtilityIsEnglish == true
                 )
-            } catch {
-                state = .idle
-                if let temporaryOutputURL {
-                    try? FileManager.default.removeItem(at: temporaryOutputURL)
+                if let interruption, shutdown == nil {
+                    presentError(localized("录屏已中断，已保存收到的画面", "Recording interrupted. Available frames saved."),
+                                 detail: interruption + "\n" + finalURL.path)
                 }
+            } catch {
+                let source = temporaryOutputURL
                 temporaryOutputURL = nil
-                Self.logger.error("Recording finalization failed: \(error.localizedDescription, privacy: .public)")
-                presentError(
-                    localized("录屏保存失败", "Recording Save Failed"),
-                    detail: error.localizedDescription
-                )
+                if let source { recover(source, error: error) }
+                state = .idle
             }
         }
     }
 
-    private func moveToRecordingDirectory(_ temporaryURL: URL) throws -> URL {
+    private func recover(_ source: URL, error: Error) {
+        Self.logger.error("Recording failed: \(error.localizedDescription, privacy: .public)")
+        let title = localized("录屏失败", "Recording failed")
+        // Missing metadata does not imply that the file is empty.
+        let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard size != 0, FileManager.default.fileExists(atPath: source.path) else {
+            if size == 0 { try? FileManager.default.removeItem(at: source) }
+            if shutdown == nil { presentError(title, detail: error.localizedDescription) }
+            return
+        }
+        guard shutdown == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = localized("录屏未能保存到目标目录", "Recording could not be saved to the destination")
+        alert.informativeText = error.localizedDescription + "\n" +
+            localized("已保留原文件，可能不完整。", "Original retained. It may be incomplete.") + "\n" + source.path
+        alert.addButton(withTitle: localized("另存为…", "Save As…"))
+        alert.addButton(withTitle: localized("在访达显示", "Show in Finder"))
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = Self.recordingFilename()
+            panel.allowedContentTypes = [.quickTimeMovie]
+            if panel.runModal() == .OK, let url = panel.url {
+                do {
+                    let saved = try CaptureFile.install(source, as: url)
+                    resultToast.present(url: saved, isEnglish: context?.globalUtilityIsEnglish == true)
+                    return
+                } catch { presentError(title, detail: error.localizedDescription) }
+            }
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([source])
+    }
+
+    nonisolated private static func moveToRecordingDirectory(_ temporaryURL: URL) throws -> URL {
         let directory = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ChatOS", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let finalURL = Self.uniqueRecordingURL(in: directory)
-        try FileManager.default.moveItem(at: temporaryURL, to: finalURL)
-        return finalURL
+        return try CaptureFile.install(temporaryURL, as: directory.appendingPathComponent(Self.recordingFilename()))
     }
 
     private func ensureScreenCapturePermission() -> Bool {
@@ -200,25 +290,10 @@ final class ScreenRecordingCoordinator {
             .appendingPathComponent("RecordingTemp", isDirectory: true)
     }
 
-    private static func recordingFilename() -> String {
+    nonisolated private static func recordingFilename() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         return "ChatOS Recording \(formatter.string(from: Date())).mov"
-    }
-
-    private static func uniqueRecordingURL(in directory: URL) -> URL {
-        let filename = recordingFilename()
-        let base = (filename as NSString).deletingPathExtension
-        let fileExtension = (filename as NSString).pathExtension
-        var candidate = directory.appendingPathComponent(filename)
-        var suffix = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory
-                .appendingPathComponent("\(base) \(suffix)")
-                .appendingPathExtension(fileExtension)
-            suffix += 1
-        }
-        return candidate
     }
 }

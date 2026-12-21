@@ -14,6 +14,21 @@ final class GlobalUtilityPreferencesStore: ObservableObject {
         static let hotKeyPrefix = "ChatOS.globalUtilities.hotKey."
     }
 
+    @Published var clipboardDays: Int {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(clipboardDays, forKey: "ChatOS.clipboard.days")
+            configurationDidChange()
+        }
+    }
+    @Published var excludedApplications: [String] {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(excludedApplications, forKey: "ChatOS.clipboard.excluded")
+            configurationDidChange()
+        }
+    }
+
     @Published var isEnabled: Bool {
         didSet {
             guard !isReloading else { return }
@@ -71,6 +86,8 @@ final class GlobalUtilityPreferencesStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        clipboardDays = defaults.object(forKey: "ChatOS.clipboard.days") as? Int ?? 30
+        excludedApplications = defaults.stringArray(forKey: "ChatOS.clipboard.excluded") ?? []
         self.isEnabled = defaults.object(forKey: Key.enabled) as? Bool ?? false
         self.hasAcknowledgedShortcutConflicts = defaults.bool(
             forKey: Key.acknowledgedShortcutConflicts
@@ -89,6 +106,8 @@ final class GlobalUtilityPreferencesStore: ObservableObject {
     func reloadFromDefaults() {
         defaults.synchronize()
         isReloading = true
+        clipboardDays = defaults.object(forKey: "ChatOS.clipboard.days") as? Int ?? 30
+        excludedApplications = defaults.stringArray(forKey: "ChatOS.clipboard.excluded") ?? []
         isEnabled = defaults.object(forKey: Key.enabled) as? Bool ?? false
         hasAcknowledgedShortcutConflicts = defaults.bool(
             forKey: Key.acknowledgedShortcutConflicts

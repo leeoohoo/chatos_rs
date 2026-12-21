@@ -100,7 +100,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     private func presentToolbar() {
-        let toolbarSize = NSSize(width: 824, height: 52)
+        let toolbarSize = NSSize(width: 866, height: 72)
         let panel = ScreenshotOverlayPanel(
             contentRect: NSRect(origin: toolbarOrigin(for: toolbarSize), size: toolbarSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -160,6 +160,7 @@ final class ScreenshotInlineAnnotationController {
         toolControl = tools
 
         let colorWell = NSColorWell()
+        self.well = colorWell
         colorWell.color = .systemRed
         colorWell.colorWellStyle = .minimal
         colorWell.target = self
@@ -242,6 +243,7 @@ final class ScreenshotInlineAnnotationController {
             undo,
             redo,
             clear,
+            iconButton("ellipsis.circle", help: localized("更多工具", "More tools"), action: #selector(more(_:))),
             divider,
             cancel,
             sendToTranslation,
@@ -255,11 +257,94 @@ final class ScreenshotInlineAnnotationController {
 
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: material.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: material.centerYAnchor),
+            stack.centerYAnchor.constraint(equalTo: material.centerYAnchor, constant: 8),
             divider.heightAnchor.constraint(equalToConstant: 24),
             lineWidth.widthAnchor.constraint(equalToConstant: 74),
         ])
         return material
+    }
+
+    private weak var well: NSColorWell?
+    private var recognition: Task<Void, Never>?
+    private let message = NSTextField(labelWithString: "")
+
+    private func show(_ text: String) {
+        guard let view = toolbarWindow?.contentView else { return }
+        message.stringValue = "  \(text)  "
+        message.drawsBackground = true
+        message.backgroundColor = .windowBackgroundColor
+        message.sizeToFit()
+        message.setFrameOrigin(.init(x: view.frame.midX - message.frame.width / 2, y: 0))
+        if message.superview == nil { view.addSubview(message) }
+    }
+
+    @objc private func more(_ sender: NSButton) {
+        guard recognition == nil else { return }
+        let menu = NSMenu()
+        for (title, action) in [
+            (localized("贴图悬浮", "Pin image"), #selector(pin)),
+            (localized("取色并复制色值", "Pick and copy color"), #selector(pick)),
+            (localized("识别并复制文字", "Copy recognized text"), #selector(ocr)),
+            (localized("自动打码预览", "Preview automatic redaction"), #selector(mask))
+        ] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        annotationView.pickPoint = nil
+        message.removeFromSuperview()
+        menu.popUp(positioning: nil, at: .zero, in: sender)
+    }
+
+    @objc private func pin() {
+        guard let image = annotationView.renderedImage() else { return }
+        ScreenshotPin.show(image, at: selection.globalRect)
+        cancel()
+    }
+
+    @objc private func pick() {
+        show(localized("在选区内点击取色", "Click inside the image to pick a color"))
+        annotationView.pickPoint = { [weak self] point in
+            guard let self, let image = annotationView.renderedImage(),
+                  let pixel = image.cropping(to: CGRect(x: floor(point.x), y: CGFloat(image.height - 1) - floor(point.y),
+                                                        width: 1, height: 1)),
+                  let color = NSBitmapImageRep(cgImage: pixel).colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB) else { return }
+            well?.color = color
+            annotationView.annotationColor = color
+            let hex = "#" + [color.redComponent, color.greenComponent, color.blueComponent]
+                .map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+            copy(hex, success: localized("已复制 ", "Copied ") + hex)
+        }
+    }
+
+    private func copy(_ text: String, success: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        show(board.setString(text, forType: .string) ? success : localized("复制失败", "Copy failed"))
+    }
+
+    @objc private func ocr() { recognize(mask: false) }
+    @objc private func mask() { recognize(mask: true) }
+
+    private func recognize(mask: Bool) {
+        guard let image = annotationView.renderedImage() else { return }
+        show(localized("正在本机识别…", "Recognizing locally…"))
+        recognition = Task { [weak self] in
+            defer { self?.recognition = nil }
+            do {
+                let result = try await AppCancellableDetachedWork.run { try ScreenshotRecognition.read(image) }
+                guard let self, !Task.isCancelled, !hasFinished else { return }
+                if mask {
+                    annotationView.redact(result.masks)
+                    show(localized("已遮盖 \(result.masks.count) 处，可能有遗漏，请检查后保存，可撤销",
+                                   "\(result.masks.count) masked. Check for omissions before saving. Undo available."))
+                } else if result.text.isEmpty {
+                    show(localized("未识别到文字", "No text found"))
+                } else {
+                    copy(result.text, success: localized("已复制识别文字", "Text copied"))
+                }
+            } catch {
+                self?.show(error.localizedDescription)
+            }
+        }
     }
 
     private func installKeyMonitor() {
@@ -359,7 +444,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     @objc private func longCapturePressed() {
-        guard !hasFinished, !annotationView.hasAnnotations else { return }
+        guard recognition == nil, !hasFinished, !annotationView.hasAnnotations else { return }
         hasFinished = true
         dismissWindows()
         onRequestLongCapture?()
@@ -370,7 +455,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     private func complete() {
-        guard !hasFinished, let image = annotationView.renderedImage() else { return }
+        guard recognition == nil, !hasFinished, let image = annotationView.renderedImage() else { return }
         hasFinished = true
         dismissWindows()
         onComplete?(image)
@@ -381,7 +466,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     private func completeToTranslation() {
-        guard !hasFinished, let image = annotationView.renderedImage() else { return }
+        guard recognition == nil, !hasFinished, let image = annotationView.renderedImage() else { return }
         hasFinished = true
         dismissWindows()
         onSendToTranslation?(image)
@@ -405,6 +490,7 @@ final class ScreenshotInlineAnnotationController {
     }
 
     private func dismissWindows() {
+        recognition?.cancel()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

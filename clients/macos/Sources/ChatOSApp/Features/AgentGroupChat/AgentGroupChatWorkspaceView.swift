@@ -479,8 +479,13 @@ struct AgentGroupChatWorkspaceView: View {
 
     private func applyRequestedNavigation() {
         guard let target = model.requestedAgentTeamNavigation else { return }
-        activityNavigation = target
-        destination = .room(target.roomID)
+        if let agentID = target.agentID {
+            activityNavigation = nil
+            destination = .agent(agentID)
+        } else {
+            activityNavigation = target
+            destination = .room(target.roomID)
+        }
         model.requestedAgentTeamNavigation = nil
     }
 }

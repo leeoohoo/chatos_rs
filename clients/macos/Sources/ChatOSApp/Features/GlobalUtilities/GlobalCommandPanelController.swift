@@ -6,6 +6,7 @@ class GlobalCommandPanelController: NSWindowController, NSWindowDelegate {
     var onPanelDismiss: (() -> Void)?
     private var previousApplication: NSRunningApplication?
     private weak var previousKeyWindow: NSWindow?
+    private var pasteTarget: ClipboardPasteTarget?
     private let panel: GlobalCommandPanel
     private var shouldFocusFirstTextInput = false
 
@@ -101,6 +102,21 @@ class GlobalCommandPanelController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    func rememberPasteTarget() {
+        pasteTarget = ClipboardPasteTarget.capture()
+    }
+
+    func restoreAndPaste() {
+        let target = pasteTarget
+        pasteTarget = nil
+        let change = NSPasteboard.general.changeCount
+        guard panel.isVisible else { return }
+        let matches = previousApplication?.processIdentifier == target?.pid
+        closeAndRestorePreviousApplication()
+        guard matches else { return }
+        target?.pasteWhenFocused(change: change)
+    }
+
     func closeAndRestorePreviousApplication(afterRestoring completion: (() -> Void)? = nil) {
         let application = previousApplication
         let keyWindow = previousKeyWindow
@@ -135,7 +151,7 @@ class GlobalCommandPanelController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard panel.isVisible else { return }
+        guard panel.isVisible, panel.attachedSheet == nil else { return }
         panel.orderOut(nil)
         shouldFocusFirstTextInput = false
         previousApplication = nil

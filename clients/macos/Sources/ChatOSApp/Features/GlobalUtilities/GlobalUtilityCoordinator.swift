@@ -7,28 +7,32 @@ final class GlobalUtilityCoordinator {
     let preferences: GlobalUtilityPreferencesStore
     let hotKeys: GlobalHotKeyService
 
-    private let screenshotCoordinator: ScreenshotCoordinator
-    private let quickSearchCoordinator: QuickSearchCoordinator
-    private let clipboardCoordinator: ClipboardHistoryCoordinator
-    private let screenRecordingCoordinator: ScreenRecordingCoordinator
+    private weak var context: (any GlobalUtilityContext)?
+    private var screenshotCoordinator: ScreenshotCoordinator?
+    private var quickSearchCoordinator: QuickSearchCoordinator?
+    private var clipboardCoordinator: ClipboardHistoryCoordinator?
+    private var screenRecordingCoordinator: ScreenRecordingCoordinator?
     private var cancellables = Set<AnyCancellable>()
     private var hasStarted = false
 
     init(context: any GlobalUtilityContext, preferences: GlobalUtilityPreferencesStore) {
         self.preferences = preferences
         self.hotKeys = GlobalHotKeyService()
-        self.screenshotCoordinator = ScreenshotCoordinator(context: context)
-        self.quickSearchCoordinator = QuickSearchCoordinator(context: context)
-        self.clipboardCoordinator = ClipboardHistoryCoordinator(context: context)
-        self.screenRecordingCoordinator = ScreenRecordingCoordinator(context: context)
-        self.quickSearchCoordinator.shortcutLabelProvider = { [weak self] in
+        self.context = context
+    }
+
+    private func search(_ context: any GlobalUtilityContext) -> QuickSearchCoordinator {
+        if let quickSearchCoordinator { return quickSearchCoordinator }
+        let quickSearchCoordinator = QuickSearchCoordinator(context: context)
+        self.quickSearchCoordinator = quickSearchCoordinator
+        quickSearchCoordinator.shortcutLabelProvider = { [weak self] in
             guard let self else { return "⌘ Space" }
             if case let .registered(activeHotKey, _) = self.hotKeys.states[.quickSearch] {
                 return activeHotKey.displayName
             }
             return self.preferences.hotKey(for: .quickSearch).displayName
         }
-        self.quickSearchCoordinator.onBuiltInAction = { [weak self, weak context] action in
+        quickSearchCoordinator.onBuiltInAction = { [weak self, weak context] action in
             guard let self else { return }
             switch action {
             case .screenshot:
@@ -43,6 +47,27 @@ final class GlobalUtilityCoordinator {
                 context?.globalUtilityOpenSettings(runtimePermissions: true)
             }
         }
+        return quickSearchCoordinator
+    }
+
+    private func reconfigure() {
+        hotKeys.reconfigure(preferences: preferences)
+        if preferences.isEnabled, preferences.clipboardEnabled, let context {
+            if clipboardCoordinator == nil { clipboardCoordinator = ClipboardHistoryCoordinator(context: context) }
+            clipboardCoordinator?.configure(preferences)
+        } else {
+            clipboardCoordinator?.setMonitoringEnabled(false)
+            _ = clipboardCoordinator?.dismissIfPresented()
+            clipboardCoordinator = nil
+        }
+        if !preferences.isEnabled || !preferences.quickSearchEnabled {
+            _ = quickSearchCoordinator?.dismissIfPresented()
+            quickSearchCoordinator = nil
+        }
+    }
+
+    func finishBeforeExit(_ completion: @escaping () -> Void) -> Bool {
+        screenRecordingCoordinator?.finishBeforeExit(completion) == true
     }
 
     func start() {
@@ -55,19 +80,15 @@ final class GlobalUtilityCoordinator {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.hotKeys.reconfigure(preferences: self.preferences)
-                self.clipboardCoordinator.setMonitoringEnabled(
-                    self.preferences.isEnabled && self.preferences.clipboardEnabled
-                )
+                self.reconfigure()
             }
             .store(in: &cancellables)
-        hotKeys.reconfigure(preferences: preferences)
-        clipboardCoordinator.setMonitoringEnabled(preferences.isEnabled && preferences.clipboardEnabled)
+        reconfigure()
     }
 
     func stop() {
         hotKeys.stop()
-        clipboardCoordinator.setMonitoringEnabled(false)
+        clipboardCoordinator?.setMonitoringEnabled(false)
         cancellables.removeAll()
         hasStarted = false
     }
@@ -77,26 +98,34 @@ final class GlobalUtilityCoordinator {
     }
 
     private func perform(_ action: GlobalUtilityAction) {
+        guard let context else { return }
         switch action {
         case .screenshot:
             startScreenshotAfterDismissingCommandPanels()
         case .quickSearch:
-            quickSearchCoordinator.toggle()
+            search(context).toggle()
         case .clipboardHistory:
-            clipboardCoordinator.toggle()
+            if clipboardCoordinator == nil {
+                clipboardCoordinator = ClipboardHistoryCoordinator(context: context)
+                clipboardCoordinator?.configure(preferences)
+            }
+            clipboardCoordinator?.toggle()
         case .screenRecording:
-            screenRecordingCoordinator.toggle()
+            if screenRecordingCoordinator == nil { screenRecordingCoordinator = ScreenRecordingCoordinator(context: context) }
+            screenRecordingCoordinator?.toggle()
         }
     }
 
     private func startScreenshotAfterDismissingCommandPanels() {
-        let dismissedQuickSearch = quickSearchCoordinator.dismissIfPresented()
-        let dismissedClipboard = clipboardCoordinator.dismissIfPresented()
-        let dismissedRecordingPicker = screenRecordingCoordinator.dismissPickerIfPresented()
+        guard let context else { return }
+        if screenshotCoordinator == nil { screenshotCoordinator = ScreenshotCoordinator(context: context) }
+        let dismissedQuickSearch = quickSearchCoordinator?.dismissIfPresented() == true
+        let dismissedClipboard = clipboardCoordinator?.dismissIfPresented() == true
+        let dismissedRecordingPicker = screenRecordingCoordinator?.dismissPickerIfPresented() == true
         let dismissedPanel = dismissedQuickSearch || dismissedClipboard || dismissedRecordingPicker
 
         guard dismissedPanel else {
-            screenshotCoordinator.start()
+            screenshotCoordinator?.start()
             return
         }
 
@@ -104,7 +133,7 @@ final class GlobalUtilityCoordinator {
         // WindowServer boundary. Let it become frontmost before creating the
         // screen-selection windows so no command panel can remain above them.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.screenshotCoordinator.start()
+            self?.screenshotCoordinator?.start()
         }
     }
 }

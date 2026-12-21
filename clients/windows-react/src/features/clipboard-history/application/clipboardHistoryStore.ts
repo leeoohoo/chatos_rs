@@ -43,7 +43,13 @@ export const useClipboardHistoryStore = create<ClipboardHistoryState>((set, get)
     try {
       const history = await port.list();
       if (get().requestId !== requestId || get().isMutating) return;
-      set((state) => ({ language: history.language, entries: history.entries, selectedIndex: boundedIndex(state.selectedIndex, filtered(history.entries, state.query).length) }));
+      set((state) => {
+        const id = selectFilteredEntries(state)[state.selectedIndex]?.id;
+        const next = filtered(history.entries, state.query);
+        const index = next.findIndex((entry) => entry.id === id);
+        return { language: history.language, entries: history.entries,
+          selectedIndex: index < 0 ? boundedIndex(state.selectedIndex, next.length) : index };
+      });
     } catch {
       // Background refresh preserves the last trusted list.
     }
@@ -63,11 +69,13 @@ export const useClipboardHistoryStore = create<ClipboardHistoryState>((set, get)
   async delete(port, entry) { await mutate(port, () => port.delete(entry.id), set, get); },
   async clear(port) { await mutate(port, () => port.clear(), set, get); },
   async restore(port, entry) {
-    set({ isMutating: true, error: null });
+    if (get().isMutating) return false;
+    set({ isMutating: true, error: null, requestId: get().requestId + 1 });
     try {
       await port.restore(entry.id);
-      set({ isMutating: false });
+      set({ isMutating: false, query: "", selectedIndex: 0 });
       await port.close();
+      await get().refresh(port);
       return true;
     } catch (failure) {
       set({ isMutating: false, error: errorMessage(failure) });

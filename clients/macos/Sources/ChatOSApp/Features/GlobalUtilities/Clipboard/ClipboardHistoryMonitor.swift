@@ -8,6 +8,7 @@ import Foundation
 final class ClipboardHistoryMonitor {
     static let restoredMarkerType = NSPasteboard.PasteboardType("com.chatos.clipboard-restored")
 
+    var excludedApplications = Set<String>()
     var onEntryStored: ((ClipboardHistoryEntry) -> Void)?
 
     private let processor: ClipboardCaptureProcessor
@@ -84,13 +85,14 @@ final class ClipboardHistoryMonitor {
         let pasteboard = NSPasteboard.general
         guard pasteboard.changeCount != lastChangeCount else { return false }
         lastChangeCount = pasteboard.changeCount
-        guard pasteboard.string(forType: Self.restoredMarkerType) == nil,
+        let sourceBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        guard !excludedApplications.contains(sourceBundleID ?? ""),
+              pasteboard.string(forType: Self.restoredMarkerType) == nil,
               !containsSensitiveType(pasteboard.types ?? []),
               let source = captureSource(pasteboard) else {
             return true
         }
 
-        let sourceBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let processor = processor
         let maximumPayloadBytes = maximumPayloadBytes
         let generation = UUID()

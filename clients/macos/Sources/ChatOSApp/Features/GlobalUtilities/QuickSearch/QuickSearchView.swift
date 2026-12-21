@@ -35,12 +35,13 @@ struct QuickSearchView: View {
                     set: { viewModel.updateQuery($0) }
                 ),
                 placeholder: isEnglish
-                    ? "Search apps, files, ChatOS, and actions"
-                    : "搜索应用、文件、ChatOS 和操作",
+                    ? "Search apps, files, chats, agents or calculate"
+                    : "搜索应用、文件、会话、Agent 或输入算式",
                 fontSize: 21,
                 onMove: viewModel.moveSelection,
                 onSubmit: viewModel.executeSelected,
-                onCancel: viewModel.cancel
+                onCancel: viewModel.cancel,
+                onPreview: viewModel.preview
             )
             if viewModel.isSearchingFiles {
                 ProgressView().controlSize(.small)
@@ -110,6 +111,7 @@ struct QuickSearchView: View {
         HStack(spacing: 18) {
             Label(isEnglish ? "Actions" : "操作", systemImage: "command")
             Spacer()
+            keyHint("Tab", isEnglish ? "Preview file" : "预览文件")
             keyHint("↑↓", isEnglish ? "Navigate" : "选择")
             keyHint("↩", isEnglish ? "Open" : "打开")
             keyHint("esc", isEnglish ? "Close" : "关闭")

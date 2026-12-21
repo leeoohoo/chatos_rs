@@ -70,11 +70,8 @@ final class ScreenshotCoordinator {
         freezeScreensAndPresentSelection()
     }
 
-    private func freezeScreensAndPresentSelection() {
-        // Freeze the desktop before presenting or interacting with any ChatOS
-        // window. Popovers, menus, and other transient windows may disappear as
-        // soon as focus changes or the user starts dragging the selection.
-        let targets = NSScreen.screens.compactMap { screen -> NativeScreenCaptureRegion? in
+    static func screenRegions() -> [NativeScreenCaptureRegion] {
+        NSScreen.screens.compactMap { screen -> NativeScreenCaptureRegion? in
             guard let displayID = screen.deviceDescription[
                 NSDeviceDescriptionKey("NSScreenNumber")
             ] as? NSNumber else { return nil }
@@ -89,6 +86,13 @@ final class ScreenshotCoordinator {
             )
         }
 
+    }
+
+    private func freezeScreensAndPresentSelection() {
+        // Freeze the desktop before presenting or interacting with any ChatOS
+        // window. Popovers, menus, and other transient windows may disappear as
+        // soon as focus changes or the user starts dragging the selection.
+        let targets = Self.screenRegions()
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -310,6 +314,8 @@ final class ScreenshotCoordinator {
         _ image: CGImage,
         to fileURL: URL
     ) -> PreparedScreenshotPersistence {
+        let temporary = fileURL.deletingLastPathComponent().appendingPathComponent(".\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: temporary) }
         do {
             try Task.checkCancellation()
             try FileManager.default.createDirectory(
@@ -317,7 +323,7 @@ final class ScreenshotCoordinator {
                 withIntermediateDirectories: true
             )
             guard let destination = CGImageDestinationCreateWithURL(
-                fileURL as CFURL,
+                temporary as CFURL,
                 "public.png" as CFString,
                 1,
                 nil
@@ -330,6 +336,7 @@ final class ScreenshotCoordinator {
                 throw ScreenshotPersistenceError.encodingFailed
             }
             try Task.checkCancellation()
+            let fileURL = try CaptureFile.install(temporary, as: fileURL)
             let pngData = try? AppBoundedFileReader.read(
                 fileURL,
                 maximumBytes: ScreenshotPersistencePolicy.maximumPasteboardBytes
@@ -340,7 +347,6 @@ final class ScreenshotCoordinator {
                 errorDescription: nil
             )
         } catch {
-            try? FileManager.default.removeItem(at: fileURL)
             return PreparedScreenshotPersistence(
                 fileURL: nil,
                 pngData: nil,

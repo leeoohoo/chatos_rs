@@ -75,7 +75,11 @@ public actor NativeScreenRecordingService {
     public func start(
         target: NativeScreenRecordingTarget,
         outputURL: URL,
-        capturesSystemAudio: Bool
+        capturesSystemAudio: Bool,
+        microphone: Bool = false,
+        region: NativeScreenCaptureRegion? = nil,
+        quality: RecordingQuality = .standard,
+        onInterruption: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws {
         guard stream == nil else { throw NativeScreenRecordingError.alreadyRecording }
         guard NativeSystemPermissionService.hasScreenCaptureAccess else {
@@ -87,8 +91,8 @@ public actor NativeScreenRecordingService {
         )
 
         let filter: SCContentFilter
-        let width: Int
-        let height: Int
+        var width: Int
+        var height: Int
         switch target.kind {
         case .display:
             guard let display = content.displays.first(where: { $0.displayID == target.nativeID }) else {
@@ -109,6 +113,22 @@ public actor NativeScreenRecordingService {
             height = Self.evenPixelDimension(filter.contentRect.height * pixelScale)
         }
 
+        if let region {
+            guard target.kind == .display, region.displayID == target.nativeID,
+                  region.sourceRect.width >= 2, region.sourceRect.height >= 2 else {
+                throw NativeScreenRecordingError.targetUnavailable
+            }
+            width = Self.evenPixelDimension(region.outputSize.width)
+            height = Self.evenPixelDimension(region.outputSize.height)
+        }
+        if microphone {
+            guard #available(macOS 15, *), await AVCaptureDevice.requestAccess(for: .audio) else {
+                throw NativeScreenRecordingError.writer("Microphone access requires macOS 15 and permission in System Settings.")
+            }
+        }
+        let ratio = min(1, CGFloat(quality.maxSide) / CGFloat(max(width, height)))
+        width = Self.evenPixelDimension(CGFloat(width) * ratio)
+        height = Self.evenPixelDimension(CGFloat(height) * ratio)
         try FileManager.default.createDirectory(
             at: outputURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -119,9 +139,14 @@ public actor NativeScreenRecordingService {
             width: width,
             height: height,
             capturesAudio: capturesSystemAudio,
+            microphone: microphone,
+            quality: quality,
+            onError: onInterruption,
             processingQueue: processingQueue
         )
         let configuration = SCStreamConfiguration()
+        if let region { configuration.sourceRect = region.sourceRect }
+        if #available(macOS 15, *) { configuration.captureMicrophone = microphone }
         configuration.width = width
         configuration.height = height
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
@@ -133,11 +158,14 @@ public actor NativeScreenRecordingService {
         configuration.channelCount = 2
         configuration.excludesCurrentProcessAudio = false
 
-        let delegate = ScreenRecordingStreamDelegate()
+        let delegate = ScreenRecordingStreamDelegate(onInterruption)
         let stream = SCStream(filter: filter, configuration: configuration, delegate: delegate)
         try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: processingQueue)
         if capturesSystemAudio {
             try stream.addStreamOutput(writer, type: .audio, sampleHandlerQueue: processingQueue)
+        }
+        if #available(macOS 15, *), microphone {
+            try stream.addStreamOutput(writer, type: .microphone, sampleHandlerQueue: processingQueue)
         }
         self.writer = writer
         self.streamDelegate = delegate
@@ -151,6 +179,8 @@ public actor NativeScreenRecordingService {
             throw error
         }
     }
+
+    public func setPaused(_ paused: Bool) { writer?.setPaused(paused) }
 
     public func stop() async throws -> URL {
         guard let stream, let writer else { throw NativeScreenRecordingError.notRecording }
@@ -175,5 +205,10 @@ public actor NativeScreenRecordingService {
 }
 
 private final class ScreenRecordingStreamDelegate: NSObject, SCStreamDelegate, @unchecked Sendable {
-    func stream(_ stream: SCStream, didStopWithError error: any Error) {}
+    let callback: @Sendable (String) -> Void
+    init(_ callback: @escaping @Sendable (String) -> Void) { self.callback = callback }
+
+    func stream(_ stream: SCStream, didStopWithError error: any Error) {
+        callback(error.localizedDescription)
+    }
 }

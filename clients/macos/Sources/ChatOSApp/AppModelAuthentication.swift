@@ -56,6 +56,7 @@ extension AppModel {
     }
 
     private func clearAccountResources() {
+        globalUtilityCoordinator.resetAccountSearch()
         terminalWorkspace.closeAllTerminals()
         remoteConnectionWorkspaceStore.removeAllWorkspaces()
         agentWorkspaceViewModels.removeAll()

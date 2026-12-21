@@ -11,6 +11,9 @@ struct GlobalCommandSearchField: NSViewRepresentable {
     let onMove: (MoveCommandDirection) -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    var onDeleteWhenEmpty: (() -> Void)? = nil
+    var onPlainPaste: (() -> Void)? = nil
+    var onPreview: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -64,14 +67,24 @@ struct GlobalCommandSearchField: NSViewRepresentable {
             textView: NSTextView,
             doCommandBy commandSelector: Selector
         ) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
             switch commandSelector {
+            case #selector(NSResponder.deleteBackward(_:)):
+                guard textView.string.isEmpty, let action = parent.onDeleteWhenEmpty,
+                      NSApp.currentEvent?.isARepeat != true else { return false }
+                action()
+            case #selector(NSResponder.insertTab(_:)):
+                guard let action = parent.onPreview else { return false }
+                action()
             case #selector(NSResponder.moveUp(_:)):
                 parent.onMove(.up)
             case #selector(NSResponder.moveDown(_:)):
                 parent.onMove(.down)
             case #selector(NSResponder.insertNewline(_:)),
                  #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-                parent.onSubmit()
+                if NSApp.currentEvent?.modifierFlags.contains(.command) == true, let action = parent.onPlainPaste {
+                    action()
+                } else { parent.onSubmit() }
             case #selector(NSResponder.cancelOperation(_:)):
                 parent.onCancel()
             default:

@@ -5,6 +5,11 @@ struct ClipboardHistoryView: View {
     @ObservedObject var viewModel: ClipboardHistoryViewModel
     let isEnglish: Bool
 
+    @State private var confirmClear = false
+    @State private var naming = false
+    @State private var groupName = ""
+    @State private var targetID: UUID?
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -20,6 +25,16 @@ struct ClipboardHistoryView: View {
                 .strokeBorder(.white.opacity(0.16), lineWidth: 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .confirmationDialog(isEnglish ? "Clear unpinned items?" : "清空所有未固定的历史？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button(isEnglish ? "Clear Unpinned" : "清空未固定项", role: .destructive) { viewModel.clearHistory() }
+        }
+        .alert(isEnglish ? "Favorite group" : "收藏分组", isPresented: $naming) {
+            TextField(isEnglish ? "Group name" : "分组名称", text: $groupName)
+            Button(isEnglish ? "Save" : "保存") {
+                if let targetID { viewModel.assignGroup(groupName, to: targetID) }
+            }
+            Button(isEnglish ? "Cancel" : "取消", role: .cancel) {}
+        }
     }
 
     private var header: some View {
@@ -35,20 +50,27 @@ struct ClipboardHistoryView: View {
                 placeholder: isEnglish ? "Search clipboard history" : "搜索剪贴板历史",
                 fontSize: 20,
                 onMove: viewModel.moveSelection,
-                onSubmit: viewModel.restoreSelected,
-                onCancel: viewModel.cancel
+                onSubmit: { viewModel.restoreSelected() },
+                onCancel: viewModel.cancel,
+                onDeleteWhenEmpty: viewModel.deleteSelected,
+                onPlainPaste: { viewModel.restoreSelected(plainText: true) }
             )
             if viewModel.isLoading {
                 ProgressView().controlSize(.small)
             }
+            Picker("", selection: $viewModel.group) {
+                Text(isEnglish ? "All" : "全部").tag(String?.none)
+                Text(isEnglish ? "Favorites" : "全部收藏").tag(String?.some(""))
+                ForEach(viewModel.groups, id: \.self) { Text($0).tag(Optional($0)) }
+            }.labelsHidden().frame(width: 106)
             Button {
-                viewModel.clearHistory()
+                confirmClear = true
             } label: {
                 Image(systemName: "trash")
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .disabled(viewModel.entries.isEmpty)
+            .disabled(!viewModel.entries.contains { !$0.isPinned })
             .help(isEnglish ? "Clear history" : "清空历史")
         }
         .padding(.horizontal, 20)
@@ -86,6 +108,19 @@ struct ClipboardHistoryView: View {
                             .id(entry.id)
                             .contentShape(Rectangle())
                             .onAppear { viewModel.loadThumbnailIfNeeded(for: entry) }
+                            .contextMenu {
+                                Button(isEnglish ? "Paste as Plain Text" : "粘贴为纯文本") {
+                                    viewModel.restore(entry, plainText: true)
+                                }.disabled(entry.kind == .image)
+                                Button(isEnglish ? "Save to New Group…" : "加入新收藏分组…") {
+                                    targetID = entry.id
+                                    groupName = ""
+                                    naming = true
+                                }
+                                ForEach(viewModel.groups, id: \.self) { group in
+                                    Button(group) { viewModel.assignGroup(group, to: entry.id) }
+                                }
+                            }
                             .onTapGesture {
                                 viewModel.select(index)
                                 viewModel.restore(entry)
@@ -117,8 +152,14 @@ struct ClipboardHistoryView: View {
             if viewModel.filteredEntries.isEmpty {
                 hint("esc", isEnglish ? "Close" : "关闭")
             } else {
-                hint("⌘P", isEnglish ? "Pin" : "固定")
-                    .onTapGesture(perform: viewModel.togglePinSelected)
+                Button(action: viewModel.togglePinSelected) {
+                    hint("⌘P", isEnglish ? "Pin" : "固定")
+                }.buttonStyle(.plain).keyboardShortcut("p", modifiers: .command)
+                if let id = viewModel.selectedID, viewModel.entries.first(where: { $0.id == id })?.kind != .image {
+                    Button { viewModel.restoreSelected(plainText: true) } label: {
+                        hint("⌘↩", isEnglish ? "Plain Text" : "纯文本")
+                    }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+                }
                 hint("⌫", isEnglish ? "Delete" : "删除")
                     .onTapGesture(perform: viewModel.deleteSelected)
                 hint("↩", isEnglish ? "Paste" : "粘贴")

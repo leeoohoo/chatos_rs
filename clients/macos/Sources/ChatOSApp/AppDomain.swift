@@ -25,6 +25,7 @@ struct AgentTeamNavigationTarget: Equatable {
     let id = UUID()
     let roomID: String
     let todoID: String?
+    var agentID: String? = nil
 }
 
 enum ProjectWorkspaceTab: String, CaseIterable, Identifiable {

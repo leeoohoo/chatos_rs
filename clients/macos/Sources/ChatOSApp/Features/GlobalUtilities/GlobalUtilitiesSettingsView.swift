@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import ChatOSCore
 import SwiftUI
 
@@ -13,6 +14,40 @@ struct GlobalUtilitiesSettingsView: View {
         SettingsGroupedPage {
             masterCard
             shortcutsCard
+            LocalConnectorCard(
+                model.localized("剪贴板历史", english: "Clipboard History"),
+                subtitle: model.localized("最多保留 500 条普通记录，固定项和收藏分组不自动清理。缩短期限会清理过期内容。",
+                    english: "Keeps 500 recent items plus favorites. Shorter retention removes expired items."),
+                systemImage: "clipboard"
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker(model.localized("保留时间", english: "Retention"), selection: $preferences.clipboardDays) {
+                        ForEach([1, 7, 14, 30, 90, 365], id: \.self) { days in
+                            Text(model.localized("\(days) 天", english: "\(days) days")).tag(days)
+                        }
+                    }
+                    ForEach(preferences.excludedApplications, id: \.self) { id in
+                        HStack {
+                            Text(id)
+                            Spacer()
+                            Button(model.localized("移除", english: "Remove")) {
+                                preferences.excludedApplications.removeAll { $0 == id }
+                            }
+                        }
+                    }
+                    Button(model.localized("排除应用…", english: "Exclude Application…")) {
+                        let picker = NSOpenPanel()
+                        picker.directoryURL = URL(fileURLWithPath: "/Applications")
+                        picker.allowedContentTypes = [.applicationBundle]
+                        guard picker.runModal() == .OK, let url = picker.url,
+                              let id = Bundle(url: url)?.bundleIdentifier,
+                              !preferences.excludedApplications.contains(id) else { return }
+                        preferences.excludedApplications.append(id)
+                    }
+                    Text(model.localized("检测到剪贴板变化时，如果排除的应用在前台，将跳过记录。", english: "Skips changes detected while an excluded app is in front."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             privacyCard
         }
         .alert(

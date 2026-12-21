@@ -24,10 +24,16 @@ final class QuickSearchViewModel: ObservableObject {
     @Published private(set) var diagnostic: String?
 
     var onExecute: ((QuickSearchAction) -> Void)?
+    var onPreview: ((URL?) -> Void)?
+    private var isPresented = false
+    private var indexTask: Task<QuickSearchIndex, Never>?
+    private var rankingTask: Task<Void, Never>?
+    private var memoryResults: [QuickSearchResult] = []
+    private var fileResults: [QuickSearchResult] = []
     var onCancel: (() -> Void)?
 
     private weak var context: (any GlobalUtilityContext)?
-    private let fileProvider = MetadataFileSearchProvider()
+    private let fileProvider: any FileSearchProviding
     private var applications: [QuickSearchApplicationRecord] = []
     private var searchTask: Task<Void, Never>?
     private var applicationLoadTask: Task<Void, Never>?
@@ -35,9 +41,14 @@ final class QuickSearchViewModel: ObservableObject {
     private var usage: [String: QuickSearchUsageRecord]
     private let usageDefaultsKey = "ChatOS.quickSearch.usage"
 
-    init(context: any GlobalUtilityContext) {
+    init(context: any GlobalUtilityContext, fileProvider: any FileSearchProviding = MetadataFileSearchProvider()) {
+        self.fileProvider = fileProvider
         self.context = context
         self.usage = Self.loadUsage(key: usageDefaultsKey)
+    }
+
+    private func scanIfNeeded() {
+        guard applicationLoadTask == nil else { return }
         applicationLoadTask = Task { [weak self] in
             let scanTask = Task.detached(priority: .utility) {
                 Self.scanApplications()
@@ -49,23 +60,56 @@ final class QuickSearchViewModel: ObservableObject {
             }
             guard !Task.isCancelled, let self else { return }
             applications = records
-            rebuildMemoryResults()
+            rebuildIndex()
         }
     }
 
     deinit {
         searchTask?.cancel()
         applicationLoadTask?.cancel()
+        rankingTask?.cancel()
+        indexTask?.cancel()
     }
 
     func prepareForPresentation() {
-        query = ""
-        diagnostic = nil
-        selectedIndex = 0
-        rebuildMemoryResults()
+        if isPresented { endPresentation() }
+        isPresented = true
+        scanIfNeeded()
+        context?.requestSearchExtras()
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuildIndex),
+                                               name: .searchContextUpdated, object: nil)
+        rebuildIndex()
+        updateQuery("")
+    }
+
+    func endPresentation() {
+        NotificationCenter.default.removeObserver(self, name: .searchContextUpdated, object: nil)
+        isPresented = false
+        generation = UUID()
+        searchTask?.cancel()
+        rankingTask?.cancel()
+        indexTask?.cancel()
+        indexTask = nil
+        fileProvider.cancel()
+        isSearchingFiles = false
+        results = []
+        memoryResults = []
+        fileResults = []
+        onPreview?(nil)
+    }
+
+    func preview() {
+        guard results.indices.contains(selectedIndex),
+              case let .openFile(url) = results[selectedIndex].action else { return }
+        onPreview?(url)
     }
 
     func updateQuery(_ value: String) {
+        onPreview?(nil)
+        results = []
+        memoryResults = []
+        fileResults = []
+        isSearchingFiles = false
         query = value
         selectedIndex = 0
         diagnostic = nil
@@ -75,14 +119,14 @@ final class QuickSearchViewModel: ObservableObject {
         rebuildMemoryResults()
 
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2, !trimmed.hasPrefix(">"), !trimmed.hasPrefix("@") else {
+        guard trimmed.count >= 2, QuickCalculation.evaluate(trimmed) == nil, !trimmed.hasPrefix(">"), !trimmed.hasPrefix("@") else {
             isSearchingFiles = false
             return
         }
         let requestGeneration = generation
         searchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, generation == requestGeneration, isPresented else { return }
             isSearchingFiles = true
             let files = await fileProvider.search(Self.strippedPrefix(trimmed))
             guard !Task.isCancelled, generation == requestGeneration else { return }
@@ -92,6 +136,7 @@ final class QuickSearchViewModel: ObservableObject {
     }
 
     func moveSelection(_ direction: MoveCommandDirection) {
+        onPreview?(nil)
         guard !results.isEmpty else { return }
         switch direction {
         case .up:
@@ -104,6 +149,7 @@ final class QuickSearchViewModel: ObservableObject {
     }
 
     func select(_ index: Int) {
+        onPreview?(nil)
         guard results.indices.contains(index) else { return }
         selectedIndex = index
     }
@@ -111,7 +157,10 @@ final class QuickSearchViewModel: ObservableObject {
     func executeSelected() {
         guard results.indices.contains(selectedIndex) else { return }
         let result = results[selectedIndex]
-        recordUsage(result.id)
+        switch result.action {
+        case .copyCalculation: break
+        default: recordUsage(result.id)
+        }
         onExecute?(result.action)
     }
 
@@ -122,83 +171,97 @@ final class QuickSearchViewModel: ObservableObject {
     }
 
     func cancel() {
+        endPresentation()
         onCancel?()
     }
 
+    @objc private func rebuildIndex() {
+        guard isPresented, let context else { return }
+        let projects = context.globalUtilityProjects
+        let contacts = context.globalUtilityContacts
+        let extras = context.searchExtras
+        let actions = builtInActions
+        let chat = localized("历史会话", "Conversation")
+        indexTask?.cancel()
+        indexTask = Task.detached(priority: .userInitiated) { [applications] in
+            var items: [QuickSearchIndex.Item] = []
+            for (values, isProject) in [(projects, true), (contacts, false)] {
+                for item in values {
+                    let action: QuickSearchAction = isProject ? .openProject(item.id) : .openContact(item.id)
+                    let subtitle = item.conversationID == nil ? item.subtitle : [chat, item.subtitle].compactMap { $0 }.joined(separator: " · ")
+                    items.append(.init(id: (isProject ? "project:" : "contact:") + item.id, kind: .chatOS,
+                                       title: item.title, subtitle: subtitle, icon: isProject ? "folder.fill" : "person.crop.circle.fill",
+                                       weight: isProject ? 95 : 88, action: item.conversationID.map(QuickSearchAction.openConversation) ?? action))
+                }
+            }
+            if let extras {
+                for agent in extras.agents {
+                    items.append(.init(id: "agent:" + agent.id, kind: .chatOS, title: agent.title,
+                                       subtitle: agent.subtitle, icon: "person.bubble", weight: 92,
+                                       action: .openAgent(owner: extras.owner, id: agent.id)))
+                }
+                for room in extras.rooms {
+                    items.append(.init(id: "room:" + room.id, kind: .chatOS, title: room.title,
+                                       subtitle: room.subtitle, icon: "bubble.left.and.bubble.right", weight: 90,
+                                       action: .openRoom(owner: extras.owner, id: room.id)))
+                }
+            }
+            for app in applications {
+                items.append(.init(id: "app:" + (app.bundleIdentifier ?? app.url.path), kind: .application,
+                                   title: app.name, subtitle: app.bundleIdentifier, icon: "app.fill",
+                                   weight: 74, action: .openApplication(app.url)))
+            }
+            for action in actions {
+                items.append(.init(id: "action:" + action.action.rawValue, kind: .action, title: action.title,
+                                   subtitle: action.subtitle, icon: action.systemImage, weight: 62, action: .builtIn(action.action)))
+            }
+            return QuickSearchIndex(items)
+        }
+        rebuildMemoryResults()
+    }
+
     private func rebuildMemoryResults() {
-        guard let context else {
-            results = []
-            return
-        }
+        guard let indexTask else { return }
+        rankingTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveQuery = Self.strippedPrefix(trimmed)
-        let scope = Self.scope(for: trimmed)
-        var next: [QuickSearchResult] = []
-
-        if scope == .all || scope == .chatOS {
-            next.append(contentsOf: context.globalUtilityProjects.compactMap { project in
-                makeResult(
-                    id: "project:\(project.id)",
-                    kind: .chatOS,
-                    title: project.title,
-                    subtitle: project.subtitle ?? localized("ChatOS 项目", "ChatOS Project"),
-                    systemImage: "folder.fill",
-                    query: effectiveQuery,
-                    providerWeight: 95,
-                    action: .openProject(project.id)
-                )
-            })
-            next.append(contentsOf: context.globalUtilityContacts.compactMap { contact in
-                makeResult(
-                    id: "contact:\(contact.id)",
-                    kind: .chatOS,
-                    title: contact.title,
-                    subtitle: contact.subtitle ?? localized("ChatOS 联系人", "ChatOS Contact"),
-                    systemImage: "person.crop.circle.fill",
-                    query: effectiveQuery,
-                    providerWeight: 88,
-                    action: .openContact(contact.id)
-                )
-            })
+        let effective = Self.strippedPrefix(trimmed)
+        let kind: QuickSearchResultKind? = switch trimmed.first {
+        case ">": .action
+        case "@": .chatOS
+        case "/": .file
+        default: nil
         }
-
-        if scope == .all || scope == .applications {
-            next.append(contentsOf: applications.compactMap { application in
-                makeResult(
-                    id: "app:\(application.bundleIdentifier ?? application.url.path)",
-                    kind: .application,
-                    title: application.name,
-                    subtitle: application.bundleIdentifier,
-                    systemImage: "app.fill",
-                    query: effectiveQuery,
-                    providerWeight: 74,
-                    action: .openApplication(application.url)
-                )
-            })
+        let hint = localized("回车复制计算结果", "Press Return to copy result")
+        rankingTask = Task { [weak self, usage, generation] in
+            let index = await indexTask.value
+            guard !Task.isCancelled else { return }
+            guard var values = try? await AppCancellableDetachedWork.run(operation: {
+                index.search(effective, kind: kind, usage: usage)
+            }), !Task.isCancelled, let self, self.generation == generation, isPresented else { return }
+            if kind == nil, let value = QuickCalculation.evaluate(trimmed) {
+                values.insert(.init(id: "calculation", kind: .suggestion, title: value, subtitle: hint,
+                                    systemImage: "equal.circle", score: 2000, action: .copyCalculation(value)), at: 0)
+            }
+            memoryResults = values
+            publish()
         }
+    }
 
-        if scope == .all || scope == .actions {
-            next.append(contentsOf: builtInActions.compactMap { action in
-                makeResult(
-                    id: "action:\(action.action.rawValue)",
-                    kind: .action,
-                    title: action.title,
-                    subtitle: action.subtitle,
-                    systemImage: action.systemImage,
-                    query: effectiveQuery,
-                    providerWeight: 62,
-                    action: .builtIn(action.action)
-                )
-            })
+    private func publish() {
+        let selected = results.indices.contains(selectedIndex) ? results[selectedIndex] : nil
+        var next = Array(QuickSearchRanking.sorted(memoryResults + fileResults).prefix(50))
+        if let selected, !next.contains(where: { $0.id == selected.id }),
+           (memoryResults + fileResults).contains(where: { $0.id == selected.id }) {
+            next[next.count - 1] = selected
         }
-
-        results = Array(QuickSearchRanking.sorted(next).prefix(36))
-        selectedIndex = min(selectedIndex, max(0, results.count - 1))
+        results = next
+        selectedIndex = next.firstIndex { $0.id == selected?.id } ?? 0
+        if !results.isEmpty { diagnostic = nil }
     }
 
     private func mergeFileResults(_ files: [MetadataFileSearchRecord]) {
         let effectiveQuery = Self.strippedPrefix(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        let fileResults = files.compactMap { file in
+        fileResults = files.compactMap { file in
             makeResult(
                 id: "file:\(file.url.path)",
                 kind: .file,
@@ -210,10 +273,8 @@ final class QuickSearchViewModel: ObservableObject {
                 action: .openFile(file.url)
             )
         }
-        let withoutFiles = results.filter { $0.kind != .file }
-        results = Array(QuickSearchRanking.sorted(withoutFiles + fileResults).prefix(50))
-        selectedIndex = min(selectedIndex, max(0, results.count - 1))
-        if files.isEmpty, withoutFiles.isEmpty {
+        publish()
+        if results.isEmpty {
             diagnostic = localized(
                 "没有找到结果；如果 Spotlight 索引已关闭，文件结果将不可用。",
                 "No results. File results are unavailable when Spotlight indexing is disabled."
@@ -350,16 +411,4 @@ final class QuickSearchViewModel: ObservableObject {
         guard let first = query.first, [">", "@", "/"].contains(String(first)) else { return query }
         return String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
-    private static func scope(for query: String) -> SearchScope {
-        if query.hasPrefix(">") { return .actions }
-        if query.hasPrefix("@") { return .chatOS }
-        if query.hasPrefix("/") { return .files }
-        return .all
-    }
-
-    private enum SearchScope {
-        case all, actions, chatOS, applications, files
-    }
-
 }
