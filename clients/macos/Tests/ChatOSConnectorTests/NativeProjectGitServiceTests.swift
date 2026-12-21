@@ -384,6 +384,74 @@ final class NativeProjectGitServiceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "feature\n")
     }
 
+    func testDiscoversNestedRepositoriesAndNeverStagesInParentAfterChildRemoval() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        let project = context.root.appendingPathComponent("group")
+        let logical = context.logicalRoot + "/group"
+        let paths = ["a/client", "b/client", "服务 #1%", "node_modules/skip"]
+        for path in paths {
+            let child = project.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+            try runGit(["init", "-b", "main"], in: child)
+            try Data("child".utf8).write(to: child.appendingPathComponent("file"))
+        }
+        try FileManager.default.createSymbolicLink(
+            at: project.appendingPathComponent("alias"), withDestinationURL: project.appendingPathComponent("a")
+        )
+        try FileManager.default.createDirectory(at: project.appendingPathComponent("fake/.git"), withIntermediateDirectories: true)
+        let repos = try await context.service.repositories(projectRoot: logical)
+        XCTAssertEqual(Set(repos.map(\.relativePath)), Set(paths.prefix(3)))
+        XCTAssertEqual(Set(repos.map(\.id)).count, 3)
+        do {
+            try await context.service.initializeRepository(projectRoot: logical)
+            XCTFail("Parent must not be initialized")
+        } catch let error as NativeGitError { XCTAssertEqual(error, .repositoryAlreadyExists) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent(".git").path))
+        try runGit(["init", "-b", "main"], in: project)
+        let nested = try await context.service.repositories(projectRoot: project.path)
+        XCTAssertEqual(nested.first?.relativePath, ".")
+        XCTAssertEqual(nested.count, 4)
+        let target = try XCTUnwrap(repos.first { $0.relativePath == "服务 #1%" })
+        try await context.service.stage(projectRoot: target.id, paths: ["file"])
+        let child = try await context.service.snapshot(projectRoot: target.id)
+        XCTAssertEqual(child.changes.filter(\.hasStagedChanges).map(\.path), ["file"])
+        try FileManager.default.removeItem(at: project.appendingPathComponent("服务 #1%/.git"))
+        let lost = try await context.service.snapshot(projectRoot: target.id)
+        XCTAssertFalse(lost.isRepository)
+        do {
+            try await context.service.stage(projectRoot: target.id, paths: ["file"])
+            XCTFail("Must not fall back to the parent")
+        } catch let error as NativeGitError { XCTAssertEqual(error, .notRepository) }
+    }
+
+    func testDiscoversLinkedWorktreeWithoutFollowingAliases() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        try await context.service.initializeRepository(projectRoot: context.logicalRoot)
+        try configureIdentity(in: context.root)
+        try runGit(["commit", "--allow-empty", "-m", "init"], in: context.root)
+        try runGit(["worktree", "add", "-b", "other", "nested tree"], in: context.root)
+        let repos = try await context.service.repositories(projectRoot: context.logicalRoot)
+        XCTAssertEqual(repos.map(\.relativePath), [".", "nested tree"])
+        let tree = try await context.service.snapshot(projectRoot: try XCTUnwrap(repos.last?.id))
+        XCTAssertEqual(tree.currentBranch, "other")
+    }
+
+    func testLargeInitialIndexSupportsLiteralStageAndUnstageAcrossPages() async throws {
+        let context = try makeContext()
+        defer { try? FileManager.default.removeItem(at: context.root) }
+        let paths = (0..<650).map { "file [\($0)]\n" + String(repeating: "x", count: 106) }
+        for path in paths { try Data().write(to: context.root.appendingPathComponent(path)) }
+        try await context.service.initializeRepository(projectRoot: context.logicalRoot)
+        try await context.service.stage(projectRoot: context.logicalRoot, paths: paths)
+        let staged = try await context.service.snapshot(projectRoot: context.logicalRoot)
+        XCTAssertEqual(Set(staged.changes.filter(\.hasStagedChanges).map(\.path)), Set(paths))
+        try await context.service.unstage(projectRoot: context.logicalRoot, paths: paths)
+        let unstaged = try await context.service.snapshot(projectRoot: context.logicalRoot)
+        XCTAssertTrue(unstaged.changes.filter(\.hasStagedChanges).isEmpty)
+    }
+
     private func makeContext() throws -> GitTestContext {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("chatos-git-\(UUID().uuidString)", isDirectory: true)

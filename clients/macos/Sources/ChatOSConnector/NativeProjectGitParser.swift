@@ -5,6 +5,7 @@ enum NativeProjectGitParser {
     static func parseChanges(_ data: Data, repositoryRoot: URL) -> [ProjectGitChange] {
         let tokens = data.split(separator: 0, omittingEmptySubsequences: true)
         var changes: [ProjectGitChange] = []
+        let prefix = repositoryRoot.path == "/" ? "/" : repositoryRoot.path + "/"
         var index = 0
         while index < tokens.count {
             let token = tokens[index]
@@ -25,12 +26,17 @@ enum NativeProjectGitParser {
             changes.append(ProjectGitChange(
                 path: path,
                 originalPath: originalPath,
-                absolutePath: repositoryRoot.appendingPathComponent(path).standardizedFileURL.path,
+                absolutePath: prefix + path,
                 indexStatus: indexStatus,
                 workTreeStatus: workTreeStatus,
                 kind: changeKind(index: indexStatus, workTree: workTreeStatus)
             ))
             index += 1
+        }
+        // Git already orders paths within each section. Avoid thousands of locale-aware
+        // comparisons on a newly initialized tree, while keeping conflicts at the top.
+        if changes.count > 1_000 {
+            return changes.filter { $0.kind == .conflicted } + changes.filter { $0.kind != .conflicted }
         }
         return changes.sorted {
             if $0.kind == .conflicted, $1.kind != .conflicted { return true }

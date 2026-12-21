@@ -3,7 +3,24 @@ import Foundation
 
 @MainActor
 final class ProjectGitViewModel: ObservableObject {
-    @Published private(set) var snapshot: ProjectGitSnapshot = .unavailable
+    @Published private(set) var repositories: [ProjectGitRepository] = []
+    @Published private(set) var selectedRepository: ProjectGitRepository?
+    @Published private(set) var canInitialize = false
+    @Published private(set) var snapshot: ProjectGitSnapshot = .unavailable {
+        didSet {
+            stagedChanges = snapshot.changes.filter(\.hasStagedChanges)
+            // With -uall Git reports an untracked embedded checkout as a directory.
+            // Adding it from the parent would create a gitlink instead of staging its files.
+            workingTreeChanges = snapshot.changes.filter {
+                $0.hasWorkingTreeChanges && !($0.kind == .untracked && $0.path.hasSuffix("/"))
+            }
+            changeCount = stagedChanges.count + workingTreeChanges.lazy.filter { !$0.hasStagedChanges }.count
+        }
+    }
+    private(set) var stagedChanges: [ProjectGitChange] = []
+    private(set) var workingTreeChanges: [ProjectGitChange] = []
+    private var drafts: [String: String] = [:]
+    private var operationRoot: String? { selectedRepository?.projectRoot ?? projectRoot }
     @Published private(set) var selectedDiff: ProjectGitDiff?
     @Published private(set) var isLoading = false
     @Published private(set) var isPerformingOperation = false
@@ -26,17 +43,18 @@ final class ProjectGitViewModel: ObservableObject {
         self.useCase = ProjectGitUseCase(service: service)
     }
 
-    var stagedChanges: [ProjectGitChange] {
-        snapshot.changes.filter(\.hasStagedChanges)
-    }
-
-    var workingTreeChanges: [ProjectGitChange] {
-        snapshot.changes.filter(\.hasWorkingTreeChanges)
-    }
-
-    var changeCount: Int { snapshot.changes.count }
+    private(set) var changeCount = 0
 
     func load() async {
+        await load(selecting: nil)
+    }
+
+    func select(_ repository: ProjectGitRepository) async {
+        guard repositories.contains(repository), repository != selectedRepository else { return }
+        await load(selecting: repository)
+    }
+
+    private func load(selecting selection: ProjectGitRepository?) async {
         guard let projectRoot else {
             snapshot = .unavailable
             return
@@ -46,12 +64,34 @@ final class ProjectGitViewModel: ObservableObject {
         activeLoadRequest = request
         activeDiffRequest = nil
         isLoading = true
+        canInitialize = false
         errorMessage = nil
         defer { finishLoad(request) }
         do {
-            let snapshot = try await useCase.snapshot(projectRoot: projectRoot)
+            if selection == nil {
+                let discovered = try await useCase.repositories(projectRoot: projectRoot)
+                guard activeLoadRequest == request else { return }
+                repositories = discovered
+            }
+            let target = selection ?? repositories.first { $0.id == selectedRepository?.id } ?? repositories.first
+            if target?.id != operationRoot {
+                if let current = selectedRepository { drafts[current.id] = commitMessage }
+                commitMessage = target.flatMap { drafts[$0.id] } ?? ""
+                snapshot = .unavailable
+                clearDiff()
+            }
+            selectedRepository = target
+            guard let target else {
+                canInitialize = true
+                return
+            }
+            let snapshot = try await useCase.snapshot(projectRoot: target.projectRoot)
             guard activeLoadRequest == request else { return }
             self.snapshot = snapshot
+            if !snapshot.isRepository {
+                clearDiff()
+                return
+            }
             // A newer click wins over refresh, even if its diff has already arrived.
             guard requestSequence == request, let selectedDiff else { return }
             guard let change = snapshot.changes.first(where: {
@@ -69,11 +109,13 @@ final class ProjectGitViewModel: ObservableObject {
     }
 
     func initializeRepository() async {
+        guard canInitialize, repositories.isEmpty, !isLoading, !isPerformingOperation else { return }
+        canInitialize = false
         await mutate(.initializeRepository)
     }
 
     func showDiff(for change: ProjectGitChange, staged: Bool) async {
-        guard let projectRoot, activeMutationRequest == nil else { return }
+        guard let projectRoot = operationRoot, activeMutationRequest == nil else { return }
         let request = DiffRequest(id: nextRequestID(), path: change.path, staged: staged)
         activeDiffRequest = request
         errorMessage = nil
@@ -168,7 +210,7 @@ final class ProjectGitViewModel: ObservableObject {
         committedMessage: CommitMessageRequest? = nil
     ) async {
         guard activeMutationRequest == nil else { return }
-        guard let projectRoot else {
+        guard let projectRoot = operationRoot else {
             errorMessage = ProjectGitViewModelError.missingProjectRoot.localizedDescription
             return
         }
@@ -188,6 +230,15 @@ final class ProjectGitViewModel: ObservableObject {
             }
             if mutation.updatesWorkingTree { worktreeRevision += 1 }
             selectedDiff = nil
+            if mutation == .initializeRepository {
+                if let root = result.refreshedSnapshot?.repositoryRoot {
+                    let repository = ProjectGitRepository(
+                        projectRoot: projectRoot, relativePath: ".", name: URL(fileURLWithPath: root).lastPathComponent
+                    )
+                    repositories = [repository]
+                    selectedRepository = repository
+                }
+            }
             if let refreshedSnapshot = result.refreshedSnapshot {
                 snapshot = refreshedSnapshot
             } else {
@@ -196,6 +247,10 @@ final class ProjectGitViewModel: ObservableObject {
         } catch {
             guard activeMutationRequest == request else { return }
             let operationError = error.localizedDescription
+            guard mutation != .initializeRepository else {
+                errorMessage = operationError
+                return
+            }
             let recoveredSnapshot = try? await useCase.snapshot(projectRoot: projectRoot)
             guard activeMutationRequest == request else { return }
             if let recoveredSnapshot { snapshot = recoveredSnapshot }

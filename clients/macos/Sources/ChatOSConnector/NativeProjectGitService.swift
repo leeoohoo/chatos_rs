@@ -8,9 +8,21 @@ public actor NativeProjectGitService: ProjectGitServicing {
         self.connector = connector
     }
 
+    public func repositories(projectRoot: String) async throws -> [ProjectGitRepository] {
+        let resolved = try await connector.resolveProjectPath(projectRoot)
+        return try await NativeGitProcess.performBlockingWork { controller in
+            try NativeGitDiscovery.scan(resolved, controller: controller)
+        }
+    }
+
     public func snapshot(projectRoot: String) async throws -> ProjectGitSnapshot {
+        try await snapshot(projectRoot: projectRoot, allowEnclosingRepository: false)
+    }
+
+    func snapshot(projectRoot: String, allowEnclosingRepository: Bool) async throws -> ProjectGitSnapshot {
         let context = try await projectContext(projectRoot)
-        guard let repository = try await repositoryContext(context) else {
+        guard let repository = try await repositoryContext(context),
+              allowEnclosingRepository || repository.root.path == context.projectRoot.path else {
             return .unavailable
         }
 
@@ -128,6 +140,10 @@ public actor NativeProjectGitService: ProjectGitServicing {
 
     public func initializeRepository(projectRoot: String) async throws {
         let context = try await projectContext(projectRoot)
+        guard !FileManager.default.fileExists(atPath: context.projectRoot.appendingPathComponent(".git").path),
+              try await repositories(projectRoot: projectRoot).isEmpty else {
+            throw NativeGitError.repositoryAlreadyExists
+        }
         _ = try await run(["init", "-b", "main"], in: context.projectRoot)
     }
 
@@ -171,7 +187,7 @@ public actor NativeProjectGitService: ProjectGitServicing {
             arguments += ["--", change.path]
             if (staged ? change.indexStatus : change.workTreeStatus) == "R",
                let original = change.originalPath {
-                try validate(paths: [original], repositoryRoot: context.root)
+                try validate(paths: [original])
                 arguments.append(original)
             }
             output = try await run(
@@ -186,14 +202,14 @@ public actor NativeProjectGitService: ProjectGitServicing {
     public func stage(projectRoot: String, paths: [String]) async throws {
         guard !paths.isEmpty else { return }
         let repository = try await requiredRepository(projectRoot)
-        try validate(paths: paths, repositoryRoot: repository.root)
-        _ = try await run(["--literal-pathspecs", "add", "--"] + paths, in: repository.root)
+        try validate(paths: paths)
+        try await runWithPaths(["add"], paths: paths, in: repository.root)
     }
 
     public func unstage(projectRoot: String, paths: [String]) async throws {
         guard !paths.isEmpty else { return }
         let repository = try await requiredRepository(projectRoot)
-        try validate(paths: paths, repositoryRoot: repository.root)
+        try validate(paths: paths)
         let hasHead = try await run(
             ["rev-parse", "--verify", "HEAD"],
             in: repository.root,
@@ -206,14 +222,25 @@ public actor NativeProjectGitService: ProjectGitServicing {
             let originals = try await changes(in: repository.root).compactMap { change in
                 change.indexStatus == "R" && selected.contains(change.path) ? change.originalPath : nil
             }
-            try validate(paths: originals, repositoryRoot: repository.root)
-            _ = try await run(
-                ["--literal-pathspecs", "restore", "--staged", "--"] + paths + originals,
-                in: repository.root
-            )
+            try validate(paths: originals)
+            try await runWithPaths(["restore", "--staged"], paths: paths + originals, in: repository.root)
         } else {
-            _ = try await run(["--literal-pathspecs", "rm", "--cached", "--"] + paths, in: repository.root)
+            try await runWithPaths(["rm", "--cached"], paths: paths, in: repository.root)
         }
+    }
+
+    // Keep large selections in one index transaction without exceeding macOS ARG_MAX.
+    private func runWithPaths(_ command: [String], paths: [String], in directory: URL) async throws {
+        let arguments = ["--literal-pathspecs"] + command
+        guard paths.reduce(0, { $0 + $1.utf8.count + 1 }) > 64 * 1_024 else {
+            _ = try await run(arguments + ["--"] + paths, in: directory)
+            return
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("chatos-paths-\(UUID())")
+        let data = Data((paths.joined(separator: "\0") + "\0").utf8)
+        try data.write(to: file, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = try await run(arguments + ["--pathspec-from-file=\(file.path)", "--pathspec-file-nul"], in: directory)
     }
 
     public func commit(projectRoot: String, message: String) async throws {
@@ -290,8 +317,9 @@ public actor NativeProjectGitService: ProjectGitServicing {
     }
 
     public func push(projectRoot: String) async throws {
+        let expected = try await requiredRepository(projectRoot)
         let snapshot = try await snapshot(projectRoot: projectRoot)
-        guard let repositoryPath = snapshot.repositoryRoot else { throw NativeGitError.notRepository }
+        guard let repositoryPath = snapshot.repositoryRoot, repositoryPath == expected.root.path else { throw NativeGitError.notRepository }
         let repository = URL(fileURLWithPath: repositoryPath)
         if snapshot.upstream != nil {
             _ = try await run(["push"], in: repository, timeout: 15 * 60)
@@ -309,7 +337,7 @@ public actor NativeProjectGitService: ProjectGitServicing {
     private func projectContext(_ projectRoot: String) async throws -> ProjectContext {
         let resolved = try await connector.resolveProjectPath(projectRoot)
         return ProjectContext(
-            projectRoot: resolved.absoluteURL,
+            projectRoot: resolved.absoluteURL.standardizedFileURL.resolvingSymlinksInPath(),
             workspaceRoot: URL(fileURLWithPath: resolved.workspace.absoluteRoot)
                 .standardizedFileURL
                 .resolvingSymlinksInPath()
@@ -318,7 +346,8 @@ public actor NativeProjectGitService: ProjectGitServicing {
 
     private func requiredRepository(_ projectRoot: String) async throws -> RepositoryContext {
         let project = try await projectContext(projectRoot)
-        guard let repository = try await repositoryContext(project) else {
+        guard let repository = try await repositoryContext(project),
+              repository.root.path == project.projectRoot.path else {
             throw NativeGitError.notRepository
         }
         return repository
@@ -369,17 +398,17 @@ public actor NativeProjectGitService: ProjectGitServicing {
         guard output.exitCode == 0 else { throw NativeGitError.invalidBranchName }
     }
 
-    private func validate(paths: [String], repositoryRoot: URL) throws {
+    private func validate(paths: [String]) throws {
         for path in paths {
-            let absolute = repositoryRoot.appendingPathComponent(path).standardizedFileURL
-            guard Self.isInside(absolute, parent: repositoryRoot) else {
+            guard !path.isEmpty, !path.contains("\0"), !path.hasPrefix("/"),
+                  !path.split(separator: "/").contains("..") else {
                 throw NativeGitError.repositoryOutsideWorkspace
             }
         }
     }
 
     private func validate(change: ProjectGitChange, repositoryRoot: URL) throws {
-        try validate(paths: [change.path], repositoryRoot: repositoryRoot)
+        try validate(paths: [change.path])
         let expected = repositoryRoot.appendingPathComponent(change.path).standardizedFileURL.path
         guard expected == URL(fileURLWithPath: change.absolutePath).standardizedFileURL.path else {
             throw NativeGitError.repositoryOutsideWorkspace

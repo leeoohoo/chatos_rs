@@ -40,6 +40,10 @@ public struct ProjectGitUseCase: Sendable {
         self.service = service
     }
 
+    public func repositories(projectRoot: String) async throws -> [ProjectGitRepository] {
+        try await service.repositories(projectRoot: projectRoot)
+    }
+
     public func snapshot(projectRoot: String) async throws -> ProjectGitSnapshot {
         try await service.snapshot(projectRoot: projectRoot)
     }

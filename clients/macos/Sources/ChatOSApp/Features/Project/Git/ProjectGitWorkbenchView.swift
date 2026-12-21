@@ -2,6 +2,8 @@ import ChatOSCore
 import SwiftUI
 
 struct ProjectGitWorkbenchView: View {
+    @Environment(\.chatLanguage) private var language
+    @State private var confirmingInitialization = false
     @ObservedObject var viewModel: ProjectGitViewModel
     let onOpenFile: (ProjectGitChange) -> Void
 
@@ -11,29 +13,50 @@ struct ProjectGitWorkbenchView: View {
     @State private var showsNewRemote = false
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if viewModel.projectRoot == nil {
                 ContentUnavailableView(
                     "没有项目目录",
                     systemImage: "folder.badge.questionmark",
                     description: Text("请先为项目连接本机目录。")
                 )
-            } else if viewModel.isLoading && !viewModel.snapshot.isRepository {
-                ProgressView("正在读取 Git 状态…")
-            } else if !viewModel.snapshot.isRepository {
-                ContentUnavailableView {
-                    Label("尚未启用 Git", systemImage: "arrow.triangle.branch")
-                } description: {
-                    Text("可以在当前项目目录创建 Git 仓库。")
-                } actions: {
-                    Button("初始化仓库") {
-                        Task { await viewModel.initializeRepository() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.isPerformingOperation)
-                }
             } else {
-                repositoryContent
+                repositoryPicker
+                Divider()
+                if viewModel.snapshot.isRepository {
+                    repositoryContent.id(viewModel.selectedRepository?.id)
+                } else if viewModel.isLoading || viewModel.isPerformingOperation {
+                    ProgressView(viewModel.isPerformingOperation
+                        ? language.localized("正在初始化仓库…", english: "Initializing repository…")
+                        : language.localized("正在读取 Git 状态…", english: "Loading Git status…"))
+                        .workspaceFill()
+                } else if viewModel.canInitialize {
+                    ContentUnavailableView {
+                        Label("尚未启用 Git", systemImage: "arrow.triangle.branch")
+                    } description: {
+                        Text("可以在当前项目目录创建 Git 仓库。")
+                    } actions: {
+                        Button("初始化仓库") { confirmingInitialization = true }
+                            .buttonStyle(.borderedProminent)
+                            .confirmationDialog(
+                                language.localized("在项目根目录初始化 Git？", english: "Initialize Git at the project root?"),
+                                isPresented: $confirmingInitialization, titleVisibility: .visible
+                            ) {
+                                Button("初始化仓库") { Task { await viewModel.initializeRepository() } }
+                                Button("取消", role: .cancel) {}
+                            } message: {
+                                Text(language.localized(
+                                    "将在以下目录创建 .git，现有文件不会自动提交。",
+                                    english: "Creates .git in this folder. Existing files will not be committed."
+                                ) + "\n" + (viewModel.projectRoot ?? ""))
+                            }
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label(language.localized("未读取到仓库，请刷新", english: "Refresh to reload repositories"),
+                              systemImage: "arrow.clockwise")
+                    }
+                }
             }
         }
         .workspaceFill()
@@ -62,6 +85,55 @@ struct ProjectGitWorkbenchView: View {
         } message: {
             Text(viewModel.errorMessage ?? "未知错误")
         }
+    }
+
+    private func repositoryTitle(_ repository: ProjectGitRepository) -> String {
+        repository.relativePath == "."
+            ? repository.name + language.localized("（根目录）", english: " (root)")
+            : repository.relativePath
+    }
+
+    private var repositoryPicker: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(viewModel.repositories) { repository in
+                    Button {
+                        Task { await viewModel.select(repository) }
+                    } label: {
+                        if repository == viewModel.selectedRepository {
+                            Label(repositoryTitle(repository), systemImage: "checkmark")
+                        } else {
+                            Text(repositoryTitle(repository))
+                        }
+                    }
+                }
+            } label: {
+                Label(viewModel.selectedRepository.map(repositoryTitle)
+                      ?? language.localized("Git 仓库", english: "Git repositories"), systemImage: "folder")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .menuStyle(.borderlessButton)
+            .disabled(viewModel.isPerformingOperation || viewModel.repositories.count < 2)
+            .help(viewModel.selectedRepository?.projectRoot ?? "")
+            Spacer(minLength: 0)
+            let count = viewModel.repositories.count
+            Text(language.localized("\(count) 个仓库", english: count == 1 ? "1 repository" : "\(count) repositories"))
+                .appFont(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Button {
+                Task { await viewModel.load() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.plain)
+            .help(language.localized("重新扫描仓库并刷新状态", english: "Rescan repositories and refresh status"))
+            .disabled(viewModel.isLoading || viewModel.isPerformingOperation)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(.bar)
     }
 
     private var repositoryContent: some View {
@@ -220,14 +292,6 @@ struct ProjectGitWorkbenchView: View {
             .menuStyle(.borderlessButton)
             .help("管理远程仓库")
 
-            Button {
-                Task { await viewModel.load() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.plain)
-            .help("刷新 Git 状态")
-            .disabled(viewModel.isLoading || viewModel.isPerformingOperation)
         }
         .padding(.horizontal, 10)
         .frame(height: 42)

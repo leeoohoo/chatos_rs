@@ -160,7 +160,21 @@ public struct ProjectGitDiff: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct ProjectGitRepository: Sendable, Identifiable, Equatable {
+    public var id: String { projectRoot }
+    public let projectRoot: String
+    public let relativePath: String
+    public let name: String
+
+    public init(projectRoot: String, relativePath: String, name: String) {
+        self.projectRoot = projectRoot
+        self.relativePath = relativePath
+        self.name = name
+    }
+}
+
 public protocol ProjectGitServicing: Sendable {
+    func repositories(projectRoot: String) async throws -> [ProjectGitRepository]
     func snapshot(projectRoot: String) async throws -> ProjectGitSnapshot
     func initializeRepository(projectRoot: String) async throws
     func diff(projectRoot: String, change: ProjectGitChange, staged: Bool) async throws -> ProjectGitDiff

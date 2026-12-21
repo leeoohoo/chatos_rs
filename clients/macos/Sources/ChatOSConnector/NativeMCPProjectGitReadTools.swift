@@ -49,7 +49,9 @@ enum NativeMCPProjectGitReadTools {
         switch name {
         case "project_git_snapshot":
             guard arguments.isEmpty else { throw NativeMCPProjectGitReadError.invalidArguments }
-            return snapshotPayload(try await service.snapshot(projectRoot: projectRoot.path))
+            return snapshotPayload(try await service.snapshot(
+                projectRoot: projectRoot.path, allowEnclosingRepository: true
+            ))
         case "project_git_diff":
             guard arguments.count == 2,
                   let path = arguments["path"]?.jsonString,

@@ -168,6 +168,7 @@ enum NativeGitProcess {
 }
 
 enum NativeGitError: LocalizedError, Equatable {
+    case repositoryAlreadyExists
     case notRepository
     case repositoryOutsideWorkspace
     case invalidBranchName
@@ -181,6 +182,8 @@ enum NativeGitError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
+        case .repositoryAlreadyExists:
+            "目录中已有 Git 仓库，请刷新并选择已有仓库。"
         case .notRepository:
             "这个项目目录还不是 Git 仓库。"
         case .repositoryOutsideWorkspace:

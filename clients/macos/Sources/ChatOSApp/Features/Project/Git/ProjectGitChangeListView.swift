@@ -10,10 +10,13 @@ struct ProjectGitChangeListView: View {
     let onToggleStage: (ProjectGitChange) -> Void
     let onToggleAll: () -> Void
 
+    @Environment(\.chatLanguage) private var language
     @State private var isExpanded = true
+    @State private var page = 0
+    private let pageSize = 100
 
     var body: some View {
-        VStack(spacing: 0) {
+        LazyVStack(spacing: 0) {
             HStack(spacing: 7) {
                 Button {
                     isExpanded.toggle()
@@ -41,7 +44,27 @@ struct ProjectGitChangeListView: View {
             .background(AppPalette.surfaceSubtle.opacity(0.72))
 
             if isExpanded {
-                ForEach(changes) { change in
+                let lastPage = max(0, changes.count - 1) / pageSize
+                let current = min(page, lastPage)
+                let start = current * pageSize
+                let end = min(start + pageSize, changes.count)
+                if lastPage > 0 {
+                    HStack {
+                        Button { page = current - 1 } label: { Image(systemName: "chevron.left") }
+                            .disabled(current == 0)
+                            .help(language.localized("上一页", english: "Previous page"))
+                        Spacer()
+                        Text("\(start + 1)–\(end) / \(changes.count)").monospacedDigit()
+                        Spacer()
+                        Button { page = current + 1 } label: { Image(systemName: "chevron.right") }
+                            .disabled(current == lastPage)
+                            .help(language.localized("下一页", english: "Next page"))
+                    }
+                    .controlSize(.small)
+                    .appFont(.caption)
+                    .padding(8)
+                }
+                ForEach(changes[start..<end]) { change in
                     ProjectGitChangeRow(
                         change: change,
                         staged: staged,
@@ -71,12 +94,13 @@ private struct ProjectGitChangeRow: View {
                         .foregroundStyle(color)
                         .frame(width: 16)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(URL(fileURLWithPath: change.path).lastPathComponent)
+                        let path = change.path as NSString
+                        Text(path.lastPathComponent)
                             .appFont(.caption)
                             .lineLimit(1)
-                        let parent = URL(fileURLWithPath: change.path).deletingLastPathComponent().path
-                        if parent != "." && parent != "/" {
-                            Text(parent.hasPrefix("/") ? String(parent.dropFirst()) : parent)
+                        let parent = path.deletingLastPathComponent
+                        if !parent.isEmpty {
+                            Text(parent)
                                 .appFont(.caption2.monospaced())
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)

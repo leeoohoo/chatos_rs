@@ -5,6 +5,59 @@ import XCTest
 
 @MainActor
 final class ProjectGitViewModelTests: XCTestCase {
+    func testSwitchIsolatesDraftsIgnoresLateDiffAndRefreshesOnlyTheSelectedRepository() async {
+        let a = ProjectGitRepository(projectRoot: "/project/a", relativePath: "a", name: "a")
+        let b = ProjectGitRepository(projectRoot: "/project/b", relativePath: "b", name: "b")
+        let service = ProjectGitLifecycleService(deferredDiffPath: "old.txt", suspendsCommit: true)
+        await service.setRoots([a, b])
+        let model = ProjectGitViewModel(projectRoot: "/project", service: service)
+        await model.load()
+        XCTAssertFalse(model.canInitialize)
+        XCTAssertEqual(model.selectedRepository, a)
+        model.commitMessage = "draft a"
+        let late = Task { await model.showDiff(for: change(path: "old.txt"), staged: false) }
+        await service.waitForDeferredDiff()
+        await model.select(b)
+        await service.resumeDiff()
+        await late.value
+        XCTAssertNil(model.selectedDiff)
+        XCTAssertTrue(model.commitMessage.isEmpty)
+        model.commitMessage = "message b"
+        await model.load()
+        XCTAssertEqual(model.snapshot.repositoryRoot, b.id)
+        let commit = Task { await model.commit() }
+        await service.waitForCommit()
+        await model.select(a)
+        XCTAssertEqual(model.selectedRepository, b)
+        await service.resumeCommit()
+        await commit.value
+        let committed = await service.commitRoots
+        XCTAssertEqual(committed, [b.id])
+        await model.select(a)
+        XCTAssertEqual(model.commitMessage, "draft a")
+        await service.setRoots([])
+        await model.load()
+        XCTAssertTrue(model.canInitialize)
+        XCTAssertNil(model.selectedRepository)
+        XCTAssertFalse(model.snapshot.isRepository)
+    }
+
+    func testLargeTreeSeparatesEmbeddedReposFromAllStagedPaths() async {
+        let files = (0..<15_373).map { change(path: "source/\($0)") }
+        let embedded = ProjectGitChange(path: "inner/", absolutePath: "/project/inner",
+                                       indexStatus: "?", workTreeStatus: "?", kind: .untracked)
+        let service = ProjectGitLifecycleService(snapshotPlans: [
+            .immediate(snapshot(branch: "main", changes: files + [embedded]))
+        ])
+        let model = ProjectGitViewModel(projectRoot: "/project", service: service)
+        await model.load()
+        XCTAssertEqual(model.changeCount, files.count)
+        XCTAssertEqual(model.workingTreeChanges.count, files.count)
+        await model.stageAll()
+        let paths = await service.stagedPaths
+        XCTAssertEqual(paths, files.map(\.path))
+    }
+
     func testLateLoadCannotReplaceNewerSnapshot() async {
         let service = ProjectGitLifecycleService(snapshotPlans: [
             .deferred(snapshot(branch: "old")),
@@ -181,6 +234,8 @@ private actor ProjectGitLifecycleService: ProjectGitServicing {
     private var commitStarted = false
     private var commitContinuation: CheckedContinuation<Void, Never>?
     private(set) var switchedBranches: [String] = []
+    private(set) var commitRoots: [String] = []
+    private(set) var stagedPaths: [String] = []
     private(set) var commitMessages: [String] = []
 
     init(
@@ -194,6 +249,10 @@ private actor ProjectGitLifecycleService: ProjectGitServicing {
         self.stageError = stageError
         self.suspendsCommit = suspendsCommit
     }
+
+    var roots: [ProjectGitRepository] = [.init(projectRoot: "/project", relativePath: ".", name: "project")]
+    func repositories(projectRoot: String) -> [ProjectGitRepository] { roots }
+    func setRoots(_ items: [ProjectGitRepository]) { roots = items }
 
     func snapshot(projectRoot: String) async throws -> ProjectGitSnapshot {
         let index = snapshotCallCount
@@ -228,12 +287,14 @@ private actor ProjectGitLifecycleService: ProjectGitServicing {
     }
 
     func stage(projectRoot: String, paths: [String]) async throws {
+        stagedPaths = paths
         if let stageError { throw stageError }
     }
 
     func unstage(projectRoot: String, paths: [String]) async throws {}
 
     func commit(projectRoot: String, message: String) async throws {
+        commitRoots.append(projectRoot)
         commitMessages.append(message)
         guard suspendsCommit else { return }
         commitStarted = true
