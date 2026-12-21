@@ -60,6 +60,14 @@ struct AgentDirectTaskUpdatesView: View {
                 .help(latest.title)
             if expanded {
                 Divider()
+                if let started = updates.earlier.first, started.kind == .running {
+                    HStack(spacing: 12) {
+                        Text(time(started)).monospacedDigit()
+                        Text(language.localized("开始执行", english: "Started"))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
                 ForEach(steps) { step in
                     HStack(alignment: .top, spacing: 12) {
                         Text(time(step)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

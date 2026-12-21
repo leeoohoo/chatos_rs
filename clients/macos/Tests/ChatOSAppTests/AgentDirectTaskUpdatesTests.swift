@@ -11,13 +11,13 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
     private let stamp = "[2026-12-21T06:21:16Z]"
     private func row(
         _ number: Int64, _ status: String?, _ body: String, graph: String = "a",
-        senderKind: ProjectAgentMessageSenderKind = .agent
+        senderKind: ProjectAgentMessageSenderKind = .agent, run: String = "run", source: String = "source"
     ) -> AgentDirectTimelineItem {
         let key = status.map { "agent-direct-graph-" + String(repeating: graph, count: 64) + "-" + $0 }
         return .message(.init(
             id: "\(number)", ownerUserID: "owner", roomID: "room",
             draft: .init(senderKind: senderKind, senderID: "agent", content: body,
-                         replyToMessageID: "source", sourceRunID: "run", causationID: key,
+                         replyToMessageID: source, sourceRunID: run, causationID: key,
                          selectedProjects: [.init(id: "p", name: "示例项目")]),
             rootMessageID: "source", createdAtUnixMs: number
         ))
@@ -39,6 +39,29 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         let host = NSHostingView(rootView: AgentDirectTaskUpdatesView(updates: group).frame(width: 520))
         XCTAssertLessThan(host.fittingSize.height, 110)
         XCTAssertGreaterThan(host.fittingSize.height, 35)
+    }
+
+    func testStartFollowsTheMatchingDispatchReplyAndJoinsLaterProgress() throws {
+        let start = row(1, "running-v3", "**\(title) · 开始执行**")
+        let reply = row(2, nil, "已提交后台任务。")
+        let progress = row(3, "progress-1", "**\(title) · 进度**\n\n正在核对")
+        let initial = AgentDirectTimelineItem.timeline([reply, start])
+        XCTAssertEqual(initial.map(\.id), ["message:2", "message:1"])
+        let rows = AgentDirectTimelineItem.timeline([progress, reply, start])
+        XCTAssertEqual(rows.map(\.id), ["message:2", "message:3"])
+        XCTAssertEqual(rows.first, reply)
+        guard case let .task(group) = rows.last else { return XCTFail() }
+        XCTAssertEqual(group.earlier.map(\.id), ["1"])
+        XCTAssertTrue(rows[1].containsMessage("1"))
+        XCTAssertEqual(group.progress.map(\.id), ["3"])
+        for other in [
+            row(2, nil, "另一个请求", source: "another"),
+            row(2, nil, "另一次运行", run: "another"),
+            row(2, nil, "用户的补充", senderKind: .human)
+        ] {
+            let separated = AgentDirectTimelineItem.timeline([start, other, progress])
+            XCTAssertEqual(separated.map(\.id), ["message:1", "message:2", "message:3"])
+        }
     }
 
     func testLiveControlsMoveToNewestMatchingTaskOnly() throws {
