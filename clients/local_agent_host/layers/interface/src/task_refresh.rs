@@ -38,6 +38,8 @@ pub struct LocalDeliveryTask {
     pub title: String,
     pub input: serde_json::Value,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_status: Option<String>,
     pub version: u64,
     pub updated_at_unix_ms: i64,
     pub result_summary: Option<String>,

@@ -594,6 +594,9 @@ impl LocalAgentRuntime {
             | HostCommand::CreateDirectProjectTaskGraph(_)
             | HostCommand::ListTaskGraphs(_)
             | HostCommand::GetTaskGraph(_)
+            | HostCommand::LocateTaskMessage(_)
+            | HostCommand::ListTaskReviews(_)
+            | HostCommand::ReviewTaskDelivery(_)
             | HostCommand::GetTaskGraphForTask(_)
             | HostCommand::GetMessageTaskGraph(_)
             | HostCommand::GetTaskRuns(_)
@@ -625,6 +628,7 @@ impl LocalAgentRuntime {
             }
             command @ (HostCommand::CreateConversation(_)
             | HostCommand::GetConversation(_)
+            | HostCommand::GetConversationSnapshot(_)
             | HostCommand::GetConversationContext(_)
             | HostCommand::GetConversationAttachment(_)
             | HostCommand::ResolveToolAttachment(_)

@@ -21,6 +21,11 @@ pub trait LocalConversationStore: Send + Sync {
         conversation_id: &str,
     ) -> Result<Option<chatos_local_agent_protocol::LocalConversationRecord>, ClientStorageError>;
 
+    async fn get_conversation_snapshot(
+        &self,
+        query: &chatos_local_agent_protocol::GetConversationSnapshotCommand,
+    ) -> Result<Option<chatos_local_agent_protocol::LocalConversationSnapshot>, ClientStorageError>;
+
     async fn get_conversation_context(
         &self,
         owner_user_id: &str,

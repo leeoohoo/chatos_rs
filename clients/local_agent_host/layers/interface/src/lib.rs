@@ -16,6 +16,8 @@ mod account_scope;
 mod artifact;
 mod control_plane;
 mod conversation;
+mod delivery;
+pub use delivery::*;
 mod hook;
 mod memory;
 mod notepad;
@@ -60,16 +62,16 @@ pub use control_plane::{
 pub use conversation::{
     CancelConversationTurnCommand, CreateConversationCommand, GetConversationAttachmentCommand,
     GetConversationCommand, GetConversationContextCommand, GetConversationHistoryCommand,
-    GetConversationRuntimeSettingsCommand, GuideConversationTurnCommand, ListConversationsCommand,
-    LocalConversationAttachmentRecord, LocalConversationAttachmentSpec, LocalConversationDetail,
-    LocalConversationHistoryPage, LocalConversationMessageRecord, LocalConversationMessageRole,
-    LocalConversationPage, LocalConversationRecord, LocalConversationReply,
-    LocalConversationResourceBinding, LocalConversationResourceKind,
-    LocalConversationRuntimeSettings, LocalConversationTurnRecord, LocalConversationTurnStart,
-    LocalConversationTurnStatus, LocalConversationTurnUpdate,
-    PutConversationRuntimeSettingsCommand, ResumeConversationTurnCommand,
-    StartConversationTurnCommand, LOCAL_CONVERSATION_MAX_ATTACHMENTS,
-    LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
+    GetConversationRuntimeSettingsCommand, GetConversationSnapshotCommand,
+    GuideConversationTurnCommand, ListConversationsCommand, LocalConversationAttachmentRecord,
+    LocalConversationAttachmentSpec, LocalConversationDetail, LocalConversationHistoryPage,
+    LocalConversationMessageRecord, LocalConversationMessageRole, LocalConversationPage,
+    LocalConversationRecord, LocalConversationReply, LocalConversationResourceBinding,
+    LocalConversationResourceKind, LocalConversationRuntimeSettings, LocalConversationSnapshot,
+    LocalConversationTurnRecord, LocalConversationTurnStart, LocalConversationTurnStatus,
+    LocalConversationTurnUpdate, PutConversationRuntimeSettingsCommand,
+    ResumeConversationTurnCommand, StartConversationTurnCommand,
+    LOCAL_CONVERSATION_MAX_ATTACHMENTS, LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
 };
 pub use hook::{
     ListPluginHookBundleRecordsCommand, ListPluginHookBundlesCommand,

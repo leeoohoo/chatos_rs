@@ -356,6 +356,7 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
             queuedReadyWorkItems: scheduler.queuedReadyWorkItems,
             acceptingNewWork: scheduler.acceptingNewWork,
             activeMemorySyncItems: scheduler.activeMemorySyncItems,
+            memoryWorkerErrors: scheduler.memoryWorkerErrors,
             admissionInFlightWorkItems: scheduler.admissionInFlightWorkItems
         )
     }

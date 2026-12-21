@@ -44,6 +44,9 @@ impl HostCommand {
             }
             Self::ListTaskGraphs(command) => Some(&command.owner_user_id),
             Self::GetTaskGraph(command) => Some(&command.owner_user_id),
+            Self::LocateTaskMessage(command) => Some(&command.owner_user_id),
+            Self::ListTaskReviews(command) => Some(&command.owner_user_id),
+            Self::ReviewTaskDelivery(command) => Some(&command.owner_user_id),
             Self::GetTaskGraphForTask(command) => Some(&command.owner_user_id),
             Self::GetMessageTaskGraph(command) => Some(&command.owner_user_id),
             Self::GetTaskRuns(command) => Some(&command.owner_user_id),
@@ -65,6 +68,7 @@ impl HostCommand {
             Self::ResolveAgentTeamHookContext(command) => Some(&command.owner_user_id),
             Self::CreateConversation(command) => Some(&command.owner_user_id),
             Self::GetConversation(command) => Some(&command.owner_user_id),
+            Self::GetConversationSnapshot(command) => Some(&command.owner_user_id),
             Self::GetConversationContext(command) => Some(&command.owner_user_id),
             Self::GetConversationAttachment(command) => Some(&command.owner_user_id),
             Self::GetConversationHistory(command) => Some(&command.owner_user_id),

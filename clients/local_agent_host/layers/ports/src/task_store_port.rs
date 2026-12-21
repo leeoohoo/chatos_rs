@@ -24,7 +24,25 @@ pub struct TaskRunEvidenceSource {
 }
 
 #[async_trait]
-pub trait LocalAgentTaskStore: Send + Sync {
+pub trait LocalDeliveryStore: Send + Sync {
+    async fn locate_task_message(
+        &self,
+        query: &chatos_local_agent_protocol::LocateTaskMessageCommand,
+    ) -> Result<chatos_local_agent_protocol::TaskMessageLocation, ClientStorageError>;
+    async fn list_task_reviews(
+        &self,
+        query: &chatos_local_agent_protocol::ListTaskReviewsCommand,
+    ) -> Result<chatos_local_agent_protocol::TaskReviewPage, ClientStorageError>;
+    async fn review_task_delivery(
+        &self,
+        command: &IdempotentCommand,
+        review: &chatos_local_agent_protocol::ReviewTaskDeliveryCommand,
+        now: i64,
+    ) -> Result<chatos_local_agent_protocol::TaskReview, ClientStorageError>;
+}
+
+#[async_trait]
+pub trait LocalAgentTaskStore: LocalDeliveryStore + Send + Sync {
     async fn task_run_evidence_source(
         &self,
         owner_user_id: &str,

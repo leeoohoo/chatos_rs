@@ -328,12 +328,16 @@ extension LocalAgentConversationMessageRecord {
         )
     }
 
+    var callbackTaskID: String? {
+        metadata.objectValue?["task_runner_async"]?.objectValue?["task_id"]?.trimmedString
+    }
+
     private func taskCallbackReference(
         sourceUserMessageID: String
     ) -> TaskExecutionCallbackReference? {
         guard let metadataObject = metadata.objectValue,
               let taskRunner = metadataObject["task_runner_async"]?.objectValue,
-              let taskID = taskRunner["task_id"]?.trimmedString else { return nil }
+              let taskID = callbackTaskID else { return nil }
         let event = taskRunner["event"]?.trimmedString
         let status = taskRunner["display_status"]?.trimmedString
             ?? taskRunner["status"]?.trimmedString

@@ -42,7 +42,9 @@ pub use memory_transcript::{
 };
 
 mod task_store_port;
-pub use task_store_port::{LocalAgentTaskStore, LocalTaskListFilter, TaskRunEvidenceSource};
+pub use task_store_port::{
+    LocalAgentTaskStore, LocalDeliveryStore, LocalTaskListFilter, TaskRunEvidenceSource,
+};
 
 mod store_ports;
 pub use store_ports::*;

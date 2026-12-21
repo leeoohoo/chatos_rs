@@ -43,6 +43,7 @@ public struct NativeLocalAgentHostResourceSnapshot: Sendable, Equatable {
     public let queuedReadyWorkItems: Int
     public let acceptingNewWork: Bool
     public let activeMemorySyncItems: Int
+    public let memoryWorkerErrors: UInt64
     public let admissionInFlightWorkItems: Int
 
     public init(
@@ -55,6 +56,7 @@ public struct NativeLocalAgentHostResourceSnapshot: Sendable, Equatable {
         queuedReadyWorkItems: Int,
         acceptingNewWork: Bool = true,
         activeMemorySyncItems: Int = 0,
+        memoryWorkerErrors: UInt64 = 0,
         admissionInFlightWorkItems: Int = 0
     ) {
         self.maximumConcurrentWorkItems = maximumConcurrentWorkItems
@@ -67,6 +69,7 @@ public struct NativeLocalAgentHostResourceSnapshot: Sendable, Equatable {
         self.queuedReadyWorkItems = queuedReadyWorkItems
         self.acceptingNewWork = acceptingNewWork
         self.activeMemorySyncItems = activeMemorySyncItems
+        self.memoryWorkerErrors = memoryWorkerErrors
         self.admissionInFlightWorkItems = admissionInFlightWorkItems
     }
 }

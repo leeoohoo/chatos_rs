@@ -757,12 +757,17 @@ Page({
   },
 
   adoptOptimisticMessageId(temporaryId: string, authoritativeId?: string) {
+    // History can arrive while POST is in flight. Keep its sequence, content
+    // and revision instead of replacing it with a second, optimistic copy.
+    const messages = this.data.messages
+    if (authoritativeId && messages.some(m => m.id === authoritativeId && !m.pending)) {
+      this.setData({ messages: messages.filter(m => m.id !== temporaryId) })
+      return
+    }
     this.setData({
-      messages: this.data.messages.map((message) =>
-        message.id === temporaryId
-          ? { ...message, id: authoritativeId || temporaryId, pending: false }
-          : message,
-      ),
+      messages: messages.map(message => message.id === temporaryId
+        ? { ...message, id: authoritativeId || temporaryId, pending: false }
+        : message),
     })
   },
 

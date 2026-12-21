@@ -198,7 +198,7 @@ public struct LocalAgentMessageTaskGraph: Decodable, Sendable, Equatable {
 }
 
 public struct NativeLocalAgentTaskClient: Sendable {
-    private let host: any LocalAgentHostClientServicing
+    let host: any LocalAgentHostClientServicing
 
     public init(host: any LocalAgentHostClientServicing) {
         self.host = host

@@ -28,6 +28,8 @@ pub struct LocalMemorySyncStatus {
     pub syncing_count: u64,
     pub retry_scheduled_count: u64,
     pub synced_count: u64,
+    #[serde(default)]
+    pub quarantined_count: u64,
     pub oldest_unsynced_at_unix_ms: Option<i64>,
     pub next_retry_at_unix_ms: Option<i64>,
     pub last_synced_at_unix_ms: Option<i64>,
@@ -40,6 +42,7 @@ impl LocalMemorySyncStatus {
         self.pending_count
             .saturating_add(self.syncing_count)
             .saturating_add(self.retry_scheduled_count)
+            .saturating_add(self.quarantined_count)
     }
 }
 
@@ -253,12 +256,13 @@ mod tests {
             syncing_count: 1,
             retry_scheduled_count: 3,
             synced_count: 5,
+            quarantined_count: 1,
             oldest_unsynced_at_unix_ms: Some(1),
             next_retry_at_unix_ms: Some(2),
             last_synced_at_unix_ms: Some(3),
             last_error: None,
             last_error_at_unix_ms: None,
         };
-        assert_eq!(status.unsynced_count(), 6);
+        assert_eq!(status.unsynced_count(), 7);
     }
 }

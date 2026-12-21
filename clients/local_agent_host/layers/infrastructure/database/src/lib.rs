@@ -53,6 +53,7 @@ mod notepad_support;
 mod plugin_hook_store;
 mod plugin_query_store;
 mod plugin_store;
+mod project_graph_index;
 mod project_history_write;
 mod receipt_cache;
 #[cfg(test)]
@@ -76,6 +77,7 @@ mod run_recovery_store;
 mod run_store;
 mod schema;
 use chatos_local_agent_domain::task_callback_display;
+mod delivery_store;
 mod task_commands;
 mod task_conversation_writeback;
 mod task_evidence;

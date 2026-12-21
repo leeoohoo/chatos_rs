@@ -4,6 +4,7 @@ public enum ProjectRegistryError: Error, Equatable, LocalizedError {
     case invalidField(String)
     case notFound
     case revisionConflict
+    case duplicateDirectory
     case removed
     case storage(String)
 
@@ -11,6 +12,7 @@ public enum ProjectRegistryError: Error, Equatable, LocalizedError {
         switch self {
         case let .invalidField(field): "无效的项目字段：\(field)"
         case .notFound: "项目不存在。"
+        case .duplicateDirectory: "该目录已登记为项目，请打开已有项目或选择其他目录。"
         case .revisionConflict: "项目已被修改，请刷新后重试。"
         case .removed: "项目已删除，不能更新或自动恢复。"
         case let .storage(message): "项目注册表不可用：\(message)"
@@ -107,6 +109,14 @@ public protocol ProjectRegistry: Sendable {
 }
 
 public enum ProjectRegistryValidation {
+    /// This exact schema is also embedded by the Windows registry.
+    package static func schema() throws -> String {
+        guard let url = ChatOSCoreResourceBundle.bundle.url(forResource: "ProjectRegistry", withExtension: "sql") else {
+            throw ProjectRegistryError.storage("缺少项目注册表结构")
+        }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
     public static func routeIdentifier(_ value: String, field: String) throws {
         try identifier(value, field: field)
         guard !value.contains("/"), !value.contains("\\"), value != ".", value != ".." else {

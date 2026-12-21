@@ -328,3 +328,39 @@ fn review_error_uses_latest_concrete_failure_for_the_selected_run() {
     assert_eq!(needs_review_error("run", &events), Some("heartbeat lost"));
     assert_eq!(needs_review_error("unrelated", &events), None);
 }
+
+#[test]
+fn review_checks_execution_and_the_terminal_report() {
+    let report = serde_json::json!({"task_acceptance":{
+        "result_status":"succeeded","reason":"exported",
+        "acceptance_checks":[{"criterion_index":0,"status":"blocked","evidence":"unavailable"}]
+    }});
+    assert_eq!(
+        delivery_status("succeeded", &serde_json::Value::Null, false, Some(&report)),
+        "result_blocked"
+    );
+    assert!(!allows_delivery_review(
+        LocalTaskStatus::Succeeded,
+        Some(&report),
+        false,
+        true
+    ));
+    assert!(!allows_delivery_review(
+        LocalTaskStatus::Succeeded,
+        None,
+        true,
+        true
+    ));
+    assert!(allows_delivery_review(
+        LocalTaskStatus::Succeeded,
+        None,
+        true,
+        false
+    ));
+    assert!(!allows_delivery_review(
+        LocalTaskStatus::Cancelled,
+        None,
+        false,
+        false
+    ));
+}

@@ -9,11 +9,14 @@ use async_trait::async_trait;
 use chatos_local_agent_ports::LocalMemoryRunClaim;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
+use std::ops::ControlFlow;
 use std::str::FromStr;
 use uuid::Uuid;
 
 mod claims;
+mod recovery;
 use claims::transition_claim;
+pub(super) use recovery::SCHEMA_V63;
 
 const SELECT_RECORD: &str =
     "SELECT record_id, tenant_id, source_id, thread_id, payload_json, status, attempt_count, \
@@ -22,7 +25,7 @@ const SELECT_RECORD: &str =
      WHERE source_id = ? AND record_id = ?";
 
 const PENDING_CONVERSATION: &str = "FROM local_memory_outbox \
-             WHERE tenant_id = ? AND thread_id = ? AND status != 'synced' \
+             WHERE tenant_id = ? AND thread_id = ? AND status != 'synced' AND json_valid(payload_json) \
              AND source_id = (SELECT source_id FROM local_memory_projection_config \
                WHERE owner_user_id = ?) \
              AND json_extract(payload_json, '$.metadata.conversation_id') = ? \
@@ -169,56 +172,22 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
                 "Memory outbox claim requires a token and future lease".to_string(),
             ));
         }
-        let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
-        let result = async {
-            sqlx::query(
-                "UPDATE local_memory_outbox SET status = 'retry_scheduled', claim_token = NULL, \
-                 claim_until_unix_ms = NULL, next_attempt_at_unix_ms = ?, version = version + 1, \
-                 updated_at_unix_ms = ? WHERE tenant_id = ? AND status = 'syncing' \
-                 AND claim_until_unix_ms <= ?",
+        // Commit each isolation independently so a run of corrupt rows cannot
+        // monopolize the writer or roll back a previous successful isolation.
+        loop {
+            match recovery::claim_one(
+                self,
+                tenant_id,
+                claim_token,
+                now_unix_ms,
+                claim_until_unix_ms,
             )
-            .bind(now_unix_ms)
-            .bind(now_unix_ms)
-            .bind(tenant_id)
-            .bind(now_unix_ms)
-            .execute(&mut *connection)
-            .await
-            .db()?;
-            let candidate = sqlx::query(
-                "SELECT source_id, record_id FROM local_memory_outbox WHERE tenant_id = ? AND (\
-                 status = 'pending' OR \
-                 (status = 'retry_scheduled' AND next_attempt_at_unix_ms <= ?)) \
-                 ORDER BY created_at_unix_ms, source_id, record_id LIMIT 1",
-            )
-            .bind(tenant_id)
-            .bind(now_unix_ms)
-            .fetch_optional(&mut *connection)
-            .await
-            .db()?;
-            let Some(candidate) = candidate else {
-                return Ok(None);
-            };
-            let source_id: String = candidate.try_get("source_id").db()?;
-            let record_id: String = candidate.try_get("record_id").db()?;
-            sqlx::query(
-                "UPDATE local_memory_outbox SET status = 'syncing', claim_token = ?, \
-                 claim_until_unix_ms = ?, next_attempt_at_unix_ms = NULL, version = version + 1, \
-                 updated_at_unix_ms = ? WHERE tenant_id = ? AND source_id = ? AND record_id = ?",
-            )
-            .bind(claim_token)
-            .bind(claim_until_unix_ms)
-            .bind(now_unix_ms)
-            .bind(tenant_id)
-            .bind(&source_id)
-            .bind(&record_id)
-            .execute(&mut *connection)
-            .await
-            .db()?;
-            fetch_record(&mut connection, &source_id, &record_id).await
+            .await?
+            {
+                ControlFlow::Break(record) => return Ok(record),
+                ControlFlow::Continue(()) => tokio::task::yield_now().await,
+            }
         }
-        .await;
-        Self::finish_write(&mut connection, result).await
     }
 
     async fn complete_memory_record(
@@ -357,8 +326,9 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
              MIN(CASE WHEN status = 'retry_scheduled' THEN next_attempt_at_unix_ms END) \
                AS next_retry_at_unix_ms, \
              MAX(CASE WHEN status = 'synced' THEN updated_at_unix_ms END) \
-               AS last_synced_at_unix_ms \
-             FROM local_memory_outbox WHERE tenant_id = ? AND source_id = ?",
+               AS last_synced_at_unix_ms, \
+             (SELECT COUNT(*) FROM local_memory_quarantine WHERE tenant_id = ?1 AND source_id = ?2) AS quarantined_count \
+             FROM local_memory_outbox WHERE tenant_id = ?1 AND source_id = ?2",
         )
         .bind(tenant_id)
         .bind(source_id)
@@ -389,6 +359,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
             syncing_count: non_negative_count(&counts, "syncing_count")?,
             retry_scheduled_count: non_negative_count(&counts, "retry_scheduled_count")?,
             synced_count: non_negative_count(&counts, "synced_count")?,
+            quarantined_count: non_negative_count(&counts, "quarantined_count")?,
             oldest_unsynced_at_unix_ms: counts.try_get("oldest_unsynced_at_unix_ms").db()?,
             next_retry_at_unix_ms: counts.try_get("next_retry_at_unix_ms").db()?,
             last_synced_at_unix_ms: counts.try_get("last_synced_at_unix_ms").db()?,
@@ -412,7 +383,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
             .push_bind(tenant_id)
             .push(" AND source_id = ")
             .push_bind(source_id);
-        query.push(" AND status != 'synced' AND json_extract(payload_json, '$.metadata.memory_project_id') IN (")
+        query.push(" AND status != 'synced' AND json_valid(payload_json) AND json_extract(payload_json, '$.metadata.memory_project_id') IN (")
             .push_bind(project_id).push(", ").push_bind(format!("project:{project_id}")).push(")");
         query.push(
             " AND json_extract(payload_json, '$.role') IN ('user','assistant')

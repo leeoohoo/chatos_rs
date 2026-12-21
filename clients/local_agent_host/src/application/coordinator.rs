@@ -13,6 +13,7 @@ use chatos_local_agent_protocol::{
     LocalAgentRunRecord, LocalAgentRunStatus, LocalAgentToolExecutionRoute, LocalAgentToolOutcome,
 };
 use chatos_local_agent_runtime::{LocalAgentRuntime, LocalAgentRuntimeError};
+#[cfg(test)]
 use futures::future::join_all;
 use std::{
     sync::Arc,
@@ -51,6 +52,7 @@ pub struct LocalAgentHostCoordinator {
     model_scheduler: Option<LocalAgentScheduler>,
     tool_scheduler: Option<LocalToolScheduler>,
     memory_sync_worker: Option<LocalMemorySyncWorker>,
+    memory_worker_errors: std::sync::atomic::AtomicU64,
     transfer: tokio::sync::Mutex<Option<device_transfer::Session>>,
     pub(super) device_memory: Option<chatos_memory_core::LocalMemory>,
     hook_coordinator: Option<Arc<LocalHookCoordinator>>,

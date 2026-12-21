@@ -20,7 +20,7 @@ use super::{
 };
 use sqlx::SqliteConnection;
 
-pub(super) const SCHEMA_VERSION: i64 = 61;
+pub(super) const SCHEMA_VERSION: i64 = 64;
 
 pub(super) const fn requires_compaction(previous_version: i64) -> bool {
     previous_version < 33
@@ -131,6 +131,9 @@ impl SqliteClientStorage {
             (59, SCHEMA_V59),
             (60, SCHEMA_V60),
             (61, SCHEMA_V61),
+            (62, super::delivery_store::SCHEMA_V62),
+            (63, super::memory_outbox_store::SCHEMA_V63),
+            (64, super::project_graph_index::SCHEMA_V64),
         ] {
             if version < next_version {
                 Self::begin_immediate(&mut connection).await.db()?;

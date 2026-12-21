@@ -19,7 +19,8 @@ public actor SQLiteProjectRegistry: ProjectRegistry {
         }
         do {
             sqlite3_busy_timeout(handle, 5_000)
-            guard sqlite3_exec(handle, Self.schema, nil, nil, nil) == SQLITE_OK else {
+            let schema = try ProjectRegistryValidation.schema()
+            guard sqlite3_exec(handle, schema, nil, nil, nil) == SQLITE_OK else {
                 throw ProjectRegistryError.storage(String(cString: sqlite3_errmsg(handle)))
             }
             database = handle
@@ -67,14 +68,27 @@ public actor SQLiteProjectRegistry: ProjectRegistry {
     }
 
     public func create(ownerUserID: String, draft: LocalProjectDraft) throws -> LocalProjectRecord {
+        try create(ownerUserID: ownerUserID, draft: draft, aliases: [:])
+    }
+
+    func create(ownerUserID: String, draft: LocalProjectDraft, aliases: [String: String]) throws -> LocalProjectRecord {
         let now = Self.now()
         let record = LocalProjectRecord(
             id: UUID().uuidString.lowercased(), ownerUserID: ownerUserID, draft: draft,
             createdAtUnixMs: now, updatedAtUnixMs: now
         )
         try record.validate()
-        try insert(record)
-        return record
+        return try transaction {
+            for (workspace, root) in aliases {
+                let exists = try query("""
+                    SELECT 1 FROM local_project_records WHERE owner_user_id = ? AND workspace_id = ?
+                        AND relative_root = ? AND status <> 'removed' LIMIT 1
+                    """, [.text(ownerUserID), .text(workspace), .text(root)]) { _ in true }
+                guard exists.isEmpty else { throw ProjectRegistryError.duplicateDirectory }
+            }
+            try insert(record)
+            return record
+        }
     }
 
     public func update(
@@ -171,7 +185,8 @@ public actor SQLiteProjectRegistry: ProjectRegistry {
     }
 
     private func storageError() -> ProjectRegistryError {
-        .storage(String(cString: sqlite3_errmsg(database)))
+        let message = String(cString: sqlite3_errmsg(database))
+        return message == "duplicate_project_binding" ? .duplicateDirectory : .storage(message)
     }
 
     private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
@@ -181,19 +196,4 @@ public actor SQLiteProjectRegistry: ProjectRegistry {
     private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
 
     private static let columns = "owner_user_id, id, name, description, workspace_id, relative_root, revision, status, created_at_unix_ms, updated_at_unix_ms"
-    private static let schema = """
-        PRAGMA journal_mode = WAL;
-        BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS local_project_records (
-            owner_user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
-            description TEXT NOT NULL, workspace_id TEXT NOT NULL, relative_root TEXT NOT NULL,
-            revision INTEGER NOT NULL CHECK(revision > 0),
-            status TEXT NOT NULL CHECK(status IN ('active', 'archived', 'removed')),
-            created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL,
-            PRIMARY KEY(owner_user_id, id)
-        );
-        CREATE TABLE IF NOT EXISTS local_project_schema_migrations (version INTEGER PRIMARY KEY NOT NULL);
-        INSERT OR IGNORE INTO local_project_schema_migrations(version) VALUES (1);
-        COMMIT;
-        """
 }

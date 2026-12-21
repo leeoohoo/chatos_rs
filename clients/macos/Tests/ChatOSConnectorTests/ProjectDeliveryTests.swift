@@ -13,6 +13,10 @@ final class ProjectDeliveryTests: XCTestCase {
         let row = try XCTUnwrap(page.deliveryTasks?.first)
         let item = try XCTUnwrap(NativeLocalAgentMessageTaskGraphService.delivery(row, owner: "a", project: "p"))
         XCTAssertEqual(item.stage, .decision)
+        var blocked = row
+        blocked.displayStatus = "result_blocked"
+        let projection = NativeLocalAgentMessageTaskGraphService.delivery(blocked, owner: "a", project: "p")
+        XCTAssertEqual(projection?.execution, .blocked)
         XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(row, owner: "b", project: "p"))
         XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(row, owner: "a", project: "q"))
         let lines = item.criteria.enumerated().map { index, criterion in
@@ -65,7 +69,7 @@ final class ProjectDeliveryTests: XCTestCase {
         )
         _ = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: worker, nowUnixMs: 102)
         func first(_ db: SQLiteAgentGroupChatStore) async throws -> ProjectDelivery {
-            let values = try await db.projectDeliveries(ownerUserID: "a", projectID: "p", tasks: [])
+            let values = try await db.teamDeliveryPage(owner: "a", project: "p").items
             return try XCTUnwrap(values.first)
         }
         let running = try await first(store)
@@ -102,7 +106,7 @@ final class ProjectDeliveryTests: XCTestCase {
             try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "dup")
             XCTFail("Stale review")
         } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
-        let other = try await store.projectDeliveries(ownerUserID: "b", projectID: "p", tasks: [])
+        let other = try await store.teamDeliveryPage(owner: "b", project: "p").items
         XCTAssertTrue(other.isEmpty)
         do {
             try await store.reviewDelivery(ownerUserID: "b", projectID: "p", item: revised, approve: true, note: "x")
@@ -145,20 +149,58 @@ extension ProjectDeliveryTests {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try SQLiteAgentGroupChatStore(databaseURL: url)
         let item = try XCTUnwrap(project)
-        try await store.recordCompanionChange(item, messageID: "m1", note: "手机变更")
-        let first = try await store.projectDeliveries(ownerUserID: "a", projectID: "p", tasks: [item])
-        let changed = try XCTUnwrap(first.first)
-        XCTAssertEqual(changed.stage, .review)
-        try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: changed, approve: true, note: "重新检查通过")
-        try await store.recordCompanionChange(item, messageID: "m1", note: "手机变更")
-        let latest = try await store.projectDeliveries(ownerUserID: "a", projectID: "p", tasks: [item])
-        XCTAssertEqual(latest.first?.stage, .delivered)
-        XCTAssertEqual(latest.first?.reviews.count, 2)
-        let missing = try await store.missingCompanionChanges(owner: "a", messages: ["m1", "m2"])
-        XCTAssertEqual(missing, ["m2"])
+        // The legacy journal may already contain the change and a newer approval.
+        try await store.execute("""
+            INSERT INTO local_project_delivery_reviews VALUES
+            ('a','p','task:t',1,'wechat:m1',0,'手机变更',10),
+            ('a','p','task:t',2,'3|',1,'重新检查通过',11)
+            """)
+        let legacy = try await store.legacyTaskReviews(owner: "a", project: "p", tasks: [item])
+        var merged = try XCTUnwrap(legacy.first)
+        try merged.appendHostReviews([.init(id: 5, task_version: 3, created_at_unix_ms: 10,
+            task_id: "t", note: "手机变更", approved: false, message_id: "m1")])
+        XCTAssertEqual(merged.stage, .delivered)
+        XCTAssertEqual(merged.reviewHead, 5)
+        XCTAssertEqual(merged.reviews.count, 2)
+        try merged.appendHostReviews([.init(id: 6, task_version: 3, created_at_unix_ms: 12,
+            task_id: "t", note: "新要求", approved: false, message_id: "m2")])
+        XCTAssertEqual(merged.stage, .review)
+        XCTAssertEqual(merged.reviews.count, 3)
+        do {
+            try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: merged, approve: true, note: "old")
+            XCTFail("Conversation decisions must be checked by the Host")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
         XCTAssertEqual(project?.stage, .ready)
         XCTAssertEqual(project?.outputs, ["readme.md"])
         XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "a", project: "other"))
         XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "other", project: "p"))
+    }
+
+    func testTeamDeliveryPaginationWithTiesAndSingleItemReview() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("c.db")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let room = try await store.createDeliveryTeam(
+            ownerUserID: "a", projectID: "p", draft: .init(name: "team"), modelConfigID: "model"
+        )
+        let manager = try XCTUnwrap(room.projectManagerAgentID)
+        let members = try await store.listMembers(ownerUserID: "a", roomID: room.id)
+        let worker = try XCTUnwrap(members.first(where: { $0.agentID != manager })?.agentID)
+        for index in 0..<101 {
+            _ = try await store.createAgentTodo(
+                ownerUserID: "a", agentID: worker, requestKey: "req-\(index)",
+                draft: .init(title: "todo-\(index)", teamRoomID: room.id, creatorAgentID: manager), nowUnixMs: 101
+            )
+        }
+        let first = try await store.teamDeliveryPage(owner: "a", project: "p")
+        let second = try await store.teamDeliveryPage(owner: "a", project: "p", before: first.next)
+        let third = try await store.teamDeliveryPage(owner: "a", project: "p", before: second.next)
+        XCTAssertEqual([first.items.count, second.items.count, third.items.count], [40, 40, 21])
+        XCTAssertNil(third.next)
+        XCTAssertEqual(Set((first.items + second.items + third.items).map(\.id)).count, 101)
+        let target = try XCTUnwrap(third.items.last)
+        try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: target, approve: false, note: "new")
+        let updated = try await store.teamDelivery(owner: "a", project: "p", item: target)
+        XCTAssertEqual(updated.reviews.map(\.note), ["new"])
     }
 }

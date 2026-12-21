@@ -36,6 +36,7 @@ final class NativeLocalAgentHostContractFixtureTests: XCTestCase {
         XCTAssertEqual(success.result?.scheduler.activeWorkItems, 2)
         XCTAssertEqual(success.result?.scheduler.idleWorkers, 2)
         XCTAssertEqual(success.result?.scheduler.queuedReadyWorkItems, 3)
+        XCTAssertEqual(success.result?.scheduler.memoryWorkerErrors, 0)
 
         let failure = try JSONDecoder.localAgent.decode(
             NativeLocalAgentHealthResponse.self,

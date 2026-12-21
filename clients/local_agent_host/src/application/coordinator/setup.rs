@@ -37,6 +37,7 @@ impl LocalAgentHostCoordinator {
             tool_scheduler: tool_scheduler
                 .map(|scheduler| scheduler.with_work_activity(work_activity.clone())),
             memory_sync_worker: None,
+            memory_worker_errors: Default::default(),
             device_memory: None,
             transfer: tokio::sync::Mutex::new(None),
             hook_coordinator: None,

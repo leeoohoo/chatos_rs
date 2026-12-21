@@ -5,24 +5,57 @@ import Foundation
 import SQLite3
 
 extension SQLiteAgentGroupChatStore {
-    /// Store only version identifiers and human decisions. Never copy project contents into the review log.
-    public func projectDeliveries(
-        ownerUserID owner: String, projectID project: String, tasks: [ProjectDelivery]
-    ) throws -> [ProjectDelivery] {
+    public struct TeamDeliveryCursor: Sendable {
+        let room: String
+        let updated: Int64
+        let id: String
+    }
+
+    public func teamDeliveryPage(owner: String, project: String, before: TeamDeliveryCursor? = nil,
+                                 limit: Int = 40) throws -> (items: [ProjectDelivery], next: TeamDeliveryCursor?) {
         try AgentGroupChatValidation.identifier(owner, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(project, field: "projectID")
-        guard tasks.allSatisfy({ $0.owner == owner && $0.project == project && $0.todoID == nil })
-        else { throw AgentGroupChatError.permissionDenied }
-        var items = tasks
-        if let room = try readActiveRoom(ownerUserID: owner, projectID: project) {
-            items += try teamDeliveries(owner: owner, project: project, room: room.id)
+        guard (1...100).contains(limit) else { throw AgentGroupChatError.invalidField("limit") }
+        guard let room = try readActiveRoom(ownerUserID: owner, projectID: project) else { return ([], nil) }
+        var values: [Value] = [.text(owner), .text(room.id)]
+        var cursor = ""
+        if let before {
+            guard before.room == room.id else { throw AgentGroupChatError.conflict }
+            cursor = " AND (updated_at_unix_ms, id) < (?, ?)"
+            values += [.integer(before.updated), .text(before.id)]
         }
+        values.append(.integer(Int64(limit + 1)))
+        var todos = try query("""
+            SELECT \(AgentTodoRepository.columns) FROM local_agent_todos
+            WHERE owner_user_id = ? AND team_room_id = ?\(cursor)
+            ORDER BY updated_at_unix_ms DESC, id DESC LIMIT ?
+            """, values, row: AgentGroupChatRowMapper.todo)
+        var next: TeamDeliveryCursor?
+        if todos.count > limit {
+            todos.removeLast()
+            let last = todos[limit - 1]
+            next = TeamDeliveryCursor(room: room.id, updated: last.updatedAtUnixMs, id: last.id)
+        }
+        let items = try teamDeliveries(owner: owner, project: project, room: room.id, selected: todos)
+        return (try loadingReviews(owner: owner, project: project, items: items), next)
+    }
+
+    public func legacyTaskReviews(owner: String, project: String, tasks: [ProjectDelivery]) throws -> [ProjectDelivery] {
+        guard tasks.allSatisfy({ $0.owner == owner && $0.project == project && $0.todoID == nil }) else {
+            throw AgentGroupChatError.permissionDenied
+        }
+        return try loadingReviews(owner: owner, project: project, items: tasks)
+    }
+
+    private func loadingReviews(owner: String, project: String, items input: [ProjectDelivery]) throws -> [ProjectDelivery] {
+        guard !input.isEmpty else { return [] }
+        var items = input
         let rows: [(String, ProjectDelivery.Review)] = try query(
             """
             SELECT item_id, sequence, approved, note, created_at_unix_ms, basis
             FROM local_project_delivery_reviews WHERE owner_user_id = ? AND project_id = ?
-            ORDER BY item_id, sequence
-            """, [.text(owner), .text(project)]
+            AND item_id IN (SELECT value FROM json_each(?)) ORDER BY item_id, sequence
+            """, [.text(owner), .text(project), .text(try encodeStrings(items.map(\.id)))]
         ) { row in
             (Self.string(row, 0), .init(
                 sequence: Int(sqlite3_column_int64(row, 1)), approved: sqlite3_column_int(row, 2) == 1,
@@ -36,11 +69,12 @@ extension SQLiteAgentGroupChatStore {
         return items.sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
     }
 
-    private func teamDeliveries(owner: String, project: String, room: String) throws -> [ProjectDelivery] {
-        let todos = try listTeamTodos(ownerUserID: owner, teamRoomID: room, includeTerminal: true)
+    private func teamDeliveries(owner: String, project: String, room: String,
+                                selected todos: [LocalAgentTodo]) throws -> [ProjectDelivery] {
         guard !todos.isEmpty else { return [] }
         let names = Dictionary(uniqueKeysWithValues: try query(
-            "SELECT id, name FROM local_agent_profiles WHERE owner_user_id = ?", [.text(owner)]
+            "SELECT id, name FROM local_agent_profiles WHERE owner_user_id = ? AND id IN (SELECT value FROM json_each(?))",
+            [.text(owner), .text(try encodeStrings(todos.map(\.agentID)))]
         ) { (Self.string($0, 0), Self.string($0, 1)) })
         // Progress notes are updated by routine reporting and are not changes to scope.
         let assets = try query(
@@ -56,7 +90,8 @@ extension SQLiteAgentGroupChatStore {
             """
             SELECT todo_id, asset_id, revision, category, captured_at_unix_ms, title
             FROM local_agent_todo_asset_snapshots WHERE owner_user_id = ? AND team_room_id = ?
-            """, [.text(owner), .text(room)]
+              AND todo_id IN (SELECT value FROM json_each(?)) ORDER BY todo_id, asset_id
+            """, [.text(owner), .text(room), .text(try encodeStrings(todos.map(\.id)))]
         ) { row in
             (todo: Self.string(row, 0), id: Self.string(row, 1), version: sqlite3_column_int64(row, 2),
              category: Self.string(row, 3), captured: sqlite3_column_int64(row, 4), title: Self.string(row, 5))
@@ -65,6 +100,10 @@ extension SQLiteAgentGroupChatStore {
         return try todos.map { todo in
             var item = try Self.delivery(todo, project: project, name: names[todo.agentID] ?? "团队成员")
             let captured = grouped[todo.id] ?? []
+            if captured.isEmpty && todo.status == .pending {
+                item.assetBasis = Self.fingerprint("[]")
+                return item
+            }
             let baseline = Dictionary(uniqueKeysWithValues: captured.map { ($0.id, $0) })
             let start = captured.first?.captured ?? todo.createdAtUnixMs
             item.assetVersions = captured.map { "v\($0.version) · \($0.title)" }.sorted()
@@ -123,19 +162,36 @@ extension SQLiteAgentGroupChatStore {
         )
     }
 
+    public func teamDelivery(owner: String, project: String, item: ProjectDelivery) throws -> ProjectDelivery {
+        guard item.owner == owner, item.project == project else { throw AgentGroupChatError.permissionDenied }
+        // Conversation Tasks are committed by the Host. Never accept a
+        // client snapshot as the authoritative row for those decisions.
+        guard let id = item.todoID,
+              let room = try readActiveRoom(ownerUserID: owner, projectID: project),
+              room.id == item.roomID,
+              let todo = try AgentTodoRepository.findMany(
+                database, ownerUserID: owner, todoIDs: [id], preparedStatement: recordPreparedStatement
+              ).first, todo.teamRoomID == room.id else { throw AgentGroupChatError.conflict }
+        let selected = try teamDeliveries(owner: owner, project: project, room: room.id, selected: [todo])
+        guard let actual = try loadingReviews(owner: owner, project: project, items: selected).first else {
+            throw AgentGroupChatError.notFound
+        }
+        return actual
+    }
+
     /// Reject an old sheet after another edit, a refreshed result, or a change of project material.
+    @discardableResult
     public func reviewDelivery(
         ownerUserID owner: String, projectID project: String, item: ProjectDelivery, approve: Bool, note: String
-    ) throws {
+    ) throws -> ProjectDelivery {
         guard item.owner == owner, item.project == project else { throw AgentGroupChatError.permissionDenied }
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         try AgentGroupChatValidation.text(text, field: "deliveryReview", maximumLength: 4000)
-        try transaction {
-            guard let actual = try projectDeliveries(
-                ownerUserID: owner, projectID: project, tasks: item.todoID == nil ? [item] : []
-            ).first(where: { $0.id == item.id }),
-                actual == item, actual.execution != .cancelled, !approve || actual.canApprove
+        return try transaction {
+            var actual = try teamDelivery(owner: owner, project: project, item: item)
+            guard actual == item, actual.execution != .cancelled, !approve || actual.canApprove
             else { throw AgentGroupChatError.conflict }
+            let now = Self.now()
             try execute(
                 """
                 INSERT INTO local_project_delivery_reviews
@@ -143,57 +199,11 @@ extension SQLiteAgentGroupChatStore {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [.text(owner), .text(project), .text(item.id), .integer(Int64(item.reviews.count + 1)),
-                 .text(item.basis), .integer(approve ? 1 : 0), .text(text), .integer(Self.now())]
+                 .text(item.basis), .integer(approve ? 1 : 0), .text(text), .integer(now)]
             )
-        }
-    }
-}
-
-extension SQLiteAgentGroupChatStore {
-    func missingCompanionChanges(owner: String, messages: [String]) throws -> Set<String> {
-        guard !messages.isEmpty else { return [] }
-        let slots = Array(repeating: "?", count: messages.count).joined(separator: ",")
-        let recorded = try query(
-            "SELECT basis FROM local_project_delivery_reviews WHERE owner_user_id = ? AND basis IN (\(slots))",
-            [.text(owner)] + messages.map { .text("wechat:" + $0) }
-        ) { String(Self.string($0, 0).dropFirst("wechat:".count)) }
-        return Set(messages).subtracting(recorded)
-    }
-
-    /// A relay retry can arrive after both the message and a later human decision were committed.
-    /// Never invalidate that later decision twice.
-    func recordCompanionChange(_ item: ProjectDelivery, messageID: String, note: String) throws {
-        let key = "wechat:" + messageID
-        let inserted = try transaction {
-            let previous = try query(
-                """
-                SELECT project_id, item_id, note FROM local_project_delivery_reviews
-                WHERE owner_user_id = ? AND basis = ? LIMIT 1
-                """, [.text(item.owner), .text(key)]
-            ) { (Self.string($0, 0), Self.string($0, 1), Self.string($0, 2)) }.first
-            if let previous {
-                guard previous.0 == item.project, previous.1 == item.id, previous.2 == note else {
-                    throw AgentGroupChatError.conflict
-                }
-                return false
-            }
-            try execute(
-                """
-                INSERT INTO local_project_delivery_reviews
-                  (owner_user_id, project_id, item_id, sequence, basis, approved, note, created_at_unix_ms)
-                SELECT ?, ?, ?, COALESCE(MAX(sequence), 0) + 1, ?, 0, ?, ?
-                FROM local_project_delivery_reviews WHERE owner_user_id = ? AND project_id = ? AND item_id = ?
-                """,
-                [.text(item.owner), .text(item.project), .text(item.id), .text(key), .text(note), .integer(Self.now()),
-                 .text(item.owner), .text(item.project), .text(item.id)]
-            )
-            return true
-        }
-        if inserted {
-            NotificationCenter.default.post(
-                name: ProjectDelivery.revisionReceived, object: nil,
-                userInfo: ["owner": item.owner, "project": item.project, "item": item.id]
-            )
+            actual.reviews.append(.init(sequence: item.reviews.count + 1, approved: approve,
+                                        note: text, timestamp: now, basis: item.basis))
+            return actual
         }
     }
 }

@@ -70,6 +70,7 @@ export const machineResourceSnapshotSchema = z.object({
     queuedReadyWorkItems: nonnegativeIntegerSchema,
     acceptingNewWork: z.boolean(),
     activeMemorySyncItems: nonnegativeIntegerSchema,
+    memoryWorkerErrors: nonnegativeIntegerSchema.default(0),
     admissionInFlightWorkItems: nonnegativeIntegerSchema,
   }).nullable(),
 });

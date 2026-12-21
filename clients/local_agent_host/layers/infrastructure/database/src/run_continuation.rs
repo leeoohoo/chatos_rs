@@ -245,7 +245,7 @@ async fn legacy_memory_slots(
     sqlx::query_as(
         "SELECT ids.key, record.record_id, json_extract(record.payload_json, '$.tool_call_id') \
          FROM json_each(?) ids JOIN local_memory_outbox record ON record.record_id = ids.value \
-         WHERE record.tenant_id = ? ORDER BY ids.key",
+         WHERE record.tenant_id = ? AND json_valid(record.payload_json) ORDER BY ids.key",
     )
     .bind(serde_json::to_string(&record_ids)?)
     .bind(tenant_id)

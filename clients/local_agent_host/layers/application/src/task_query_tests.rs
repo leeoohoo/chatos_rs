@@ -283,3 +283,45 @@ async fn filters_task_graphs_by_source_before_pagination() {
         }
     }
 }
+
+#[tokio::test]
+async fn delivery_wire_commands_persist_one_decision_and_reject_stale_edits() {
+    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
+    let mut spec = graph("graph", "task", "user");
+    spec.tasks[0].input["project_id"] = json!("p");
+    runtime
+        .try_handle(request("create", HostCommand::CreateTaskGraph(spec)))
+        .await
+        .unwrap();
+
+    let write: HostCommand = serde_json::from_value(json!({
+        "type": "review_task_delivery", "owner_user_id": "user", "project_id": "p",
+        "task_id": "task", "expected_version": 1, "expected_review_id": 0,
+        "approved": false, "note": "Please revise"
+    }))
+    .unwrap();
+    assert!(runtime
+        .try_handle_ephemeral(request("bad", write.clone()))
+        .await
+        .is_err());
+    let first = runtime.handle(request("review", write.clone())).await;
+    let replay = runtime.handle(request("review", write.clone())).await;
+    assert_eq!(first, replay);
+    let result = serde_json::to_value(first).unwrap();
+    assert_eq!(result["result"]["type"], "task_delivery_reviewed");
+    assert!(!runtime.handle(request("stale", write)).await.ok);
+
+    let read: HostCommand = serde_json::from_value(json!({
+        "type": "list_task_reviews", "owner_user_id": "user", "project_id": "p",
+        "task_ids": ["task"], "after_id": 0
+    }))
+    .unwrap();
+    let page = runtime
+        .try_handle_ephemeral(request("list", read))
+        .await
+        .unwrap();
+    let page = serde_json::to_value(page).unwrap();
+    assert_eq!(page["type"], "task_reviews");
+    assert_eq!(page["page"]["reviews"], json!([result["result"]["review"]]));
+}

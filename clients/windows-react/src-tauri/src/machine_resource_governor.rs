@@ -71,6 +71,7 @@ pub(crate) struct MachineResourceHostSnapshot {
     queued_ready_work_items: u64,
     accepting_new_work: bool,
     active_memory_sync_items: usize,
+    memory_worker_errors: u64,
     admission_in_flight_work_items: usize,
 }
 
@@ -534,6 +535,7 @@ pub(crate) async fn machine_resource_snapshot(
             queued_ready_work_items: host.queued_ready_work_items,
             accepting_new_work: host.accepting_new_work,
             active_memory_sync_items: host.active_memory_sync_items,
+            memory_worker_errors: host.memory_worker_errors,
             admission_in_flight_work_items: host.admission_in_flight_work_items,
         });
     Ok(snapshot)

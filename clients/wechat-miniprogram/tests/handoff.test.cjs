@@ -172,3 +172,20 @@ test('a receipt arriving during submission is matched after timeout', async () =
   assert.equal(page.data.input, '另一条消息')
   assert.equal(page.data.messages.length, 1)
 })
+
+test('history returning before the send ack leaves one authoritative row', async () => {
+  let accept
+  const { page } = pageFixture(async request => {
+    if (request.method === 'POST') return new Promise(resolve => { accept = resolve })
+    return {
+      items: [{ role: 'user', id: 'message_companion_uuid-1', content: '去掉电话', sequence_no: 5 }],
+      has_more: false,
+    }
+  })
+  const sending = page.submitMessage()
+  await page.reconcile()
+  accept({ accepted: true, message_id: 'message_companion_uuid-1' })
+  await sending
+  assert.deepEqual(Array.from(page.data.messages, m => m.id), ['message_companion_uuid-1'])
+  assert.equal(page.data.messages[0].sequence_no, 5)
+})

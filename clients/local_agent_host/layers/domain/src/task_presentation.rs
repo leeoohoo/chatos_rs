@@ -399,6 +399,42 @@ pub(crate) fn acceptance_status(report: &Value) -> Option<&'static str> {
     }
 }
 
+/// A review belongs to one execution version. A failed check cannot be
+/// turned into a successful delivery by a client with a stale projection.
+pub fn allows_delivery_review(
+    status: LocalTaskStatus,
+    outcome: Option<&Value>,
+    already_approved: bool,
+    approving: bool,
+) -> bool {
+    if !approving {
+        return status != LocalTaskStatus::Cancelled;
+    }
+    status == LocalTaskStatus::Succeeded && !already_approved && delivery_blocker(outcome).is_none()
+}
+
+fn delivery_blocker(outcome: Option<&Value>) -> Option<&'static str> {
+    outcome
+        .and_then(|v| v.get("task_acceptance"))
+        .and_then(acceptance_status)
+        .filter(|gate| matches!(*gate, "result_blocked" | "acceptance_failed"))
+}
+
+/// Use the same gate for the compact project list and the write transaction.
+pub fn delivery_status(
+    status: &str,
+    input: &Value,
+    has_run: bool,
+    outcome: Option<&Value>,
+) -> String {
+    if status == "succeeded" {
+        if let Some(blocker) = delivery_blocker(outcome) {
+            return blocker.to_owned();
+        }
+    }
+    task_status_label(status, input, has_run)
+}
+
 pub fn display_status(task: &LocalTaskRecord) -> String {
     task.display_status
         .clone()
@@ -413,9 +449,16 @@ pub fn project_task(task: &mut LocalTaskRecord) {
 }
 
 fn base_status(task: &LocalTaskRecord) -> String {
-    if matches!(task.status.as_str(), "pending" | "ready" | "running") {
-        match task
-            .input
+    task_status_label(
+        task.status.as_str(),
+        &task.input,
+        task.active_run_id.is_some(),
+    )
+}
+
+fn task_status_label(status: &str, input: &Value, has_run: bool) -> String {
+    if matches!(status, "pending" | "ready" | "running") {
+        match input
             .get("followup_review_state")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -425,10 +468,10 @@ fn base_status(task: &LocalTaskRecord) -> String {
             _ => {}
         }
     }
-    if task.status.as_str() == "ready" && task.active_run_id.is_some() {
+    if status == "ready" && has_run {
         return "queued".to_owned();
     }
-    task.status.as_str().to_owned()
+    status.to_owned()
 }
 
 #[cfg(test)]

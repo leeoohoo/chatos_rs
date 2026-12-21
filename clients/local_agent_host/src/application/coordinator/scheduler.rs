@@ -16,13 +16,11 @@ impl LocalAgentHostCoordinator {
             } else {
                 let scheduler_loop = self.run_schedulers_until_shutdown(work_shutdown.clone());
                 let memory_loop = self.run_memory_until_shutdown(work_shutdown);
-                let (scheduler_result, memory_result) = tokio::join!(scheduler_loop, memory_loop);
-                scheduler_result.and(memory_result)
+                tokio::try_join!(scheduler_loop, memory_loop).map(|_| ())
             }
         };
         let hook_sessions = self.run_hook_session_reaper_until_shutdown(shutdown);
-        let (work_result, hook_result) = tokio::join!(work, hook_sessions);
-        let result = work_result.and(hook_result);
+        let result = tokio::try_join!(work, hook_sessions).map(|_| ());
         if let Some(hooks) = self.hook_coordinator.as_ref() {
             let _ = hooks
                 .enqueue_session_end(&self.owner_user_id, "shutdown")
@@ -67,9 +65,7 @@ impl LocalAgentHostCoordinator {
         let workers = (0..self.maximum_concurrent_work_items).map(|worker_index| {
             self.run_scheduler_worker_until_shutdown(worker_index, shutdown.clone())
         });
-        for result in join_all(workers).await {
-            result?;
-        }
+        futures::future::try_join_all(workers).await?;
         Ok(())
     }
 
@@ -126,6 +122,9 @@ impl LocalAgentHostCoordinator {
                     }
                 }
             }
+            // Register before probing SQLite. A sibling can commit new work
+            // between our last empty claim and the retry deadline lookup.
+            let work_available = self.wakeup.notified();
             let progressed = match self
                 .run_ready_work_once(worker_index, prefer_tool, &shutdown)
                 .await
@@ -136,7 +135,7 @@ impl LocalAgentHostCoordinator {
                 }
                 Err(_) => {
                     tokio::select! {
-                        _ = self.wakeup.notified() => {}
+                        _ = work_available => {}
                         _ = tokio::time::sleep(failure_backoff) => {}
                         changed = shutdown.changed() => {
                             if changed.is_err() || *shutdown.borrow() {
@@ -160,7 +159,7 @@ impl LocalAgentHostCoordinator {
                 Err(_) => Duration::from_secs(1),
             };
             tokio::select! {
-                _ = self.wakeup.notified() => {}
+                _ = work_available => {}
                 _ = tokio::time::sleep(delay) => {}
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
@@ -233,6 +232,9 @@ impl LocalAgentHostCoordinator {
             SchedulerTick::Committed(_)
         );
         if committed {
+            // A single commit may release several DAG edges or tool calls.
+            // Unlike external wake(), do not leave a permit for a busy worker.
+            self.wakeup.notify_waiters();
             self.signal_activity();
         }
         Ok(committed)
@@ -247,6 +249,9 @@ impl LocalAgentHostCoordinator {
         };
         let committed = matches!(scheduler.run_once().await?, ToolSchedulerTick::Committed(_));
         if committed {
+            // A single commit may release several DAG edges or tool calls.
+            // Unlike external wake(), do not leave a permit for a busy worker.
+            self.wakeup.notify_waiters();
             self.signal_activity();
         }
         Ok(committed)

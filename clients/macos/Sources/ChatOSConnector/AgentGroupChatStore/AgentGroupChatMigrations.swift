@@ -596,6 +596,10 @@ enum AgentGroupChatMigrations {
                 COMMIT;
                 """)
         }
+        try execute("""
+            CREATE INDEX IF NOT EXISTS local_team_delivery_page
+            ON local_agent_todos(owner_user_id, team_room_id, updated_at_unix_ms DESC, id DESC)
+            """)
         if !hasMigration(36) {
             try execute(teamAssetReviewsDefinition)
             try execute(

@@ -251,21 +251,8 @@ fn validate_project(project: &LocalProjectSummary) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) const PROJECT_REGISTRY_SCHEMA: &str = "
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS local_project_records (
-        owner_user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
-        description TEXT NOT NULL, workspace_id TEXT NOT NULL, relative_root TEXT NOT NULL,
-        revision INTEGER NOT NULL CHECK(revision > 0),
-        status TEXT NOT NULL CHECK(status IN ('active', 'archived', 'removed')),
-        created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL,
-        PRIMARY KEY(owner_user_id, id)
-    );
-    CREATE TABLE IF NOT EXISTS local_project_schema_migrations (
-        version INTEGER PRIMARY KEY NOT NULL
-    );
-    INSERT OR IGNORE INTO local_project_schema_migrations(version) VALUES (1);
-";
+pub(super) const PROJECT_REGISTRY_SCHEMA: &str =
+    include_str!("../../../macos/Sources/ChatOSCore/Resources/ProjectRegistry.sql");
 
 #[cfg(test)]
 mod tests {
@@ -295,6 +282,45 @@ mod tests {
         let projects = load_local_projects(&database, "alice").unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "p1");
+    }
+
+    #[test]
+    fn registry_upgrade_preserves_duplicates_but_rejects_new_collisions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER local_project_binding_insert;
+             DROP TRIGGER local_project_binding_update;
+             DELETE FROM local_project_schema_migrations WHERE version=3;
+             INSERT INTO local_project_records VALUES
+              ('a','old','one','','ws','x',1,'active',1,1),
+              ('a','duplicate','two','','ws','x',1,'archived',1,1),
+              ('a','other','three','','ws','y',1,'active',1,1);",
+        )
+        .unwrap();
+        db.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
+        let insert = "INSERT INTO local_project_records VALUES
+                      (?1,'new','four','','ws','x',1,'active',1,1)";
+        let rebind = "UPDATE local_project_records SET relative_root='x' WHERE id='other'";
+        assert!(db.execute(insert, ["a"]).is_err());
+        assert!(db.execute(rebind, []).is_err());
+        db.execute(insert, ["b"]).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE local_project_records SET status='removed'
+                              WHERE id IN ('old','duplicate')",
+                []
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(db.execute(rebind, []).unwrap(), 1);
+        assert!(db
+            .execute(
+                "UPDATE local_project_records SET status='active' WHERE id='old'",
+                []
+            )
+            .is_err());
     }
 
     #[test]

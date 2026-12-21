@@ -679,3 +679,6 @@ async fn status_reply_does_not_end_a_clarification_hold_or_block_independent_cre
     let ids = [main.run.run_id.as_str(), task.run.run_id.as_str()];
     assert!(ids.contains(&"run-confirmed") && ids.contains(&"run-task"));
 }
+
+#[path = "delivery_store_tests.rs"]
+mod delivery;

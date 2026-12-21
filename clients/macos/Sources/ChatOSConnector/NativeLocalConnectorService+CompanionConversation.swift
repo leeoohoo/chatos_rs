@@ -8,16 +8,16 @@ extension NativeLocalConnectorService {
         _ request: CompanionConversationRequest,
         ownerUserID: String
     ) async throws -> NativeJSONValue {
-        let detail = try await requireCompanionConversationClient().get(
-            ownerUserID: ownerUserID,
-            conversationID: request.conversationID
+        let detail = try await requireCompanionConversationClient().snapshot(
+            owner: ownerUserID, conversation: request.conversationID, includeCount: true
         )
-        let active = detail.turns.last(where: { Self.isActiveConversationTurn($0.status) })
+        guard let count = detail.message_count else { throw NativeLocalAgentHostError.invalidResponse }
+        let active = detail.active_turn
         return .object([
             "id": .string(detail.conversation.conversationID),
             "title": .string(detail.conversation.title),
             "status": .string(active?.status ?? "idle"),
-            "message_count": .number(Double(detail.messages.count)),
+            "message_count": .number(Double(count)),
             "updated_at": .string(Self.iso8601(detail.conversation.updatedAtUnixMs)),
         ])
     }
@@ -32,28 +32,7 @@ extension NativeLocalConnectorService {
             beforeCursor: request.beforeCursor,
             limit: UInt32(min(100, max(1, request.limit ?? 40)))
         )
-        // A desktop restart can interrupt the interval between the Host commit and
-        // the local review entry. Repair that gap before returning a receipt to WeChat.
-        let corrections = page.messages.compactMap { message -> (String, String, String)? in
-            guard message.role == "user", message.messageID.hasPrefix("message_companion_"),
-                  message.conversationID == request.conversationID,
-                  let taskID = message.metadata.stringValue(for: "companion_review_task_id")
-            else { return nil }
-            return (message.messageID, taskID, message.content.conversationDisplayText)
-        }
-        if !corrections.isEmpty, let tasks = companionMessageTaskService {
-            let (_, store) = try await companionAgentStore()
-            let pending = try await store.missingCompanionChanges(owner: ownerUserID, messages: corrections.map(\.0))
-            for (messageID, taskID, note) in corrections where pending.contains(messageID) {
-                do {
-                    let item = try await tasks.deliveryTarget(owner: ownerUserID, conversation: request.conversationID, taskID: taskID)
-                    try await store.recordCompanionChange(item, messageID: messageID, note: note)
-                } catch NativeCompanionRelayError.conversationResourceNotFound {
-                    // Cancelled tasks stay cancelled and cannot be re-opened by history reads.
-                    continue
-                }
-            }
-        }
+        // Host commits phone revisions with their user message.
         let items = page.messages.sorted { $0.ordinal < $1.ordinal }.map { message in
             var value: [String: NativeJSONValue] = [
                 "id": .string(message.messageID),
@@ -66,7 +45,9 @@ extension NativeLocalConnectorService {
             if let source = message.metadata.stringValue(for: "source") {
                 value["message_source"] = .string(source)
             }
-            if let taskID = message.metadata.stringValue(for: "task_id") {
+            // Read the Host callback first and keep flat metadata from older conversations.
+            if let taskID = message.callbackTaskID
+                ?? message.metadata.stringValue(for: "task_id") {
                 value["message_mode"] = .string("local_task_callback")
                 value["task_id"] = .string(taskID)
             }
@@ -87,13 +68,10 @@ extension NativeLocalConnectorService {
         _ request: CompanionConversationRequest,
         ownerUserID: String
     ) async throws -> NativeJSONValue {
-        let detail = try await requireCompanionConversationClient().context(
-            ownerUserID: ownerUserID,
-            conversationID: request.conversationID
+        let detail = try await requireCompanionConversationClient().snapshot(
+            owner: ownerUserID, conversation: request.conversationID
         )
-        guard let active = detail.turns.last(where: {
-            Self.isActiveConversationTurn($0.status)
-        }) else { return .null }
+        guard let active = detail.active_turn else { return .null }
         return .object([
             "turn_id": .string(active.turnID),
             "conversation_turn_id": .string(active.turnID),
@@ -116,7 +94,7 @@ extension NativeLocalConnectorService {
             content: request.content
         )
         command.companionMessageID = request.clientMessageID
-        let revision: (SQLiteAgentGroupChatStore, ProjectDelivery)?
+        let revision: ProjectDelivery?
         if let target = request.reviewTaskID {
             guard request.clientMessageID != nil, let tasks = companionMessageTaskService else {
                 throw NativeCompanionRelayError.invalidClientMessageID
@@ -125,8 +103,7 @@ extension NativeLocalConnectorService {
             let item = try await tasks.deliveryTarget(
                 owner: ownerUserID, conversation: request.conversationID, taskID: target
             )
-            let (_, store) = try await companionAgentStore()
-            revision = (store, item)
+            revision = item
         } else {
             revision = nil
         }
@@ -140,18 +117,19 @@ extension NativeLocalConnectorService {
             // SQLite rejects a second insert of the same user message atomically. If
             // the first receipt was lost, acknowledge only an exact persisted match.
             guard request.clientMessageID != nil, state.user?.id == ownerUserID,
-                  let detail = try? await requireCompanionConversationClient().get(
-                    ownerUserID: ownerUserID, conversationID: request.conversationID
+                  let detail = try? await requireCompanionConversationClient().snapshot(
+                    owner: ownerUserID, conversation: request.conversationID, messageID: command.localMessageID
                   ),
-                  detail.conversation.ownerUserID == ownerUserID,
-                  detail.conversation.conversationID == request.conversationID,
-                  let existing = detail.messages.first(where: { $0.messageID == command.localMessageID }),
+                  let existing = detail.message,
                   Self.matchesCompanionRetry(existing, command: command, guidance: guidance)
             else { throw error }
             acknowledgment = .init(accepted: true, turnID: command.turnID, userMessageID: existing.messageID)
         }
-        if let (store, item) = revision, acknowledgment.accepted {
-            try await store.recordCompanionChange(item, messageID: command.localMessageID, note: command.content)
+        if let item = revision, acknowledgment.accepted {
+            NotificationCenter.default.post(
+                name: ProjectDelivery.revisionReceived, object: nil,
+                userInfo: ["owner": ownerUserID, "project": item.project, "item": item.id]
+            )
         }
         var response: [String: NativeJSONValue] = [
             "accepted": .bool(acknowledgment.accepted),
@@ -182,43 +160,29 @@ extension NativeLocalConnectorService {
         guard let service = companionMessageTaskService else {
             throw NativeCompanionRelayError.localAgentRuntimeUnavailable
         }
-        let client = try requireCompanionConversationClient()
-        var before: String?
-        var turnID: String?
-        var isProject = false
-        for _ in 0..<20 {
-            let page = try await client.history(
-                ownerUserID: ownerUserID,
-                conversationID: request.conversationID,
-                beforeCursor: before,
-                limit: 100
-            )
-            if let message = page.messages.first(where: { $0.messageID == request.messageID }) {
-                isProject = page.conversation.resource?.kind == .project
-                turnID = message.turnID
-                break
-            }
-            guard let next = page.nextBeforeCursor, next != before else { break }
-            before = next
-        }
-        guard let turnID else { throw NativeCompanionRelayError.conversationResourceNotFound }
-        let lookup = MessageTaskLookup(
-            sessionID: request.conversationID,
-            turnID: turnID,
-            sourceUserMessageID: request.messageID
+        let location = try await service.locateTaskMessage(
+            owner: ownerUserID, conversation: request.conversationID, message: request.messageID
         )
-        let graph = try await service.fetchGraph(messageID: request.messageID, lookup: lookup)
-        let selected = graph.nodes.map(\.task).filter {
+        let lookup = MessageTaskLookup(
+            sessionID: request.conversationID, turnID: location.turn_id,
+            sourceUserMessageID: location.user_message_id
+        )
+        let read = try await service.readWorkspaceGraph(messageID: location.user_message_id, lookup: lookup)
+        let selected = read.graph.nodes.map(\.task).filter {
             request.taskID == nil || $0.id == request.taskID
         }
         var tasks: [NativeJSONValue] = []
         for task in selected {
-            let detail = (try? await service.fetchTask(
-                messageID: request.messageID,
-                taskID: task.id,
-                lookup: lookup
-            )) ?? task
-            let canRevise = isProject && !["cancelled", "superseded"].contains(detail.status ?? "")
+            try Task.checkCancellation()
+            // Lists already contain the latest Run projection. Only expand
+            // evidence for an explicitly selected task, reusing this graph.
+            var detail = task
+            if request.taskID != nil, let inspector = read.inspector {
+                detail = try await inspector.fetchTask(
+                    messageID: location.user_message_id, taskID: task.id, lookup: lookup
+                )
+            }
+            let canRevise = location.is_project && !["cancelled", "superseded"].contains(detail.status ?? "")
             tasks.append(Self.companionTask(detail, canRevise: canRevise))
         }
         return .object(["items": .array(tasks)])
@@ -320,10 +284,6 @@ extension NativeLocalConnectorService {
         }
     }
 
-    nonisolated static func isActiveConversationTurn(_ status: String) -> Bool {
-        !["succeeded", "failed", "cancelled"].contains(status)
-    }
-
     nonisolated static func conversationText(_ value: LocalAgentJSONValue) -> String {
         let text = value.conversationDisplayText
         guard text.count > companionMessageMaximumCharacters else { return text }
@@ -352,5 +312,39 @@ extension LocalAgentJSONValue {
               case let .string(value)? = values[key],
               !value.isEmpty else { return nil }
         return value
+    }
+}
+
+extension NativeLocalAgentConversationClient {
+    struct ConversationSnapshot: Decodable, Sendable {
+        let conversation: LocalAgentConversationRecord
+        let message_count: UInt64?
+        let active_turn: LocalAgentConversationTurnRecord?
+        let message: LocalAgentConversationMessageRecord?
+    }
+
+    func snapshot(owner: String, conversation: String, includeCount: Bool = false,
+                  messageID: String? = nil) async throws -> ConversationSnapshot {
+        struct Query: Encodable, Sendable {
+            let type = "get_conversation_snapshot"
+            let owner_user_id, conversation_id: String
+            let include_message_count: Bool
+            let message_id: String?
+        }
+        struct Response: Decodable, Sendable {
+            let type: String
+            let snapshot: ConversationSnapshot
+        }
+        let response: Response = try await host.request(Query(
+            owner_user_id: owner, conversation_id: conversation,
+            include_message_count: includeCount, message_id: messageID
+        ))
+        let result = response.snapshot
+        guard response.type == "conversation_snapshot",
+              result.conversation.ownerUserID == owner, result.conversation.conversationID == conversation,
+              result.active_turn.map({ $0.conversationID == conversation && $0.status == "running" }) ?? true,
+              result.message.map({ $0.conversationID == conversation && $0.messageID == messageID && $0.role == "user" }) ?? true
+        else { throw NativeLocalAgentHostError.invalidResponse }
+        return result
     }
 }

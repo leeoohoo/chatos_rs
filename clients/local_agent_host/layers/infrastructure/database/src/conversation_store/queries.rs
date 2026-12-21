@@ -58,6 +58,20 @@ pub(super) async fn insert_user_message_on(
             ClientStorageError::database(error)
         });
     }
+    if let Some(target) = message_metadata.get("companion_review_task_id") {
+        let task_id = target
+            .as_str()
+            .ok_or_else(|| ClientStorageError::InvalidState("invalid review task".into()))?;
+        super::delivery_store::record_companion_change(
+            connection,
+            conversation_id,
+            message_id,
+            task_id,
+            message,
+            now_unix_ms,
+        )
+        .await?;
+    }
     for (index, attachment) in attachments.iter().enumerate() {
         let attachment_ordinal = i64::try_from(index + 1).map_err(|_| {
             ClientStorageError::InvalidState("attachment ordinal exceeds i64".to_string())
@@ -230,4 +244,63 @@ async fn fetch_conversation_for_owner(
         return Ok(None);
     }
     fetch_conversation(connection, conversation_id).await
+}
+
+async fn fetch_snapshot(
+    connection: &mut SqliteConnection,
+    query: &chatos_local_agent_protocol::GetConversationSnapshotCommand,
+) -> Result<Option<chatos_local_agent_protocol::LocalConversationSnapshot>, ClientStorageError> {
+    let id = &query.conversation_id;
+    let Some(conversation) =
+        fetch_conversation_record_for_owner(connection, &query.owner_user_id, id).await?
+    else {
+        return Ok(None);
+    };
+    let active_turn = sqlx::query(
+        "SELECT turn_id, conversation_id, user_message_id, run_id, status,
+                created_at_unix_ms, updated_at_unix_ms FROM local_conversation_turns
+         WHERE conversation_id = ? AND status = 'running'",
+    )
+    .bind(id)
+    .fetch_optional(&mut *connection)
+    .await
+    .db()?
+    .map(decode_turn)
+    .transpose()?;
+    let message_count = if query.include_message_count {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM local_conversation_messages WHERE conversation_id = ?",
+        )
+        .bind(id)
+        .fetch_one(&mut *connection)
+        .await
+        .db()?;
+        Some(count as u64)
+    } else {
+        None
+    };
+    let message = if let Some(message_id) = &query.message_id {
+        sqlx::query(
+            "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json,
+                    metadata_json, created_at_unix_ms FROM local_conversation_messages
+             WHERE conversation_id = ? AND message_id = ? AND role = 'user'",
+        )
+        .bind(id)
+        .bind(message_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .db()?
+        .map(decode_message)
+        .transpose()?
+    } else {
+        None
+    };
+    Ok(Some(
+        chatos_local_agent_protocol::LocalConversationSnapshot {
+            conversation,
+            active_turn,
+            message_count,
+            message,
+        },
+    ))
 }

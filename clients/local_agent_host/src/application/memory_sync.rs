@@ -195,6 +195,8 @@ pub struct LocalMemorySyncWorker {
     tenant_id: String,
     clock: SyncClock,
     lease_duration: Duration,
+    #[cfg(test)]
+    pub(crate) fail_next_deadline: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LocalMemorySyncWorker {
@@ -225,6 +227,8 @@ impl LocalMemorySyncWorker {
             tenant_id: tenant_id.to_string(),
             clock,
             lease_duration: Duration::from_secs(60),
+            #[cfg(test)]
+            fail_next_deadline: Default::default(),
         })
     }
 
@@ -355,6 +359,17 @@ impl LocalMemorySyncWorker {
     }
 
     pub async fn next_retry_at(&self) -> Result<Option<i64>, LocalMemorySyncError> {
+        #[cfg(test)]
+        if self
+            .fail_next_deadline
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(LocalMemorySyncError::Storage(
+                ClientStorageError::InvalidState(
+                    "one simulated outbox deadline read failure".into(),
+                ),
+            ));
+        }
         Ok(self.store.next_memory_retry_at(&self.tenant_id).await?)
     }
 }

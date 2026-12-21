@@ -4,13 +4,14 @@ import Foundation
 struct DeliveryTaskRow: Decodable, Equatable, Sendable {
     let graphID, ownerUserID, taskID, title, status: String
     let input: LocalAgentJSONValue
+    var displayStatus: String? = nil
     let resultSummary: String?
     let updatedAtUnixMs: Int64
     let version: UInt64
 
     private enum CodingKeys: String, CodingKey {
         case graphID = "graph_id", ownerUserID = "owner_user_id", taskID = "task_id"
-        case title, status, input, version
+        case title, status, input, version, displayStatus = "display_status"
         case resultSummary = "result_summary", updatedAtUnixMs = "updated_at_unix_ms"
     }
 }
@@ -53,6 +54,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     public let version: String
     let owner: String
     let project: String
+    var reviewHead: Int64 = 0
     var assetBasis = ""
     public internal(set) var assetVersions: [String] = []
     public internal(set) var changedAssets: [String] = []
@@ -129,7 +131,7 @@ extension NativeLocalAgentMessageTaskGraphService {
                          displayStatus: String? = nil) -> ProjectDelivery? {
         // Older hosts can ignore the optional filter. Never rely on server-side filtering alone.
         guard task.ownerUserID == owner, string("project_id", in: task.input) == project else { return nil }
-        let status = displayStatus ?? taskDisplayStatus(status: task.status, input: task.input, hasRun: false)
+        let status = displayStatus ?? task.displayStatus ?? taskDisplayStatus(status: task.status, input: task.input, hasRun: false)
         let stage: ProjectDelivery.Stage
         switch status {
         case "cancelled", "superseded": stage = .cancelled
@@ -158,15 +160,18 @@ extension NativeLocalAgentMessageTaskGraphService {
         let owner = try requireOwner()
         guard item.owner == owner, item.id.hasPrefix("task:") else { throw AgentGroupChatError.permissionDenied }
         let id = String(item.id.dropFirst(5))
-        let detail = try await fetchTask(messageID: "", taskID: id, lookup: nil)
+        let generation = ownerGeneration
         let graph = try await client.graph(ownerUserID: owner, containingTaskID: id)
-        guard try requireOwner() == owner, graph.ownerUserID == owner,
+        guard generation == ownerGeneration, try requireOwner() == owner, graph.ownerUserID == owner,
               let record = graph.tasks.first(where: { $0.taskID == id }),
               let actual = Self.delivery(record, owner: owner, project: item.project),
-              actual.version == item.version, actual.execution == item.execution else {
+              actual.version == item.version,
+              actual.execution == item.execution || (actual.execution == .ready && item.execution == .blocked) else {
             throw AgentGroupChatError.conflict
         }
-        return detail
+        let detail = try await mapTask(record, dependencies: graph.dependencies, run: nil)
+        guard generation == ownerGeneration else { throw AgentGroupChatError.permissionDenied }
+        return detail.task
     }
 }
 

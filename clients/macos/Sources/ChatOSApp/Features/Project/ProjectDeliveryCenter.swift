@@ -8,14 +8,14 @@ struct ProjectDeliveryCenter: View {
     let projectID: String
     var openTodo: ((String) -> Void)?
     var draftRequest: ((String) -> Void)?
-    @State private var tasks: [ProjectDelivery] = []
+    @State private var teamCursor: SQLiteAgentGroupChatStore.TeamDeliveryCursor?
     @State private var items: [ProjectDelivery] = []
     @State private var filter: ProjectDelivery.Stage?
     @State private var focus: String?
     @State private var cursor: NativeLocalAgentMessageTaskGraphService.DeliveryPage?
     @State private var message: String?
     @State private var busy = false
-    @State private var incomingRevision = false
+    @State private var pendingRevisions = Set<String>()
     @State private var editing: ProjectDelivery?
     @State private var approving = false
     @State private var note = ""
@@ -30,7 +30,7 @@ struct ProjectDeliveryCenter: View {
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Picker("状态", selection: $filter) {
-                    Text("全部（\(items.count)）").tag(ProjectDelivery.Stage?.none)
+                    Text("已加载（\(items.count)）").tag(ProjectDelivery.Stage?.none)
                     ForEach(ProjectDelivery.Stage.allCases, id: \.self) { stage in
                         Text("\(stage.rawValue)（\(items.filter { $0.stage == stage }.count)）").tag(Optional(stage))
                     }
@@ -49,8 +49,11 @@ struct ProjectDeliveryCenter: View {
                             }.font(.caption)
                         }.padding(.vertical, 4).tag(item.id)
                     }
+                    if teamCursor != nil {
+                        Button("加载更早的团队任务") { Task { await refresh(.moreTeam) } }.disabled(busy)
+                    }
                     if cursor?.beforeID != nil {
-                        Button("加载更早的会话任务") { Task { await refresh(more: true) } }.disabled(busy)
+                        Button("加载更早的会话任务") { Task { await refresh(.moreTasks) } }.disabled(busy)
                     }
                 }.frame(minWidth: 200, idealWidth: 260, maxWidth: 360)
                 if let item = visible.first(where: { $0.id == focus }) ?? visible.first {
@@ -122,13 +125,14 @@ struct ProjectDeliveryCenter: View {
         .onReceive(NotificationCenter.default.publisher(for: ProjectDelivery.revisionReceived)
             .receive(on: RunLoop.main)) { notification in
             guard notification.userInfo?["owner"] as? String == owner,
-                  notification.userInfo?["project"] as? String == projectID else { return }
-            incomingRevision = true
-            if editing != nil { saveError = "微信端已有新要求。请关闭窗口，核对更新后再验收。" }
-            if !busy && editing == nil { Task { await refresh(keepTasks: true) } }
+                  notification.userInfo?["project"] as? String == projectID,
+                  let id = notification.userInfo?["item"] as? String else { return }
+            pendingRevisions.insert(id)
+            if editing?.id == id { saveError = "微信端已有新要求。请关闭窗口，核对更新后再验收。" }
+            if !busy && editing == nil { Task { await refresh(.revisions) } }
         }
         .sheet(item: $editing, onDismiss: {
-            if incomingRevision { Task { await refresh(keepTasks: true) } }
+            if !pendingRevisions.isEmpty { Task { await refresh(.revisions) } }
         }) { item in
             VStack(alignment: .leading, spacing: 14) {
                 Text(approving ? "确认交付" : "变更要求并标记待重验").font(.headline)
@@ -169,59 +173,88 @@ struct ProjectDeliveryCenter: View {
         guard !busy, model.localProjectOwnerUserID == owner else { return }
         busy = true
         do {
+            let updated: ProjectDelivery
             if item.todoID == nil {
                 guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
-                let current = try await service.currentDeliveryTask(item)
-                let checks = current.lastRun?.acceptanceReport?.checks ?? current.acceptanceProgress
-                if approving && checks.contains(where: { $0.status == .blocked || $0.status == .failed }) {
-                    throw AgentGroupChatError.conflict
-                }
+                updated = try await service.reviewTaskDelivery(item, approve: approving, note: note)
+            } else {
+                let store = try await model.agentGroupChatService.store()
+                updated = try await store.reviewDelivery(
+                    ownerUserID: owner, projectID: projectID, item: item, approve: approving, note: note
+                )
             }
-            let store = try await model.agentGroupChatService.store()
-            try await store.reviewDelivery(ownerUserID: owner, projectID: projectID, item: item, approve: approving, note: note)
-            editing = nil
+            if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = updated }
             filter = nil
             busy = false
-            await refresh(keepTasks: true)
+            editing = nil
         } catch {
             saveError = "无法保存，请刷新后核对最新状态。\(error.localizedDescription)"
             busy = false
         }
     }
 
-    private func refresh(more: Bool = false, keepTasks: Bool = false) async {
+    private enum Load { case initial, moreTeam, moreTasks, revisions }
+
+    private func refresh(_ load: Load = .initial) async {
         guard !busy, model.localProjectOwnerUserID == owner else { return }
         busy = true
-        incomingRevision = false
         defer {
             busy = false
-            if incomingRevision && editing == nil { Task { await refresh(keepTasks: true) } }
+            if !pendingRevisions.isEmpty && editing == nil { Task { await refresh(.revisions) } }
         }
-        message = nil
+        if load == .initial { message = nil }
         do {
+            if load == .revisions {
+                let ids = pendingRevisions
+                pendingRevisions.removeAll()
+                let changed = items.filter { ids.contains($0.id) && $0.todoID == nil }
+                guard !changed.isEmpty else { return }
+                guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
+                let revised = try await service.applyingTaskReviews(owner: owner, project: projectID, items: changed)
+                guard !Task.isCancelled, model.localProjectOwnerUserID == owner else { return }
+                let updates = Dictionary(uniqueKeysWithValues: revised.map { ($0.id, $0) })
+                items = items.map { updates[$0.id] ?? $0 }
+                if filter == .delivered, let focus, let item = updates[focus], item.stage != .delivered {
+                    filter = nil
+                }
+                return
+            }
             let store = try await model.agentGroupChatService.store()
-            if !keepTasks {
+            var loaded = load == .initial ? [] : items
+            if load != .moreTeam {
                 do {
                     guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
                     let page = try await service.deliveryPage(
-                        ownerUserID: owner, projectID: projectID, beforeTimestamp: more ? cursor?.beforeTimestamp : nil,
-                        beforeID: more ? cursor?.beforeID : nil
+                        ownerUserID: owner, projectID: projectID,
+                        beforeTimestamp: load == .moreTasks ? cursor?.beforeTimestamp : nil,
+                        beforeID: load == .moreTasks ? cursor?.beforeID : nil
                     )
-                    var seen = Set<String>()
-                    tasks = ((more ? tasks : []) + page.items).filter { seen.insert($0.id).inserted }
+                    let legacy = try await store.legacyTaskReviews(owner: owner, project: projectID, tasks: page.items)
+                    loaded += try await service.applyingTaskReviews(owner: owner, project: projectID, items: legacy)
                     cursor = page
                 } catch {
-                    if !more { tasks = []; cursor = nil }
+                    if load == .initial { cursor = nil }
                     message = "会话任务暂时无法加载，请检查本机服务后刷新。"
                 }
             }
-            let updated = try await store.projectDeliveries(ownerUserID: owner, projectID: projectID, tasks: tasks)
-            guard !Task.isCancelled, model.localProjectOwnerUserID == owner else { return }
-            if keepTasks, filter == .delivered, let focus, updated.first(where: { $0.id == focus })?.stage != .delivered {
-                filter = nil
+            if load != .moreTasks {
+                do {
+                    let page = try await store.teamDeliveryPage(
+                        owner: owner, project: projectID, before: load == .moreTeam ? teamCursor : nil
+                    )
+                    loaded += page.items
+                    teamCursor = page.next
+                } catch {
+                    if load == .initial { teamCursor = nil }
+                    message = [message, "团队任务暂时无法加载，请刷新。"].compactMap { $0 }.joined()
+                }
             }
-            items = updated
-        } catch { items = []; message = error.localizedDescription }
+            guard !Task.isCancelled, model.localProjectOwnerUserID == owner else { return }
+            var seen = Set<String>()
+            items = loaded.filter { seen.insert($0.id).inserted }.sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
+        } catch {
+            message = "无法更新交付记录，请刷新。\(error.localizedDescription)"
+        }
     }
 }
 
