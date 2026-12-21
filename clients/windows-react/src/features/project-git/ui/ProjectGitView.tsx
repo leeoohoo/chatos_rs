@@ -43,8 +43,19 @@ function ProjectGitWorkspace({ ownerUserId, projectId, port, onOpenFile }: Proje
   useEffect(() => () => useProjectGitStore.getState().reset(), [ownerUserId, projectId]);
 
   if (state.ownerUserId !== ownerUserId.trim() || state.projectId !== projectId.trim()
-    || (state.isLoading && !state.snapshot.isRepository)) {
-    return <GitEmpty icon={<span className="mini-spinner" />} title="正在读取 Git 状态…" />;
+    || (state.isLoading && !state.hasSnapshot)) {
+    return <div className="project-git project-git--empty" aria-label="项目 Git">
+      <GitEmpty icon={<span className="mini-spinner" />} title="正在读取 Git 状态…" />
+    </div>;
+  }
+  if (!state.hasSnapshot) {
+    return (
+      <div className="project-git project-git--empty" aria-label="项目 Git">
+        {state.errorMessage && <GitError message={state.errorMessage} onDismiss={state.dismissError} />}
+        <GitEmpty icon="!" title="Git 状态读取失败" description="暂时无法确认当前项目的仓库状态，请重试。"
+          action={<button className="project-git-primary-button" onClick={() => void state.load(port)} type="button">重试</button>} />
+      </div>
+    );
   }
   if (!state.snapshot.isRepository) {
     return (

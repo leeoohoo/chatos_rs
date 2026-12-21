@@ -4,6 +4,7 @@ type TimelineMessage = ConversationHistoryPage["messages"][number] & {
   sourceMessageId?: string;
   replacementKey?: string;
   expectsTaskGraph?: boolean;
+  taskReference?: NonNullable<ConversationHistoryPage["reply_task_references"]>[number];
 };
 type TimelineTurn = ConversationHistoryPage["turns"][number] & {
   revision?: number;
@@ -11,7 +12,7 @@ type TimelineTurn = ConversationHistoryPage["turns"][number] & {
   hasStoredTaskGraph?: boolean;
 };
 
-export type ConversationHistorySnapshot = Omit<ConversationHistoryPage, "messages" | "turns" | "visible_replies" | "task_graph_turn_ids"> & {
+export type ConversationHistorySnapshot = Omit<ConversationHistoryPage, "messages" | "turns" | "visible_replies" | "task_graph_turn_ids" | "reply_task_references"> & {
   messages: TimelineMessage[];
   turns: TimelineTurn[];
   isLocalPreview?: boolean;
@@ -39,7 +40,7 @@ function visiblePending(page: ConversationHistoryPage) {
 }
 
 export function orderHistory(page: ConversationHistoryPage, isLocalPreview = false): ConversationHistorySnapshot {
-  const { visible_replies, task_graph_turn_ids, ...raw } = page;
+  const { visible_replies, task_graph_turn_ids, reply_task_references, ...raw } = page;
   const graphs = task_graph_turn_ids && new Set(task_graph_turn_ids);
   return sortTimeline({
     ...raw,
@@ -57,6 +58,7 @@ export function orderHistory(page: ConversationHistoryPage, isLocalPreview = fal
 function visibleMessages(page: ConversationHistoryPage): TimelineMessage[] {
   if (!page.visible_replies) return page.messages;
   const records = new Map(page.messages.map((message) => [message.message_id, message]));
+  const tasks = new Map(page.reply_task_references?.map((reference) => [reference.display_id, reference]));
   const messages: TimelineMessage[] = page.messages.filter((message) => message.role === "user");
   for (const reply of page.visible_replies) {
     const source = records.get(reply.message_id);
@@ -67,6 +69,7 @@ function visibleMessages(page: ConversationHistoryPage): TimelineMessage[] {
       sourceMessageId: source.message_id,
       replacementKey: reply.replacement_key,
       expectsTaskGraph: reply.expects_task_graph,
+      taskReference: tasks.get(reply.display_id),
       content: reply.text ?? source.content,
     });
   }

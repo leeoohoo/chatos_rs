@@ -362,6 +362,10 @@ impl GlobalUtilityPreferencesStore {
         if !file.is_enabled || !file.quick_search_enabled {
             dismiss_quick_search(app);
         }
+        if !file.is_enabled || !file.screenshot_enabled {
+            app.state::<crate::screenshot::ScreenshotManager>()
+                .cancel(app);
+        }
         Ok(registrations)
     }
 
@@ -456,6 +460,8 @@ impl GlobalUtilityPreferencesStore {
             let _ = window.hide();
         }
         dismiss_quick_search(app);
+        app.state::<crate::screenshot::ScreenshotManager>()
+            .cancel(app);
         Ok(())
     }
 }
@@ -641,17 +647,14 @@ fn validate_shortcut(shortcut: &GlobalShortcutSpec) -> Result<(), String> {
 }
 
 pub(crate) fn dispatch_action(app: &AppHandle, action: GlobalUtilityAction) {
+    if action == GlobalUtilityAction::Screenshot {
+        crate::screenshot::start_screenshot(app);
+    }
     #[cfg(target_os = "windows")]
-    if matches!(
-        action,
-        GlobalUtilityAction::Screenshot | GlobalUtilityAction::ScreenRecording
-    ) {
-        let uri = if action == GlobalUtilityAction::Screenshot {
-            "ms-screenclip:"
-        } else {
-            "ms-screenclip:?type=recording"
-        };
-        let _ = std::process::Command::new("explorer.exe").arg(uri).spawn();
+    if action == GlobalUtilityAction::ScreenRecording {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg("ms-screenclip:?type=recording")
+            .spawn();
     }
     if action == GlobalUtilityAction::ClipboardHistory {
         let _ = show_clipboard_history(app);

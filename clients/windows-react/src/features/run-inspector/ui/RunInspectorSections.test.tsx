@@ -71,6 +71,19 @@ const phase: OpenInspectorPhase = {
 describe("Run Inspector task detail", () => {
   afterEach(cleanup);
 
+  it("renders Markdown in process entries and task output without exposing raw formatting", () => {
+    const taskDetail = { ...phase.taskDetail!, task: { ...phase.taskDetail!.task, status: "succeeded",
+      objective: "检查 **项目文件** 和 `sorting.py`", processEntries: [
+        { id: "entry", heading: "执行步骤", content: "**已完成**\n\n```python\nprint(1)\n\nprint(2)\n```", createdAtUnixMs: 1 },
+      ] } };
+    const view = render(<TaskProcessSection phase={{ ...phase, taskDetail }} />);
+    expect(screen.getByText("已完成").tagName).toBe("STRONG");
+    expect(screen.getByText(/print\(1\)/).closest("pre")).toHaveTextContent("print(1)");
+    view.rerender(<TaskDetailSection phase={{ ...phase, taskDetail }} onStartWithoutTerminal={() => {}} />);
+    expect(screen.getByText("项目文件").tagName).toBe("STRONG");
+    expect(screen.getByText("sorting.py").tagName).toBe("CODE");
+  });
+
   it("renders host acceptance totals, evidence and tools still in progress", () => {
     const { evidence } = evidenceFixture.result;
     const taskDetail = taskInspectorDetailSchema.parse({

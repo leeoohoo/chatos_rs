@@ -192,7 +192,7 @@ fn loads_legacy_workflow_video_default_as_minimax_h3_768p() {
 
     let loaded = store.list("alice").unwrap();
     assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].nodes[0].video_size, "1280x720");
+    assert_eq!(loaded[0].nodes[0].video_size, default_video_size());
     assert_eq!(loaded[0].nodes[0].video_seconds, default_video_seconds());
     assert_eq!(loaded[0].nodes[1].video_size, default_video_size());
     assert_eq!(loaded[0].nodes[1].video_seconds, default_video_seconds());
@@ -226,6 +226,40 @@ fn leaves_unknown_legacy_video_size_invalid() {
     value.nodes = vec![node(MediaWorkflowNodeKind::Video, "video")];
     value.nodes[0].video_size = "640x360".into();
     assert!(validate_workflow(&value).is_err());
+}
+
+#[test]
+fn migrates_hidden_video_defaults_on_text_and_image_nodes_for_the_client_contract() {
+    let root = tempdir().unwrap();
+    let store = MediaStudioWorkflowStore::new(root.path().to_path_buf()).unwrap();
+    let mut value = workflow();
+    value.nodes = vec![
+        node(MediaWorkflowNodeKind::Text, "text"),
+        node(MediaWorkflowNodeKind::Image, "image"),
+    ];
+    for item in &mut value.nodes {
+        item.video_size = "720x1280".into();
+        item.video_seconds = 120;
+    }
+    let folder = store.owner_directory("alice").join(&value.id);
+    fs::create_dir_all(folder.join("assets")).unwrap();
+    fs::write(
+        folder.join("workflow.json"),
+        serde_json::to_vec(&value).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = store.list("alice").unwrap();
+
+    assert_eq!(loaded[0].nodes[0].kind, MediaWorkflowNodeKind::Text);
+    assert_eq!(loaded[0].nodes[1].kind, MediaWorkflowNodeKind::Image);
+    for item in &loaded[0].nodes {
+        assert!(validate_video_options(
+            &item.video_size,
+            &item.video_ratio,
+            item.video_seconds
+        ));
+    }
 }
 
 #[test]

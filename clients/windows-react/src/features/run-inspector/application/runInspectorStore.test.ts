@@ -107,6 +107,29 @@ function snapshot(detail: TaskInspectorDetail = taskDetail, source = graph): Tas
 describe("run inspector store", () => {
   beforeEach(() => useRunInspectorStore.getState().reset("user-1"));
 
+  it("opens the reply's task and requested section instead of the graph's preferred task", async () => {
+    const detail = { ...taskDetail, task: { ...taskDetail.task, taskId: "reply-task" } };
+    const loadTask = vi.fn().mockResolvedValue(snapshot(detail));
+    const port = stubPort({ loadTask });
+    await useRunInspectorStore.getState().probe(port, lookup);
+    await useRunInspectorStore.getState().open(port, lookup, {
+      taskId: "reply-task", section: "process", inlineReplyId: "reply-1",
+    });
+    expect(loadTask).toHaveBeenCalledExactlyOnceWith(lookup, "reply-task");
+    expect(openPhase()).toMatchObject({ selectedTaskId: "reply-task", section: "process", inlineReplyId: "reply-1" });
+  });
+
+  it("never displays another task's result under a reply whose task disappeared", async () => {
+    const port = stubPort({ loadTask: vi.fn().mockResolvedValue(snapshot()) });
+    await useRunInspectorStore.getState().probe(port, lookup);
+    await useRunInspectorStore.getState().open(port, lookup, {
+      taskId: "removed-task", section: "detail", inlineReplyId: "reply-1",
+    });
+    expect(openPhase().taskDetail).toBeNull();
+    expect(openPhase().selectedTaskId).toBe("removed-task");
+    expect(openPhase().error).toContain("当前回复对应的任务已不可用");
+  });
+
   it("reads one native snapshot per refresh and replaces a missing selection in both views", async () => {
     const loadGraph = vi.fn().mockResolvedValue(graph);
     const replacement = snapshot({ ...taskDetail, task: { ...taskDetail.task, taskId: "task-2", lastRunId: "run-2" } });

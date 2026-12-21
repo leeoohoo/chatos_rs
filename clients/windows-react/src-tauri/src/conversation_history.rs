@@ -1,12 +1,92 @@
 use chatos_local_agent_protocol::{
     GetConversationContextCommand, GetConversationHistoryCommand, HostCommand, HostResult,
-    LocalConversationDetail, LocalConversationHistoryPage,
+    LocalConversationDetail, LocalConversationHistoryPage, LocalConversationMessageRole,
 };
+use serde::Serialize;
+use std::collections::HashMap;
 use tauri::State;
 
 use crate::host_lifecycle::HostManager;
 
 const CONVERSATION_HISTORY_PAGE_SIZE: u32 = 10;
+
+#[derive(Serialize)]
+pub struct ConversationHistoryProjection {
+    #[serde(flatten)]
+    page: LocalConversationHistoryPage,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reply_task_references: Vec<ReplyTaskReference>,
+}
+
+#[derive(Serialize)]
+struct ReplyTaskReference {
+    display_id: String,
+    task_id: String,
+    conversation_id: String,
+    turn_id: String,
+    user_message_id: String,
+}
+
+impl ConversationHistoryProjection {
+    fn new(page: LocalConversationHistoryPage) -> Self {
+        let messages: HashMap<_, _> = page
+            .messages
+            .iter()
+            .map(|m| (m.message_id.as_str(), m))
+            .collect();
+        let turns: HashMap<_, _> = page.turns.iter().map(|t| (t.turn_id.as_str(), t)).collect();
+        let mut references = Vec::new();
+        for reply in page.visible_replies.iter().flatten() {
+            let Some(message) = messages.get(reply.message_id.as_str()) else {
+                continue;
+            };
+            let Some(turn) = turns.get(message.turn_id.as_str()) else {
+                continue;
+            };
+            if message.role != LocalConversationMessageRole::Assistant {
+                continue;
+            }
+            let callback = &message.metadata["task_runner_async"];
+            // Match macOS projectedReply: legacy graph rows use their own task index.
+            let legacy_task = reply
+                .task_index
+                .and_then(|index| message.content["tasks"].as_array()?.get(index));
+            let task = legacy_task.unwrap_or(callback);
+            let Some(task_id) = reference_text(&task["task_id"]) else {
+                continue;
+            };
+            let source = if legacy_task.is_some() {
+                &serde_json::Value::Null
+            } else {
+                callback
+            };
+            references.push(ReplyTaskReference {
+                display_id: reply.display_id.clone(),
+                task_id: task_id.to_owned(),
+                conversation_id: reference_text(&source["source_session_id"])
+                    .unwrap_or(&message.conversation_id)
+                    .to_owned(),
+                turn_id: reference_text(&source["source_turn_id"])
+                    .unwrap_or(&turn.turn_id)
+                    .to_owned(),
+                user_message_id: reference_text(&source["source_user_message_id"])
+                    .unwrap_or(&turn.user_message_id)
+                    .to_owned(),
+            });
+        }
+        Self {
+            page,
+            reply_task_references: references,
+        }
+    }
+}
+
+fn reference_text(value: &serde_json::Value) -> Option<&str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
 
 /// Only reads that inspect Turn state need the full list of Runs.
 #[derive(Clone, Copy)]
@@ -58,7 +138,7 @@ pub async fn load_conversation_history(
     conversation_id: String,
     before_cursor: Option<String>,
     local_turn_ids: Option<Vec<String>>,
-) -> Result<LocalConversationHistoryPage, String> {
+) -> Result<ConversationHistoryProjection, String> {
     let owner_user_id = required("owner_user_id", owner_user_id)?;
     let conversation_id = required("conversation_id", conversation_id)?;
     let result = manager
@@ -84,7 +164,7 @@ pub async fn load_conversation_history(
     if page.visible_replies.is_none() {
         chatos_local_agent_domain::conversation_presentation::project_history(&mut page);
     }
-    Ok(*page)
+    Ok(ConversationHistoryProjection::new(*page))
 }
 
 fn required(field: &str, value: String) -> Result<String, String> {
@@ -99,6 +179,73 @@ fn required(field: &str, value: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn presentation_fixture() -> LocalConversationHistoryPage {
+        let envelope: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/local-agent/v53/fixtures/conversation-presentation-success.json"
+        ))
+        .unwrap();
+        serde_json::from_value(envelope["result"]["page"].clone()).unwrap()
+    }
+
+    #[test]
+    fn reply_inspectors_bind_callbacks_and_legacy_rows_to_their_own_tasks() {
+        let page = presentation_fixture();
+        let projection = ConversationHistoryProjection::new(page.clone());
+        let pairs: Vec<_> = projection
+            .reply_task_references
+            .iter()
+            .map(|r| (r.display_id.as_str(), r.task_id.as_str()))
+            .collect();
+        assert!(pairs.contains(&("callback", "task-1")));
+        assert!(pairs.contains(&("legacy::task-A", "task-A")));
+        assert!(pairs.contains(&("legacy::task-B", "task-B")));
+        assert!(!pairs
+            .iter()
+            .any(|(id, _)| ["delivery", "latest-main", "guidance"].contains(id)));
+        assert_eq!(projection.page, page);
+        let serialized = serde_json::to_value(projection).unwrap();
+        assert!(serialized.get("conversation").is_some());
+        assert!(serialized.get("page").is_none());
+    }
+
+    #[test]
+    fn reply_inspector_uses_the_callback_source_and_ignores_blank_task_ids() {
+        let mut page = presentation_fixture();
+        let callback = page
+            .messages
+            .iter_mut()
+            .find(|m| m.message_id == "callback")
+            .unwrap();
+        callback.metadata["task_runner_async"]["source_session_id"] =
+            serde_json::json!("source-conversation");
+        callback.metadata["task_runner_async"]["source_turn_id"] = serde_json::json!("source-turn");
+        callback.metadata["task_runner_async"]["source_user_message_id"] =
+            serde_json::json!("source-user");
+        let projection = ConversationHistoryProjection::new(page.clone());
+        let reference = projection
+            .reply_task_references
+            .iter()
+            .find(|r| r.display_id == "callback")
+            .unwrap();
+        assert_eq!(
+            (
+                &*reference.conversation_id,
+                &*reference.turn_id,
+                &*reference.user_message_id
+            ),
+            ("source-conversation", "source-turn", "source-user")
+        );
+        page.messages
+            .iter_mut()
+            .find(|m| m.message_id == "callback")
+            .unwrap()
+            .metadata["task_runner_async"]["task_id"] = serde_json::json!("   ");
+        assert!(!ConversationHistoryProjection::new(page)
+            .reply_task_references
+            .iter()
+            .any(|r| r.display_id == "callback"));
+    }
 
     #[test]
     fn new_messages_only_need_the_header_but_guidance_checks_turn_state() {

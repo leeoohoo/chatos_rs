@@ -26,6 +26,7 @@ import type { ConversationRuntimeSettingsPort } from "../../conversation-runtime
 import { useRunInspectorStore } from "../../run-inspector/application/runInspectorStore";
 import type { RunInspectorPort } from "../../run-inspector/ports/RunInspectorPort";
 import { RunInspectorLauncher, RunInspectorSheet } from "../../run-inspector/ui/RunInspector";
+import { TaskReplyInspector } from "../../run-inspector/ui/TaskReplyInspector";
 import { SafeMarkdownPreview } from "../../notepad/ui/SafeMarkdownPreview";
 import { useConversationHistoryStore } from "../application/conversationHistoryStore";
 import type { ConversationHistorySnapshot } from "../domain/conversationHistory";
@@ -69,6 +70,9 @@ export function ConversationHistoryView({
   const refreshLatest = useConversationHistoryStore((state) => state.refreshLatest);
   const resetComposer = useConversationComposerStore((state) => state.reset);
   const resetInspector = useRunInspectorStore((state) => state.reset);
+  const inspectingReply = useRunInspectorStore((state) => state.phase.kind === "open"
+    && Boolean(state.phase.inlineReplyId) && state.phase.lookup.ownerUserId === ownerUserId
+    && state.phase.lookup.conversationId === conversationId);
   const realtime = useConversationRealtimeStore((state) => state.routesRuns
     && state.ownerUserId === ownerUserId && state.conversationId === conversationId);
   const onRuns = useCallback((activity: ConversationRunActivity) => {
@@ -83,6 +87,7 @@ export function ConversationHistoryView({
   const refreshAskUser = useAskUserStore((state) => state.refresh);
   const timelineViewport = useConversationTimelineViewport({
     active: phase?.kind === "ready",
+    suspendAutoScroll: inspectingReply,
     conversationKey: `${ownerUserId}:${conversationId}`,
     isLoadingOlder: phase?.kind === "ready" && phase.isLoadingOlder,
     messages: phase?.kind === "ready" ? phase.snapshot.messages : EMPTY_TIMELINE_MESSAGES,
@@ -226,6 +231,15 @@ export function ConversationHistoryView({
                     conversationId={conversationId}
                     ownerUserId={ownerUserId}
                   />
+                  {message.role === "assistant" && message.taskReference ? (
+                    <TaskReplyInspector
+                      lookup={{ ownerUserId, conversationId: message.taskReference.conversation_id,
+                        turnId: message.taskReference.turn_id, userMessageId: message.taskReference.user_message_id }}
+                      taskId={message.taskReference.task_id} replyId={message.message_id}
+                      revision={turns.get(message.turn_id)?.probeRevision} port={runInspectorPort}
+                      realtime={realtime && message.taskReference.conversation_id === conversationId}
+                    />
+                  ) : null}
                   {message.role === "user" && turns.get(message.turn_id)?.user_message_id === message.message_id && (
                     <RunInspectorLauncher
                       realtime={realtime}

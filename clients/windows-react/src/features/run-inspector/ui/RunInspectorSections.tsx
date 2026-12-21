@@ -1,4 +1,5 @@
 import type { OpenInspectorPhase } from "../application/runInspectorStore";
+import { SafeMarkdownPreview } from "../../notepad/ui/SafeMarkdownPreview";
 import {
   isTaskExecutionActive,
   taskExecutionPendingMessage,
@@ -102,7 +103,7 @@ export function TaskProcessSection({ phase }: { phase: OpenInspectorPhase }) {
                 <time>{formatDateTime(entry.createdAtUnixMs)}</time>
               </header>
             ) : null}
-            <p>{entry.content}</p>
+            <div className="inspector-markdown"><SafeMarkdownPreview markdown={entry.content} /></div>
           </div>
         </article>
       ))}
@@ -265,7 +266,7 @@ function Definition({ label, value, mono = false }: { label: string; value: stri
 }
 
 function TextValue({ value, fallback }: { value: string | null; fallback?: string }) {
-  return <p className="inspector-text">{value?.trim() || fallback || "—"}</p>;
+  return <div className="inspector-markdown"><SafeMarkdownPreview markdown={value?.trim() || fallback || "—"} /></div>;
 }
 
 export function statusLabel(status: string) {

@@ -58,6 +58,7 @@ mod remote_connection;
 mod requirement_survey;
 mod resource_pressure;
 mod run_inspector;
+mod screenshot;
 mod secure_file;
 mod single_instance;
 mod story_studio;
@@ -223,6 +224,9 @@ use run_inspector::{
     cancel_task_inspector, load_message_task_graph, load_run_inspector, load_task_inspector,
     restart_task_inspector, retry_task_inspector, start_task_without_terminal,
 };
+use screenshot::{
+    close_screenshot_capture, export_screenshot_capture, load_screenshot_capture, ScreenshotManager,
+};
 use story_studio::{
     abandon_story_media_batch, abandon_story_planning, allow_story_image_retry,
     allow_story_video_retry, archive_story_completed_video, clear_story_last_frame,
@@ -293,6 +297,7 @@ fn build_app() -> Result<tauri::App, String> {
         .manage(wechat_companion_manager)
         .manage(pet_asset_store)
         .manage(clipboard_history_manager)
+        .manage(ScreenshotManager::default())
         .manage(LocalTerminalRegistry::new(
             machine_resource_governor.clone(),
         ))
@@ -414,7 +419,14 @@ fn build_app() -> Result<tauri::App, String> {
         .register_uri_scheme_protocol("chatos-clipboard", move |_context, request| {
             clipboard_history_protocol(protocol_clipboard_history_manager.clone(), request)
         })
-        .on_window_event(single_instance::handle_main_window_event)
+        .on_window_event(|window, event| {
+            single_instance::handle_main_window_event(window, event);
+            if window.label() == screenshot::WINDOW_LABEL
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                window.state::<ScreenshotManager>().clear();
+            }
+        })
         .on_webview_event(move |webview, event| {
             let emit_drag_state = |targeted| {
                 let _ = webview.emit(
@@ -585,6 +597,9 @@ fn build_app() -> Result<tauri::App, String> {
             load_global_utility_preferences,
             update_global_utility_preferences,
             deactivate_global_utilities,
+            load_screenshot_capture,
+            export_screenshot_capture,
+            close_screenshot_capture,
             load_quick_search,
             query_quick_search,
             execute_quick_search,

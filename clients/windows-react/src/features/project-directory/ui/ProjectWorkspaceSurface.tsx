@@ -52,35 +52,37 @@ export function ProjectWorkspaceSurface({
 
   return (
     <div className="project-workspace-surface">
-      <div aria-label="项目工作面" className="project-workspace-tabs" role="tablist">
-        <ProjectTab
-          activeTab={tab}
-          id="project-workspace-tab-directory"
-          label="项目目录"
-          onSelect={setTab}
-          panelId="project-workspace-panel-directory"
-          tab="directory"
-          tabs={PROJECT_WORKSPACE_TABS}
-        />
-        <ProjectTab
-          activeTab={tab}
-          id="project-workspace-tab-messages"
-          label="用户消息"
-          onSelect={setTab}
-          panelId="project-workspace-panel-messages"
-          tab="messages"
-          tabs={PROJECT_WORKSPACE_TABS}
-        />
-        <ProjectTab
-          activeTab={tab}
-          id="project-workspace-tab-settings"
-          label="项目设置"
-          onSelect={setTab}
-          panelId="project-workspace-panel-settings"
-          tab="settings"
-          tabs={PROJECT_WORKSPACE_TABS}
-        />
-      </div>
+      <header className="project-workspace-toolbar">
+        <div aria-label="项目工作面" className="project-workspace-tabs" role="tablist">
+          <ProjectTab
+            activeTab={tab}
+            id="project-workspace-tab-directory"
+            label="项目目录"
+            onSelect={setTab}
+            panelId="project-workspace-panel-directory"
+            tab="directory"
+            tabs={PROJECT_WORKSPACE_TABS}
+          />
+          <ProjectTab
+            activeTab={tab}
+            id="project-workspace-tab-messages"
+            label="用户消息"
+            onSelect={setTab}
+            panelId="project-workspace-panel-messages"
+            tab="messages"
+            tabs={PROJECT_WORKSPACE_TABS}
+          />
+          <ProjectTab
+            activeTab={tab}
+            id="project-workspace-tab-settings"
+            label="项目设置"
+            onSelect={setTab}
+            panelId="project-workspace-panel-settings"
+            tab="settings"
+            tabs={PROJECT_WORKSPACE_TABS}
+          />
+        </div>
+      </header>
       <div className="project-workspace-content">
         {tab === "directory" ? (
           <div

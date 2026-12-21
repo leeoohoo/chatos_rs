@@ -1,4 +1,4 @@
-use super::{MediaWorkflow, MediaWorkflowNodeKind};
+use super::MediaWorkflow;
 
 pub(super) const VIDEO_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 const SUPPORTED_VIDEO_SIZES: [&str; 2] = ["768P", "2K"];
@@ -26,9 +26,7 @@ pub(super) fn validate_video_options(size: &str, ratio: &str, seconds: u16) -> b
 
 pub(super) fn normalize_legacy_workflow_defaults(workflow: &mut MediaWorkflow) {
     for node in &mut workflow.nodes {
-        if node.kind != MediaWorkflowNodeKind::Video {
-            continue;
-        }
+        // Every node carries these fields in the client contract, including text and image nodes.
         if LEGACY_OPENAI_VIDEO_SIZES.contains(&node.video_size.as_str()) {
             node.video_size = default_video_size();
         }

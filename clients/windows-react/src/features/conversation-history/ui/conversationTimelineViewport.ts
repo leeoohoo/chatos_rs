@@ -36,12 +36,14 @@ interface ViewportState {
 
 export function useConversationTimelineViewport({
   active = true,
+  suspendAutoScroll = false,
   conversationKey,
   isLoadingOlder,
   messages,
   onLoadOlder,
 }: {
   active?: boolean;
+  suspendAutoScroll?: boolean;
   conversationKey: string;
   isLoadingOlder: boolean;
   messages: readonly TimelineMessageMarkerSource[];
@@ -94,14 +96,14 @@ export function useConversationTimelineViewport({
     }
 
     const newerCount = countNewerTimelineUpdates(state.latestMarker, messages);
-    if (state.pinnedToBottom) {
+    if (state.pinnedToBottom && !suspendAutoScroll) {
       scrollTimelineToBottom(viewport);
       setUnreadNewerCount(0);
     } else if (newerCount > 0) {
       setUnreadNewerCount((current) => current + newerCount);
     }
     state.latestMarker = latestMarker;
-  }, [active, conversationKey, isLoadingOlder, messages]);
+  }, [active, conversationKey, isLoadingOlder, messages, suspendAutoScroll]);
 
   useEffect(() => {
     if (!active) return;
@@ -110,12 +112,12 @@ export function useConversationTimelineViewport({
     const observer = new ResizeObserver(() => {
       const viewport = scrollRef.current;
       const state = viewportStateRef.current;
-      if (!viewport || !state.pinnedToBottom || pendingOlderAnchorRef.current) return;
+      if (!viewport || suspendAutoScroll || !state.pinnedToBottom || pendingOlderAnchorRef.current) return;
       scrollTimelineToBottom(viewport);
     });
     observer.observe(content);
     return () => observer.disconnect();
-  }, [active, conversationKey]);
+  }, [active, conversationKey, suspendAutoScroll]);
 
   const onScroll = useCallback<UIEventHandler<HTMLDivElement>>((event) => {
     const pinnedToBottom = isTimelinePinnedToBottom(event.currentTarget);

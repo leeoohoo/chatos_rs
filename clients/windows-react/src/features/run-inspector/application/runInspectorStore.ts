@@ -24,7 +24,14 @@ export type OpenInspectorPhase = {
   action: InspectorAction | null;
   retryInstruction: string;
   error: string | null;
+  inlineReplyId?: string;
 };
+
+export interface InspectorOpenOptions {
+  taskId?: string;
+  section?: RunInspectorSection;
+  inlineReplyId?: string;
+}
 
 type InspectorPhase = { kind: "closed" } | OpenInspectorPhase;
 
@@ -41,7 +48,7 @@ interface RunInspectorState {
   phase: InspectorPhase;
   probe(port: RunInspectorPort, lookup: RunInspectorLookup, refresh?: boolean,
     revision?: number, hasStoredTaskGraph?: boolean): Promise<void>;
-  open(port: RunInspectorPort, lookup: RunInspectorLookup): Promise<void>;
+  open(port: RunInspectorPort, lookup: RunInspectorLookup, options?: InspectorOpenOptions): Promise<void>;
   selectTask(port: RunInspectorPort, taskId: string): Promise<void>;
   setSection(port: RunInspectorPort, section: RunInspectorSection): Promise<void>;
   setRetryInstruction(value: string): void;
@@ -116,14 +123,14 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
     set({ probes: { ...get().probes, [key]: { ...latest, requestId: 0, phase, pending } } });
   },
 
-  async open(port, lookup) {
+  async open(port, lookup, options) {
     const current = get();
     if (current.ownerUserId !== lookup.ownerUserId) return;
     const key = inspectorKey(lookup);
     const entry = current.probes[key];
     const probe = entry?.phase;
     if (!probe || probe.kind !== "available") return;
-    const selectedTaskId = preferredTaskId(probe.graph);
+    const selectedTaskId = options?.taskId ?? preferredTaskId(probe.graph);
     if (!selectedTaskId) return;
     set({
       // The sheet owns refreshes until close. Ignore any older launcher response.
@@ -135,7 +142,8 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
         lookup,
         graph: probe.graph,
         selectedTaskId,
-        section: "detail",
+        section: options?.section ?? "detail",
+        inlineReplyId: options?.inlineReplyId,
         taskDetail: null,
         runDetail: null,
         isLoadingTask: false,
@@ -178,6 +186,16 @@ export const useRunInspectorStore = create<RunInspectorState>((set, get) => ({
       // One scoped native read supplies the graph and its selected Task together.
       const snapshot = await port.loadTask(phase.lookup, taskId);
       if (!acceptsSnapshot(get, requestId, taskId)) return;
+      if (phase.inlineReplyId && snapshot && snapshot.selectedTaskId !== taskId) {
+        set((state) => ({
+          snapshotRequestId: 0,
+          phase: state.phase.kind === "open" ? {
+            ...state.phase, taskDetail: null, runDetail: null, isLoadingTask: false,
+            error: "当前回复对应的任务已不可用，请打开任务工作区查看其他任务。",
+          } : state.phase,
+        }));
+        return;
+      }
       const graph = snapshot?.graph ?? phase.graph;
       const selected = snapshot?.selectedTaskId ?? taskId;
       const detail = snapshot?.detail ?? (matchesTask(graph, selected, previous) ? previous : null);

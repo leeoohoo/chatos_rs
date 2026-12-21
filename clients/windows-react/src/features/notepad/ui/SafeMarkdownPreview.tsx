@@ -1,5 +1,14 @@
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
+import "./markdown.css";
+
 interface SafeMarkdownPreviewProps {
   markdown: string;
+}
+
+function isSupportedImage(value: string): boolean {
+  return value.length <= 700_000 && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/u.test(value);
 }
 
 export function SafeMarkdownPreview({ markdown }: SafeMarkdownPreviewProps) {
@@ -8,43 +17,22 @@ export function SafeMarkdownPreview({ markdown }: SafeMarkdownPreviewProps) {
   }
   return (
     <article aria-label="Markdown 预览" className="notepad-markdown">
-      {markdown.split(/\n{2,}/u).map((block, index) => <MarkdownBlock block={block} key={index} />)}
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkBreaks]}
+        urlTransform={(url) => isSupportedImage(url) ? url : defaultUrlTransform(url)}
+        components={{
+          // Links remain text inside the desktop surface instead of navigating its WebView.
+          a: ({ children, href }) => <span title={href}>{children}</span>,
+          img: ({ src, alt }) => src && isSupportedImage(src)
+            ? <img alt={alt ?? ""} src={src} />
+            : <span>{alt || "图片"}</span>,
+          h5: ({ children }) => <h4>{children}</h4>,
+          h6: ({ children }) => <h4>{children}</h4>,
+          table: ({ children }) => <div className="notepad-markdown__table"><table>{children}</table></div>,
+        }}
+      >
+        {markdown}
+      </ReactMarkdown>
     </article>
   );
-}
-
-function MarkdownBlock({ block }: { block: string }) {
-  const value = block.trim();
-  if (!value) return null;
-  const heading = /^(#{1,6})\s+([^\n]+)(?:\n([\s\S]+))?$/u.exec(value);
-  if (heading) {
-    const level = Math.min(heading[1].length, 4);
-    const title = level === 1
-      ? <h1>{heading[2]}</h1>
-      : level === 2
-        ? <h2>{heading[2]}</h2>
-        : level === 3
-          ? <h3>{heading[2]}</h3>
-          : <h4>{heading[2]}</h4>;
-    return <>{title}{heading[3] && <MarkdownBlock block={heading[3]} />}</>;
-  }
-  const image = /^!\[(.*)\]\(<(data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+)>\)$/u.exec(value);
-  if (image && image[2].length <= 700_000) {
-    return <figure><img alt={image[1].replaceAll("\\[", "[").replaceAll("\\]", "]")} src={image[2]} /></figure>;
-  }
-  if (/^```/u.test(value) && /```$/u.test(value)) {
-    const code = value.replace(/^```[^\n]*\n?/u, "").replace(/\n?```$/u, "");
-    return <pre><code>{code}</code></pre>;
-  }
-  const lines = value.split("\n");
-  if (lines.every((line) => /^[-*]\s+/u.test(line))) {
-    return <ul>{lines.map((line, index) => <li key={index}>{line.replace(/^[-*]\s+/u, "")}</li>)}</ul>;
-  }
-  if (lines.every((line) => /^\d+\.\s+/u.test(line))) {
-    return <ol>{lines.map((line, index) => <li key={index}>{line.replace(/^\d+\.\s+/u, "")}</li>)}</ol>;
-  }
-  if (lines.every((line) => /^>\s?/u.test(line))) {
-    return <blockquote>{lines.map((line) => line.replace(/^>\s?/u, "")).join("\n")}</blockquote>;
-  }
-  return <p>{lines.map((line, index) => <span key={index}>{line}{index < lines.length - 1 && <br />}</span>)}</p>;
 }

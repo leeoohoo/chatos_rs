@@ -19,6 +19,16 @@ describe("conversation timeline viewport", () => {
     expect(isTimelinePinnedToBottom({ clientHeight: 300, scrollHeight: 1_000, scrollTop: 671 })).toBe(false);
   });
 
+  it("keeps the reading position while an inline task inspector expands and receives updates", () => {
+    const props = { clientHeight: 300, isLoadingOlder: false, loadOlder: vi.fn(), messages: [message(1)], scrollHeight: 1_000 };
+    const view = render(<ViewportHarness {...props} />);
+    const viewport = screen.getByTestId("viewport");
+    expect(viewport.scrollTop).toBe(700);
+    view.rerender(<ViewportHarness {...props} suspendAutoScroll scrollHeight={1_600} messages={[message(1), message(2)]} />);
+    expect(viewport.scrollTop).toBe(700);
+    expect(screen.getByRole("button", { name: "1 条新任务动态" })).toBeVisible();
+  });
+
   it("restores the same reading position after older messages are prepended", () => {
     expect(restoredScrollTopAfterPrepend({ scrollHeight: 1_000, scrollTop: 120 }, 1_440)).toBe(560);
     expect(restoredScrollTopAfterPrepend({ scrollHeight: 1_000, scrollTop: 0 }, 800)).toBe(0);
@@ -227,6 +237,7 @@ describe("conversation timeline viewport", () => {
 
 function ViewportHarness({
   active = true,
+  suspendAutoScroll = false,
   clientHeight,
   isLoadingOlder,
   loadOlder,
@@ -234,6 +245,7 @@ function ViewportHarness({
   scrollHeight,
 }: {
   active?: boolean;
+  suspendAutoScroll?: boolean;
   clientHeight: number;
   isLoadingOlder: boolean;
   loadOlder(): void;
@@ -243,6 +255,7 @@ function ViewportHarness({
   const [conversationKey] = useState("owner-1:conversation-1");
   const viewport = useConversationTimelineViewport({
     active,
+    suspendAutoScroll,
     conversationKey,
     isLoadingOlder,
     messages,

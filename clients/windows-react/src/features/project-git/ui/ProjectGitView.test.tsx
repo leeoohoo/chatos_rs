@@ -9,6 +9,35 @@ describe("ProjectGitView", () => {
   beforeEach(() => useProjectGitStore.getState().reset());
   afterEach(cleanup);
 
+  it("does not offer initialization after an unknown repository read fails and recovers on retry", async () => {
+    const port = stubProjectGitPort();
+    port.initializeRepository = vi.fn();
+    port.loadSnapshot = vi.fn().mockRejectedValueOnce(new Error("Git 仓库超出了项目所属 Workspace 的授权边界。"))
+      .mockResolvedValue(unavailableProjectGitSnapshot("project-1"));
+    renderView(port);
+    expect(await screen.findByRole("heading", { name: "Git 状态读取失败" })).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("Workspace");
+    expect(screen.queryByRole("button", { name: "初始化仓库" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "尚未启用 Git" })).toBeNull();
+    await useProjectGitStore.getState().initializeRepository(port);
+    expect(port.initializeRepository).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "关闭 Git 错误" }));
+    expect(screen.getByRole("heading", { name: "Git 状态读取失败" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: "初始化仓库" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Git 状态读取失败" })).toBeNull();
+  });
+
+  it("keeps a known empty repository state visible when initialization fails", async () => {
+    const port = stubProjectGitPort(unavailableProjectGitSnapshot("project-1"));
+    port.initializeRepository = vi.fn().mockRejectedValue(new Error("无法初始化 Git 仓库。"));
+    renderView(port);
+    fireEvent.click(await screen.findByRole("button", { name: "初始化仓库" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("无法初始化 Git 仓库。");
+    expect(screen.getByRole("heading", { name: "尚未启用 Git" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "初始化仓库" })).toBeEnabled();
+  });
+
   it("initializes a project that is not yet a repository", async () => {
     const unavailable = unavailableProjectGitSnapshot("project-1");
     const port = stubProjectGitPort(unavailable);

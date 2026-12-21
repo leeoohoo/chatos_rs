@@ -39,7 +39,7 @@ describe("ConversationMessage", () => {
 
     expect(screen.getByText("代码审查 Agent")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "审查完成" })).toBeInTheDocument();
-    expect(screen.getByRole("list")).toHaveTextContent("类型安全回归通过");
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["类型安全", "回归通过"]);
     expect(screen.queryByText("叽咕狸")).not.toBeInTheDocument();
   });
 

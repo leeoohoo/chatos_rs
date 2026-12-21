@@ -76,6 +76,13 @@ export const conversationHistoryPageSchema = z.object({
     task_index: z.number().int().nonnegative().optional(),
     expects_task_graph: z.boolean().optional(),
   })).optional(),
+  reply_task_references: z.array(z.object({
+    display_id: z.string().min(1),
+    task_id: z.string().min(1),
+    conversation_id: z.string().min(1),
+    turn_id: z.string().min(1),
+    user_message_id: z.string().min(1),
+  })).optional(),
   attachments: z.array(attachmentSchema),
   next_before_cursor: z.string().min(1).nullable().default(null),
 });

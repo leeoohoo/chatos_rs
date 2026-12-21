@@ -1,0 +1,23 @@
+html:has(.screenshot-editor), body:has(.screenshot-editor), #root:has(.screenshot-editor) { min-width: 0; min-height: 0; background: transparent; }
+.screenshot-editor { position: fixed; inset: 0; overflow: hidden; color: #1d1d1f; background: #242426; user-select: none; }
+.screenshot-editor__canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+.screenshot-editor.is-busy .screenshot-editor__canvas { pointer-events: none; }
+.screenshot-toolbar { position: absolute; z-index: 3; left: 50%; display: flex; width: max-content; max-width: calc(100% - 24px); min-height: 54px; align-items: center; gap: 10px; overflow-x: auto; border: 1px solid rgba(255,255,255,.9); border-radius: 13px; padding: 7px 9px; color: #1d1d1f; background: rgba(250,250,252,.98); box-shadow: 0 8px 35px rgba(0,0,0,.28); transform: translateX(-50%); }
+.screenshot-toolbar button { display: grid; min-width: 32px; min-height: 33px; flex: none; place-items: center; gap: 1px; border: 0; border-radius: 7px; padding: 5px 8px; color: inherit; background: transparent; font: inherit; font-size: 12px; line-height: 1.2; cursor: pointer; white-space: nowrap; }
+.screenshot-toolbar button:hover, .screenshot-toolbar button[aria-pressed="true"] { background: rgba(0,102,204,.12); }
+.screenshot-toolbar button:focus-visible, .screenshot-toolbar select:focus-visible { outline: 2px solid #0066cc; outline-offset: 1px; }
+.screenshot-toolbar button:disabled { opacity: .4; cursor: default; }
+.screenshot-toolbar__group { display: flex; align-items: center; gap: 3px; }
+.screenshot-toolbar__group button > span { font-size: 19px; line-height: 20px; }
+.screenshot-toolbar__group small { font-size: 9px; }
+.screenshot-toolbar__colors { display: grid; grid-template-columns: repeat(3, 15px); gap: 5px; border-left: 1px solid rgba(60,60,67,.16); padding-left: 10px; }
+.screenshot-toolbar .screenshot-toolbar__colors button { width: 15px; min-width: 15px; height: 15px; min-height: 15px; border: 1px solid rgba(60,60,67,.25); border-radius: 50%; padding: 0; background: var(--swatch); }
+.screenshot-toolbar .screenshot-toolbar__colors button[aria-pressed="true"] { outline: 2px solid #0066cc; outline-offset: 1px; }
+.screenshot-toolbar__width { display: grid; gap: 3px; font-size: 9px; text-align: center; }
+.screenshot-toolbar__width select { border: 1px solid rgba(60,60,67,.16); border-radius: 5px; padding: 2px; color: inherit; background: white; font: inherit; }
+.screenshot-toolbar .screenshot-toolbar__copy { min-width: 53px; color: white; background: var(--accent-action); }
+.screenshot-toolbar .screenshot-toolbar__copy:hover { background: #0056ad; }
+.screenshot-toolbar__hint { padding: 0 9px; font-size: 13px; }
+.screenshot-editor__dimensions { position: absolute; z-index: 2; border-radius: 5px; padding: 4px 7px; color: white; background: rgba(0,0,0,.78); font: 11px/1.2 "Segoe UI", sans-serif; pointer-events: none; }
+.screenshot-editor__text { position: absolute; z-index: 4; width: 260px; border: 1px dashed rgba(255,255,255,.9); border-radius: 4px; padding: 3px; outline: 1px solid rgba(0,0,0,.45); background: rgba(255,255,255,.18); font-family: "Segoe UI", sans-serif; font-weight: 600; }
+.screenshot-editor__error { position: absolute; z-index: 5; right: 24px; bottom: 24px; left: 24px; width: fit-content; margin: 0 auto; border: 1px solid rgba(255,69,58,.4); border-radius: 10px; padding: 12px 18px; color: #a51d18; background: #fff5f5; box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 13px; }

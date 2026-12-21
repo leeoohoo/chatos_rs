@@ -6,6 +6,7 @@ import { conversationHistoryResponseSchema } from "../../../contracts/conversati
 import type { ConversationRealtimeCursor } from "../../conversation-realtime/domain/conversationRealtime";
 import { useRunInspectorStore } from "../../run-inspector/application/runInspectorStore";
 import { runInspectorGraphSchema } from "../../run-inspector/domain/runInspector";
+import type { RunInspectorPort } from "../../run-inspector/ports/RunInspectorPort";
 import { useConversationHistoryStore } from "../application/conversationHistoryStore";
 import type { ConversationHistoryPort } from "../ports/ConversationHistoryPort";
 import { ConversationHistoryView } from "./ConversationHistoryView";
@@ -76,6 +77,7 @@ it.each([
 function renderHistory(
   loadHistory: ConversationHistoryPort["loadHistory"], event: Promise<ConversationRealtimeCursor>,
   loadGraph = vi.fn(), loadPersisted = vi.fn().mockResolvedValue([]),
+  loadTask: RunInspectorPort["loadTask"] = vi.fn(),
 ) {
   render(
     <ConversationHistoryView
@@ -86,7 +88,7 @@ function renderHistory(
         nextCursor: 1, affected: false, conversationVersion: 7,
       }) }}
       runInspectorPort={{
-        loadGraph, loadTask: vi.fn(), loadRun: vi.fn(), retryTask: vi.fn(), cancelTask: vi.fn(),
+        loadGraph, loadTask, loadRun: vi.fn(), retryTask: vi.fn(), cancelTask: vi.fn(),
         restartTask: vi.fn(), startWithoutTerminal: vi.fn(),
       }}
       askUserPort={{ loadPrompts: async () => [], submitPrompt: vi.fn(), cancelPrompt: vi.fn() }}
@@ -101,6 +103,28 @@ function renderHistory(
     />,
   );
 }
+
+it("shows inline task controls only for native-mapped replies and opens that reply's task", async () => {
+  const page = conversationHistoryResponseSchema.parse(historyFixture).result.page;
+  page.reply_task_references = [
+    { display_id: "callback", task_id: "task-1", conversation_id: "conversation-1", turn_id: "turn-1", user_message_id: "message-user-1" },
+    { display_id: "legacy::task-B", task_id: "task-B", conversation_id: "conversation-1", turn_id: "turn-1", user_message_id: "message-user-1" },
+  ];
+  const graph = runInspectorGraphSchema.parse({ ...graphFixture.result.graph, has_active_tasks: false,
+    nodes: graphFixture.result.graph.nodes.map((node) => ({ ...node, display_status: node.task.display_status })) });
+  const loadTask = vi.fn().mockImplementation(async (_lookup, taskId) => ({ graph, selectedTaskId: taskId,
+    detail: null, error: "测试记录没有附加详情" }));
+  renderHistory(vi.fn().mockResolvedValue(page), new Promise(() => {}), vi.fn().mockResolvedValue(graph),
+    vi.fn().mockResolvedValue([]), loadTask);
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "执行过程" })).toHaveLength(2));
+  const controls = screen.getAllByRole("button", { name: "执行过程" });
+  await waitFor(() => expect(controls[1]).toBeEnabled());
+  fireEvent.click(controls[1]);
+  await waitFor(() => expect(loadTask).toHaveBeenCalledExactlyOnceWith({ ownerUserId: "user-1",
+    conversationId: "conversation-1", turnId: "turn-1", userMessageId: "message-user-1" }, "task-B"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "任务详情" })).toHaveLength(2);
+});
 
 it("shows a local preview only on request and recovers when online", async () => {
   const page = conversationHistoryResponseSchema.parse(historyFixture).result.page;

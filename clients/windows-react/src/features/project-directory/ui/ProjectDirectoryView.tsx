@@ -10,6 +10,7 @@ import {
   type ProjectFileEntry,
 } from "../domain/projectDirectory";
 import type { ProjectDirectoryPort } from "../ports/ProjectDirectoryPort";
+import { SafeMarkdownPreview } from "../../notepad/ui/SafeMarkdownPreview";
 
 export function ProjectDirectoryView({
   openFileRequest,
@@ -332,6 +333,10 @@ function FileContent({
         <div className="project-file-preview__image"><img alt={file.name} src={imageUrl} /></div>
       ) : file.isBinary ? (
         <Welcome icon="▤" title="二进制文件">此文件不能在文本预览器中显示。</Welcome>
+      ) : /\.(?:md|markdown)$/iu.test(file.name) && targetLine == null ? (
+        <section aria-label={`${file.name} 文件内容`} className="project-file-preview__markdown">
+          {file.content.trim() ? <SafeMarkdownPreview markdown={file.content} /> : <p>文件内容为空。</p>}
+        </section>
       ) : (
         <pre className="project-file-preview__text" aria-label={`${file.name} 文件内容`}>
           <code>{targetLine ? highlightedContent(file.content, targetLine) : file.content}</code>

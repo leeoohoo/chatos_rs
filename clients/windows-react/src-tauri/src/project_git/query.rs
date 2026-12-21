@@ -69,9 +69,15 @@ pub(super) async fn load_git_diff(
 pub(super) async fn load_snapshot(
     context: &GitProjectContext,
 ) -> Result<ProjectGitSnapshot, String> {
-    let Some(repository) = repository_context(context).await? else {
+    let Some(root) = discovered_repository_root(context).await? else {
         return Ok(ProjectGitSnapshot::unavailable(&context.project_id));
     };
+    // A project may live below another repository without owning one itself.
+    // Do not read that ancestor's status, history or index outside its workspace.
+    if !root.starts_with(&context.workspace_root) && context.workspace_root.starts_with(&root) {
+        return Ok(ProjectGitSnapshot::unavailable(&context.project_id));
+    }
+    let repository = authorize_repository_root(context, root)?;
     load_repository_snapshot(context, &repository).await
 }
 
@@ -97,6 +103,15 @@ pub(super) async fn required_snapshot(
 pub(super) async fn repository_context(
     context: &GitProjectContext,
 ) -> Result<Option<GitRepositoryContext>, String> {
+    discovered_repository_root(context)
+        .await?
+        .map(|root| authorize_repository_root(context, root))
+        .transpose()
+}
+
+async fn discovered_repository_root(
+    context: &GitProjectContext,
+) -> Result<Option<PathBuf>, String> {
     let output = run_git(
         &["rev-parse".into(), "--show-toplevel".into()],
         &context.project_root,
@@ -119,15 +134,24 @@ pub(super) async fn repository_context(
         return Err(repository_outside_workspace());
     }
     let canonical = std::fs::canonicalize(path).map_err(|_| repository_outside_workspace())?;
-    if !canonical.starts_with(&context.workspace_root)
-        || !canonical
-            .metadata()
-            .map(|metadata| metadata.is_dir())
-            .unwrap_or(false)
+    if !canonical
+        .metadata()
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false)
     {
         return Err(repository_outside_workspace());
     }
-    Ok(Some(GitRepositoryContext { root: canonical }))
+    Ok(Some(canonical))
+}
+
+fn authorize_repository_root(
+    context: &GitProjectContext,
+    root: PathBuf,
+) -> Result<GitRepositoryContext, String> {
+    if !root.starts_with(&context.workspace_root) {
+        return Err(repository_outside_workspace());
+    }
+    Ok(GitRepositoryContext { root })
 }
 
 async fn load_repository_snapshot(

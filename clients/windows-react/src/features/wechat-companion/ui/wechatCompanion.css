@@ -40,7 +40,7 @@
 .wechat-empty { margin: 0; padding: 3px 0; }
 .wechat-loading { display: flex; min-height: 42px; align-items: center; gap: 8px; }
 .wechat-confirm { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.24); backdrop-filter: blur(8px); }
-.wechat-confirm section { width: min(420px,calc(100vw - 40px)); border: 1px solid rgba(255,255,255,.7); border-radius: 18px; padding: 22px; background: rgba(255,255,255,.96); box-shadow: 0 24px 80px rgba(0,0,0,.22); }
+.wechat-confirm section { width: min(420px,calc(var(--window-width) - 40px)); border: 1px solid rgba(255,255,255,.7); border-radius: 18px; padding: 22px; background: rgba(255,255,255,.96); box-shadow: 0 24px 80px rgba(0,0,0,.22); }
 .wechat-confirm h3 { margin: 0; font-size: 15px; }
 .wechat-confirm p { margin: 10px 0 20px; color: var(--secondary); font-size: 11px; line-height: 1.55; }
 .wechat-confirm section > div { display: flex; justify-content: flex-end; gap: 8px; }

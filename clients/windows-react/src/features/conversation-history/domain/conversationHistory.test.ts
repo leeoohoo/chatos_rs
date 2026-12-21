@@ -6,6 +6,15 @@ import { mergeLatestHistory, mergeOlderHistory, orderHistory } from "./conversat
 const page = conversationHistoryResponseSchema.parse(fixture).result.page;
 
 describe("shared Main Chat presentation", () => {
+  it("preserves native reply task identities without assigning them to aggregate or ordinary messages", () => {
+    const reference = { display_id: "callback", task_id: "task-A", conversation_id: "conversation-1",
+      turn_id: "turn-1", user_message_id: "message-user-1" };
+    const snapshot = orderHistory({ ...page, reply_task_references: [reference] });
+    expect(snapshot.messages.find((message) => message.message_id === "callback")?.taskReference).toEqual(reference);
+    expect(snapshot.messages.filter((message) => message.taskReference).map((message) => message.message_id)).toEqual(["callback"]);
+    expect(mergeLatestHistory(snapshot, { ...page, reply_task_references: [reference] }).messages
+      .find((message) => message.message_id === "callback")?.taskReference).toEqual(reference);
+  });
   it("keeps the previous Turn until a transcript page recovers it", () => {
     const partial = mergeLatestHistory(orderHistory(page), {
       ...page, turns: [], messages: [], attachments: [], visible_replies: [], unavailable_turn_ids: ["turn-1"],

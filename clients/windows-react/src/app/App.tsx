@@ -49,6 +49,14 @@ const remoteConnection = new TauriRemoteConnectionAdapter();
 const toolApproval = new TauriToolApprovalAdapter();
 const clipboardHistory = new TauriClipboardHistoryAdapter();
 const quickSearch = new TauriQuickSearchAdapter();
+const ScreenshotRoute = lazy(async () => {
+  const [{ ScreenshotSurface }, { TauriScreenshotAdapter }] = await Promise.all([
+    import("../features/screenshot/ui/ScreenshotSurface"),
+    import("../features/screenshot/adapters/TauriScreenshotAdapter"),
+  ]);
+  const port = new TauriScreenshotAdapter();
+  return { default: () => <ScreenshotSurface port={port} captureId={new URLSearchParams(window.location.search).get("captureId") ?? ""} /> };
+});
 const PetOverlayRoute = lazy(async () => {
   const { PetOverlaySurface } = await import("../features/pet/ui/PetOverlaySurface");
   return { default: () => <PetOverlaySurface port={petPresentation} /> };
@@ -69,6 +77,9 @@ const PetTranslationRoute = lazy(async () => {
 });
 
 export function App() {
+  if (new URLSearchParams(window.location.search).get("surface") === "screenshot") {
+    return <Suspense fallback={null}><ScreenshotRoute /></Suspense>;
+  }
   if (new URLSearchParams(window.location.search).get("surface") === "pet-overlay") {
     return <Suspense fallback={<main className="app-window" />}><PetOverlayRoute /></Suspense>;
   }
@@ -119,7 +130,6 @@ function ApplicationRoot() {
       <header
         className="app-titlebar"
         data-tauri-drag-region
-        onDoubleClick={() => void windowChrome.toggleMaximize()}
       >
         <WindowControls windowChrome={windowChrome} />
         <span className="app-titlebar__title" data-tauri-drag-region>ChatOS</span>

@@ -239,6 +239,65 @@ async fn rejects_a_repository_above_the_workspace_boundary() {
         repository_context(&project).await.unwrap_err(),
         repository_outside_workspace()
     );
+    let snapshot = load_snapshot(&project).await.unwrap();
+    assert!(!snapshot.is_repository);
+    assert!(snapshot.changes.is_empty() && snapshot.commits.is_empty());
+    assert!(!project.project_root.join(".git").exists());
+    assert_eq!(
+        required_repository(&project).await.unwrap_err(),
+        repository_outside_workspace()
+    );
+    // An explicit local initialization creates an independent repository inside the boundary.
+    initialize(&project.project_root).await;
+    assert!(load_snapshot(&project).await.unwrap().is_repository);
+    assert_eq!(
+        repository_context(&project).await.unwrap().unwrap().root,
+        project.project_root
+    );
+}
+
+#[tokio::test]
+async fn loads_an_ancestor_repository_only_when_it_is_inside_the_authorized_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    initialize(directory.path()).await;
+    let nested = directory.path().join("nested-project");
+    fs::create_dir(&nested).unwrap();
+    let project = GitProjectContext {
+        project_id: "nested".into(),
+        project_root: fs::canonicalize(nested).unwrap(),
+        workspace_root: fs::canonicalize(directory.path()).unwrap(),
+    };
+    assert!(load_snapshot(&project).await.unwrap().is_repository);
+    assert_eq!(
+        repository_context(&project).await.unwrap().unwrap().root,
+        project.workspace_root
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_worktree_redirect_to_an_unrelated_repository_outside_the_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let outside = directory.path().join("outside");
+    let workspace = directory.path().join("workspace");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    initialize(&outside).await;
+    let outside_text = outside.to_string_lossy().replace('\\', "/");
+    mutate(&outside, &["config", "core.worktree", &outside_text]).await;
+    fs::write(
+        workspace.join(".git"),
+        format!("gitdir: {outside_text}/.git\n"),
+    )
+    .unwrap();
+    let project = context(&workspace);
+    assert_eq!(
+        load_snapshot(&project).await.unwrap_err(),
+        repository_outside_workspace()
+    );
+    assert_eq!(
+        repository_context(&project).await.unwrap_err(),
+        repository_outside_workspace()
+    );
 }
 
 #[tokio::test]

@@ -78,10 +78,11 @@ export function RunInspectorSheet({ port, realtime = false }: { port: RunInspect
   const dialogRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const tabRefs = useRef<Partial<Record<RunInspectorSection, HTMLButtonElement | null>>>({});
-  useGraphRefresh(port, phase.kind === "open" ? phase.lookup : undefined, true, realtime);
+  const sheetOpen = phase.kind === "open" && !phase.inlineReplyId;
+  useGraphRefresh(port, sheetOpen ? phase.lookup : undefined, true, realtime);
 
   useEffect(() => {
-    if (phase.kind !== "open") return;
+    if (!sheetOpen) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
@@ -113,9 +114,9 @@ export function RunInspectorSheet({ port, realtime = false }: { port: RunInspect
       previousFocusRef.current?.focus();
       previousFocusRef.current = null;
     };
-  }, [close, phase.kind]);
+  }, [close, sheetOpen]);
 
-  if (phase.kind !== "open") return null;
+  if (phase.kind !== "open" || phase.inlineReplyId) return null;
   const selected = phase.taskDetail?.task;
   const nodes = "nodes" in phase.graph ? phase.graph.nodes : [];
   return (

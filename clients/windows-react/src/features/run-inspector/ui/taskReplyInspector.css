@@ -1,0 +1,17 @@
+.task-reply-inspector { min-width: 0; margin-top: 10px; }
+.task-reply-inspector__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.task-reply-inspector button { cursor: pointer; font: inherit; }
+.task-reply-inspector__actions > button { display: flex; align-items: center; gap: 5px; border: 0; border-radius: 999px; padding: 5px 10px; color: var(--accent); background: rgba(10,132,255,.07); font-size: 11px; font-weight: 600; }
+.task-reply-inspector__actions > button.is-selected { color: white; background: var(--accent-action); }
+.task-reply-inspector button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.task-reply-inspector button:disabled { cursor: default; opacity: .55; }
+.task-reply-inspector__actions > span { color: var(--secondary); font-size: 10px; }
+.task-reply-inspector__panel { min-width: 0; margin-top: 12px; overflow: hidden; border: 1px solid var(--separator); border-radius: 12px; background: var(--surface); }
+.task-reply-inspector__panel > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--separator); padding: 12px; }
+.task-reply-inspector__panel > header > div:first-child { display: grid; min-width: 0; gap: 4px; }
+.task-reply-inspector__panel strong { overflow-wrap: anywhere; font-size: 12px; }
+.task-reply-inspector__panel small { color: var(--secondary); font-size: 10px; }
+.task-reply-inspector__panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-reply-inspector__panel-actions button, .task-reply-inspector .inspector-error button { border: 0; border-radius: 6px; padding: 5px 8px; color: var(--accent); background: rgba(10,132,255,.07); font-size: 10px; }
+.task-reply-inspector__content { max-height: min(580px,calc(var(--window-height) * .65)); overflow: auto; padding: 12px; }
+.task-reply-inspector__panel .run-detail__state { min-height: 100px; }

@@ -67,6 +67,7 @@ export interface ProjectGitState {
   activeDiffRequest: DiffRequestIdentity | null;
   activeMutationRequest: MutationRequestIdentity | null;
   hasLoaded: boolean;
+  hasSnapshot: boolean;
   activate(port: ProjectGitPort, ownerUserId: string, projectId: string): Promise<void>;
   load(port: ProjectGitPort): Promise<void>;
   showDiff(port: ProjectGitPort, change: ProjectGitChange, staged: boolean): Promise<void>;
@@ -111,6 +112,7 @@ export const useProjectGitStore = create<ProjectGitState>((set, get) => ({
   activeDiffRequest: null,
   activeMutationRequest: null,
   hasLoaded: false,
+  hasSnapshot: false,
 
   async activate(port, ownerInput, projectInput) {
     const ownerUserId = ownerInput.trim();
@@ -163,6 +165,7 @@ export const useProjectGitStore = create<ProjectGitState>((set, get) => ({
         isLoading: false,
         activeLoadRequest: null,
         hasLoaded: true,
+        hasSnapshot: true,
       });
       if (selected && change && get().requestSequence === requestId && get().selectedDiff === selected) {
         await get().showDiff(port, change, selected.isStaged);
@@ -213,6 +216,7 @@ export const useProjectGitStore = create<ProjectGitState>((set, get) => ({
   },
 
   async initializeRepository(port) {
+    if (!get().hasSnapshot || get().snapshot.isRepository) return;
     await mutate(port, { kind: "initialize" }, get, set);
   },
 
@@ -324,7 +328,7 @@ async function mutate(
         ? "Git 操作已完成，但最新状态暂时无法刷新。"
         : null,
     };
-    if (result.snapshot) update.snapshot = result.snapshot;
+    if (result.snapshot) { update.snapshot = result.snapshot; update.hasSnapshot = true; }
     if (updatesWorkingTree(mutation)) update.worktreeRevision = get().worktreeRevision + 1;
     if (mutation.kind === "commit" && get().commitMessageRevision === mutation.messageRevision) {
       update.commitMessage = "";
@@ -343,7 +347,7 @@ async function mutate(
     }
     if (!acceptsMutation(get(), ownerUserId, projectId, generation, request)) return;
     set({
-      ...(recovered ? { snapshot: recovered } : {}),
+      ...(recovered ? { snapshot: recovered, hasSnapshot: true } : {}),
       activeMutationRequest: null,
       isPerformingOperation: false,
       mutationKind: null,
@@ -438,6 +442,7 @@ function resetPresentation(state: ProjectGitState): Partial<ProjectGitState> {
     activeDiffRequest: null,
     activeMutationRequest: null,
     hasLoaded: false,
+    hasSnapshot: false,
   };
 }
 

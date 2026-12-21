@@ -1,0 +1,16 @@
+.notepad-markdown { min-width: 0; min-height: 0; overflow: auto; padding: 15px 17px 32px; color: inherit; overflow-wrap: anywhere; }
+.notepad-markdown h1,.notepad-markdown h2,.notepad-markdown h3,.notepad-markdown h4 { margin: 1.35em 0 .55em; letter-spacing: -.02em; }
+.notepad-markdown h1:first-child,.notepad-markdown h2:first-child,.notepad-markdown h3:first-child,.notepad-markdown h4:first-child { margin-top: 0; }
+.notepad-markdown h1 { font-size: 22px; }.notepad-markdown h2 { font-size: 18px; }.notepad-markdown h3 { font-size: 15px; }.notepad-markdown h4 { font-size: 13px; }
+.notepad-markdown p,.notepad-markdown li,.notepad-markdown blockquote { font-size: 11px; line-height: 1.72; }
+.notepad-markdown p { margin: 0 0 13px; }.notepad-markdown ul,.notepad-markdown ol { display: grid; gap: 4px; margin: 0 0 14px; padding-left: 22px; }
+.notepad-markdown blockquote { margin: 0 0 14px; border-left: 3px solid #8e8e93; padding: 7px 11px; color: var(--secondary); background: rgba(118,118,128,.06); }
+.notepad-markdown pre { min-width: 0; max-width: 100%; overflow: auto; margin: 0 0 14px; border: 1px solid var(--separator); border-radius: 9px; padding: 11px; background: rgba(118,118,128,.07); }
+.notepad-markdown code { font: .92em/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+.notepad-markdown :not(pre) > code { border-radius: 4px; padding: 1px 4px; background: rgba(118,118,128,.1); overflow-wrap: anywhere; }
+.notepad-markdown figure { display: grid; margin: 0 0 16px; place-items: center; }
+.notepad-markdown img { max-width: 100%; max-height: 520px; border-radius: 10px; object-fit: contain; box-shadow: 0 5px 18px rgba(0,0,0,.09); }
+.notepad-markdown__table { max-width: 100%; overflow-x: auto; margin: 0 0 14px; }
+.notepad-markdown table { width: 100%; border-collapse: collapse; font-size: inherit; }
+.notepad-markdown th,.notepad-markdown td { border: 1px solid var(--separator); padding: 7px 10px; text-align: left; }
+.notepad-markdown th { background: rgba(118,118,128,.08); font-weight: 650; }
