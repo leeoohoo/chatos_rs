@@ -1,0 +1,79 @@
+import AppKit
+import ChatOSCore
+import SwiftUI
+import XCTest
+@testable import ChatOSApp
+@testable import ChatOSConnector
+
+@MainActor
+final class AgentDirectTaskUpdatesTests: XCTestCase {
+    private let title = "移动端页面适配"
+    private let stamp = "[2026-12-21T06:21:16Z]"
+    private func row(
+        _ number: Int64, _ status: String?, _ body: String, graph: String = "a",
+        senderKind: ProjectAgentMessageSenderKind = .agent
+    ) -> AgentDirectTimelineItem {
+        let key = status.map { "agent-direct-graph-" + String(repeating: graph, count: 64) + "-" + $0 }
+        return .message(.init(
+            id: "\(number)", ownerUserID: "owner", roomID: "room",
+            draft: .init(senderKind: senderKind, senderID: "agent", content: body,
+                         replyToMessageID: "source", sourceRunID: "run", causationID: key,
+                         selectedProjects: [.init(id: "p", name: "示例项目")]),
+            rootMessageID: "source", createdAtUnixMs: number
+        ))
+    }
+
+    func testAdjacentUpdatesShowLatestAndPreserveAllOlderDetails() throws {
+        let header = "**\(title) · 进度**\n\n"
+        let items = AgentDirectTimelineItem.timeline([
+            row(3, "progress-3", header + stamp + " 找到了窄屏溢出的原因\n有两处按钮超出屏幕。"),
+            row(1, "running-v1", "**\(title) · 开始执行**"),
+            row(2, "progress-2", header + stamp + "\n检查了布局\n\n" + stamp + " 对比了不同宽度\n第二条"),
+        ])
+        XCTAssertEqual(items.count, 1)
+        guard case let .task(group) = items.first else { return XCTFail() }
+        XCTAssertEqual(group.headline, "找到了窄屏溢出的原因")
+        XCTAssertEqual(group.progress.map(\.text), ["检查了布局\n\n对比了不同宽度\n第二条", "找到了窄屏溢出的原因\n有两处按钮超出屏幕。"])
+        XCTAssertEqual(items.first?.id, "message:3")
+        XCTAssertTrue(items.first?.containsMessage("2") == true)
+        let host = NSHostingView(rootView: AgentDirectTaskUpdatesView(updates: group).frame(width: 520))
+        XCTAssertLessThan(host.fittingSize.height, 110)
+        XCTAssertGreaterThan(host.fittingSize.height, 35)
+    }
+
+    func testLiveControlsMoveToNewestMatchingTaskOnly() throws {
+        let body = "**\(title) · 进度**\n\n正在检查手机布局"
+        let rows = AgentDirectTimelineItem.timeline([
+            row(1, "progress-1", body), row(2, nil, "这里还有个问题"), row(3, "progress-3", body)
+        ])
+        let task = LocalAgentDirectTaskActivity(
+            id: "agent-direct-graph-" + String(repeating: "a", count: 64), roomID: "room",
+            sourceMessageID: "source", projectName: "示例项目", title: title, taskStatus: "running",
+            runStatus: "waiting_tool_result", activity: nil
+        )
+        XCTAssertEqual(AgentDirectTaskPlacement(items: [], tasks: [task]).unattached, [task])
+        let placement = AgentDirectTaskPlacement(items: rows, tasks: [task])
+        XCTAssertTrue(placement.unattached.isEmpty)
+        XCTAssertEqual(placement.byMessage, ["3": task])
+    }
+
+    func testOriginalChatAndFinalReportsAreUntouchedAndSplitProgressAtRetries() throws {
+        let raw = "**\(title) · 进度**\n\n\(stamp) example"
+        let final = "完整报告\n\n\(stamp) 原始记录\n" + String(repeating: "完整", count: 800)
+        let items = AgentDirectTimelineItem.timeline([
+            row(1, nil, raw), row(2, "progress-2", raw, senderKind: .human),
+            row(3, "progress-3", raw), row(4, "progress-4", raw, graph: "b"),
+            row(5, "progress-5", raw), row(6, "succeeded-v3", "**\(title) · 已完成**\n\n" + final),
+            row(7, "running-v4", "**\(title) · 开始执行**"),
+            row(8, "progress-8", "An unrecognized format"),
+        ])
+        XCTAssertEqual(items.count, 7)
+        guard case let .message(chat) = items[0], case .message = items[1],
+              case let .task(result) = items[4], case .task = items[5], case .message = items[6]
+        else { return XCTFail() }
+        XCTAssertEqual(chat.content, raw)
+        XCTAssertEqual(result.latest.text, final)
+        XCTAssertEqual(result.progress.count, 1)
+        XCTAssertEqual(Set(items.map(\.id)).count, items.count)
+    }
+}

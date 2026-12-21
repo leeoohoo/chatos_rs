@@ -220,7 +220,15 @@ public actor NativeLocalAgentDirectProjectTasks {
         ])
         let input: LocalAgentJSONValue = .object([
             "objective": .string(objective),
-            "prompt": .string("Work in the bound project.\n\n\(objective)"),
+            "prompt": .string("""
+                Work in the bound project. Your progress and final answer appear directly in the user's chat.
+                Use their language. Give each meaningful update a short, concrete heading about what changed
+                or what you found. Put technical evidence in the details. The app adds the title, status and time.
+                In the final reply, answer the request first. Say what the user can try and what remains uncertain
+                when relevant. Preserve requested deliverables, links and verification. Skip routine tool narration.
+
+                \(objective)
+                """),
             "description": .string(objective),
             "source_user_message": .string(trigger.content),
             "source_conversation_id": .string(conversationID),
@@ -502,7 +510,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                 ownerUserID: owner, runID: runID, afterCursor: cursor, limit: 32, eventType: "tool_batch_completed"
             )
             for event in page.events {
-                if let log = NativeLocalAgentMessageTaskGraphService.processLog(from: [event]), !log.isEmpty {
+                if let log = NativeLocalAgentMessageTaskGraphService.processLog(from: [event], for: .directChat), !log.isEmpty {
                     try await publish(
                         request, status: "progress-\(event.cursor)",
                         content: "**\(task.title) · 进度**\n\n\(log)", store: store

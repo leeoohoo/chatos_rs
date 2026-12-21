@@ -2,31 +2,6 @@ import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
-enum AgentDirectTimelineItem: Identifiable, Equatable {
-    case message(ProjectAgentMessage)
-    case agentProposal(LocalAgentCreationProposal)
-    case teamProposal(LocalAgentTeamCreationProposal)
-    case membershipProposal(LocalAgentMembershipProposal)
-
-    var id: String {
-        switch self {
-        case let .message(value): "message:\(value.id)"
-        case let .agentProposal(value): "agent-proposal:\(value.id)"
-        case let .teamProposal(value): "team-proposal:\(value.id)"
-        case let .membershipProposal(value): "membership-proposal:\(value.id)"
-        }
-    }
-
-    var createdAtUnixMs: Int64 {
-        switch self {
-        case let .message(value): value.createdAtUnixMs
-        case let .agentProposal(value): value.createdAtUnixMs
-        case let .teamProposal(value): value.createdAtUnixMs
-        case let .membershipProposal(value): value.createdAtUnixMs
-        }
-    }
-}
-
 @MainActor
 final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var conversation: ProjectAgentRoom?
@@ -150,9 +125,7 @@ final class AgentDirectChatViewModel: ObservableObject {
             + pendingAgentProposals.map(AgentDirectTimelineItem.agentProposal)
             + pendingTeamProposals.map(AgentDirectTimelineItem.teamProposal)
             + pendingMembershipProposals.map(AgentDirectTimelineItem.membershipProposal)
-        timelineItems = items.sorted {
-            ($0.createdAtUnixMs, $0.id) < ($1.createdAtUnixMs, $1.id)
-        }
+        timelineItems = AgentDirectTimelineItem.timeline(items)
     }
 
     func displayName(for message: ProjectAgentMessage) -> String {

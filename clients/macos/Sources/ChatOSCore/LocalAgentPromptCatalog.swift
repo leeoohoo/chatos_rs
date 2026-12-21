@@ -6,6 +6,7 @@ import Foundation
 /// replaced without mixing policy text into the scheduler implementation. Code supplies only
 /// program-owned facts through the declared placeholders.
 public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
+    case directConversationStyle = "AgentPrompt.Direct.ConversationStyle"
     case conversationRoleProjectTeam = "AgentPrompt.ConversationRole.ProjectTeam"
     case conversationRoleHumanAgentDirect = "AgentPrompt.ConversationRole.HumanAgentDirect"
     case conversationRoleAgentAgentDirect = "AgentPrompt.ConversationRole.AgentAgentDirect"
@@ -75,7 +76,7 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
                 "source", "cwd", "operation", "purpose", "requested_permissions", "risk_level",
                 "risk_reason",
             ]
-        case .conversationRoleProjectTeam, .conversationRoleHumanAgentDirect,
+        case .directConversationStyle, .conversationRoleProjectTeam, .conversationRoleHumanAgentDirect,
              .conversationRoleAgentAgentDirect, .conversationHumanAgentDirect,
              .conversationAgentAgentDirect, .roomGoalUnset,
              .permissionStaffManagement, .permissionLocalProjects,

@@ -223,7 +223,8 @@ extension LocalAgentChatToolProvider {
         _ message: ProjectAgentMessage,
         profiles: [String: LocalAgentProfile],
         history: LocalAgentHistoryEntry? = nil,
-        contentLimit: Int? = nil
+        contentLimit: Int? = nil,
+        automaticNotice: DirectTaskNotice? = nil
     ) async -> MessageResponse {
         let senderName: String
         let senderAgentReference: String?
@@ -259,6 +260,9 @@ extension LocalAgentChatToolProvider {
                 messageID: replyToMessageID
             )
         } else { replyToReference = nil }
+        let text = automaticNotice.map { notice in
+            "[后台任务自动更新] \(notice.title) (\(notice.kind.rawValue))\n\(notice.text)"
+        } ?? message.content
         return .init(
             messageReference: await references.messageReference(
                 roomID: message.roomID,
@@ -266,7 +270,7 @@ extension LocalAgentChatToolProvider {
             ),
             sender: senderName,
             senderAgentReference: senderAgentReference,
-            content: contentLimit.map { String(message.content.prefix($0)) } ?? message.content,
+            content: contentLimit.map { String(text.prefix($0)) } ?? text,
             replyToMessageReference: replyToReference,
             attachments: attachments,
             createdAtUnixMs: message.createdAtUnixMs,
@@ -408,8 +412,16 @@ extension LocalAgentChatToolProvider {
         }
         var recent: [MessageResponse] = []
         var quote: MessageResponse?
-        for entry in history.reversed() {
-            let message = await messageResponse(entry.message, profiles: profiles, history: entry, contentLimit: 600)
+        var seenProgress = Set<String>()
+        // History arrives newest first. Keep the most recent fact per task, and
+        // preserve exact quotes and explicit history lookups for the user.
+        for entry in history {
+            let quoted = entry.message.id == trigger.replyToMessageID
+            let notice = quoted ? nil : DirectTaskNotice(entry.message)
+            if let notice, !seenProgress.insert(notice.graphID).inserted, !notice.kind.isFinal { continue }
+            let message = await messageResponse(
+                entry.message, profiles: profiles, history: entry, contentLimit: 600, automaticNotice: notice
+            )
             if entry.message.id == trigger.replyToMessageID {
                 quote = message
             } else {
@@ -425,7 +437,7 @@ extension LocalAgentChatToolProvider {
         }
         return .init(
             trigger: await messageResponse(trigger, profiles: profiles),
-            recentHistory: recent,
+            recentHistory: recent.reversed(),
             quotedMessage: quote,
             voiceContext: try await store.voiceReference(context: context, trigger: trigger)
         )

@@ -45,8 +45,12 @@ extension NativeLocalAgentMessageTaskGraphService {
         return string("selected_thinking_level", in: settings)
     }
 
-    static func processLog(from events: [LocalAgentEventRecord]) -> String? {
-        let formatter = ISO8601DateFormatter()
+    enum ProcessLogDestination { case executionHistory, directChat }
+
+    static func processLog(
+        from events: [LocalAgentEventRecord], for destination: ProcessLogDestination = .executionHistory
+    ) -> String? {
+        let formatter = destination == .executionHistory ? ISO8601DateFormatter() : nil
         var entries: [(text: String, isTerminalInspection: Bool)] = []
         for event in events.sorted(by: { $0.cursor < $1.cursor }) {
             guard event.eventType == "tool_batch_completed",
@@ -57,8 +61,8 @@ extension NativeLocalAgentMessageTaskGraphService {
                       case let .string(toolName)? = record["tool_name"],
                       case let .string(status)? = record["status"],
                       status == "succeeded" else { continue }
-                let timestamp = formatter.string(from: date(event.createdAtUnixMs))
-                if toolName == "process_wait",
+                let timestamp = formatter?.string(from: date(event.createdAtUnixMs))
+                if toolName == "process_wait", let timestamp,
                    case let .string(reason)? = record["terminal_inspection"],
                    ["checkpoint", "inspection_requested"].contains(reason) {
                     let detail = reason == "checkpoint"
@@ -85,8 +89,10 @@ extension NativeLocalAgentMessageTaskGraphService {
                     guard let content = content?.nonEmptyTaskGraphValue else { continue }
                     let title = heading?.trimmingCharacters(in: .whitespacesAndNewlines)
                         .nonEmptyTaskGraphValue
-                    let entry = title.map { "[\(timestamp)] \($0)\n\(content)" }
-                        ?? "[\(timestamp)]\n\(content)"
+                    var entry = title.map { "\($0)\n\(content)" } ?? content
+                    if let timestamp {
+                        entry = "[\(timestamp)]" + (title == nil ? "\n" : " ") + entry
+                    }
                     entries.append((entry, false))
                 default:
                     continue

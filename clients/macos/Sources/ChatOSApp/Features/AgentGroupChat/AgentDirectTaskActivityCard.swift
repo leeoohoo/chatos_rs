@@ -18,7 +18,7 @@ struct AgentDirectTaskActivityCard: View {
                 Text(task.projectName + " · " + status)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if let detail = task.activity?.detail, !detail.isEmpty, !task.isTerminal {
+                if let detail = task.activity?.detail, !detail.isEmpty, detail != status, !task.isTerminal {
                     Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
@@ -33,16 +33,7 @@ struct AgentDirectTaskActivityCard: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
         .sheet(isPresented: $showsProcess) {
             if let activity = task.activity {
-                VStack(spacing: 0) {
-                    HStack {
-                        Spacer()
-                        Button("关闭") { showsProcess = false }
-                    }
-                    .padding(12)
-                    Divider()
-                    PetTaskProcessInlineView(activity: activity, onLoadTask: model.loadPetTask)
-                }
-                .frame(width: 680, height: 520)
+                AgentDirectTaskProcessSheet(activity: activity)
             }
         }
     }
@@ -62,5 +53,24 @@ struct AgentDirectTaskActivityCard: View {
             }
         }
         return MessageTaskStatusPresentation.title(forRawStatus: state) { model.localized($0, english: $1) }
+    }
+}
+
+struct AgentDirectTaskProcessSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let activity: PetActivity
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button("关闭") { dismiss() }
+            }
+            .padding(12)
+            Divider()
+            PetTaskProcessInlineView(activity: activity, onLoadTask: model.loadPetTask)
+        }
+        .frame(width: 680, height: 520)
     }
 }

@@ -23,6 +23,20 @@ final class LocalAgentDirectProjectCommunicationTests: XCTestCase {
             senderKind: .human, senderID: "alice", content: "Ask Alpha", selectedProjects: [a]
         ))
         let firstDelivery = try XCTUnwrap(first.deliveries.first)
+        for projects in [[], [a], [a, b]] {
+            let messages = try LocalAgentGroupChatScheduler.initialMessages(
+                profile: agent, delivery: firstDelivery,
+                communicationSkill: LocalAgentCompactCommunicationSkill.snapshot(
+                    language: .simplifiedChinese, audience: .manager
+                ),
+                builtinCapabilities: [], directProjects: projects
+            )
+            let system = try XCTUnwrap(messages.first?.content)
+            XCTAssertTrue(system.contains("能一句说清就停"))
+            XCTAssertTrue(system.contains("别重讲已经聊过的方案"))
+            XCTAssertTrue(system.contains("chat_read_inbox"))
+            XCTAssertTrue(system.contains("角色指令：Read"))
+        }
         let claim = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 100)
         XCTAssertEqual(claim?.id, firstDelivery.id)
         let second = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
@@ -321,6 +335,11 @@ extension LocalAgentDirectProjectCommunicationTests {
         let result = try XCTUnwrap(transcript.first { $0.content.contains("Verified in Beta") })
         let progress = try XCTUnwrap(transcript.first { $0.content.contains("Read Beta file") })
         XCTAssertEqual(transcript.count, 4)
+        let notice = try XCTUnwrap(DirectTaskNotice(progress))
+        XCTAssertEqual(notice.text, "Read Beta file")
+        XCTAssertFalse(progress.content.contains("[1970-"))
+        XCTAssertEqual(notice.graphID, queued.first?.id)
+        XCTAssertEqual(DirectTaskNotice(result)?.kind, .succeeded)
         XCTAssertEqual(progress.replyToMessageID, posted.message.id)
         XCTAssertEqual(progress.selectedProjects, [selected[1]])
         XCTAssertEqual(result.replyToMessageID, posted.message.id)

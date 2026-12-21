@@ -442,6 +442,11 @@ final class NativeLocalAgentMessageTaskGraphServiceTests: XCTestCase {
 
         let log = NativeLocalAgentMessageTaskGraphService.processLog(from: events)
 
+        let service = NativeLocalAgentMessageTaskGraphService.self
+        XCTAssertNil(service.processLog(from: [events[5]], for: .directChat))
+        XCTAssertEqual(service.processLog(from: Array(events.prefix(6)), for: .directChat), "final milestone")
+        XCTAssertEqual(service.processLog(from: events, for: .directChat), "continued verification")
+        XCTAssertTrue(service.processLog(from: [events[4]])?.hasPrefix("[1970-01-01T") == true)
         XCTAssertTrue(log?.contains("continued verification") == true)
         XCTAssertTrue(log?.contains("终端状态已交回 Agent") == true)
         XCTAssertFalse(log?.contains("final milestone") == true)

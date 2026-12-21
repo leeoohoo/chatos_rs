@@ -5,6 +5,7 @@ struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var viewModel: AgentDirectChatViewModel
     @State private var showingVoice = false
+    @State private var inspectingActivity: PetActivity?
     @State private var reviewingMemory = false
     @State private var choosingProjects = false
     private let ownerUserID: String
@@ -32,6 +33,7 @@ struct AgentDirectChatView: View {
     }
 
     var body: some View {
+        let placement = AgentDirectTaskPlacement(items: viewModel.timelineItems, tasks: directTasks)
         VStack(spacing: 0) {
             header
             if showingVoice, viewModel.isHumanDirect, let agent = viewModel.conversation?.defaultAgentID {
@@ -44,10 +46,10 @@ struct AgentDirectChatView: View {
                 ProgressView("正在读取聊天记录…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                transcript
+                transcript(placement)
             }
             let displayedMessageIDs = Set(viewModel.messages.map(\.id))
-            ForEach(directTasks.filter { !$0.isTerminal && !displayedMessageIDs.contains($0.sourceMessageID) }) { task in
+            ForEach(placement.unattached.filter { !$0.isTerminal && !displayedMessageIDs.contains($0.sourceMessageID) }) { task in
                 AgentDirectTaskActivityCard(task: task)
                     .frame(maxWidth: 520)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -78,6 +80,9 @@ struct AgentDirectChatView: View {
         .task { await viewModel.activate() }
         .task {
             if !viewModel.selectedProjectIDs.isEmpty { await viewModel.refreshProjectOptions() }
+        }
+        .sheet(item: $inspectingActivity) { activity in
+            AgentDirectTaskProcessSheet(activity: activity)
         }
         .sheet(isPresented: $reviewingMemory) {
             if let agentID = viewModel.conversation?.defaultAgentID {
@@ -149,7 +154,7 @@ struct AgentDirectChatView: View {
         .padding(.vertical, 12)
     }
 
-    private var transcript: some View {
+    private func transcript(_ placement: AgentDirectTaskPlacement) -> some View {
         AgentChatTimelineView(
             items: viewModel.timelineItems,
             isInitialContentReady: viewModel.isInitialTimelineReady,
@@ -162,15 +167,24 @@ struct AgentDirectChatView: View {
                 teams: viewModel.teams, actionIDs: viewModel.proposalActionIDs
             ),
             loadOlderItems: {
-                await viewModel.loadOlderMessages().map { "message:\($0)" }
+                guard let anchor = await viewModel.loadOlderMessages() else { return nil }
+                return viewModel.timelineItems.first { $0.containsMessage(anchor) }?.id
             },
             rowContent: { item in
                 Group {
                     switch item {
+                    case let .task(updates):
+                        let activity = placement.byMessage[updates.latest.id]
+                        AgentDirectTaskUpdatesView(
+                            updates: updates,
+                            runStatus: activity?.isTerminal == false ? activity?.runStatus : nil,
+                            inspect: activity?.activity.map { value in { inspectingActivity = value } }
+                        )
+                        .padding(.leading, AgentAvatarMetrics.message + 12)
                     case let .message(message):
                         VStack(alignment: .trailing, spacing: 8) {
                             messageRow(message)
-                            ForEach(directTasks.filter { $0.sourceMessageID == message.id }) { task in
+                            ForEach(placement.unattached.filter { $0.sourceMessageID == message.id }) { task in
                                 AgentDirectTaskActivityCard(task: task)
                                     .frame(maxWidth: 520)
                                     .padding(.trailing, AgentAvatarMetrics.message + 12)
