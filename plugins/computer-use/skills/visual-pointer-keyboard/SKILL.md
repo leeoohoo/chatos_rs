@@ -11,7 +11,7 @@ For each pointer target, use a fresh screenshot to locate the control, move, vis
 
 - `click` has no coordinates and acts at the last verified virtual-cursor position.
 - Use one left click by default. Double, right, or repeated clicks require visible justification.
-- Before typing, click the field and verify focus or an insertion point when visible.
+- Before typing, verify focus or an insertion point in the intended field. If a previous click is unconfirmed, use `observe_screen` first. Never type based only on a pixel change or repeat a click because the first frame looked unchanged.
 - `type_text` is a real write action and does not prove which field received text.
 - Use `key_press` for one key or chord. `capture_after: false` is only for deterministic intermediate keyboard steps after focus was just verified; the next state-changing step must produce a screenshot.
 - Use platform-correct modifiers: macOS commonly uses `Command`, while Windows commonly uses `Control`. Prefer keys returned by `list_shortcuts`; do not blindly translate application-specific shortcuts.

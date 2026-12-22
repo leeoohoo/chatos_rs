@@ -43,7 +43,8 @@ internal sealed record ObservationDto(
     string ImageFormat,
     int EncodedByteCount,
     bool CursorMarkerIncluded,
-    string CapturedAt);
+    string CapturedAt,
+    VisualResponse? VisualResponse);
 
 internal sealed record CapturedObservation(
     ObservationDto Metadata,

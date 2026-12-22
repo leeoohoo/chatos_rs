@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Interop;
@@ -14,20 +15,20 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
         PointDto cursor,
         IReadOnlyList<PointDto> trail,
         IReadOnlyList<DisplayDto> displays,
-        ActiveApplicationDto activeApplication) =>
-        dispatcher.InvokeAsync(() => Capture(
-            options,
-            cursor,
-            trail,
-            displays,
-            activeApplication)).Task;
+        Func<ActiveApplicationDto> activeApplication,
+        int settleMs,
+        Func<Task>? action) =>
+        dispatcher.InvokeAsync(() => CaptureOnDispatcherAsync(
+            options, cursor, trail, displays, activeApplication, settleMs, action)).Task.Unwrap();
 
-    private static CapturedObservation Capture(
+    private static async Task<CapturedObservation> CaptureOnDispatcherAsync(
         ObservationOptions options,
         PointDto cursor,
         IReadOnlyList<PointDto> trail,
         IReadOnlyList<DisplayDto> displays,
-        ActiveApplicationDto activeApplication)
+        Func<ActiveApplicationDto> activeApplication,
+        int settleMs,
+        Func<Task>? action)
     {
         var selected = SelectDisplay(options, cursor, displays);
         var region = options.Region ?? selected.Frame;
@@ -43,7 +44,33 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
             ? Math.Min(options.MaxImageWidth, sourceWidth)
             : sourceWidth;
         var targetHeight = Math.Max(1, (int)Math.Round(region.Height * targetWidth / region.Width));
-        var source = CaptureBitmap((int)Math.Round(region.X), (int)Math.Round(region.Y), sourceWidth, sourceHeight);
+        BitmapSource RawFrame() =>
+            CaptureBitmap((int)Math.Round(region.X), (int)Math.Round(region.Y), sourceWidth, sourceHeight);
+
+        VisualResponse? response = null;
+        BitmapSource source;
+        if (action is not null)
+        {
+            var monitor = new ResponseMonitor(Sample(RawFrame()), settleMs);
+            await action();
+            var timer = Stopwatch.StartNew();
+            await Task.Delay(monitor.FirstDelayMs);
+            while (true)
+            {
+                source = RawFrame();
+                response = monitor.Observe(Sample(source), (int)timer.ElapsedMilliseconds);
+                if (response is not null) break;
+                await Task.Delay(50);
+            }
+        }
+        else
+        {
+            source = RawFrame();
+        }
+        var capturedAt = DateTimeOffset.UtcNow.ToString("O");
+        if (!DisplayService.GetDisplays().Contains(selected))
+            throw new VisualComputerUseException("Display changed. Call observe_screen before continuing.");
+        var foreground = activeApplication();
         var rendered = Render(source, targetWidth, targetHeight, cursor, trail, region);
         var encoded = Encode(rendered, options.Format, options.JpegQuality);
         var cursorPixel = region.Contains(cursor)
@@ -54,7 +81,7 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
 
         var metadata = new ObservationDto(
             CoordinateSystem: "Global Windows desktop pixels and screenshot pixels use a top-left origin; x grows right and y grows down. Global coordinates may be negative on displays left of or above the primary display. globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. click uses virtualCursorGlobal.",
-            ActiveApplication: activeApplication,
+            ActiveApplication: foreground,
             GlobalDesktopBounds: DisplayService.DesktopBounds(displays),
             SelectedDisplay: selected,
             Displays: displays,
@@ -70,12 +97,28 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
             ImageFormat: options.Format == ScreenshotFormat.Png ? "png" : "jpeg",
             EncodedByteCount: encoded.Length,
             CursorMarkerIncluded: true,
-            CapturedAt: DateTimeOffset.UtcNow.ToString("O"));
+            CapturedAt: capturedAt,
+            VisualResponse: response);
 
         return new CapturedObservation(
             metadata,
             encoded,
             options.Format == ScreenshotFormat.Png ? "image/png" : "image/jpeg");
+    }
+
+    private static byte[] Sample(BitmapSource raw)
+    {
+        var scale = Math.Min(1.0, 320.0 / Math.Max(raw.PixelWidth, raw.PixelHeight));
+        BitmapSource image = raw;
+        if (scale < 1)
+            image = new TransformedBitmap(raw, new ScaleTransform(
+                Math.Max(scale, 1.0 / raw.PixelWidth), Math.Max(scale, 1.0 / raw.PixelHeight)));
+        if (image.Format != PixelFormats.Bgr32)
+            image = new FormatConvertedBitmap(image, PixelFormats.Bgr32, null, 0);
+        var stride = checked(image.PixelWidth * 4);
+        var bytes = new byte[checked(stride * image.PixelHeight)];
+        image.CopyPixels(bytes, stride, 0);
+        return bytes;
     }
 
     private static DisplayDto SelectDisplay(

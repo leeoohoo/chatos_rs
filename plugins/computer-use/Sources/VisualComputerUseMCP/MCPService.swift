@@ -1,7 +1,9 @@
 import Foundation
 import MCP
 
-struct MCPService: Sendable {
+actor MCPService {
+    private var busy = false
+    private var needsObservation = false
     private let controller: ComputerController
     private let shortcuts: ShortcutCatalog
 
@@ -18,7 +20,7 @@ struct MCPService: Sendable {
             name: "visual-computer-use",
             version: "0.9.0",
             title: "Visual Computer Use for macOS",
-            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
+            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
             capabilities: .init(tools: .init(listChanged: false)),
             configuration: .strict
         )
@@ -29,7 +31,7 @@ struct MCPService: Sendable {
 
         await server.withMethodHandler(CallTool.self) { params in
             do {
-                return try await call(
+                return try await self.call(
                     name: params.name,
                     arguments: params.arguments ?? [:]
                 )
@@ -41,6 +43,17 @@ struct MCPService: Sendable {
     }
 
     private func call(name: String, arguments: [String: Value]) async throws -> CallTool.Result {
+        // Actor calls can interleave at every await, including during a capture.
+        guard !busy else {
+            throw VisualComputerUseError.invalidArgument("A desktop action is still in progress. Wait for its result.")
+        }
+        busy = true
+        defer { busy = false }
+        if needsObservation && ["click", "scroll", "key_press", "type_text", "activate_application"].contains(name) {
+            throw VisualComputerUseError.invalidArgument(
+                "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
+            )
+        }
         switch name {
         case "check_permissions":
             let value = await controller.permissions()
@@ -56,7 +69,9 @@ struct MCPService: Sendable {
             return try Self.jsonResult(value)
 
         case "observe_screen":
-            return try await captureResult(arguments)
+            let result = try await captureResult(arguments)
+            needsObservation = false
+            return result
 
         case "move_mouse":
             let x = try Self.number(arguments, "x")
@@ -77,8 +92,9 @@ struct MCPService: Sendable {
             let button = Self.string(arguments, "button") ?? "left"
             let count = try Self.int(arguments, "count", default: 1)
             let interval = try Self.number(arguments, "interval", default: 0.10)
-            _ = try await controller.click(button: button, count: count, interval: interval)
-            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: settleMS)
+            return try await actionResult("click", arguments, settleMS) { controller in
+                _ = try await controller.click(button: button, count: count, interval: interval)
+            }
 
         case "scroll":
             try await requireCursorInsideRequestedRegion(arguments)
@@ -91,35 +107,27 @@ struct MCPService: Sendable {
                 name: "delta_y"
             )
             let timing = try Self.motionTiming(.scroll, arguments)
-            try await controller.scroll(
-                deltaX: deltaX,
-                deltaY: deltaY,
-                duration: timing.duration,
-                steps: timing.steps
-            )
-            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: timing.settleMS)
+            return try await actionResult("scroll", arguments, timing.settleMS) { controller in
+                try await controller.scroll(
+                    deltaX: deltaX, deltaY: deltaY, duration: timing.duration, steps: timing.steps
+                )
+            }
 
         case "type_text":
             let settleMS = try Self.settleMilliseconds(arguments, default: 80)
             guard let text = Self.string(arguments, "text") else {
                 throw VisualComputerUseError.invalidArgument("text is required.")
             }
-            try await controller.typeText(text)
-            return try await actionResult(
-                "type_text",
-                arguments: arguments,
-                settleMS: settleMS
-            )
+            return try await actionResult("type_text", arguments, settleMS) { controller in
+                try await controller.typeText(text)
+            }
 
         case "key_press":
             let settleMS = try Self.settleMilliseconds(arguments, default: 120)
             let keys = try Self.stringArray(arguments, "keys")
-            try await controller.pressKeys(keys)
-            return try await actionResult(
-                "key_press",
-                arguments: arguments,
-                settleMS: settleMS
-            )
+            return try await actionResult("key_press", arguments, settleMS) { controller in
+                try await controller.pressKeys(keys)
+            }
 
         case "active_application":
             return try await Self.jsonResult(controller.activeApplication())
@@ -133,14 +141,13 @@ struct MCPService: Sendable {
                     "Provide exactly one of application or bundle_identifier."
                 )
             }
-            if let application {
-                _ = try await controller.activateApplication(named: application)
-            } else if let bundleIdentifier {
-                _ = try await controller.activateApplication(
-                    bundleIdentifier: bundleIdentifier
-                )
+            return try await actionResult("activate_application", arguments, settleMS) { controller in
+                if let application {
+                    _ = try await controller.activateApplication(named: application)
+                } else if let bundleIdentifier {
+                    _ = try await controller.activateApplication(bundleIdentifier: bundleIdentifier)
+                }
             }
-            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: settleMS)
 
         case "list_shortcuts":
             let app = await controller.activeApplication()
@@ -339,12 +346,23 @@ struct MCPService: Sendable {
 
     private func actionResult(
         _ action: String,
-        arguments: [String: Value],
-        settleMS: Int
+        _ arguments: [String: Value],
+        _ settleMS: Int,
+        perform: @escaping ComputerController.InputAction
     ) async throws -> CallTool.Result {
-        if Self.bool(arguments, "capture_after", default: true) {
-            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: settleMS)
+        let keyboard = action == "type_text" || action == "key_press"
+        if !keyboard || Self.bool(arguments, "capture_after", default: true) {
+            let options = try Self.captureOptions(arguments, defaultMaxWidth: 1400)
+            // If capture fails after input, never let a subsequent call retry it blindly.
+            needsObservation = true
+            let observation = try await controller.observe(
+                options: options, settleMS: settleMS, action: perform
+            )
+            let result = try Self.observationResult(observation)
+            needsObservation = observation.metadata.visualResponse?.state != .changedStable
+            return result
         }
+        try await perform(controller)
         try await controller.wait(milliseconds: settleMS)
         let receipt = ActionReceiptDTO(
             action: action,
@@ -556,7 +574,7 @@ struct MCPService: Sendable {
             "minimum": 0,
             "maximum": 5000,
             "default": .int(defaultValue),
-            "description": "Delay after the input event before capturing the result."
+            "description": "Minimum wait after input before returning a frame. Visual response checks may wait longer."
         ])
     }
 
@@ -605,7 +623,8 @@ struct MCPService: Sendable {
         let application = observation.metadata.activeApplication
         let applicationName = application.name ?? "unknown"
         let bundleIdentifier = application.bundleIdentifier ?? "unknown"
-        let summary = "Active application: \(applicationName) (\(bundleIdentifier)). Virtual mouse global coordinate: (\(cursor.x), \(cursor.y)). Cursor screenshot pixel: \(imagePixel). Screenshot global region: x=\(region.x), y=\(region.y), width=\(region.width), height=\(region.height). Global points per screenshot pixel: x=\(observation.metadata.globalPointsPerScreenshotPixelX), y=\(observation.metadata.globalPointsPerScreenshotPixelY). Cursor visualization: \(observation.metadata.cursorVisualization). Exact metadata is in structuredContent."
+        let guidance = observation.metadata.visualResponse.map { $0.guidance + " " } ?? ""
+        let summary = guidance + "Active application: \(applicationName) (\(bundleIdentifier)). Virtual mouse global coordinate: (\(cursor.x), \(cursor.y)). Cursor screenshot pixel: \(imagePixel). Screenshot global region: x=\(region.x), y=\(region.y), width=\(region.width), height=\(region.height). Global points per screenshot pixel: x=\(observation.metadata.globalPointsPerScreenshotPixelX), y=\(observation.metadata.globalPointsPerScreenshotPixelY). Cursor visualization: \(observation.metadata.cursorVisualization). Exact metadata is in structuredContent."
         return CallTool.Result(
             content: [
                 .text(

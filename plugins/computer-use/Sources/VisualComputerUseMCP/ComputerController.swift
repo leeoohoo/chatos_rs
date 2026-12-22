@@ -266,7 +266,13 @@ actor ComputerController {
         return PointDTO(x: event.location.x, y: event.location.y)
     }
 
-    func observe(options: ObservationOptions, settleMS: Int = 0) async throws -> CapturedObservation {
+    typealias InputAction = @Sendable (ComputerController) async throws -> Void
+
+    func observe(
+        options: ObservationOptions,
+        settleMS: Int = 0,
+        action: InputAction? = nil
+    ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
             throw VisualComputerUseError.screenCapturePermissionRequired
         }
@@ -274,8 +280,9 @@ actor ComputerController {
         // Prepare the display list while the app settles. Do not sample pixels
         // until the delay has elapsed and the current display bounds are known.
         // Keep discovery close to capture even for long, caller-supplied delays.
-        let overlapMS = min(settleMS, 250)
-        try await wait(milliseconds: settleMS - overlapMS)
+        let delay = action == nil ? settleMS : 0
+        let overlapMS = min(delay, 250)
+        try await wait(milliseconds: delay - overlapMS)
         async let shareable = SCShareableContent.excludingDesktopWindows(
             false,
             onScreenWindowsOnly: true
@@ -350,29 +357,56 @@ actor ComputerController {
             // error. Keep the failure recoverable on older systems.
             throw VisualComputerUseError.screenCaptureFailed(selected.id)
         }
-        let captured: CGImage
+        let content: SCShareableContent
         do {
-            let content = try await shareable
-            guard let display = content.displays.first(where: {
-                $0.displayID == selected.id
-            }) else {
-                throw VisualComputerUseError.displayNotFound(selected.id)
-            }
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let configuration = SCStreamConfiguration()
-            configuration.sourceRect = displaySpaceRegion
-            configuration.width = targetWidth
-            configuration.height = targetHeight
-            configuration.showsCursor = false
-            configuration.capturesAudio = false
-            configuration.ignoreShadowsSingleWindow = true
-            captured = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: configuration
-            )
+            content = try await shareable
         } catch {
             Self.logCaptureFailure(error, displayID: selected.id)
             throw VisualComputerUseError.screenCaptureFailed(selected.id)
+        }
+        guard let display = content.displays.first(where: { $0.displayID == selected.id }) else {
+            throw VisualComputerUseError.displayNotFound(selected.id)
+        }
+        // Exclude our own overlay even on systems that ignore NSWindow.sharingType.
+        let ownWindows = content.windows.filter {
+            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+        let configuration = SCStreamConfiguration()
+        configuration.sourceRect = displaySpaceRegion
+        configuration.width = targetWidth
+        configuration.height = targetHeight
+        configuration.showsCursor = false
+        configuration.capturesAudio = false
+        configuration.ignoreShadowsSingleWindow = true
+
+        func rawFrame() async throws -> CGImage {
+            try Task.checkCancellation()
+            do {
+                return try await SCScreenshotManager.captureImage(
+                    contentFilter: filter, configuration: configuration
+                )
+            } catch {
+                try Task.checkCancellation()
+                Self.logCaptureFailure(error, displayID: selected.id)
+                throw VisualComputerUseError.screenCaptureFailed(selected.id)
+            }
+        }
+
+        let captured: CGImage
+        let response: VisualResponse?
+        if let action {
+            (captured, response) = try await ResponseMonitor.run(
+                minimumMS: settleMS, rawFrame: rawFrame, perform: { try await action(self) }
+            )
+        } else {
+            captured = try await rawFrame()
+            response = nil
+        }
+        let capturedAt = iso8601.string(from: Date())
+        let foregroundApplication = await activeApplication()
+        guard try displays().contains(selected) else {
+            throw VisualComputerUseError.displayNotFound(selected.id)
         }
 
         guard let rendered = Self.render(
@@ -394,7 +428,6 @@ actor ComputerController {
             throw VisualComputerUseError.invalidEncodedImage
         }
 
-        let foregroundApplication = await activeApplication()
         let metadata = ObservationDTO(
             coordinateSystem: "Global macOS display points and screenshot pixels both use a top-left origin; x grows right and y grows down. Screenshot pixel (imageX,imageY) maps to globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. cursorScreenshotPixel is the cursor's direct image coordinate when visible. click uses virtualCursorGlobal.",
             activeApplication: foregroundApplication,
@@ -420,7 +453,8 @@ actor ComputerController {
             imageFormat: options.format.rawValue,
             encodedByteCount: imageData.count,
             cursorMarkerIncluded: true,
-            capturedAt: iso8601.string(from: Date())
+            capturedAt: capturedAt,
+            visualResponse: response
         )
         return CapturedObservation(
             metadata: metadata,

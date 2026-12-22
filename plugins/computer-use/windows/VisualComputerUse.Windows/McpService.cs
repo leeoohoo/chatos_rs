@@ -15,6 +15,7 @@ internal sealed class McpService(ComputerController controller)
         WriteIndented = false
     };
 
+    private bool needsObservation;
     private readonly SemaphoreSlim actionGate = new(1, 1);
 
     internal JsonObject Initialize(JsonObject? parameters)
@@ -33,7 +34,7 @@ internal sealed class McpService(ComputerController controller)
                 ["version"] = Version,
                 ["title"] = "Visual Computer Use for Windows"
             },
-            ["instructions"] = "Treat real screenshots as the source of UI truth; do not infer DOM, Accessibility/UI Automation trees, or application internals. Every screenshot contains a visibly non-system AI orbit reticle and global coordinates. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click. Never skip their images. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after focus and the foreground app were verified; the next visible state change must still be observed. click and scroll target the cyan center at virtualCursorGlobal, briefly move the physical pointer there, send real SendInput events, and restore the user's original pointer position."
+            ["instructions"] = "Treat real screenshots as the source of UI truth; do not infer DOM, Accessibility/UI Automation trees, or application internals. Every screenshot contains a visibly non-system AI orbit reticle and global coordinates. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click. Never skip their images. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after focus and the foreground app were verified; the next visible state change must still be observed. click and scroll target the cyan center at virtualCursorGlobal, briefly move the physical pointer there, send real SendInput events, and restore the user's original pointer position."
         };
     }
 
@@ -58,6 +59,9 @@ internal sealed class McpService(ComputerController controller)
 
     private async Task<JsonObject> CallToolCoreAsync(string name, JsonObject arguments)
     {
+        if (needsObservation && name is "click" or "scroll" or "type_text" or "key_press" or "activate_application")
+            throw new VisualComputerUseException(
+                "Previous input is unconfirmed. Call observe_screen and verify the result before more input.");
         switch (name)
         {
             case "check_permissions":
@@ -65,7 +69,11 @@ internal sealed class McpService(ComputerController controller)
             case "request_permissions":
                 return JsonResult(await controller.RequestPermissionsAsync().ConfigureAwait(false));
             case "observe_screen":
-                return await CaptureResultAsync(arguments, 1600).ConfigureAwait(false);
+            {
+                var result = await CaptureResultAsync(arguments, 1600).ConfigureAwait(false);
+                needsObservation = false;
+                return result;
+            }
             case "move_mouse":
             {
                 var target = new PointDto(Number(arguments, "x"), Number(arguments, "y"));
@@ -81,48 +89,45 @@ internal sealed class McpService(ComputerController controller)
             {
                 var settleMs = SettleMilliseconds(arguments, 250);
                 RequireCursorInsideRequestedRegion(arguments);
-                await controller.ClickAsync(
-                    String(arguments, "button") ?? "left",
-                    Integer(arguments, "count", 1),
-                    Number(arguments, "interval", 0.10)).ConfigureAwait(false);
-                await Task.Delay(settleMs).ConfigureAwait(false);
-                return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+                var button = String(arguments, "button") ?? "left";
+                var count = Integer(arguments, "count", 1);
+                var interval = Number(arguments, "interval", 0.10);
+                return await CaptureResultAsync(arguments, 1400, settleMs,
+                    () => controller.ClickAsync(button, count, interval)).ConfigureAwait(false);
             }
             case "scroll":
             {
                 RequireCursorInsideRequestedRegion(arguments);
                 var timing = ResolveMotion(Motion.Scroll, arguments);
-                await controller.ScrollAsync(
-                    ScrollDelta(arguments, "delta_x", 0),
-                    ScrollDelta(arguments, "delta_y"),
-                    timing.Duration, timing.Steps).ConfigureAwait(false);
-                await Task.Delay(timing.SettleMs).ConfigureAwait(false);
-                return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+                var x = ScrollDelta(arguments, "delta_x", 0);
+                var y = ScrollDelta(arguments, "delta_y");
+                return await CaptureResultAsync(arguments, 1400, timing.SettleMs,
+                    () => controller.ScrollAsync(x, y, timing.Duration, timing.Steps)).ConfigureAwait(false);
             }
             case "type_text":
             {
                 var settleMs = SettleMilliseconds(arguments, 80);
-                controller.TypeText(String(arguments, "text")
-                    ?? throw new VisualComputerUseException("text is required."));
-                await Task.Delay(settleMs).ConfigureAwait(false);
-                return await ActionResultAsync("type_text", arguments, 1400).ConfigureAwait(false);
+                var text = String(arguments, "text")
+                    ?? throw new VisualComputerUseException("text is required.");
+                return await KeyboardResultAsync(name, arguments, settleMs,
+                    () => controller.TypeText(text)).ConfigureAwait(false);
             }
             case "key_press":
             {
                 var settleMs = SettleMilliseconds(arguments, 120);
-                controller.PressKeys(StringArray(arguments, "keys"));
-                await Task.Delay(settleMs).ConfigureAwait(false);
-                return await ActionResultAsync("key_press", arguments, 1400).ConfigureAwait(false);
+                var keys = StringArray(arguments, "keys");
+                return await KeyboardResultAsync(name, arguments, settleMs,
+                    () => controller.PressKeys(keys)).ConfigureAwait(false);
             }
             case "active_application":
                 return JsonResult(controller.ActiveApplication());
             case "activate_application":
             {
                 var settleMs = SettleMilliseconds(arguments, 350);
-                await controller.ActivateApplicationAsync(String(arguments, "application")
-                    ?? throw new VisualComputerUseException("application is required.")).ConfigureAwait(false);
-                await Task.Delay(settleMs).ConfigureAwait(false);
-                return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+                var application = String(arguments, "application")
+                    ?? throw new VisualComputerUseException("application is required.");
+                return await CaptureResultAsync(arguments, 1400, settleMs,
+                    () => controller.ActivateApplicationAsync(application)).ConfigureAwait(false);
             }
             case "list_shortcuts":
                 return JsonResult(ShortcutCatalog.List(
@@ -133,9 +138,12 @@ internal sealed class McpService(ComputerController controller)
         }
     }
 
-    private async Task<JsonObject> CaptureResultAsync(JsonObject arguments, int defaultMaxWidth)
+    private async Task<JsonObject> CaptureResultAsync(
+        JsonObject arguments, int defaultMaxWidth, int settleMs = 0, Func<Task>? action = null)
     {
-        var observation = await controller.ObserveAsync(CaptureOptions(arguments, defaultMaxWidth)).ConfigureAwait(false);
+        var options = CaptureOptions(arguments, defaultMaxWidth);
+        if (action is not null) needsObservation = true;
+        var observation = await controller.ObserveAsync(options, settleMs, action).ConfigureAwait(false);
         var metadata = JsonSerializer.SerializeToNode(observation.Metadata, JsonOptions)
             ?? throw new VisualComputerUseException("Could not serialize observation metadata.");
         var cursor = observation.Metadata.VirtualCursorGlobal;
@@ -144,8 +152,10 @@ internal sealed class McpService(ComputerController controller)
             ? "outside capture"
             : $"({observation.Metadata.CursorScreenshotPixel.X}, {observation.Metadata.CursorScreenshotPixel.Y})";
         var application = observation.Metadata.ActiveApplication;
-        var summary = $"Active application: {application.Name ?? "unknown"} ({application.Executable ?? "unknown"}). Virtual mouse global coordinate: ({cursor.X}, {cursor.Y}). Cursor screenshot pixel: {imagePixel}. Screenshot global region: x={region.X}, y={region.Y}, width={region.Width}, height={region.Height}. Global points per screenshot pixel: x={observation.Metadata.GlobalPointsPerScreenshotPixelX}, y={observation.Metadata.GlobalPointsPerScreenshotPixelY}. Cursor visualization: {observation.Metadata.CursorVisualization}. Exact metadata is in structuredContent.";
-        return new JsonObject
+        var response = observation.Metadata.VisualResponse;
+        var guidance = response is null ? "" : response.Guidance + " ";
+        var summary = guidance + $"Active application: {application.Name ?? "unknown"} ({application.Executable ?? "unknown"}). Virtual mouse global coordinate: ({cursor.X}, {cursor.Y}). Cursor screenshot pixel: {imagePixel}. Screenshot global region: x={region.X}, y={region.Y}, width={region.Width}, height={region.Height}. Global points per screenshot pixel: x={observation.Metadata.GlobalPointsPerScreenshotPixelX}, y={observation.Metadata.GlobalPointsPerScreenshotPixelY}. Cursor visualization: {observation.Metadata.CursorVisualization}. Exact metadata is in structuredContent.";
+        var result = new JsonObject
         {
             ["content"] = new JsonArray
             {
@@ -160,15 +170,21 @@ internal sealed class McpService(ComputerController controller)
             ["structuredContent"] = metadata.DeepClone(),
             ["isError"] = false
         };
+        if (action is not null) needsObservation = response?.State != "changed_stable";
+        return result;
     }
 
-    private async Task<JsonObject> ActionResultAsync(
-        string action,
-        JsonObject arguments,
-        int defaultMaxWidth)
+    private async Task<JsonObject> KeyboardResultAsync(
+        string action, JsonObject arguments, int settleMs, Action send)
     {
         if (Boolean(arguments, "capture_after", true))
-            return await CaptureResultAsync(arguments, defaultMaxWidth).ConfigureAwait(false);
+            return await CaptureResultAsync(arguments, 1400, settleMs, () =>
+            {
+                send();
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+        send();
+        await Task.Delay(settleMs).ConfigureAwait(false);
         return JsonResult(new
         {
             action,
@@ -549,6 +565,6 @@ internal sealed class McpService(ComputerController controller)
     {
         ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 5000,
         ["default"] = defaultValue,
-        ["description"] = "Delay after input before capturing the result."
+        ["description"] = "Minimum wait after input before returning a frame. Visual response checks may wait longer."
     };
 }
