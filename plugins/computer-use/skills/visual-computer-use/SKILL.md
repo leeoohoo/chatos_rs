@@ -42,5 +42,5 @@ Do not substitute one tool for another: `move_mouse` never clicks, an input even
 
 - Move and visually verify the AI cursor before every click.
 - The cyan center of the blue-purple orbit reticle is the click hotspot; the physical system pointer is unrelated.
-- Every action that can change layout or focus requires a fresh screenshot before the next target is chosen.
+- Every action that can change layout or focus requires a fresh screenshot before the next target is chosen. Use the action's returned screenshot when it already shows the new state clearly. Call `observe_screen` again if the image is absent, stale, still loading, ambiguous, or too tightly cropped.
 - Never claim success from an input event alone.

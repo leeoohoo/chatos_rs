@@ -266,11 +266,22 @@ actor ComputerController {
         return PointDTO(x: event.location.x, y: event.location.y)
     }
 
-    func observe(options: ObservationOptions) async throws -> CapturedObservation {
+    func observe(options: ObservationOptions, settleMS: Int = 0) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
             throw VisualComputerUseError.screenCapturePermissionRequired
         }
 
+        // Prepare the display list while the app settles. Do not sample pixels
+        // until the delay has elapsed and the current display bounds are known.
+        // Keep discovery close to capture even for long, caller-supplied delays.
+        let overlapMS = min(settleMS, 250)
+        try await wait(milliseconds: settleMS - overlapMS)
+        async let shareable = SCShareableContent.excludingDesktopWindows(
+            false,
+            onScreenWindowsOnly: true
+        )
+        try await wait(milliseconds: overlapMS)
+        try Task.checkCancellation()
         let allDisplays = try displays()
         let cursor = try virtualCursorPosition(in: allDisplays)
         let selected: DisplayDTO
@@ -341,10 +352,7 @@ actor ComputerController {
         }
         let captured: CGImage
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(
-                false,
-                onScreenWindowsOnly: true
-            )
+            let content = try await shareable
             guard let display = content.displays.first(where: {
                 $0.displayID == selected.id
             }) else {

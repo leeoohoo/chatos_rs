@@ -103,6 +103,9 @@ function readMcpHandshake() {
       JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
       JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "check_permissions", arguments: {} } }),
       JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "scroll", arguments: { delta_y: 1201 } } }),
+      // Invalid button and off-desktop point keep these negative cases safe on older workers.
+      JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "click", arguments: { button: "invalid", settle_ms: -1 } } }),
+      JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "move_mouse", arguments: { x: -100000, y: -100000, speed: "invalid" } } }),
     ];
     if (requireScreenObservation) {
       requests.push(JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "observe_screen", arguments: {} } }));
@@ -168,6 +171,12 @@ const permissionSnapshot = permissionResult?.structuredContent;
 for (const field of ["screenCaptureAvailable", "inputDesktopAvailable", "processElevated", "allGranted"]) {
   if (typeof permissionSnapshot?.[field] !== "boolean") {
     throw new Error(`Windows worker MCP check_permissions did not return boolean ${field}.`);
+  }
+}
+for (const [id, field] of [[6, "settle_ms"], [7, "speed"]]) {
+  const invalid = responses.find((response) => response.id === id)?.result;
+  if (!invalid?.isError || !invalid.content?.[0]?.text?.includes(field)) {
+    throw new Error(`Windows worker did not validate ${field} before executing the action.`);
   }
 }
 const invalidScroll = responses.find((response) => response.id === 4)?.result;

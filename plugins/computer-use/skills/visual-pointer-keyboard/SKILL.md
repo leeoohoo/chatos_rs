@@ -7,7 +7,7 @@ metadata:
 
 # Pointer and keyboard interaction
 
-For every pointer target: observe, locate, move, visually confirm the cyan hotspot, act, then verify the returned screenshot.
+For each pointer target, use a fresh screenshot to locate the control, move, visually confirm the cyan hotspot, act, and verify the returned screenshot. Leave motion settings at their fast defaults unless slower visible movement is requested. Use `speed: "smooth"` for demonstrations.
 
 - `click` has no coordinates and acts at the last verified virtual-cursor position.
 - Use one left click by default. Double, right, or repeated clicks require visible justification.
@@ -17,6 +17,6 @@ For every pointer target: observe, locate, move, visually confirm the cyan hotsp
 - Use platform-correct modifiers: macOS commonly uses `Command`, while Windows commonly uses `Control`. Prefer keys returned by `list_shortcuts`; do not blindly translate application-specific shortcuts.
 - Move the cursor over the intended scroll container. Use moderate 200–500 pixel deltas, verify direction and progress, and stop when the target appears or content no longer moves.
 
-After a modal, menu, autocomplete list, alert, navigation, or app activation, discard old coordinates and observe again. If an action is ambiguous, widen the observation and reacquire once rather than repeatedly clicking.
+After a modal, menu, autocomplete list, alert, navigation, or app activation, discard old coordinates. Inspect the action's screenshot first. Request another observation if the new state is unclear or has changed since capture. If an action is ambiguous, widen the observation and reacquire once rather than repeatedly clicking.
 
 Read [interaction examples](references/examples.md) for focus and recovery patterns.

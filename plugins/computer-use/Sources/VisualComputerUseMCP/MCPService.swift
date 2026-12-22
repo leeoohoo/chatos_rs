@@ -69,19 +69,16 @@ struct MCPService: Sendable {
                 duration: timing.duration,
                 steps: timing.steps
             )
-            try await controller.wait(milliseconds: timing.settleMS)
-            return try await captureResult(arguments, defaultMaxWidth: 1400)
+            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: timing.settleMS)
 
         case "click":
+            let settleMS = try Self.settleMilliseconds(arguments, default: 250)
             try await requireCursorInsideRequestedRegion(arguments)
             let button = Self.string(arguments, "button") ?? "left"
             let count = try Self.int(arguments, "count", default: 1)
             let interval = try Self.number(arguments, "interval", default: 0.10)
             _ = try await controller.click(button: button, count: count, interval: interval)
-            try await controller.wait(
-                milliseconds: try Self.settleMilliseconds(arguments, default: 250)
-            )
-            return try await captureResult(arguments, defaultMaxWidth: 1400)
+            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: settleMS)
 
         case "scroll":
             try await requireCursorInsideRequestedRegion(arguments)
@@ -100,39 +97,35 @@ struct MCPService: Sendable {
                 duration: timing.duration,
                 steps: timing.steps
             )
-            try await controller.wait(milliseconds: timing.settleMS)
-            return try await captureResult(arguments, defaultMaxWidth: 1400)
+            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: timing.settleMS)
 
         case "type_text":
+            let settleMS = try Self.settleMilliseconds(arguments, default: 80)
             guard let text = Self.string(arguments, "text") else {
                 throw VisualComputerUseError.invalidArgument("text is required.")
             }
             try await controller.typeText(text)
-            try await controller.wait(
-                milliseconds: try Self.settleMilliseconds(arguments, default: 80)
-            )
             return try await actionResult(
                 "type_text",
                 arguments: arguments,
-                defaultMaxWidth: 1400
+                settleMS: settleMS
             )
 
         case "key_press":
+            let settleMS = try Self.settleMilliseconds(arguments, default: 120)
             let keys = try Self.stringArray(arguments, "keys")
             try await controller.pressKeys(keys)
-            try await controller.wait(
-                milliseconds: try Self.settleMilliseconds(arguments, default: 120)
-            )
             return try await actionResult(
                 "key_press",
                 arguments: arguments,
-                defaultMaxWidth: 1400
+                settleMS: settleMS
             )
 
         case "active_application":
             return try await Self.jsonResult(controller.activeApplication())
 
         case "activate_application":
+            let settleMS = try Self.settleMilliseconds(arguments, default: 120)
             let bundleIdentifier = Self.string(arguments, "bundle_identifier")
             let application = Self.string(arguments, "application")
             guard (bundleIdentifier == nil) != (application == nil) else {
@@ -147,10 +140,7 @@ struct MCPService: Sendable {
                     bundleIdentifier: bundleIdentifier
                 )
             }
-            try await controller.wait(
-                milliseconds: try Self.settleMilliseconds(arguments, default: 120)
-            )
-            return try await captureResult(arguments, defaultMaxWidth: 1400)
+            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: settleMS)
 
         case "list_shortcuts":
             let app = await controller.activeApplication()
@@ -334,13 +324,15 @@ struct MCPService: Sendable {
 
     private func captureResult(
         _ arguments: [String: Value],
-        defaultMaxWidth: Int = 1600
+        defaultMaxWidth: Int = 1600,
+        settleMS: Int = 0
     ) async throws -> CallTool.Result {
         let observation = try await controller.observe(
             options: try Self.captureOptions(
                 arguments,
                 defaultMaxWidth: defaultMaxWidth
-            )
+            ),
+            settleMS: settleMS
         )
         return try Self.observationResult(observation)
     }
@@ -348,14 +340,12 @@ struct MCPService: Sendable {
     private func actionResult(
         _ action: String,
         arguments: [String: Value],
-        defaultMaxWidth: Int
+        settleMS: Int
     ) async throws -> CallTool.Result {
         if Self.bool(arguments, "capture_after", default: true) {
-            return try await captureResult(
-                arguments,
-                defaultMaxWidth: defaultMaxWidth
-            )
+            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: settleMS)
         }
+        try await controller.wait(milliseconds: settleMS)
         let receipt = ActionReceiptDTO(
             action: action,
             screenshotReturned: false,

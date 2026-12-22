@@ -78,13 +78,16 @@ internal sealed class McpService(ComputerController controller)
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
             }
             case "click":
+            {
+                var settleMs = SettleMilliseconds(arguments, 250);
                 RequireCursorInsideRequestedRegion(arguments);
                 await controller.ClickAsync(
                     String(arguments, "button") ?? "left",
                     Integer(arguments, "count", 1),
                     Number(arguments, "interval", 0.10)).ConfigureAwait(false);
-                await SettleAsync(arguments, 250).ConfigureAwait(false);
+                await Task.Delay(settleMs).ConfigureAwait(false);
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+            }
             case "scroll":
             {
                 RequireCursorInsideRequestedRegion(arguments);
@@ -97,21 +100,30 @@ internal sealed class McpService(ComputerController controller)
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
             }
             case "type_text":
+            {
+                var settleMs = SettleMilliseconds(arguments, 80);
                 controller.TypeText(String(arguments, "text")
                     ?? throw new VisualComputerUseException("text is required."));
-                await SettleAsync(arguments, 80).ConfigureAwait(false);
+                await Task.Delay(settleMs).ConfigureAwait(false);
                 return await ActionResultAsync("type_text", arguments, 1400).ConfigureAwait(false);
+            }
             case "key_press":
+            {
+                var settleMs = SettleMilliseconds(arguments, 120);
                 controller.PressKeys(StringArray(arguments, "keys"));
-                await SettleAsync(arguments, 120).ConfigureAwait(false);
+                await Task.Delay(settleMs).ConfigureAwait(false);
                 return await ActionResultAsync("key_press", arguments, 1400).ConfigureAwait(false);
+            }
             case "active_application":
                 return JsonResult(controller.ActiveApplication());
             case "activate_application":
+            {
+                var settleMs = SettleMilliseconds(arguments, 350);
                 await controller.ActivateApplicationAsync(String(arguments, "application")
                     ?? throw new VisualComputerUseException("application is required.")).ConfigureAwait(false);
-                await SettleAsync(arguments, 350).ConfigureAwait(false);
+                await Task.Delay(settleMs).ConfigureAwait(false);
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+            }
             case "list_shortcuts":
                 return JsonResult(ShortcutCatalog.List(
                     controller.ActiveApplication(),
@@ -259,9 +271,6 @@ internal sealed class McpService(ComputerController controller)
             ["settle_ms"] = SettleProperty(preset.SettleMs)
         }, CaptureProperties(1400));
     }
-
-    private static Task SettleAsync(JsonObject arguments, int fallback) =>
-        Task.Delay(SettleMilliseconds(arguments, fallback));
 
     private static int SettleMilliseconds(JsonObject arguments, int fallback)
     {

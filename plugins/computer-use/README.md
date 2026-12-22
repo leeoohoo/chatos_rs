@@ -196,7 +196,7 @@ globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY
 }
 ```
 
-动作工具还支持 `settle_ms`，用于控制事件发出后到截图之间的等待时间。默认值按动作设为 60–250 ms；界面已经稳定时可调低，网络页面或动画较慢时可调高。
+动作工具还支持 `settle_ms`，用于控制事件发出后到截图之间的等待时间。macOS 默认按动作等待 60–250 ms。等待期间并行准备显示器列表，等到指定时间后才截取新画面。若动作返回的截图已清晰显示最新状态，可以直接用它定位下一目标。若界面仍在加载、焦点变化或截图范围不足，应重新观察。
 
 `key_press` 和 `type_text` 额外支持 `capture_after`，默认仍为 `true`。只有在前台应用与焦点刚刚确认、而且步骤是确定性的中间操作时才应设为 `false`，例如连续执行 `Command+A`、`Command+C`；导航、粘贴、提交、打开新界面和最终写入结果必须保留截图。`move_mouse`、`click`、`scroll` 始终返回截图，不提供跳过开关，因此点击精度与滚动观察不会被快速模式削弱。
 
