@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Required Notice: Copyright (c) 2025 AI Chat Team
 
+import shlex
 import unittest
 from pathlib import Path
 
@@ -14,9 +15,18 @@ class LocalAgentStartupCIPolicyTests(unittest.TestCase):
         build = mac.index('build --locked -p chatos_local_agent_host')
         snapshot = mac.index('cp "$ROOT_DIR/target-shared/debug/chatos_local_agent_host" "$CHATOS_LOCAL_AGENT_HOST_PATH"')
         self.assertLess(build, snapshot)
-        self.assertLess(snapshot, mac.index('test -p chatos_client_storage'))
         self.assertLess(snapshot, mac.index('run_swiftpm test'))
-        self.assertIn('test -p chatos_client_storage --lib', mac)
+        # Restricting Cargo to --lib skips tests/device.rs and tests/lease.rs.
+        tested_packages = set()
+        for line in mac[snapshot:].splitlines():
+            if '"${CARGO[@]}" test ' not in line:
+                continue
+            args = shlex.split(line.rstrip(')'), comments=True)
+            if '--lib' in args or '--no-run' in args:
+                continue
+            tested_packages.update(name for flag, name in zip(args, args[1:]) if flag == '-p')
+        for package in ('chatos_client_storage', 'chatos_memory_core', 'chatos_desktop_postgres'):
+            self.assertIn(package, tested_packages)
         self.assertIn('CHATOS_REQUIRE_NATIVE_HOST_TESTS=1', mac)
         self.assertIn('test -x "$CHATOS_LOCAL_AGENT_HOST_PATH"', mac)
         self.assertLess(mac.index('build --manifest-path plugins/browser/Cargo.toml -p browser-cdp-cli'), mac.index('run_swiftpm test'))
