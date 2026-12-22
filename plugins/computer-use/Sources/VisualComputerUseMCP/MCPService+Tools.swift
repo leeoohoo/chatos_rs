@@ -1,0 +1,305 @@
+import MCP
+
+extension MCPService {
+    static let tools: [Tool] = baseTools.map(skillGatedTool)
+
+    private static let baseTools: [Tool] = [
+        Tool(
+            name: "check_permissions",
+            title: "Check macOS permissions",
+            description: "Check Screen Recording, Accessibility and displayStatus without prompting. Returns each permission's purpose, System Settings deep link, the exact app or executable macOS must authorize, whether a stable app-bundle identity is in use, and restart guidance.",
+            inputSchema: objectSchema(),
+            annotations: .init(readOnlyHint: true, openWorldHint: false)
+        ),
+        Tool(
+            name: "request_permissions",
+            title: "Request macOS permissions",
+            description: "Show a native macOS onboarding window for Screen Recording and/or Accessibility. Each card explains why the permission is needed, opens the exact System Settings page, reveals the authorization target in Finder, polls for completion, and explains when the MCP must be reconnected.",
+            inputSchema: objectSchema(properties: [
+                "screen_recording": .object(["type": "boolean", "default": true]),
+                "accessibility": .object(["type": "boolean", "default": true])
+            ]),
+            annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false)
+        ),
+        Tool(
+            name: "observe_screen",
+            title: "Observe screen",
+            description: "Capture a real display or global-point region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
+            inputSchema: objectSchema(properties: receiptProperties(defaultMaxWidth: 1600, acceptsObservation: false)),
+            annotations: .init(readOnlyHint: true, openWorldHint: false)
+        ),
+        Tool(
+            name: "move_mouse",
+            title: "Move mouse and observe",
+            description: "Move only the server-rendered, non-system AI orbit reticle to a global point and return a screenshot. If region is provided, the target must be inside it so the returned crop contains the cyan center hotspot. This does not move the physical macOS cursor.",
+            inputSchema: objectSchema(
+                properties: mergedProperties([
+                    "x": .object(["type": "number"]),
+                    "y": .object(["type": "number"])
+                ], mergedProperties(motionProperties(.move), captureProperties(defaultMaxWidth: 1400))),
+                required: ["x", "y"]
+            ),
+            annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true)
+        ),
+        Tool(
+            name: "click",
+            title: "Click and observe",
+            description: "Post a real CoreGraphics click at the cyan center of the current AI orbit reticle, wait for the UI, and return a screenshot. Call move_mouse and visually verify before each click. Reuse the crop and image width. A missing or changed target blocks the click.",
+            inputSchema: objectSchema(properties: mergedProperties([
+                "button": .object(["type": "string", "enum": ["left", "right", "middle"], "default": "left"]),
+                "count": .object(["type": "integer", "minimum": 1, "maximum": 3, "default": 1]),
+                "interval": .object(["type": "number", "minimum": 0, "maximum": 1, "default": 0.10]),
+                "settle_ms": settleProperty(default: 250)
+            ], receiptProperties(defaultMaxWidth: 1400))),
+            annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
+        ),
+        Tool(
+            name: "scroll",
+            title: "Scroll and observe",
+            description: "Post a smooth sequence of pixel-based CoreGraphics scroll-wheel events at the virtual pointer, then return a fresh screenshot. Positive delta_y scrolls up; negative scrolls down. Use about 200-500 pixels for a normal scroll, observe the result, and repeat instead of attempting one large jump.",
+            inputSchema: objectSchema(
+                properties: mergedProperties([
+                    "delta_y": .object([
+                        "type": "integer",
+                        "minimum": -1200,
+                        "maximum": 1200,
+                        "description": "Vertical distance in pixels. Positive scrolls up; negative scrolls down. Prefer 200-500 pixels per observation."
+                    ]),
+                    "delta_x": .object([
+                        "type": "integer",
+                        "minimum": -1200,
+                        "maximum": 1200,
+                        "default": 0,
+                        "description": "Horizontal distance in pixels."
+                    ])
+                ], mergedProperties(motionProperties(.scroll), captureProperties(defaultMaxWidth: 1400))),
+                required: ["delta_y"]
+            ),
+            annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true)
+        ),
+        Tool(
+            name: "type_text",
+            title: "Type text and observe",
+            description: "Enter Unicode text through real CoreGraphics keyboard events without changing the clipboard, then optionally observe. This does not inspect or modify DOM, accessibility UI trees, or application internals.",
+            inputSchema: objectSchema(
+                properties: mergedProperties([
+                    "text": .object(["type": "string"]),
+                    "settle_ms": settleProperty(default: 80),
+                    "capture_after": captureAfterProperty()
+                ], receiptProperties(defaultMaxWidth: 1400)),
+                required: ["text"]
+            ),
+            annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
+        ),
+        Tool(
+            name: "key_press",
+            title: "Press shortcut and observe",
+            description: "Press one real key with optional modifiers. Keep capture_after enabled for navigation or visible state changes; set it to false only for deterministic intermediate chords such as select-all or copy when the app and focus were just verified.",
+            inputSchema: objectSchema(
+                properties: mergedProperties([
+                    "keys": .object([
+                        "type": "array",
+                        "items": .object(["type": "string"]),
+                        "minItems": 1
+                    ]),
+                    "settle_ms": settleProperty(default: 120),
+                    "capture_after": captureAfterProperty()
+                ], receiptProperties(defaultMaxWidth: 1400)),
+                required: ["keys"]
+            ),
+            annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
+        ),
+        Tool(
+            name: "active_application",
+            title: "Get active application",
+            description: "Return public foreground process metadata and the first visible standard window ID, frame, sharing status and available title without inspecting its UI tree or internal state.",
+            inputSchema: objectSchema(),
+            annotations: .init(readOnlyHint: true, openWorldHint: false)
+        ),
+        Tool(
+            name: "activate_application",
+            title: "Activate application and observe",
+            description: "Activate a running application by its exact visible name, executable name, or bundle id; alternatively launch or activate an installed application with bundle_identifier. Provide exactly one identifier, then verify the returned screenshot.",
+            inputSchema: activationSchema(),
+            annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true)
+        ),
+        Tool(
+            name: "list_shortcuts",
+            title: "List known shortcuts",
+            description: "List public or user-configured shortcuts for the frontmost application. Execute the returned keys with key_press.",
+            inputSchema: objectSchema(properties: [
+                "query": .object(["type": "string", "description": "Optional id, title, description, or key filter."])
+            ]),
+            annotations: .init(readOnlyHint: true, openWorldHint: false)
+        )
+    ]
+
+    private static func skillGatedTool(_ tool: Tool) -> Tool {
+        let requiredSkills = ["visual-computer-use", specialistSkill(for: tool.name)]
+        var metadata = tool._meta?.fields ?? [:]
+        metadata["chatos/skillGate"] = .object([
+            "allOf": .array(requiredSkills.map(Value.string))
+        ])
+
+        return Tool(
+            name: tool.name,
+            title: tool.title,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            annotations: tool.annotations,
+            outputSchema: tool.outputSchema,
+            icons: tool.icons,
+            _meta: Metadata(additionalFields: metadata)
+        )
+    }
+
+    private static func specialistSkill(for toolName: String) -> String {
+        switch toolName {
+        case "check_permissions", "request_permissions":
+            return "visual-safety-verification"
+        case "observe_screen", "move_mouse":
+            return "visual-observation-targeting"
+        case "active_application", "activate_application", "list_shortcuts":
+            return "visual-application-focus"
+        default:
+            return "visual-pointer-keyboard"
+        }
+    }
+
+    private static func receiptProperties(defaultMaxWidth: Int, acceptsObservation: Bool = true) -> [String: Value] {
+        mergedProperties(["wait_for_text": .object([
+            "type": "string", "minLength": 2, "maxLength": 128,
+            "description": "Optional exact new receipt line expected in this app and crop. Local OCR checks two frames. Input stops if already present. After timeout use observe_screen. Never guess a receipt or use a secret."
+        ])], captureProperties(defaultMaxWidth: defaultMaxWidth, acceptsObservation: acceptsObservation))
+    }
+
+    private static func captureProperties(
+        defaultMaxWidth: Int = 1600,
+        acceptsObservation: Bool = true
+    ) -> [String: Value] {
+        var properties: [String: Value] = [
+            "display_id": .object([
+                "type": "integer",
+                "minimum": 0,
+                "description": "Optional CGDirectDisplayID returned by a prior observation. Use 0 or omit this field to select automatically from the requested region, virtual cursor, or main display. Never guess a positive display id."
+            ]),
+            "region": .object([
+                "type": "object",
+                "description": "Optional capture rectangle in global macOS point coordinates. It must fit within one display.",
+                "properties": .object([
+                    "x": .object(["type": "number"]),
+                    "y": .object(["type": "number"]),
+                    "width": .object(["type": "number", "exclusiveMinimum": 0]),
+                    "height": .object(["type": "number", "exclusiveMinimum": 0])
+                ]),
+                "required": .array(["x", "y", "width", "height"].map(Value.string)),
+                "additionalProperties": false
+            ]),
+            "max_image_width": .object([
+                "type": "integer",
+                "anyOf": .array([
+                    .object(["const": 0]),
+                    .object(["minimum": 320, "maximum": 8192])
+                ]),
+                "default": .int(defaultMaxWidth),
+                "description": "Maximum encoded width. Use 0 for native capture width; nonzero values must be at least 320."
+            ]),
+            "image_format": .object([
+                "type": "string",
+                "enum": .array(["jpeg", "png"].map(Value.string)),
+                "default": "jpeg"
+            ]),
+            "jpeg_quality": .object([
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 1,
+                "default": 0.82,
+                "description": "JPEG quality; ignored when image_format is png."
+            ])
+        ]
+        if acceptsObservation {
+            properties["observation_id"] = .object([
+                "type": "string",
+                "description": "Pass the observationID of the screenshot used for this decision. A stale or consumed observation blocks execution. Omit after capture_after=false."
+            ])
+        }
+        return properties
+    }
+
+    private static func mergedProperties(
+        _ first: [String: Value],
+        _ second: [String: Value]
+    ) -> [String: Value] {
+        first.merging(second) { current, _ in current }
+    }
+
+    private static func motionProperties(_ motion: Motion) -> [String: Value] {
+        let preset = motion.timing(smooth: false)
+        return [
+            "speed": .object([
+                "type": "string", "enum": .array(["fast", "smooth"]), "default": "fast",
+                "description": "Use smooth for slower visible motion. Explicit duration and steps override the preset."
+            ]),
+            "duration": .object([
+                "type": "number", "default": .double(preset.duration), "minimum": 0, "maximum": 3,
+                "description": "Animation duration in seconds."
+            ]),
+            "steps": .object(["type": "integer", "default": .int(preset.steps), "minimum": 2, "maximum": 80]),
+            "settle_ms": settleProperty(default: preset.settleMS)
+        ]
+    }
+
+    private static func settleProperty(default defaultValue: Int) -> Value {
+        .object([
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "default": .int(defaultValue),
+            "description": "Minimum wait after input before returning a frame. Visual response checks may wait longer."
+        ])
+    }
+
+    private static func captureAfterProperty() -> Value {
+        .object([
+            "type": "boolean",
+            "default": true,
+            "description": "Return the usual post-action screenshot. Set false only for a deterministic intermediate keyboard step when focus and the active app were just visually verified; the next state-changing step must still be observed."
+        ])
+    }
+
+    private static func objectSchema(
+        properties: [String: Value] = [:],
+        required: [String] = []
+    ) -> Value {
+        var schema: [String: Value] = [
+            "type": "object",
+            "properties": .object(properties),
+            "additionalProperties": false
+        ]
+        if !required.isEmpty {
+            schema["required"] = .array(required.map(Value.string))
+        }
+        return .object(schema)
+    }
+
+    private static func activationSchema() -> Value {
+        var schema = objectSchema(properties: mergedProperties([
+            "application": .object([
+                "type": "string",
+                "description": "Exact visible name, executable name, or bundle id of a running application, such as QQMusic or com.tencent.QQMusicMac."
+            ]),
+            "bundle_identifier": .object([
+                "type": "string",
+                "description": "Bundle identifier of an installed application to launch or activate, such as com.apple.Notes."
+            ]),
+            "settle_ms": settleProperty(default: 120)
+        ], captureProperties(defaultMaxWidth: 1400)))
+        guard var object = schema.objectValue else { return schema }
+        object["oneOf"] = .array([
+            .object(["required": .array([.string("application")])]),
+            .object(["required": .array([.string("bundle_identifier")])])
+        ])
+        schema = .object(object)
+        return schema
+    }
+}
