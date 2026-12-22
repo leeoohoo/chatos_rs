@@ -101,24 +101,8 @@ BUILD_MANIFEST="$APP_PATH.build-manifest.json"
   --app "$APP_PATH" \
   --manifest "$BUILD_MANIFEST" \
   --require-symbols
-SIGNED_EXECUTABLES=(
-  "$APP_PATH/Contents/MacOS/ChatOSSwift"
-  "$APP_PATH/Contents/MacOS/chatos_local_agent_host"
-  "$APP_PATH/Contents/MacOS/ChatOSMediaWorker"
-  "$APP_PATH/Contents/MacOS/ChatOSCodeReadWorker"
-  "$APP_PATH/Contents/MacOS/ChatOSAgentWorker"
-  "$APP_PATH/Contents/MacOS/chatos_voice_worker"
-  "$APP_PATH/Contents/Frameworks/libonnxruntime.1.24.4.dylib"
-  "$APP_PATH/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
-  "$APP_PATH/Contents/Resources/Tools/darwin-arm64/rg"
-  "$APP_PATH/Contents/Resources/Tools/darwin-arm64/ps"
-)
-while IFS= read -r -d '' bundled_file; do
-  if [[ $(file -b "$bundled_file") == *Mach-O* ]] && (( ${SIGNED_EXECUTABLES[(Ie)$bundled_file]} == 0 )); then
-    echo "Release App contains an unmanaged Mach-O file; add it to the explicit inner-signing manifest: $bundled_file" >&2
-    exit 1
-  fi
-done < <(find "$APP_PATH/Contents" -type f -print0)
+source "$SCRIPT_DIR/release-binaries.zsh"
+chatos_release_binaries "$APP_PATH"
 for executable in "${SIGNED_EXECUTABLES[@]}"; do
   if [[ ! -f "$executable" ]]; then
     echo "Release App is missing a required signed executable: $executable" >&2

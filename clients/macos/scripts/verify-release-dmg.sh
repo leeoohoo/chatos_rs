@@ -80,18 +80,8 @@ LOCAL_AGENT_HOST="$INSTALLED_APP/Contents/MacOS/chatos_local_agent_host"
 MEDIA_WORKER="$INSTALLED_APP/Contents/MacOS/ChatOSMediaWorker"
 CODE_READ_WORKER="$INSTALLED_APP/Contents/MacOS/ChatOSCodeReadWorker"
 AGENT_WORKER="$INSTALLED_APP/Contents/MacOS/ChatOSAgentWorker"
-SIGNED_EXECUTABLES=(
-  "$EXECUTABLE"
-  "$LOCAL_AGENT_HOST"
-  "$MEDIA_WORKER"
-  "$CODE_READ_WORKER"
-  "$AGENT_WORKER"
-  "$INSTALLED_APP/Contents/MacOS/chatos_voice_worker"
-  "$INSTALLED_APP/Contents/Frameworks/libonnxruntime.1.24.4.dylib"
-  "$INSTALLED_APP/Contents/Frameworks/libsherpa-onnx-c-api.dylib"
-  "$INSTALLED_APP/Contents/Resources/Tools/darwin-arm64/rg"
-  "$INSTALLED_APP/Contents/Resources/Tools/darwin-arm64/ps"
-)
+source "$SCRIPT_DIR/release-binaries.zsh"
+chatos_release_binaries "$INSTALLED_APP"
 for executable in "${SIGNED_EXECUTABLES[@]}"; do
   if [[ ! -x "$executable" || $(lipo -archs "$executable") != "arm64" ]]; then
     echo "Installed release contains a missing or non-arm64 executable: $executable" >&2
@@ -115,6 +105,7 @@ if "$AGENT_WORKER" >"$TEST_ROOT/agent-worker.log" 2>&1; then
 fi
 
 env \
+  HOME="$SMOKE_ROOT" \
   CFFIXED_USER_HOME="$SMOKE_ROOT" \
   CHATOS_BUILD_SMOKE_TEST=1 \
   CHATOS_BUILD_SMOKE_TEST_EXIT_AFTER_SECONDS=6 \

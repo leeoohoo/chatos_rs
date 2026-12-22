@@ -356,6 +356,31 @@ class BaselineTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertIn(b"arm64", result.stderr)
 
+    def test_release_binaries_cover_postgres_and_reject_unlisted_libraries(self):
+        scripts = Path(__file__).resolve().parents[1]
+        command = ["/bin/zsh", "-euc", '''
+            source "$1"
+            chatos_release_binaries "$2"
+            printf '%s\\n' "${SIGNED_EXECUTABLES[@]}"
+        ''', "test", str(scripts / "release-binaries.zsh")]
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Test App.app"
+            contents = app / "Contents"
+            pg = contents / "Resources/Tools/darwin-arm64/postgresql"
+            (pg / "lib").mkdir(parents=True)
+            command.append(str(app))
+            result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=10)
+            binaries = result.stdout.splitlines()
+            self.assertEqual(len(binaries), len(set(binaries)))
+            for component in (contents / "MacOS/chatos_desktop_postgres", pg / "bin/postgres",
+                              pg / "bin/initdb", pg / "bin/pg_ctl", pg / "lib/libpq.5.dylib",
+                              pg / "lib/postgresql/plpgsql.dylib"):
+                self.assertIn(str(component), binaries)
+            (pg / "lib/unlisted.dylib").write_bytes(Path("/usr/bin/true").read_bytes())
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unmanaged Mach-O", result.stderr)
+
     def test_distribution_entry_rejects_missing_team_and_incorrect_identity(self):
         scripts = Path(__file__).resolve().parents[1]
         environment = dict(os.environ)
