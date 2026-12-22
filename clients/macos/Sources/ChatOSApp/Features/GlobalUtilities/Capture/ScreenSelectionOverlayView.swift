@@ -11,16 +11,24 @@ final class ScreenSelectionOverlayView: NSView {
     private let frozenImage: NSImage?
     private let instructionText: String
 
-    init(frozenImage: CGImage? = nil, isEnglish: Bool) {
+    init(frozenImage: CGImage? = nil, isEnglish: Bool, hasNonSharedWindow: Bool = false) {
         self.frozenImage = frozenImage.map {
             NSImage(
                 cgImage: $0,
                 size: NSSize(width: $0.width, height: $0.height)
             )
         }
-        instructionText = isEnglish
+        let instruction = isEnglish
             ? "Drag to select an area  ·  Esc to cancel"
             : "拖动选择截图区域  ·  Esc 取消"
+        if hasNonSharedWindow {
+            let warning = isEnglish
+                ? "A window may be missing. Check for content behind it."
+                : "当前应用有窗口禁止共享，截图可能显示后方内容"
+            instructionText = warning + "\n" + instruction
+        } else {
+            instructionText = instruction
+        }
         super.init(frame: .zero)
     }
 
@@ -89,12 +97,18 @@ final class ScreenSelectionOverlayView: NSView {
 
     private func drawInstruction() {
         let text = instructionText
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 14, weight: .medium),
             .foregroundColor: NSColor.white,
-            .backgroundColor: NSColor.black.withAlphaComponent(0.58),
+            .paragraphStyle: style,
         ]
-        let size = text.size(withAttributes: attributes)
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let size = text.boundingRect(
+            with: NSSize(width: max(1, bounds.width - 40), height: .greatestFiniteMagnitude),
+            options: options, attributes: attributes
+        ).integral.size
         let rect = NSRect(
             x: bounds.midX - size.width / 2 - 12,
             y: bounds.midY - size.height / 2 - 8,
@@ -104,10 +118,7 @@ final class ScreenSelectionOverlayView: NSView {
         let background = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         NSColor.black.withAlphaComponent(0.58).setFill()
         background.fill()
-        text.draw(
-            at: NSPoint(x: rect.minX + 12, y: rect.minY + 8),
-            withAttributes: attributes.merging([.backgroundColor: NSColor.clear]) { _, new in new }
-        )
+        text.draw(with: rect.insetBy(dx: 12, dy: 8), options: options, attributes: attributes)
     }
 
     private func drawDimensions(for rect: NSRect) {

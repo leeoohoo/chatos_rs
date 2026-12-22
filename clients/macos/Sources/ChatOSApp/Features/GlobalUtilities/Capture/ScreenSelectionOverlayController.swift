@@ -123,6 +123,7 @@ final class ScreenSelectionOverlayController {
     func present() {
         guard windows.isEmpty else { return }
         isFinishing = false
+        let restrictedFrames = Self.nonSharedForegroundWindows()
 
         for screen in NSScreen.screens {
             guard let displayID = Self.displayID(for: screen),
@@ -137,7 +138,8 @@ final class ScreenSelectionOverlayController {
             window.setFrame(screen.frame, display: false)
             let view = ScreenSelectionOverlayView(
                 frozenImage: frozenImage,
-                isEnglish: isEnglish
+                isEnglish: isEnglish,
+                hasNonSharedWindow: restrictedFrames.contains { $0.intersects(CGDisplayBounds(displayID)) }
             )
             view.frame = NSRect(origin: .zero, size: screen.frame.size)
             view.autoresizingMask = [.width, .height]
@@ -178,6 +180,32 @@ final class ScreenSelectionOverlayController {
         // Do not make the selection panel key. Transient windows in the app
         // being captured commonly close as soon as their key window resigns.
         windows.forEach { $0.orderFrontRegardless() }
+    }
+
+    // ScreenCaptureKit can return the desktop behind an unshared window.
+    // Inspect metadata before presenting our own panels. Only the selection
+    // overlay receives the warning, never the image used for export.
+    private static func nonSharedForegroundWindows() -> [CGRect] {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let windows = CGWindowListCopyWindowInfo(
+                  [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+              ) as? [[String: Any]] else { return [] }
+        return nonSharedFrames(pid: pid, windows: windows)
+    }
+
+    static func nonSharedFrames(pid: pid_t, windows: [[String: Any]]) -> [CGRect] {
+        // A full-screen app may expose a shared title bar and a separate
+        // non-shared document. Check every visible standard window.
+        windows.compactMap { window in
+            guard (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (window[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0,
+                  (window[kCGWindowSharingState as String] as? NSNumber)?.uint32Value
+                      == CGWindowSharingType.none.rawValue,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds), !frame.isEmpty else { return nil }
+            return frame
+        }
     }
 
     func cancel() {

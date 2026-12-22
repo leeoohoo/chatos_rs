@@ -5,6 +5,25 @@ import Testing
 @MainActor
 struct ScreenSelectionOverlayViewTests {
     @Test
+    func sharedTitleBarDoesNotHideTheScreenCaptureWarning() {
+        let left = CGRect(x: -1920, y: 30, width: 1920, height: 1050)
+        let right = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        func window(_ rect: CGRect, pid: Int = 9, shared: Bool = false,
+                    layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer,
+             kCGWindowAlpha as String: alpha, kCGWindowBounds as String: rect.dictionaryRepresentation,
+             kCGWindowSharingState as String: shared ? 1 : 0]
+        }
+        let frames = ScreenSelectionOverlayController.nonSharedFrames(pid: 9, windows: [
+            window(CGRect(x: -1920, y: 0, width: 1920, height: 32), shared: true),
+            window(left), window(right, pid: 99), window(right, layer: 3),
+            window(right, alpha: 0), window(.zero), window(right, shared: true)
+        ])
+        #expect(frames == [left])
+        #expect(!frames.contains { $0.intersects(right) })
+    }
+
+    @Test
     func regionModeCompletesOnNormalMouseUp() throws {
         let view = ScreenSelectionOverlayView(isEnglish: false)
         var completionCount = 0
