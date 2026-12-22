@@ -374,16 +374,18 @@ extension ComputerController {
         return false
     }
 
-    static func applicationDTO(
-        _ application: NSRunningApplication?
-    ) -> ActiveApplicationDTO {
-        let processIdentifier = application?.processIdentifier
-        let windows = CGWindowListCopyWindowInfo(
+    static func onScreenWindows() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], CGWindowID(0)
         ) as? [[String: Any]] ?? []
-        return applicationDTO(
+    }
+
+    static func applicationDTO(
+        _ application: NSRunningApplication?, windows: [[String: Any]] = onScreenWindows()
+    ) -> ActiveApplicationDTO {
+        applicationDTO(
             name: application?.localizedName, bundle: application?.bundleIdentifier,
-            pid: processIdentifier, windows: windows
+            pid: application?.processIdentifier, windows: windows
         )
     }
 
@@ -391,11 +393,9 @@ extension ComputerController {
         name: String?, bundle: String?, pid: Int32?, windows: [[String: Any]]
     ) -> ActiveApplicationDTO {
         let window = pid.flatMap { frontmostWindow(processIdentifier: $0, windowInfo: windows) }
-        let frame = (window?[kCGWindowBounds as String] as? NSDictionary)
-            .flatMap { CGRect(dictionaryRepresentation: $0) }
+        let frame = window.flatMap(windowBounds)
             .map { RectDTO(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
-        let restricted = (window?[kCGWindowSharingState as String] as? NSNumber)
-            .map { $0.uint32Value == CGWindowSharingType.none.rawValue }
+        let restricted = window.flatMap(sharingDisabled)
         return ActiveApplicationDTO(
             name: name, bundleIdentifier: bundle, processIdentifier: pid,
             windowID: (window?[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
@@ -404,12 +404,47 @@ extension ComputerController {
         )
     }
 
-    private static func frontmostWindow(processIdentifier: Int32, windowInfo: [[String: Any]]) -> [String: Any]? {
-        // Untitled sheets are separate targets. Never borrow a title from behind them.
-        windowInfo.first {
-            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == processIdentifier &&
-                ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+    private static func windowBounds(_ window: [String: Any]) -> CGRect? {
+        (window[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+    }
+
+    private static func sharingDisabled(_ window: [String: Any]) -> Bool? {
+        (window[kCGWindowSharingState as String] as? NSNumber).map {
+            $0.uint32Value == CGWindowSharingType.none.rawValue
         }
+    }
+
+    private static func isStandardWindow(_ window: [String: Any]) -> Bool {
+        (window[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 &&
+            (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue != 0
+    }
+
+    static func validatePointer(_ point: PointDTO, windows: [[String: Any]]) throws {
+        // The actual pointer destination can belong to another process or
+        // lie outside a visible dialog. Check the stack in front-to-back order.
+        let location = CGPoint(x: point.x, y: point.y)
+        guard let hit = windows.first(where: {
+            isStandardWindow($0) && windowBounds($0)?.contains(location) == true
+        }), sharingDisabled(hit) == true else { return }
+        throw VisualComputerUseError.invalidArgument(
+            "Input not sent. The window under the pointer disables sharing. Its contents may be missing from the screenshot."
+        )
+    }
+
+    private static func frontmostWindow(processIdentifier: Int32, windowInfo: [[String: Any]]) -> [String: Any]? {
+        var windows = windowInfo.lazy.filter {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == processIdentifier && isStandardWindow($0)
+        }.makeIterator()
+        // Full-screen apps can expose the title bar as a separate shareable
+        // window touching the protected content. Preserve real modal sheets.
+        guard let first = windows.next() else { return nil }
+        if sharingDisabled(first) != true, let bar = windowBounds(first), bar.height <= 64,
+           let next = windows.next(), sharingDisabled(next) == true, let body = windowBounds(next),
+           body.height > bar.height, body.minX == bar.minX, body.width == bar.width,
+           abs(body.minY - bar.maxY) <= 4 {
+            return next
+        }
+        return first
     }
 
     private static func title(of window: [String: Any]?) -> String? {

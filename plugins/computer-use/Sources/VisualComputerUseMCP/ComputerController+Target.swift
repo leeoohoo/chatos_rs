@@ -88,8 +88,12 @@ struct ObservedDesktop: Equatable, Sendable {
 }
 
 extension ComputerController {
-    func currentDesktop() async throws -> ObservedDesktop {
-        let app = await activeApplication()
+    func currentDesktop(pointer: PointDTO?) async throws -> ObservedDesktop {
+        let app = try await MainActor.run {
+            let windows = Self.onScreenWindows()
+            if let pointer { try Self.validatePointer(pointer, windows: windows) }
+            return Self.applicationDTO(NSWorkspace.shared.frontmostApplication, windows: windows)
+        }
         return try ObservedDesktop(app: app, displays: displays(), revision: .current())
     }
 }

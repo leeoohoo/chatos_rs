@@ -422,7 +422,7 @@ actor MCPService {
             // Read the verified point without reinitializing a lost cursor
             // from the user's physical mouse after a display disconnect.
             let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : nil
-            let current = try await controller.currentDesktop()
+            let current = try await controller.currentDesktop(pointer: pointer)
             if keyboard {
                 try Self.requireKeyboardTarget(observed: observedDesktop?.pid, current: current.pid)
             }

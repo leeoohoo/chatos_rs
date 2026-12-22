@@ -101,3 +101,29 @@ import Testing
     try hidden.validate(hidden, pointer: .init(x: 50, y: 10))
     try visible.validate(visible)
 }
+
+@Test func sharedTitleBarCannotAuthorizeProtectedContent() throws {
+    func window(_ id: Int, _ frame: CGRect, shared: Bool, owner: Int = 42) -> [String: Any] {
+        [
+            kCGWindowOwnerPID as String: owner, kCGWindowNumber as String: id,
+            kCGWindowBounds as String: frame.dictionaryRepresentation, kCGWindowLayer as String: 0,
+            kCGWindowSharingState as String: shared ? 1 : 0
+        ]
+    }
+    let bar = window(1, CGRect(x: -2560, y: 0, width: 2560, height: 32), shared: true)
+    let body = window(2, CGRect(x: -2560, y: 30, width: 2560, height: 1570), shared: false)
+    let sheet = window(3, CGRect(x: -1900, y: 210, width: 640, height: 560), shared: true)
+    let app = ComputerController.applicationDTO(name: nil, bundle: nil, pid: 42, windows: [bar, body])
+    #expect(app.windowSharingDisabled == true && app.windowID == 2)
+    let target = ObservedDesktop(app: app, displays: [], revision: .init(session: 0, input: 0, pointer: 0))
+    #expect(throws: VisualComputerUseError.self) { try target.validate(target) }
+
+    let dialog = ComputerController.applicationDTO(name: nil, bundle: nil, pid: 42, windows: [sheet, bar, body])
+    #expect(dialog.windowSharingDisabled == false && dialog.windowID == 3)
+    try ComputerController.validatePointer(.init(x: -1800, y: 250), windows: [sheet, bar, body])
+    try ComputerController.validatePointer(.init(x: -500, y: 14), windows: [sheet, bar, body])
+    let other = window(4, CGRect(x: 0, y: 0, width: 900, height: 800), shared: true, owner: 99)
+    #expect(throws: VisualComputerUseError.self) {
+        try ComputerController.validatePointer(.init(x: -500, y: 350), windows: [other, sheet, bar, body])
+    }
+}
