@@ -61,20 +61,15 @@ impl Generation {
 }
 
 impl LocalMemory {
-    pub(crate) async fn schedule(
-        &self,
-        c: &mut SqliteConnection,
-        key: &str,
-        now: bool,
-    ) -> Result<()> {
+    pub(crate) async fn schedule(&self, c: &mut PgConnection, key: &str, now: bool) -> Result<()> {
         let due = Utc::now().timestamp_millis() + if now { 0 } else { policy()?.schedule_delay_ms };
-        sqlx::query("INSERT INTO mem_jobs(ns,scope,due_ms,requested) VALUES(?,?,?,?)
-            ON CONFLICT(ns,scope) DO UPDATE SET due_ms=min(due_ms,excluded.due_ms),requested=max(requested,excluded.requested)")
+        sqlx::query("INSERT INTO mem_jobs(ns,scope,due_ms,requested) VALUES($1,$2,$3,$4)
+            ON CONFLICT(ns,scope) DO UPDATE SET due_ms=least(mem_jobs.due_ms,excluded.due_ms),requested=mem_jobs.requested OR excluded.requested")
             .bind(&self.ns).bind(key).bind(due).bind(now).execute(c).await?;
         Ok(())
     }
     pub async fn request_summary(&self, scope: &Scope) -> Result<()> {
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let key = self.register(&mut tx, scope).await?;
         self.schedule(&mut tx, &key, true).await?;
         tx.commit().await?;
@@ -82,7 +77,7 @@ impl LocalMemory {
     }
 
     /// Only the originating device automatically spends its model budget. Inputs are frozen
-    /// before leaving SQLite; no transaction is held during generation.
+    /// before leaving PostgreSQL; no transaction is held during generation.
     pub async fn claim(&self, input_tokens: usize) -> Result<Option<Generation>> {
         self.claim_for_model(input_tokens, input_tokens).await
     }
@@ -109,12 +104,12 @@ impl LocalMemory {
 
     async fn claim_batch(&self, limits: Option<(usize, usize)>) -> Result<Option<Generation>> {
         let policy = policy()?;
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let now = Utc::now().timestamp_millis();
         let job = sqlx::query_as::<_, (String, String, String, String, bool)>(
             "SELECT scope,thread,agent,project,requested OR lease IS NOT NULL
              FROM mem_jobs JOIN mem_scopes USING(ns,scope)
-             WHERE ns=? AND due_ms<=? AND (until_ms IS NULL OR until_ms<=?)
+             WHERE ns=$1 AND due_ms<=$2 AND (until_ms IS NULL OR until_ms<=$3)
              ORDER BY requested DESC,due_ms,scope LIMIT 1",
         )
         .bind(&self.ns)
@@ -131,14 +126,14 @@ impl LocalMemory {
         let units = sqlx::query_as::<_, (String, i64)>(
             "WITH eligible AS (
                SELECT unit, min(at_us) AS first_at,
-                      sum(length(CAST(json_object('role',json_extract(payload,'$.role'),'text',body) AS BLOB))+1) AS bytes
-               FROM mem_records r WHERE ns=? AND scope=? AND NOT EXISTS(
+                      sum(octet_length(to_json(body)::text) + octet_length(to_json(payload::json->>'role')::text) + 18) AS bytes
+               FROM mem_records r WHERE ns=$1 AND scope=$2 AND NOT EXISTS(
                  SELECT 1 FROM mem_coverage c WHERE c.ns=r.ns AND c.scope=r.scope AND c.unit=r.unit)
                AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
-               GROUP BY unit HAVING min(local_origin)=1 AND max(json_extract(payload,'$.role')='user')=1
-               AND max(json_extract(payload,'$.role')='assistant')=1
+               GROUP BY unit HAVING bool_and(local_origin) AND bool_or((payload::json->>'role')='user')
+               AND bool_or((payload::json->>'role')='assistant')
              )
-             SELECT unit, 1+sum(bytes) OVER () FROM eligible ORDER BY first_at,unit LIMIT ?")
+             SELECT unit, (1+sum(bytes) OVER ())::bigint FROM eligible ORDER BY first_at,unit LIMIT $3")
             .bind(&self.ns).bind(&key).bind(policy.max_turns as i64).fetch_all(&mut *tx).await?;
         let pending = units.first().map_or(0, |(_, bytes)| {
             estimate_utf8_bytes_tokens(usize::try_from(*bytes).unwrap_or(usize::MAX))
@@ -149,7 +144,7 @@ impl LocalMemory {
         };
         if units.is_empty() || (!forced && !ready) {
             // A new local message or explicit compaction will enqueue the scope again.
-            sqlx::query("DELETE FROM mem_jobs WHERE ns=? AND scope=?")
+            sqlx::query("DELETE FROM mem_jobs WHERE ns=$1 AND scope=$2")
                 .bind(&self.ns)
                 .bind(&key)
                 .execute(&mut *tx)
@@ -163,8 +158,8 @@ impl LocalMemory {
         let mut turns = Vec::new();
         for (unit, _) in units {
             let rows = sqlx::query_as::<_, (String, String, String, String)>(
-                "SELECT id,digest,json_extract(payload,'$.role'),body FROM mem_records
-                 WHERE ns=? AND scope=? AND unit=? ORDER BY at_us,id",
+                "SELECT id,digest,(payload::json->>'role'),body FROM mem_records
+                 WHERE ns=$1 AND scope=$2 AND unit=$3 ORDER BY at_us,id",
             )
             .bind(&self.ns)
             .bind(&key)
@@ -196,7 +191,7 @@ impl LocalMemory {
             return Err(Error::Invalid("turn exceeds model budget"));
         }
         let token = uuid::Uuid::new_v4().to_string();
-        sqlx::query("UPDATE mem_jobs SET lease=?,until_ms=?,leased_units=?,requested=0 WHERE ns=? AND scope=?")
+        sqlx::query("UPDATE mem_jobs SET lease=$1,until_ms=$2,leased_units=$3,requested=false WHERE ns=$4 AND scope=$5")
             .bind(&token)
             .bind(now + policy.lease_ms)
             .bind(serde_json::to_string(&sources.keys().collect::<Vec<_>>())?)
@@ -222,12 +217,12 @@ impl LocalMemory {
 
     async fn release(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         delay_ms: i64,
         retry_forced: bool,
     ) -> Result<()> {
-        sqlx::query("UPDATE mem_jobs SET lease=NULL,until_ms=NULL,leased_units=NULL,due_ms=CASE WHEN requested AND lease IS NOT NULL THEN 0 ELSE ? END, requested=max(requested,?) WHERE ns=? AND scope=?")
+        sqlx::query("UPDATE mem_jobs SET lease=NULL,until_ms=NULL,leased_units=NULL,due_ms=CASE WHEN requested AND lease IS NOT NULL THEN 0 ELSE $1 END, requested=requested OR $2 WHERE ns=$3 AND scope=$4")
             .bind(Utc::now().timestamp_millis()+delay_ms).bind(retry_forced).bind(&self.ns).bind(key).execute(c).await?;
         Ok(())
     }
@@ -235,7 +230,7 @@ impl LocalMemory {
         if g.ns != self.ns {
             return Ok(false);
         }
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_jobs WHERE ns=? AND scope=? AND lease=? AND until_ms>?)")
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_jobs WHERE ns=$1 AND scope=$2 AND lease=$3 AND until_ms>$4)")
             .bind(&self.ns).bind(g.scope.key()?).bind(&g.token).bind(Utc::now().timestamp_millis()).fetch_one(&self.read).await?)
     }
 
@@ -245,8 +240,8 @@ impl LocalMemory {
             return Err(Error::Conflict);
         }
         let key = g.scope.key()?;
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
-        let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_jobs WHERE ns=? AND scope=? AND lease=? AND until_ms>?)")
+        let mut tx = self.write.begin().await?;
+        let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_jobs WHERE ns=$1 AND scope=$2 AND lease=$3 AND until_ms>$4)")
             .bind(&self.ns).bind(&key).bind(&g.token).bind(Utc::now().timestamp_millis()).fetch_one(&mut *tx).await?;
         if !live {
             return Err(Error::Stale);
@@ -276,13 +271,13 @@ impl LocalMemory {
 
     pub(crate) async fn valid_sources(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         summary: &Summary,
     ) -> Result<bool> {
         for (unit, expected) in &summary.sources {
             let actual = sqlx::query_as::<_, (String, String)>(
-                "SELECT id,digest FROM mem_records WHERE ns=? AND scope=? AND unit=?",
+                "SELECT id,digest FROM mem_records WHERE ns=$1 AND scope=$2 AND unit=$3",
             )
             .bind(&self.ns)
             .bind(key)
@@ -301,7 +296,7 @@ impl LocalMemory {
 
     pub(crate) async fn add_summary(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         s: &Summary,
         publish: bool,
@@ -319,7 +314,7 @@ impl LocalMemory {
             }
         }
         let id = hash(s)?;
-        if sqlx::query("INSERT OR IGNORE INTO mem_summaries(ns,scope,id,payload) VALUES(?,?,?,?)")
+        if sqlx::query("INSERT INTO mem_summaries(ns,scope,id,payload) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
             .bind(&self.ns)
             .bind(key)
             .bind(&id)
@@ -331,13 +326,13 @@ impl LocalMemory {
         {
             self.index_facts(c, key, &id, &s.facts).await?;
             let overlaps:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_inputs i JOIN mem_inputs other
-                USING(ns,scope,unit) WHERE i.ns=? AND i.scope=? AND i.summary_id=? AND i.summary_id<>other.summary_id)")
+                USING(ns,scope,unit) WHERE i.ns=$1 AND i.scope=$2 AND i.summary_id=$3 AND i.summary_id<>other.summary_id)")
                 .bind(&self.ns).bind(key).bind(&id).fetch_one(&mut *c).await?;
             if overlaps {
                 self.rebuild_coverage(c, key).await?;
             } else if self.valid_sources(c, key, s).await? {
                 sqlx::query("INSERT INTO mem_coverage(ns,scope,unit,summary_id)
-                    SELECT ns,scope,unit,summary_id FROM mem_inputs WHERE ns=? AND scope=? AND summary_id=?")
+                    SELECT ns,scope,unit,summary_id FROM mem_inputs WHERE ns=$1 AND scope=$2 AND summary_id=$3")
                     .bind(&self.ns).bind(key).bind(&id).execute(&mut *c).await?;
             }
             self.changed(c, key, "summary", &id, publish).await?;
@@ -347,16 +342,16 @@ impl LocalMemory {
 
     pub(crate) async fn invalidate_unit(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         unit: &str,
     ) -> Result<()> {
         // New, unrelated turns must not cancel a costly request already in flight.
         sqlx::query("UPDATE mem_jobs SET lease=NULL,until_ms=NULL,leased_units=NULL
-            WHERE ns=? AND scope=? AND lease IS NOT NULL AND ? IN (SELECT value FROM json_each(leased_units))")
+            WHERE ns=$1 AND scope=$2 AND lease IS NOT NULL AND $3 IN (SELECT value FROM json_array_elements_text(leased_units::json))")
             .bind(&self.ns).bind(key).bind(unit).execute(&mut *c).await?;
         let affected: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM mem_inputs WHERE ns=? AND scope=? AND unit=?)",
+            "SELECT EXISTS(SELECT 1 FROM mem_inputs WHERE ns=$1 AND scope=$2 AND unit=$3)",
         )
         .bind(&self.ns)
         .bind(key)
@@ -368,8 +363,8 @@ impl LocalMemory {
         }
         if self.is_forgotten(c, key, unit).await? {
             sqlx::query(
-                "DELETE FROM mem_summaries WHERE ns=?1 AND scope=?2 AND id IN
-                (SELECT summary_id FROM mem_inputs WHERE ns=?1 AND scope=?2 AND unit=?3)",
+                "DELETE FROM mem_summaries WHERE ns=$1 AND scope=$2 AND id IN
+                (SELECT summary_id FROM mem_inputs WHERE ns=$1 AND scope=$2 AND unit=$3)",
             )
             .bind(&self.ns)
             .bind(key)
@@ -382,9 +377,9 @@ impl LocalMemory {
     }
 
     /// Compute the same active cover after out-of-order delivery or overlapping offline jobs.
-    async fn rebuild_coverage(&self, c: &mut SqliteConnection, key: &str) -> Result<()> {
+    async fn rebuild_coverage(&self, c: &mut PgConnection, key: &str) -> Result<()> {
         let rows = sqlx::query_as::<_, (String, String)>(
-            "SELECT id,payload FROM mem_summaries WHERE ns=? AND scope=? ORDER BY id",
+            "SELECT id,payload FROM mem_summaries WHERE ns=$1 AND scope=$2 ORDER BY id",
         )
         .bind(&self.ns)
         .bind(key)
@@ -395,7 +390,7 @@ impl LocalMemory {
             .map(|(id, p)| Ok((id, serde_json::from_str::<Summary>(&p)?)))
             .collect::<Result<Vec<_>>>()?;
         candidates.sort_by_key(|(_, s)| std::cmp::Reverse(s.sources.len()));
-        sqlx::query("DELETE FROM mem_coverage WHERE ns=? AND scope=?")
+        sqlx::query("DELETE FROM mem_coverage WHERE ns=$1 AND scope=$2")
             .bind(&self.ns)
             .bind(key)
             .execute(&mut *c)
@@ -407,13 +402,15 @@ impl LocalMemory {
                 continue;
             }
             for unit in s.sources.into_keys() {
-                sqlx::query("INSERT INTO mem_coverage(ns,scope,unit,summary_id) VALUES(?,?,?,?)")
-                    .bind(&self.ns)
-                    .bind(key)
-                    .bind(&unit)
-                    .bind(&id)
-                    .execute(&mut *c)
-                    .await?;
+                sqlx::query(
+                    "INSERT INTO mem_coverage(ns,scope,unit,summary_id) VALUES($1,$2,$3,$4)",
+                )
+                .bind(&self.ns)
+                .bind(key)
+                .bind(&unit)
+                .bind(&id)
+                .execute(&mut *c)
+                .await?;
                 used.insert(unit);
             }
         }

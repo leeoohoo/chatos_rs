@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OpenFlags};
+use crate::postgres::{params, Connection};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,7 +47,7 @@ pub(crate) fn resolve_project_root(
     project_id: &str,
 ) -> Result<ResolvedExecutionRoot, String> {
     let (workspace_id, relative_root) = load_project(
-        &connector_directory.join("Projects.sqlite3"),
+        &connector_directory.join("Projects.pgstore"),
         owner_user_id,
         project_id,
     )?;
@@ -166,15 +166,11 @@ fn load_project(
 ) -> Result<(String, String), String> {
     validate_identifier(owner_user_id)?;
     validate_identifier(project_id)?;
-    let connection = Connection::open_with_flags(
-        database_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
-    )
-    .map_err(|_| project_unavailable())?;
+    let connection = Connection::read_only(database_path).map_err(|_| project_unavailable())?;
     let result = connection
         .query_row(
             "SELECT workspace_id, relative_root FROM local_project_records \
-             WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
+             WHERE owner_user_id = $1 AND id = $2 AND status = 'active'",
             params![owner_user_id, project_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )

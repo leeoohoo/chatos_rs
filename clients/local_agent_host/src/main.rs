@@ -3,7 +3,7 @@
 
 use chatos_ai_runtime::AiRuntime;
 use chatos_local_agent_host::{
-    application::LocalAgentRuntime, infrastructure::SqliteClientStorage, serve_reader_writer,
+    application::LocalAgentRuntime, infrastructure::PostgresClientStorage, serve_reader_writer,
     ChildEnvironmentModelCredentialResolver, LocalAgentHostAssembly, LocalAgentHostCoordinator,
     LocalControlPlaneSnapshot,
 };
@@ -15,7 +15,7 @@ mod device_memory;
 mod model_stdio;
 
 // A process-lifetime owner, rather than a stack guard in the async main future.
-// Keep the lock while Tokio and SQLite background workers are shutting down;
+// Keep the lock while Tokio and PostgreSQL background workers are shutting down;
 // the OS releases it on normal exit or kill -9, without a stale-PID timeout.
 static DATABASE_OWNER: std::sync::OnceLock<database_owner::DatabaseOwner> =
     std::sync::OnceLock::new();
@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
     })?;
     let storage = Arc::new(
-        SqliteClientStorage::connect_file(&database)
+        PostgresClientStorage::connect_local(&database)
             .await?
             .with_isolated_project_terminals(options.isolated_project_terminals),
     );
@@ -415,7 +415,7 @@ fn set_mode(target: &mut Option<IpcMode>, value: IpcMode) -> Result<(), String> 
 
 fn print_help() {
     eprintln!("ChatOS Local Agent Host");
-    eprintln!("  --database <path>   Client-owned SQLite database");
+    eprintln!("  --database <path>   Client-owned PostgreSQL database");
     eprintln!("  --owner-user-id <id>  Scope IPC and workers to the signed-in account");
     eprintln!("  --read-only-tool <name>  Mark a native tool as replay-safe; repeat as needed");
     eprintln!("  --approval-exempt-tool <name>  Keep a side-effecting tool claimable without first-execution approval; repeat as needed");
@@ -517,7 +517,7 @@ mod tests {
     fn parses_bootstrap_mode_without_workers() {
         let options = parse_options(vec![
             "--database".to_string(),
-            "/tmp/local-agent.sqlite3".to_string(),
+            "/tmp/local-agent.pgstore".to_string(),
             "--owner-user-id".to_string(),
             "user-1".to_string(),
             "--disable-workers".to_string(),
@@ -558,7 +558,7 @@ mod tests {
         let options = parse_options(
             [
                 "--database",
-                "/tmp/local-agent.sqlite",
+                "/tmp/local-agent.pgstore",
                 "--owner-user-id",
                 "user-1",
                 "--read-only-tool",
@@ -597,7 +597,7 @@ mod tests {
         ])
         .is_err());
         assert!(parse_options(
-            ["--database", "/tmp/local-agent.sqlite", "--stdio"]
+            ["--database", "/tmp/local-agent.pgstore", "--stdio"]
                 .into_iter()
                 .map(str::to_string)
                 .collect()
@@ -606,7 +606,7 @@ mod tests {
         assert!(parse_options(
             [
                 "--database",
-                "/tmp/local-agent.sqlite",
+                "/tmp/local-agent.pgstore",
                 "--owner-user-id",
                 "user-1",
                 "--max-concurrent-work-items",
@@ -624,7 +624,7 @@ mod tests {
         assert!(parse_options(
             [
                 "--database",
-                "/tmp/local-agent.sqlite",
+                "/tmp/local-agent.pgstore",
                 "--owner-user-id",
                 "user-1",
                 "--max-concurrent-work-items",
@@ -643,7 +643,7 @@ mod tests {
         let retired = parse_options(
             [
                 "--database",
-                "/tmp/local-agent.sqlite",
+                "/tmp/local-agent.pgstore",
                 "--owner-user-id",
                 "user-1",
                 "--memory-base-url",

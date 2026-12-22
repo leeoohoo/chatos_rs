@@ -43,7 +43,7 @@
 
 ## 并行改动与剩余风险
 
-两个 Agent Group Chat ViewModel、两个 Story Workbench 布局文件及 `SQLiteAgentGroupChatStoreTests.swift` 的并行修改均保持未提交，没有进入本轮代码提交。登录后真实账号关键路径仍受运行时 Secret 与用户 App 实例占用阻塞。
+两个 Agent Group Chat ViewModel、两个 Story Workbench 布局文件及群聊存储测试文件的并行修改均保持未提交，没有进入本轮代码提交。登录后真实账号关键路径仍受运行时 Secret 与用户 App 实例占用阻塞。
 
 ## 下一步
 

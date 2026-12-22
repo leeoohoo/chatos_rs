@@ -101,7 +101,7 @@ final class LocalAgentDirectProjectCommunicationTests: XCTestCase {
             let remaining = try await store.delivery(ownerUserID: "alice", deliveryID: id)
             XCTAssertEqual(remaining?.status, .pending)
         }
-        let reopened = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let reopened = try PostgresAgentGroupChatStore(databaseURL: url)
         let messages = try await reopened.listMessages(ownerUserID: "alice", roomID: room.id)
         XCTAssertEqual(messages.filter { $0.content == "Alpha answer" }.count, 1)
         XCTAssertEqual(messages.first { $0.id == comparison.message.id }?.selectedProjects, [a, b])

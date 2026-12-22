@@ -62,7 +62,7 @@ extension LocalAgentChatToolProvider {
 
     func readMessages(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
-        guard let store = store as? SQLiteAgentGroupChatStore else {
+        guard let store = store as? PostgresAgentGroupChatStore else {
             return .failure("聊天历史暂时不可用。")
         }
         let conversationRef = try Self.optionalString(arguments, key: "conversation_ref")?
@@ -168,7 +168,7 @@ extension LocalAgentChatToolProvider {
         return try Self.outcome(response)
     }
 
-    private func historyDirectory(_ store: SQLiteAgentGroupChatStore) async throws -> [HistoryConversation] {
+    private func historyDirectory(_ store: PostgresAgentGroupChatStore) async throws -> [HistoryConversation] {
         var conversations: [HistoryConversation] = []
         for room in try await store.agentHistoryConversations(context: context) {
             conversations.append(.init(name: room.name, reference: await references.conversationReference(roomID: room.id)))
@@ -203,7 +203,7 @@ extension LocalAgentChatToolProvider {
                 nextTool: Self.readMessagesToolName
             )
         }
-        if let historyStore = store as? SQLiteAgentGroupChatStore {
+        if let historyStore = store as? PostgresAgentGroupChatStore {
             let readable = try await historyStore.agentHistory(
                 context: context, roomID: messageAuthority.roomID, includeUnassigned: true,
                 onlyMessageID: messageAuthority.messageID, limit: 1

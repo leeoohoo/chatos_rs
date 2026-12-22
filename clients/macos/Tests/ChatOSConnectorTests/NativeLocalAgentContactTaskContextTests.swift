@@ -25,7 +25,7 @@ final class NativeLocalAgentContactTaskContextTests: XCTestCase {
         )
         let projects = NativeLocalProjectsService(
             connector: connector,
-            databaseURL: root.appendingPathComponent("projects.sqlite3")
+            databaseURL: root.appendingPathComponent("projects.pgstore")
         )
         let host = ContactTaskContextHostStub()
         let resolver = NativeLocalAgentProjectContextResolver(

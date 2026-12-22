@@ -17,7 +17,7 @@ final class CompanionConversationHistoryTests: XCTestCase {
         let connector = try NativeLocalConnectorService(
             configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
                                  stateURL: folder.appendingPathComponent("state.json")),
-            ticketProvider: SQLiteAgentGroupChatStoreTests.NoNetworkTicketProvider()
+            ticketProvider: PostgresAgentGroupChatStoreTests.NoNetworkTicketProvider()
         )
         await connector.setLocalAgentCompanionServices(host: host, conversation: nil, messageTasks: nil, askUser: nil)
         let response = try await connector.companionConversationHistory(

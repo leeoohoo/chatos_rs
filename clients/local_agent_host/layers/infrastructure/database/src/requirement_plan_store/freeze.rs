@@ -6,7 +6,7 @@ use super::*;
 /// Read and freeze in the graph-creation transaction. Model input cannot supply
 /// or change confirmation, body, provenance or the selected revision.
 pub(crate) async fn freeze_for_graph(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph: &mut CreateTaskGraphCommand,
     now: i64,
 ) -> Result<(), ClientStorageError> {
@@ -47,7 +47,7 @@ pub(crate) async fn freeze_for_graph(
                      ELSE 'conversation:' || c.conversation_id END AS plan_scope_id
          FROM local_conversation_turns t
          JOIN local_conversations c ON c.conversation_id = t.conversation_id
-         WHERE t.turn_id = ? AND c.owner_user_id = ?",
+         WHERE t.turn_id = $1 AND c.owner_user_id = $2",
     )
     .bind(&graph.source_entity_id)
     .bind(&graph.owner_user_id)
@@ -90,7 +90,7 @@ pub(crate) async fn freeze_for_graph(
 }
 
 async fn freeze_plan_for_tasks(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     source_run_id: &str,
     plan: &LocalRequirementPlan,
@@ -101,8 +101,8 @@ async fn freeze_plan_for_tasks(
     let hash = format!("{:x}", Sha256::digest(plan.markdown.as_bytes()));
     let workflow_source_task_id = sqlx::query_scalar::<_, Option<String>>(
         "SELECT source_task_id FROM local_requirement_workflow_heads \
-         WHERE owner_user_id = ? AND project_resource_id = ? \
-           AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+         WHERE owner_user_id = $1 AND project_resource_id = $2 \
+           AND source_conversation_id = $3 AND plan_id = $4 AND plan_revision = $5 \
            AND state IN ('confirmed_ready', 'consumed')",
     )
     .bind(&plan.owner_user_id)
@@ -142,8 +142,8 @@ async fn freeze_plan_for_tasks(
         }
     }
     sqlx::query(
-        "UPDATE local_requirement_plans SET consumed_at_unix_ms = COALESCE(consumed_at_unix_ms, ?) \
-         WHERE owner_user_id = ? AND plan_id = ? AND revision = ?",
+        "UPDATE local_requirement_plans SET consumed_at_unix_ms = COALESCE(consumed_at_unix_ms, $1) \
+         WHERE owner_user_id = $2 AND plan_id = $3 AND revision = $4",
     )
     .bind(now)
     .bind(&plan.owner_user_id)
@@ -157,9 +157,9 @@ async fn freeze_plan_for_tasks(
     .db()?;
     sqlx::query(
         "UPDATE local_requirement_workflow_heads \
-         SET state = 'consumed', version = version + 1, updated_at_unix_ms = ? \
-         WHERE owner_user_id = ? AND project_resource_id = ? \
-           AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+         SET state = 'consumed', version = version + 1, updated_at_unix_ms = $1 \
+         WHERE owner_user_id = $2 AND project_resource_id = $3 \
+           AND source_conversation_id = $4 AND plan_id = $5 AND plan_revision = $6 \
            AND state = 'confirmed_ready'",
     )
     .bind(now)
@@ -174,7 +174,7 @@ async fn freeze_plan_for_tasks(
     sqlx::query(
         "INSERT INTO local_plan_execution_bindings(\
         graph_id, owner_user_id, source_run_id, plan_id, revision, confirmed_at_unix_ms, \
-        markdown_sha256, created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        markdown_sha256, created_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(graph_id)
     .bind(&plan.owner_user_id)
@@ -196,7 +196,7 @@ pub(super) struct VerifiedWorkflowTaskEvidence {
 }
 
 pub(super) async fn verified_workflow_task_evidence(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     task_id: &str,
 ) -> Result<Option<VerifiedWorkflowTaskEvidence>, ClientStorageError> {
     let row = sqlx::query(
@@ -205,7 +205,7 @@ pub(super) async fn verified_workflow_task_evidence(
          FROM local_tasks task \
          LEFT JOIN local_agent_runs run ON run.run_id = task.terminal_run_id \
            AND run.status = 'succeeded' \
-         WHERE task.task_id = ? AND task.status = 'succeeded'",
+         WHERE task.task_id = $1 AND task.status = 'succeeded'",
     )
     .bind(task_id)
     .fetch_optional(&mut *connection)

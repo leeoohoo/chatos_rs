@@ -3,11 +3,11 @@
 
 use chatos_local_agent_protocol::{bound_history_project, LocalAgentRunRecord};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 use super::{
-    conversation_commands::project_conversation_message_to_memory, ClientStorageError,
-    SqliteClientStorage, SqliteResultExt,
+    conversation_commands::project_conversation_message_to_memory, ClientStorageError, PgResultExt,
+    PostgresClientStorage,
 };
 
 pub(super) fn is_ask_user_tool(tool: &str) -> bool {
@@ -18,7 +18,7 @@ pub(super) fn is_ask_user_tool(tool: &str) -> bool {
 }
 
 pub(super) async fn write_question(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     invocation_id: &str,
     result: &Value,
@@ -42,7 +42,7 @@ pub(super) async fn write_question(
 }
 
 pub(super) async fn write_reply_on_resume(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     requested: &Value,
     created_at: i64,
@@ -57,8 +57,8 @@ pub(super) async fn write_reply_on_resume(
         return Ok(());
     };
     let row: Option<(String, String)> = sqlx::query_as("SELECT invocation_id, result_json FROM local_agent_tool_invocations
-        WHERE run_id = ? AND call_id = ? AND tool_name IN ('ask_user_prompt_key_values','ask_user_prompt_choices','ask_user_prompt_mixed_form')
-          AND status = 'succeeded' AND json_extract(result_json, '$.waiting_for_user') = 1")
+        WHERE run_id = $1 AND call_id = $2 AND tool_name IN ('ask_user_prompt_key_values','ask_user_prompt_choices','ask_user_prompt_mixed_form')
+          AND status = 'succeeded' AND payload_field(result_json, '$.waiting_for_user') IN ('true','1')")
         .bind(&run.run_id).bind(call_id).fetch_optional(&mut *connection).await.db()?;
     if let Some((invocation_id, result)) = row {
         let result: Value = serde_json::from_str(&result)?;
@@ -75,28 +75,28 @@ pub(super) async fn write_reply_on_resume(
     Ok(())
 }
 
-/// Legacy Tasks already persisted the forms and completed replies in SQLite. Publish them using
+/// Legacy Tasks already persisted the forms and completed replies in PostgreSQL. Publish them using
 /// the same stable message IDs as live execution, without indexing arbitrary tool data.
 pub(super) async fn backfill_ask_user(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     source_id: &str,
 ) -> Result<(), ClientStorageError> {
-    let completed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_project_history_backfill WHERE owner_user_id = ? AND source_id = ?)")
+    let completed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_project_history_backfill WHERE owner_user_id = $1 AND source_id = $2)")
         .bind(owner_user_id).bind(source_id).fetch_one(&mut *connection).await.db()?;
     if completed {
         return Ok(());
     }
     let rows = sqlx::query("SELECT i.invocation_id, i.run_id, i.call_id, i.result_json, i.updated_at_unix_ms
          FROM local_agent_tool_invocations i JOIN local_agent_runs r ON r.run_id = i.run_id
-         WHERE r.owner_user_id = ? AND r.profile_key = 'task_execution'
-           AND json_type(r.input_json, '$.project_id') = 'text'
+         WHERE r.owner_user_id = $1 AND r.profile_key = 'task_execution'
+           AND payload_kind(r.input_json, '$.project_id') = 'string'
            AND i.tool_name IN ('ask_user_prompt_key_values','ask_user_prompt_choices','ask_user_prompt_mixed_form')
-           AND i.status = 'succeeded' AND json_extract(i.result_json, '$.waiting_for_user') = 1")
+           AND i.status = 'succeeded' AND payload_field(i.result_json, '$.waiting_for_user') IN ('true','1')")
         .bind(owner_user_id).fetch_all(&mut *connection).await.db()?;
     for row in rows {
         let run_id: String = row.try_get("run_id").db()?;
-        let Some(run) = SqliteClientStorage::fetch_run_on(connection, &run_id).await? else {
+        let Some(run) = PostgresClientStorage::fetch_run_on(connection, &run_id).await? else {
             continue;
         };
         let invocation_id: String = row.try_get("invocation_id").db()?;
@@ -110,10 +110,10 @@ pub(super) async fn backfill_ask_user(
             row.try_get("updated_at_unix_ms").db()?,
         )
         .await?;
-        let answer: Option<(i64, String)> = sqlx::query_as("SELECT e.created_at_unix_ms, json_extract(item.value, '$.result')
-             FROM local_agent_events e JOIN json_each(e.payload_json, '$.invocations') item
-             WHERE e.run_id = ? AND e.event_type = 'run_resumed' AND json_extract(item.value, '$.call_id') = ?
-               AND json_extract(item.value, '$.result.status') = 'ok'
+        let answer: Option<(i64, String)> = sqlx::query_as("SELECT e.created_at_unix_ms, payload_field(item.value, '$.result')
+             FROM local_agent_events e CROSS JOIN payload_items(e.payload_json, '$.invocations') item
+             WHERE e.run_id = $1 AND e.event_type = 'run_resumed' AND payload_field(item.value, '$.call_id') = $2
+               AND payload_field(item.value, '$.result.status') = 'ok'
              ORDER BY e.cursor LIMIT 1")
             .bind(run_id).bind(call_id).fetch_optional(&mut *connection).await.db()?;
         if let Some((created_at, answer)) = answer {
@@ -130,7 +130,7 @@ pub(super) async fn backfill_ask_user(
         }
     }
     sqlx::query(
-        "INSERT INTO local_project_history_backfill(owner_user_id, source_id) VALUES (?, ?)",
+        "INSERT INTO local_project_history_backfill(owner_user_id, source_id) VALUES ($1, $2)",
     )
     .bind(owner_user_id)
     .bind(source_id)
@@ -145,7 +145,7 @@ fn is_project_task(run: &LocalAgentRunRecord) -> bool {
 }
 
 async fn write_message(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     invocation_id: &str,
     role: &str,

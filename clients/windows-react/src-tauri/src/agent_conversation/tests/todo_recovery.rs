@@ -139,7 +139,7 @@ fn running_team_todo_cancel_is_journaled_before_atomic_host_reconciliation() {
                  JOIN windows_agent_run_control_journal journal \
                    ON journal.owner_user_id = delivery.owner_user_id \
                   AND journal.delivery_id = delivery.id \
-                 WHERE delivery.owner_user_id = 'alice' AND delivery.id = ?1",
+                 WHERE delivery.owner_user_id = 'alice' AND delivery.id = $1",
             params![intent.delivery_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -188,7 +188,7 @@ fn interrupted_team_todo_retry_is_journaled_and_reopens_only_after_host_acceptan
         .execute(
             "UPDATE local_agent_todos SET status = 'blocked', \
                  blocked_reason = '写入结果需要 Human 核验' \
-                 WHERE owner_user_id = 'alice' AND id = ?1",
+                 WHERE owner_user_id = 'alice' AND id = $1",
             params![todo.id],
         )
         .unwrap();
@@ -234,7 +234,7 @@ fn interrupted_team_todo_retry_is_journaled_and_reopens_only_after_host_acceptan
     let journal: (String, String) = connection
         .query_row(
             "SELECT status, host_status FROM windows_agent_run_control_journal \
-                 WHERE owner_user_id = 'alice' AND id = ?1",
+                 WHERE owner_user_id = 'alice' AND id = $1",
             params![intent.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

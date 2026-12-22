@@ -83,7 +83,7 @@ fn run(turn: &StartConversationTurnCommand, now: i64) -> LocalAgentRunRecord {
     }
 }
 
-async fn create(storage: &SqliteClientStorage, conversation_id: &str) -> LocalConversationDetail {
+async fn create(storage: &PostgresClientStorage, conversation_id: &str) -> LocalConversationDetail {
     storage
         .create_conversation(
             &idempotency(&format!("create-{conversation_id}")),
@@ -96,7 +96,7 @@ async fn create(storage: &SqliteClientStorage, conversation_id: &str) -> LocalCo
 
 #[tokio::test]
 async fn starting_turn_projects_user_message_in_the_same_transaction() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-start-projection").await;
     storage
         .configure_memory_projection("user-1", "chatos", 1_500)
@@ -117,7 +117,7 @@ async fn starting_turn_projects_user_message_in_the_same_transaction() {
         .unwrap();
 
     let projected: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM local_memory_outbox WHERE record_id = ? AND status = 'pending'",
+        "SELECT COUNT(*) FROM local_memory_outbox WHERE record_id = $1 AND status = 'pending'",
     )
     .bind(&command.message_id)
     .fetch_one(&storage.pool)
@@ -127,7 +127,7 @@ async fn starting_turn_projects_user_message_in_the_same_transaction() {
 }
 
 async fn start(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     turn: &StartConversationTurnCommand,
     now: i64,
 ) -> Result<LocalConversationTurnStart, ClientStorageError> {
@@ -143,7 +143,7 @@ async fn start(
 }
 
 async fn wait_for_user(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     run_id: &str,
     suffix: &str,
     now: i64,
@@ -190,7 +190,7 @@ async fn wait_for_user(
 
 #[tokio::test]
 async fn first_turn_atomically_creates_a_missing_conversation() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut first = turn("conversation-atomic", 1, "atomic");
@@ -213,7 +213,7 @@ async fn first_turn_atomically_creates_a_missing_conversation() {
 
 #[tokio::test]
 async fn legacy_unbound_conversation_can_be_bound_once_without_overwriting_resources() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let legacy = create(&storage, "agent-team-v2-room-agent").await;
@@ -287,7 +287,7 @@ async fn legacy_unbound_conversation_can_be_bound_once_without_overwriting_resou
 
 #[tokio::test]
 async fn contact_resource_can_back_direct_and_team_conversations() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let resource = LocalConversationResourceBinding {
@@ -321,7 +321,7 @@ async fn contact_resource_can_back_direct_and_team_conversations() {
 
 #[tokio::test]
 async fn turn_start_is_atomic_and_rejects_stale_or_concurrent_writes() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-1").await;
@@ -377,7 +377,7 @@ async fn turn_start_is_atomic_and_rejects_stale_or_concurrent_writes() {
 
 #[tokio::test]
 async fn resume_turn_is_atomic_idempotent_and_rejects_stale_versions() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-resume").await;
@@ -476,7 +476,7 @@ async fn resume_turn_is_atomic_idempotent_and_rejects_stale_versions() {
 
 #[tokio::test]
 async fn cancel_turn_reconciles_the_owned_run_without_assistant_message() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-stop").await;

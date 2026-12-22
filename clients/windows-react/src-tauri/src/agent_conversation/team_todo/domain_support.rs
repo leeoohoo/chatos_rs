@@ -193,8 +193,8 @@ pub(super) fn require_active_team_member(
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id
                  AND profile.id = member.agent_id
-                WHERE member.owner_user_id = ?1 AND member.room_id = ?2
-                  AND member.agent_id = ?3 AND member.status = 'active'
+                WHERE member.owner_user_id = $1 AND member.room_id = $2
+                  AND member.agent_id = $3 AND member.status = 'active'
                   AND profile.status = 'active'
             )
             "#,
@@ -221,8 +221,8 @@ pub(super) fn validate_dependencies(
         }
         let exists = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3)",
+                "SELECT EXISTS(SELECT 1 FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3)",
                 params![owner_user_id, team_id, dependency_id],
                 |row| row.get::<_, bool>(0),
             )
@@ -253,14 +253,14 @@ pub(super) fn dependency_reaches(
             WITH RECURSIVE dependency_path(todo_id) AS (
                 SELECT prerequisite_todo_id
                 FROM local_agent_todo_dependencies
-                WHERE owner_user_id = ?1 AND todo_id = ?2
+                WHERE owner_user_id = $1 AND todo_id = $2
                 UNION
                 SELECT dependency.prerequisite_todo_id
                 FROM local_agent_todo_dependencies dependency
                 JOIN dependency_path path ON path.todo_id = dependency.todo_id
-                WHERE dependency.owner_user_id = ?1
+                WHERE dependency.owner_user_id = $1
             )
-            SELECT EXISTS(SELECT 1 FROM dependency_path WHERE todo_id = ?3)
+            SELECT EXISTS(SELECT 1 FROM dependency_path WHERE todo_id = $3)
             "#,
             params![owner_user_id, start_id, target_id],
             |row| row.get(0),
@@ -279,7 +279,7 @@ pub(super) fn replace_dependencies(
         connection
             .execute(
                 "INSERT INTO local_agent_todo_dependencies (owner_user_id, todo_id, \
-                 prerequisite_todo_id, created_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+                 prerequisite_todo_id, created_at_unix_ms) VALUES ($1, $2, $3, $4)",
                 params![owner_user_id, todo_id, dependency_id, now_unix_ms],
             )
             .map_err(|_| team_todo_store_error())?;
@@ -301,9 +301,9 @@ pub(super) fn todo_has_active_host_run(
                 LEFT JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE delivery.owner_user_id = ?1 AND delivery.trigger_kind = 'todo'
-                  AND (delivery.deduplication_key = ?2
-                       OR delivery.deduplication_key LIKE ?3)
+                WHERE delivery.owner_user_id = $1 AND delivery.trigger_kind = 'todo'
+                  AND (delivery.deduplication_key = $2
+                       OR delivery.deduplication_key LIKE $3)
                   AND (delivery.status = 'running' OR run.status IN ('ready', 'running'))
             )
             "#,
@@ -328,7 +328,7 @@ pub(super) fn load_pending_run_control_intent(
             r#"
             SELECT id, team_room_id, delivery_id, conversation_id, turn_id, run_id
             FROM windows_agent_run_control_journal
-            WHERE owner_user_id = ?1 AND todo_id = ?2 AND action = ?3 AND status = 'pending'
+            WHERE owner_user_id = $1 AND todo_id = $2 AND action = $3 AND status = 'pending'
             "#,
             params![owner_user_id, todo_id, action],
             |row| {

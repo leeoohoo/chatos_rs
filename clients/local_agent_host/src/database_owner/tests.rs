@@ -15,7 +15,7 @@ fn read_locked_owner(owner: &DatabaseOwner) -> Vec<u8> {
 #[test]
 fn contention_does_not_create_database_or_truncate_live_owner_description() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     let first = DatabaseOwner::acquire(&database).unwrap();
     let path = lock_path(first.database());
     let before = read_locked_owner(&first);
@@ -28,7 +28,7 @@ fn contention_does_not_create_database_or_truncate_live_owner_description() {
             .path()
             .canonicalize()
             .unwrap()
-            .join("client.sqlite")
+            .join("client.pgstore")
             .to_str()
             .unwrap()
     );
@@ -36,7 +36,7 @@ fn contention_does_not_create_database_or_truncate_live_owner_description() {
     let error = DatabaseOwner::acquire(&database).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(read_locked_owner(&first), before);
-    assert!(!database.exists(), "ownership precedes SQLite creation");
+    assert!(!database.exists(), "ownership precedes PostgreSQL creation");
     drop(first);
     assert!(path.exists(), "never unlink the lock file to release it");
     let second = DatabaseOwner::acquire(&database).unwrap();
@@ -48,7 +48,7 @@ fn contention_does_not_create_database_or_truncate_live_owner_description() {
 #[test]
 fn stale_or_invalid_metadata_never_prevents_kernel_lock_reacquisition() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     for bytes in [
         b"not valid JSON".as_slice(),
         br#"{"pid":1,"owner_epoch":"stale"}"#,
@@ -64,8 +64,8 @@ fn stale_or_invalid_metadata_never_prevents_kernel_lock_reacquisition() {
 #[test]
 fn different_databases_have_independent_owners() {
     let directory = tempfile::tempdir().unwrap();
-    let a = DatabaseOwner::acquire(&directory.path().join("a.sqlite")).unwrap();
-    let b = DatabaseOwner::acquire(&directory.path().join("b.sqlite")).unwrap();
+    let a = DatabaseOwner::acquire(&directory.path().join("a.pgstore")).unwrap();
+    let b = DatabaseOwner::acquire(&directory.path().join("b.pgstore")).unwrap();
     assert_ne!(a.database(), b.database());
 }
 
@@ -75,10 +75,10 @@ fn database_and_parent_symlinks_resolve_to_the_same_lock_and_private_inode() {
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     fs::write(&database, b"placeholder; not opened by this test").unwrap();
     let first = DatabaseOwner::acquire(&database).unwrap();
-    let alias = directory.path().join("alias.sqlite");
+    let alias = directory.path().join("alias.pgstore");
     symlink(&database, &alias).unwrap();
     assert_eq!(
         DatabaseOwner::acquire(&alias).unwrap_err().kind(),
@@ -87,7 +87,7 @@ fn database_and_parent_symlinks_resolve_to_the_same_lock_and_private_inode() {
     let parent_alias = directory.path().join("parent-alias");
     symlink(directory.path(), &parent_alias).unwrap();
     assert_eq!(
-        DatabaseOwner::acquire(&parent_alias.join("client.sqlite"))
+        DatabaseOwner::acquire(&parent_alias.join("client.pgstore"))
             .unwrap_err()
             .kind(),
         io::ErrorKind::WouldBlock
@@ -112,12 +112,12 @@ fn parent_alias_for_a_new_database_cannot_bypass_ownership() {
     use std::os::unix::fs::symlink;
 
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     let _first = DatabaseOwner::acquire(&database).unwrap();
     let alias = directory.path().join("parent-alias");
     symlink(directory.path(), &alias).unwrap();
     assert_eq!(
-        DatabaseOwner::acquire(&alias.join("client.sqlite"))
+        DatabaseOwner::acquire(&alias.join("client.pgstore"))
             .unwrap_err()
             .kind(),
         io::ErrorKind::WouldBlock
@@ -130,7 +130,7 @@ fn unsafe_database_or_lock_paths_are_rejected_without_overwriting_targets() {
     use std::os::unix::fs::symlink;
 
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     let target = directory.path().join("keep.txt");
     fs::write(&target, b"keep this file").unwrap();
     symlink(&target, lock_path(&database)).unwrap();
@@ -146,8 +146,8 @@ fn unsafe_database_or_lock_paths_are_rejected_without_overwriting_targets() {
     assert!(!lock_path(&database).exists());
     assert_eq!(fs::read(&target).unwrap(), b"keep this file");
     fs::remove_file(&database).unwrap();
-    symlink(directory.path().join("missing.sqlite"), &database).unwrap();
+    symlink(directory.path().join("missing.pgstore"), &database).unwrap();
     assert!(DatabaseOwner::acquire(&database).is_err());
-    assert!(!directory.path().join("missing.sqlite").exists());
+    assert!(!directory.path().join("missing.pgstore").exists());
     assert!(DatabaseOwner::acquire(directory.path()).is_err());
 }

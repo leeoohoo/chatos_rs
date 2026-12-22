@@ -192,7 +192,7 @@ fn normalize_fields(value: Option<&Value>, required: bool) -> Result<Vec<Value>,
                 .any(sensitive_field_text)
             {
                 return Err(
-                    "Ask User cannot request passwords, tokens, API keys, credentials, or other secrets because replies cross Local Agent IPC and SQLite. Ask the user to authenticate directly in the target UI, then request only a non-secret confirmation, or continue with a safe fallback."
+                    "Ask User cannot request passwords, tokens, API keys, credentials, or other secrets because replies cross Local Agent IPC and PostgreSQL. Ask the user to authenticate directly in the target UI, then request only a non-secret confirmation, or continue with a safe fallback."
                         .to_string(),
                 );
             }

@@ -160,7 +160,7 @@ async fn cleanup_unreferenced_output_files(
     .map_err(ClientStorageError::database)?
 }
 
-fn decode_output_blob(row: SqliteRow) -> Result<LocalHookOutputBlobRecord, ClientStorageError> {
+fn decode_output_blob(row: PgRow) -> Result<LocalHookOutputBlobRecord, ClientStorageError> {
     Ok(LocalHookOutputBlobRecord {
         blob_id: row.try_get("blob_id").db()?,
         invocation_id: row.try_get("invocation_id").db()?,

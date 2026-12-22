@@ -228,5 +228,5 @@ def exercise(url, a, b):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, relay() as endpoint:
-        with device(Path(tmp) / "a.sqlite") as left, device(Path(tmp) / "b.sqlite") as right:
+        with device(Path(tmp) / "a.pgstore") as left, device(Path(tmp) / "b.pgstore") as right:
             exercise(endpoint, left, right)

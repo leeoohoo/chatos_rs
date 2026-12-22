@@ -26,7 +26,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         let candidates = {
@@ -43,7 +43,7 @@ impl AgentConversationStore {
                     JOIN local_agent_profiles profile
                       ON profile.owner_user_id = member.owner_user_id
                      AND profile.id = member.agent_id
-                    WHERE todo.owner_user_id = ?1 AND todo.team_room_id = ?2
+                    WHERE todo.owner_user_id = $1 AND todo.team_room_id = $2
                       AND todo.status = 'pending' AND member.status = 'active'
                       AND profile.status = 'active'
                       AND NOT EXISTS (
@@ -104,14 +104,15 @@ impl AgentConversationStore {
             transaction
                 .execute(
                     r#"
-                    INSERT OR IGNORE INTO local_agent_todo_asset_snapshots (
+                    INSERT INTO local_agent_todo_asset_snapshots (
                         owner_user_id, todo_id, asset_id, team_room_id, category,
                         title, markdown, revision, captured_at_unix_ms
                     )
-                    SELECT owner_user_id, ?1, id, team_room_id, category,
-                           title, markdown, revision, ?2
+                    SELECT owner_user_id, $1, id, team_room_id, category,
+                           title, markdown, revision, $2
                     FROM local_agent_team_assets
-                    WHERE owner_user_id = ?3 AND team_room_id = ?4 AND status = 'active'
+                    WHERE owner_user_id = $3 AND team_room_id = $4 AND status = 'active'
+                    ON CONFLICT DO NOTHING
                     "#,
                     params![todo.id, now_unix_ms, owner_user_id, team_id],
                 )
@@ -127,8 +128,8 @@ impl AgentConversationStore {
                         owner_user_id, id, room_id, sender_kind, sender_id, content,
                         reply_to_message_id, source_run_id, causation_id, root_message_id,
                         hop_count, created_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, 'system', 'system', ?4, NULL, NULL,
-                              'todo', ?2, 0, ?5)
+                    ) VALUES ($1, $2, $3, 'system', 'system', $4, NULL, NULL,
+                              'todo', $2, 0, $5)
                     "#,
                     params![owner_user_id, message_id, team_id, content, now_unix_ms],
                 )
@@ -141,8 +142,8 @@ impl AgentConversationStore {
                         target_agent_id, trigger_kind, status, attempt, hop_count,
                         deduplication_key, response_message_id, last_error,
                         claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?4, ?5, 'todo', 'pending', 0, 0,
-                              ?6, NULL, NULL, NULL, NULL, ?7)
+                    ) VALUES ($1, $2, $3, $4, $4, $5, 'todo', 'pending', 0, 0,
+                              $6, NULL, NULL, NULL, NULL, $7)
                     "#,
                     params![
                         owner_user_id,
@@ -158,10 +159,10 @@ impl AgentConversationStore {
             let changed = transaction
                 .execute(
                     "UPDATE local_agent_todos SET status = 'in_progress', \
-                     updated_at_unix_ms = CASE WHEN updated_at_unix_ms >= ?1 \
-                       THEN updated_at_unix_ms + 1 ELSE ?1 END \
-                     WHERE owner_user_id = ?2 AND team_room_id = ?3 AND id = ?4 \
-                       AND agent_id = ?5 AND status = 'pending'",
+                     updated_at_unix_ms = CASE WHEN updated_at_unix_ms >= $1 \
+                       THEN updated_at_unix_ms + 1 ELSE $1 END \
+                     WHERE owner_user_id = $2 AND team_room_id = $3 AND id = $4 \
+                       AND agent_id = $5 AND status = 'pending'",
                     params![now_unix_ms, owner_user_id, team_id, todo.id, todo.agent_id,],
                 )
                 .map_err(|_| team_todo_store_error())?;
@@ -192,7 +193,7 @@ impl AgentConversationStore {
                 JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                   AND (delivery.status = 'running' OR run.status IN ('ready', 'running'))
                 ORDER BY run.updated_at_unix_ms DESC, delivery.id
                 LIMIT 500
@@ -246,7 +247,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         for update in updates {
@@ -275,9 +276,9 @@ impl AgentConversationStore {
             }
             let run_changed = transaction
                 .execute(
-                    "UPDATE windows_agent_delivery_runs SET status = ?1, \
-                     updated_at_unix_ms = ?2 WHERE owner_user_id = ?3 AND delivery_id = ?4 \
-                     AND turn_id = ?5 AND run_id = ?6",
+                    "UPDATE windows_agent_delivery_runs SET status = $1, \
+                     updated_at_unix_ms = $2 WHERE owner_user_id = $3 AND delivery_id = $4 \
+                     AND turn_id = $5 AND run_id = $6",
                     params![
                         update.status.as_str(),
                         update.updated_at_unix_ms,

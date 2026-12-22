@@ -16,7 +16,7 @@ use memory_engine_sdk::EngineRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 pub use history::TranscriptPage;
 pub use summary::{Generation, SummaryInput};
@@ -40,8 +40,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
 pub struct LocalMemory {
-    read: SqlitePool,
-    write: SqlitePool,
+    read: PgPool,
+    write: PgPool,
     owner: String,
     source: String,
     ns: String,
@@ -140,19 +140,22 @@ impl Message {
 }
 
 impl LocalMemory {
-    /// Share the Host WAL reader and serialized writer. Installation is opt-in and atomic.
-    pub async fn open(
-        read: SqlitePool,
-        write: SqlitePool,
-        owner: &str,
-        source: &str,
-    ) -> Result<Self> {
+    /// Share the Host reader pool and serialized writer. Installation is opt-in and atomic.
+    pub async fn open(read: PgPool, write: PgPool, owner: &str, source: &str) -> Result<Self> {
         let ns = hash(&(checked(owner)?, checked(source)?))?;
-        let mut tx = write.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::raw_sql(include_str!("schema.sql"))
+        let mut tx = write.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text,0))")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("INSERT OR IGNORE INTO mem_accounts(ns) VALUES(?)")
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('mem_accounts') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+        if !installed {
+            sqlx::raw_sql(include_str!("schema.sql"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT INTO mem_accounts(ns) VALUES($1) ON CONFLICT DO NOTHING")
             .bind(&ns)
             .execute(&mut *tx)
             .await?;
@@ -173,16 +176,16 @@ impl LocalMemory {
     }
     pub async fn epoch(&self) -> Result<i64> {
         Ok(
-            sqlx::query_scalar("SELECT epoch FROM mem_accounts WHERE ns=?")
+            sqlx::query_scalar("SELECT epoch FROM mem_accounts WHERE ns=$1")
                 .bind(&self.ns)
                 .fetch_one(&self.read)
                 .await?,
         )
     }
-    async fn register(&self, c: &mut SqliteConnection, s: &Scope) -> Result<String> {
+    async fn register(&self, c: &mut PgConnection, s: &Scope) -> Result<String> {
         let key = s.key()?;
         let other: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM mem_scopes WHERE ns=? AND thread=? AND agent<>?)",
+            "SELECT EXISTS(SELECT 1 FROM mem_scopes WHERE ns=$1 AND thread=$2 AND agent<>$3)",
         )
         .bind(&self.ns)
         .bind(&s.thread)
@@ -193,7 +196,7 @@ impl LocalMemory {
             return Err(Error::Conflict);
         }
         sqlx::query(
-            "INSERT OR IGNORE INTO mem_scopes(ns,scope,thread,agent,project) VALUES(?,?,?,?,?)",
+            "INSERT INTO mem_scopes(ns,scope,thread,agent,project) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
         )
         .bind(&self.ns)
         .bind(&key)
@@ -205,25 +208,25 @@ impl LocalMemory {
         Ok(key)
     }
     pub async fn ensure_scope(&self, s: &Scope) -> Result<()> {
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         self.register(&mut tx, s).await?;
         tx.commit().await?;
         Ok(())
     }
     async fn changed(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         kind: &str,
         id: &str,
         publish: bool,
     ) -> Result<()> {
-        sqlx::query("UPDATE mem_accounts SET epoch=epoch+1 WHERE ns=?")
+        sqlx::query("UPDATE mem_accounts SET epoch=epoch+1 WHERE ns=$1")
             .bind(&self.ns)
             .execute(&mut *c)
             .await?;
         if publish {
-            sqlx::query("INSERT INTO mem_changes(ns,scope,kind,target,op) VALUES(?,?,?,?,?)")
+            sqlx::query("INSERT INTO mem_changes(ns,scope,kind,target,op) VALUES($1,$2,$3,$4,$5)")
                 .bind(&self.ns)
                 .bind(key)
                 .bind(kind)
@@ -238,7 +241,7 @@ impl LocalMemory {
     /// Import a page from a trusted, filtered export or committed Host outbox. Replaying
     /// the page is harmless. A scope mismatch rolls the entire page back.
     pub async fn import(&self, scope: &Scope, records: &[EngineRecord]) -> Result<usize> {
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let key = self.register(&mut tx, scope).await?;
         let mut inserted = 0;
         for r in records {
@@ -298,7 +301,7 @@ impl LocalMemory {
 
     async fn put(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         s: &Scope,
         key: &str,
         m: &Message,
@@ -311,12 +314,12 @@ impl LocalMemory {
         }
         let digest = hash(m)?;
         let inserted=sqlx::query("INSERT INTO mem_records(ns,scope,id,conversation,turn,unit,at_us,body,payload,digest,local_origin)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ns,scope,id) DO NOTHING")
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(ns,scope,id) DO NOTHING")
             .bind(&self.ns).bind(key).bind(&m.id).bind(&m.conversation).bind(&m.turn).bind(&unit).bind(at)
             .bind(&m.text).bind(serde_json::to_string(m)?).bind(&digest).bind(publish).execute(&mut *c).await?.rows_affected();
         if inserted == 0 {
             let existing: String = sqlx::query_scalar(
-                "SELECT digest FROM mem_records WHERE ns=? AND scope=? AND id=?",
+                "SELECT digest FROM mem_records WHERE ns=$1 AND scope=$2 AND id=$3",
             )
             .bind(&self.ns)
             .bind(key)
@@ -339,16 +342,16 @@ impl LocalMemory {
     /// Remove a complete turn from the memory projection (not the user's chat database).
     /// This is also valid before the original turn has arrived on a new device.
     pub async fn forget(&self, s: &Scope, conversation: &str, turn: &str) -> Result<()> {
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let key = self.register(&mut tx, s).await?;
         self.withdraw(&mut tx, &key, &s.unit(conversation, turn)?, true)
             .await?;
         tx.commit().await?;
         Ok(())
     }
-    async fn is_forgotten(&self, c: &mut SqliteConnection, key: &str, unit: &str) -> Result<bool> {
+    async fn is_forgotten(&self, c: &mut PgConnection, key: &str, unit: &str) -> Result<bool> {
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM mem_forgotten WHERE ns=? AND scope=? AND unit=?)",
+            "SELECT EXISTS(SELECT 1 FROM mem_forgotten WHERE ns=$1 AND scope=$2 AND unit=$3)",
         )
         .bind(&self.ns)
         .bind(key)
@@ -358,24 +361,26 @@ impl LocalMemory {
     }
     async fn withdraw(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         unit: &str,
         publish: bool,
     ) -> Result<()> {
-        if sqlx::query("INSERT OR IGNORE INTO mem_forgotten(ns,scope,unit) VALUES(?,?,?)")
-            .bind(&self.ns)
-            .bind(key)
-            .bind(unit)
-            .execute(&mut *c)
-            .await?
-            .rows_affected()
+        if sqlx::query(
+            "INSERT INTO mem_forgotten(ns,scope,unit) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+        )
+        .bind(&self.ns)
+        .bind(key)
+        .bind(unit)
+        .execute(&mut *c)
+        .await?
+        .rows_affected()
             == 0
         {
             return Ok(());
         }
         self.invalidate_unit(c, key, unit).await?;
-        sqlx::query("DELETE FROM mem_records WHERE ns=? AND scope=? AND unit=?")
+        sqlx::query("DELETE FROM mem_records WHERE ns=$1 AND scope=$2 AND unit=$3")
             .bind(&self.ns)
             .bind(key)
             .bind(unit)

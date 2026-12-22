@@ -9,14 +9,34 @@ mod summary;
 use chatos_memory_core::{sync::SyncKey, Error, LocalMemory, Scope};
 use memory_engine_sdk::{ComposeContextPolicy, EngineRecord, ProjectHistoryQuery};
 use serde_json::json;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use std::str::FromStr;
 
-async fn pool() -> sqlx::SqlitePool {
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
+async fn open_pool(schema: &str) -> sqlx::PgPool {
+    let lease = chatos_desktop_postgres::DatabaseLease::acquire().unwrap();
+    let options = PgConnectOptions::from_str(&lease.url().unwrap())
         .unwrap()
+        .options([("search_path", schema)]);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |_, _| {
+            let _ = &lease;
+            Box::pin(async { Ok(()) })
+        })
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS {schema}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool
+}
+
+async fn pool() -> sqlx::PgPool {
+    open_pool(&format!("test_{}", uuid::Uuid::new_v4().simple())).await
 }
 async fn device() -> LocalMemory {
     let p = pool().await;
@@ -64,15 +84,8 @@ async fn compose(db: &LocalMemory) -> memory_engine_sdk::ComposeContextResponse 
 
 #[tokio::test]
 async fn durable_history_and_literal_search() {
-    let tmp = tempfile::tempdir().unwrap();
-    let open = || {
-        SqlitePoolOptions::new().max_connections(1).connect_with(
-            SqliteConnectOptions::new()
-                .filename(tmp.path().join("local.db"))
-                .create_if_missing(true),
-        )
-    };
-    let p = open().await.unwrap();
+    let schema = format!("test_{}", uuid::Uuid::new_v4().simple());
+    let p = open_pool(&schema).await;
     let db = LocalMemory::open(p.clone(), p.clone(), "account", "chatos")
         .await
         .unwrap();
@@ -80,7 +93,7 @@ async fn durable_history_and_literal_search() {
     assert_eq!(db.import(&scope(), &records).await.unwrap(), 1030);
     assert_eq!(db.import(&scope(), &records[..4]).await.unwrap(), 0);
     p.close().await;
-    let p = open().await.unwrap();
+    let p = open_pool(&schema).await;
     let db = LocalMemory::open(p.clone(), p, "account", "chatos")
         .await
         .unwrap();

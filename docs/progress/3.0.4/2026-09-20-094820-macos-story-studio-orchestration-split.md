@@ -26,4 +26,4 @@
 ## 剩余风险与下一步
 
 - Story Studio ViewModel 已进入建议行数范围；下一步收敛 `AppModel` 组合根与长生命周期职责。
-- 未纳入并行修改：Agent Group Chat 两个 UI 文件、`StoryWorkbenchView.swift`、`SQLiteAgentGroupChatStoreTests.swift`。
+- 未纳入并行修改：Agent Group Chat 两个 UI 文件、`StoryWorkbenchView.swift`、群聊存储测试文件。

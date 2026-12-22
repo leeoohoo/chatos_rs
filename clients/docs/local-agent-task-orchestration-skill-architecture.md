@@ -667,7 +667,7 @@ plugin-skill:<run-scoped-plugin-option>:<skill-name>
 
 ### 7.2 Durable source 路由
 
-同名 `agent_skill_*` invocation 不能再靠工具名判断由 Rust 还是原生客户端执行。SQLite v31 在每条 Tool Invocation 上持久化 `execution_route`：
+同名 `agent_skill_*` invocation 不能再靠工具名判断由 Rust 还是原生客户端执行。Host 在每条 Tool Invocation 上持久化 `execution_route`：
 
 - Main Chat 的 `agent_skill_*` 固定为 `shared`，读取冻结的 Product Skill bundle。
 - Task Execution 的 `agent_skill_*` 固定为 `platform`，读取当前 Task 已冻结的 Plugin Release snapshot。
@@ -787,7 +787,7 @@ External MCP 使用同一 Product Skill 控制面与静态 on-demand binding。b
 - Tauri typed commands 实现平台端口，并负责 Rust Host sidecar、Windows 凭据、ConPTY、文件选择器和系统集成。
 - Main Chat、Task Execution、Skill bundle、capability revision、Run 恢复和审批状态以 shared Rust Host 为事实源。
 - Windows React 消费与 macOS 相同的 Skill manifest、bundle revision、tool schema 和冻结 Run 契约，不复制 Prompt 或 SKILL 正文。
-- UI 不保存另一份 Task/Run/Skill 状态，不直接访问 Host SQLite，也不暴露任意 Shell、文件或进程桥。
+- UI 不保存另一份 Task/Run/Skill 状态，不直接访问 Host 数据库，也不暴露任意 Shell、文件或进程桥。
 - 所有产品自有页面使用统一苹果主题，不引入 Fluent、WinUI 或 Material 默认视觉。
 
 ### 9.2 契约与安全要求
@@ -1047,7 +1047,7 @@ macOS 已将以下两个 minimal policy 作为统一 Skill 资源直接发布；
 
 ### 12.3 运行指标
 
-可运行评测入口已补齐，详见 [编排评测运行说明](local-agent-task-orchestration-evaluation.md)：50 个场景、生产 macOS 冻结快照导出、shared Rust 真实工具/SQLite 检查、离线正反例，以及显式 opt-in 的真实模型规划评测。离线回放不代表模型拆分质量，真实模型报告仍需人工语义验收。Windows 应按该文档导出同契约生产快照后复用相同评测入口。
+可运行评测入口已补齐，详见 [编排评测运行说明](local-agent-task-orchestration-evaluation.md)：50 个场景、生产 macOS 冻结快照导出、shared Rust 真实工具和数据持久化检查、离线正反例，以及显式 opt-in 的真实模型规划评测。离线回放不代表模型拆分质量，真实模型报告仍需人工语义验收。Windows 应按该文档导出同契约生产快照后复用相同评测入口。
 
 上线后记录不含用户敏感内容的聚合指标：
 
@@ -1096,7 +1096,7 @@ macOS 已将以下两个 minimal policy 作为统一 Skill 资源直接发布；
 - macOS 原生 Plugin runtime 已把统一 `skill_ref` 解析到当前 Plugin Release 固定 snapshot；模型可见入口已经统一为三个 `agent_skill_*`，兼容期旧 `capability_skill_*` 仅由 executor 接受新 ref 和旧参数。
 - macOS bootstrap 已把允许用于 Task 的 Plugin `plugin_key/plugin_id/release_id/version/artifact_sha256` 写入内部 capability policy，且这些字段参与 capability revision。shared Rust 只把当前 Task 实际选择的 Release 快照冻结到 `tool_options.plugin_release_snapshots`；native executor 启动 Plugin 前再次核对本机安装记录，Release 或 artifact 已变化时 fail closed，旧 policy/旧 Task 继续走兼容验证路径。
 - shared claim path 已把 Skill gate 决策传给 macOS native worker；preflight 拒绝不会进入真实平台 executor。
-- SQLite v31 已在 invocation 上持久化 `execution_route`；Main Chat 的 `agent_skill_*` 走 shared Product Skill source，Task Execution 的同名工具走 platform Plugin snapshot source，Rust/macOS worker 不再竞争同名 invocation。
+- Host 已在 invocation 上持久化 `execution_route`；Main Chat 的 `agent_skill_*` 走 shared Product Skill source，Task Execution 的同名工具走 platform Plugin snapshot source，Rust/macOS worker 不再竞争同名 invocation。
 - macOS provider 已通过 `get_run_skill_activations` 从成功 invocation 恢复 Plugin activation，覆盖 idle eviction 和应用重启。
 - Windows 对齐后最终移除 `capability_skill_*` executor alias。
 - Task Execution built-ins 和 Plugins 使用同一 gate 模型。
@@ -1214,7 +1214,7 @@ macOS/shared Rust 第一、二阶段的 Task 编排主链路已经落地：
 - 新多 Task graph 默认使用 `progress_summary`，worker实际claim时逐节点回调、终态更新原消息；最后使用 `delivery_text` 交付完整综合结果，而不是节点截断预览。`graph_summary/milestones/all_tasks` 保持兼容。generation/signature 保证重试前后幂等，macOS完整交付保持单条回复，旧graph payload继续兼容展开。详见 [Task 进度与最终交付契约](local-agent-task-progress-and-delivery.md)。
 - graph notification 回归测试已覆盖全部成功、部分成功、失败导致后继阻塞、运行中 blocker、整图取消，以及失败后重试产生第二代摘要。
 - macOS 能力 broker 已发布统一 `required_skill_refs`；产品 Skill 与当前 Run 的 Plugin Skill 使用同一 ref 选择逻辑，模型只看到三个 `agent_skill_*`。旧 `capability_skill_*` 仅作为 executor 兼容 adapter 消费这些 ref。
-- shared Rust 已用 SQLite v31 `execution_route` 持久化 Skill source 路由：Main Chat 的统一工具由 Rust Product Skill runtime 执行，Task Execution 的统一工具由 macOS Plugin snapshot provider 执行。route-aware claim/commit 防止两个 worker 竞争同名 invocation。
+- shared Rust 已用 `execution_route` 持久化 Skill source 路由：Main Chat 的统一工具由 Rust Product Skill runtime 执行，Task Execution 的统一工具由 macOS Plugin snapshot provider 执行。route-aware claim/commit 防止两个 worker 竞争同名 invocation。
 - macOS Plugin provider 会通过 `get_run_skill_activations` 从成功的 activation invocation 恢复已激活 ref，idle eviction、provider 重建和应用重启不会清空 Plugin Skill gate。
 - macOS Task policy、shared Rust Task materialization 和 native Plugin executor 已形成 Plugin Release 冻结链：policy 发布允许 Release，Task 只持久化实际选择项，执行前按 release/version/artifact hash 复核；插件升级不会静默改变已创建 Task 的工具或 Skill 内容。Windows 需使用同名 `plugin_release_snapshots` 字段和相同 fail-closed 语义对齐。
 - Task 执行 prompt 与持久化/查询结果已包含产物和验收契约。

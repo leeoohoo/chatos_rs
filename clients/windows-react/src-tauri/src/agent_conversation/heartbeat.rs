@@ -26,9 +26,9 @@ impl AgentConversationStore {
         let due_exists: bool = open_database(&self.database, true)?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_agent_profiles \
-                 WHERE owner_user_id = ?1 AND status = 'active' \
+                 WHERE owner_user_id = $1 AND status = 'active' \
                    AND heartbeat_enabled = 1 AND next_heartbeat_at_unix_ms IS NOT NULL \
-                   AND next_heartbeat_at_unix_ms <= ?2)",
+                   AND next_heartbeat_at_unix_ms <= $2)",
                 params![owner_user_id, now_unix_ms],
                 |row| row.get(0),
             )
@@ -37,9 +37,7 @@ impl AgentConversationStore {
             return Ok(Vec::new());
         }
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| heartbeat_error())?;
+        let transaction = connection.transaction().map_err(|_| heartbeat_error())?;
         let due = {
             let mut statement = transaction
                 .prepare(
@@ -64,12 +62,12 @@ impl AgentConversationStore {
                                AND delivery.status IN ('pending', 'running')
                            )
                     FROM local_agent_profiles profile
-                    WHERE profile.owner_user_id = ?1 AND profile.status = 'active'
+                    WHERE profile.owner_user_id = $1 AND profile.status = 'active'
                       AND profile.heartbeat_enabled = 1
                       AND profile.next_heartbeat_at_unix_ms IS NOT NULL
-                      AND profile.next_heartbeat_at_unix_ms <= ?2
+                      AND profile.next_heartbeat_at_unix_ms <= $2
                     ORDER BY profile.next_heartbeat_at_unix_ms, profile.id
-                    LIMIT ?3
+                    LIMIT $3
                     "#,
                 )
                 .map_err(|_| heartbeat_error())?;
@@ -115,8 +113,8 @@ impl AgentConversationStore {
                                 owner_user_id, id, project_id, name, goal, default_agent_id,
                                 status, created_at_unix_ms, updated_at_unix_ms,
                                 conversation_kind, direct_key, project_manager_agent_id
-                            ) VALUES (?1, ?2, ?3, ?4, '', ?5, 'active', ?6, ?6,
-                                      'human_agent_direct', ?7, NULL)
+                            ) VALUES ($1, $2, $3, $4, '', $5, 'active', $6, $6,
+                                      'human_agent_direct', $7, NULL)
                             "#,
                             params![
                                 owner_user_id,
@@ -135,7 +133,7 @@ impl AgentConversationStore {
                             INSERT INTO project_agent_room_members (
                                 owner_user_id, room_id, agent_id, role, responsibility,
                                 plugin_allowlist_json, status, joined_at_unix_ms
-                            ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'active', ?6)
+                            ) VALUES ($1, $2, $3, $4, $5, '[]', 'active', $6)
                             "#,
                             params![
                                 owner_user_id,
@@ -163,8 +161,8 @@ impl AgentConversationStore {
                             owner_user_id, id, room_id, sender_kind, sender_id, content,
                             reply_to_message_id, source_run_id, causation_id,
                             root_message_id, hop_count, created_at_unix_ms
-                        ) VALUES (?1, ?2, ?3, 'system', 'system', ?4, NULL, NULL,
-                                  'heartbeat', ?2, 0, ?5)
+                        ) VALUES ($1, $2, $3, 'system', 'system', $4, NULL, NULL,
+                                  'heartbeat', $2, 0, $5)
                         "#,
                         params![owner_user_id, message_id, room_id, content, now_unix_ms],
                     )
@@ -177,8 +175,8 @@ impl AgentConversationStore {
                             target_agent_id, trigger_kind, status, attempt, hop_count,
                             deduplication_key, response_message_id, last_error,
                             claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-                        ) VALUES (?1, ?2, ?3, ?4, ?4, ?5, 'heartbeat', 'pending', 0, 0,
-                                  ?6, NULL, NULL, NULL, NULL, ?7)
+                        ) VALUES ($1, $2, $3, $4, $4, $5, 'heartbeat', 'pending', 0, 0,
+                                  $6, NULL, NULL, NULL, NULL, $7)
                         "#,
                         params![
                             owner_user_id,
@@ -198,10 +196,10 @@ impl AgentConversationStore {
             }
             let changed = transaction
                 .execute(
-                    "UPDATE local_agent_profiles SET last_heartbeat_at_unix_ms = ?1, \
-                     next_heartbeat_at_unix_ms = ?2 WHERE owner_user_id = ?3 AND id = ?4 \
+                    "UPDATE local_agent_profiles SET last_heartbeat_at_unix_ms = $1, \
+                     next_heartbeat_at_unix_ms = $2 WHERE owner_user_id = $3 AND id = $4 \
                      AND status = 'active' AND heartbeat_enabled = 1 \
-                     AND next_heartbeat_at_unix_ms = ?5",
+                     AND next_heartbeat_at_unix_ms = $5",
                     params![
                         now_unix_ms,
                         now_unix_ms.saturating_add(heartbeat.interval_seconds * 1_000),
@@ -237,10 +235,10 @@ impl AgentConversationStore {
                  JOIN project_agent_deliveries delivery \
                    ON delivery.owner_user_id = run.owner_user_id \
                   AND delivery.id = run.delivery_id \
-                 WHERE run.owner_user_id = ?1 AND run.run_id = ?2 \
+                 WHERE run.owner_user_id = $1 AND run.run_id = $2 \
                    AND run.status IN ('ready', 'running') \
                    AND delivery.status = 'running' AND delivery.trigger_kind != 'todo' \
-                   AND delivery.room_id = ?3 AND delivery.target_agent_id = ?4",
+                   AND delivery.room_id = $3 AND delivery.target_agent_id = $4",
                 params![owner_user_id, run_id, binding.room_id, binding.agent_id],
                 |row| row.get(0),
             )

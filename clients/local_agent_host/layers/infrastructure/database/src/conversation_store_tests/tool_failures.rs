@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn expired_legacy_contact_run_projects_recovery_without_input_agent_id() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut contact = conversation("legacy-plugin-installer");
     contact.title = "插件安装助手".to_string();
     contact.resource = Some(LocalConversationResourceBinding {
@@ -48,9 +48,8 @@ async fn expired_legacy_contact_run_projects_recovery_without_input_agent_id() {
         "INSERT INTO local_agent_tool_invocations(\
          invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
          side_effecting, status, result_json, error_text, version, claim_token, \
-         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES('legacy-contact-invocation', ?, 'legacy-contact-batch', \
-         'legacy-contact-call', 'plugin_installer_install_npm', '{}', 1, \
+         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) VALUES('legacy-contact-invocation', $1, 'legacy-contact-batch', \
+         'legacy-contact-call', 'plugin_installer_install_npm', '{}', TRUE, \
          'needs_review', NULL, 'result unknown', 1, NULL, NULL, 3000, 3000)",
     )
     .bind(&claim.run.run_id)
@@ -78,7 +77,7 @@ async fn expired_legacy_contact_run_projects_recovery_without_input_agent_id() {
         .unwrap();
     assert_eq!(turn.turns[0].status, LocalConversationTurnStatus::Failed);
     let payload: String =
-        sqlx::query_scalar("SELECT payload_json FROM local_memory_outbox WHERE record_id LIKE ?")
+        sqlx::query_scalar("SELECT payload_json FROM local_memory_outbox WHERE record_id LIKE $1")
             .bind(format!("assistant:{}:diagnostic:%", initial.run_id))
             .fetch_one(&storage.pool)
             .await
@@ -89,8 +88,8 @@ async fn expired_legacy_contact_run_projects_recovery_without_input_agent_id() {
     assert_eq!(payload["metadata"]["thread_kind"], "agent_conversation");
 }
 
-async fn failed_turn_with_durable_tool() -> (SqliteClientStorage, StartConversationTurnCommand) {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+async fn failed_turn_with_durable_tool() -> (PostgresClientStorage, StartConversationTurnCommand) {
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-tool-recovery").await;
     let initial = turn("conversation-tool-recovery", 1, "tool-recovery");
     start(&storage, &initial, 2_000).await.expect("start Turn");
@@ -102,8 +101,8 @@ async fn failed_turn_with_durable_tool() -> (SqliteClientStorage, StartConversat
     }]}});
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'failed', iteration = 2, version = 4, \
-        checkpoint_json = ?, continuation_input_json = ?, terminal_outcome_json = ? \
-         WHERE run_id = ?",
+        checkpoint_json = convert_to($1,'UTF8'), continuation_input_json = $2, terminal_outcome_json = $3 \
+         WHERE run_id = $4",
     )
     .bind(serde_json::to_string(&checkpoint).unwrap())
     .bind(
@@ -124,7 +123,7 @@ async fn failed_turn_with_durable_tool() -> (SqliteClientStorage, StartConversat
     .execute(&storage.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = $1")
         .bind(&initial.turn_id)
         .execute(&storage.pool)
         .await
@@ -133,9 +132,8 @@ async fn failed_turn_with_durable_tool() -> (SqliteClientStorage, StartConversat
         "INSERT INTO local_agent_tool_invocations(\
          invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
          side_effecting, status, result_json, error_text, version, claim_token, \
-         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES('invocation-stage', ?, 'batch-stage', 'call-stage', \
-         'stage_edit_batch', '{}', 1, 'succeeded', ?, NULL, 3, NULL, NULL, 2500, 2600)",
+         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) VALUES('invocation-stage', $1, 'batch-stage', 'call-stage', \
+         'stage_edit_batch', '{}', TRUE, 'succeeded', $2, NULL, 3, NULL, NULL, 2500, 2600)",
     )
     .bind(&initial.run_id)
     .bind(r#"{"changed":true,"path":"plan.md"}"#)
@@ -186,7 +184,7 @@ async fn superseded_tool_failure_cannot_reopen_or_block_a_new_turn() {
 #[tokio::test]
 async fn mismatched_resume_does_not_block_owner_initialization() {
     let (storage, initial) = failed_turn_with_durable_tool().await;
-    sqlx::query("UPDATE local_agent_runs SET continuation_input_json = ? WHERE run_id = ?")
+    sqlx::query("UPDATE local_agent_runs SET continuation_input_json = $1 WHERE run_id = $2")
         .bind(
             json!({
                 "reason": "ask_user_submitted",
@@ -216,13 +214,13 @@ async fn live_tool_failure_is_repaired_before_recording_the_transition_receipt()
     let run = storage.get_run(&initial.run_id).await.unwrap().unwrap();
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'model_running', claim_token = 'live', \
-                 claim_until_unix_ms = 60000, terminal_outcome_json = NULL WHERE run_id = ?",
+                 claim_until_unix_ms = 60000, terminal_outcome_json = NULL WHERE run_id = $1",
     )
     .bind(&initial.run_id)
     .execute(&storage.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = $1")
         .bind(&initial.turn_id)
         .execute(&storage.pool)
         .await
@@ -324,7 +322,7 @@ async fn missing_tool_output_failure_keeps_guidance_after_recovered_invocation()
         .expect("conversation");
     assert_eq!(detail.turns[0].status, LocalConversationTurnStatus::Running);
     let invocation_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = ?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = $1")
             .bind(&initial.run_id)
             .fetch_one(&storage.pool)
             .await
@@ -341,14 +339,14 @@ async fn recovery_respects_other_failure_codes_and_does_not_repeat_identical_inp
     unrelated["reason_code"] = json!("different_failure");
     let set_failure = async |value: Value| {
         sqlx::query(
-            "UPDATE local_agent_runs SET status = 'failed', terminal_outcome_json = ? WHERE run_id = ?",
+            "UPDATE local_agent_runs SET status = 'failed', terminal_outcome_json = $1 WHERE run_id = $2",
         )
         .bind(value.to_string())
         .bind(&initial.run_id)
         .execute(&storage.pool)
         .await
         .unwrap();
-        sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = ?")
+        sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = $1")
             .bind(&initial.turn_id)
             .execute(&storage.pool)
             .await

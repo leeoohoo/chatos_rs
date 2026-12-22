@@ -16,7 +16,7 @@ struct VoiceTaskRoute: Sendable {
     var liveContext: String?
 }
 
-extension SQLiteAgentGroupChatStore {
+extension PostgresAgentGroupChatStore {
     func activeDirectProfile(owner: String, room: String, agent: String) throws -> LocalAgentProfile {
         guard let direct = try readRoom(ownerUserID: owner, roomID: room),
               direct.status == .active, direct.conversationKind == .humanAgentDirect,
@@ -115,7 +115,7 @@ public actor LocalAgentVoiceSession {
     public nonisolated let replies: AsyncStream<ProjectAgentMessage>
     private let route: VoiceTaskRoute
     private let service: NativeAgentGroupChatService
-    private let store: SQLiteAgentGroupChatStore
+    private let store: PostgresAgentGroupChatStore
     private let profile: LocalAgentProfile
     private let model: any AgentModelClient
     private let policy: AgentRunPolicy
@@ -126,7 +126,7 @@ public actor LocalAgentVoiceSession {
     private var saved: ProjectAgentMessage?
     public var hasSavedSummary: Bool { saved != nil }
 
-    init(service: NativeAgentGroupChatService, store: SQLiteAgentGroupChatStore, profile: LocalAgentProfile,
+    init(service: NativeAgentGroupChatService, store: PostgresAgentGroupChatStore, profile: LocalAgentProfile,
          room: String, projects: [ProjectAgentMessageProject], model: any AgentModelClient, policy: AgentRunPolicy,
          directTasks: NativeLocalAgentDirectProjectTasks? = nil, memory: DirectChatMemory? = nil,
          initialMemoryCount: Int = 0) {

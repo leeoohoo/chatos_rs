@@ -4,7 +4,7 @@
 use super::{
     tool_store_execution::advance_run_after_tool,
     tool_store_record::{decode_invocation, fetch_invocation},
-    ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, IdempotentCommand, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{
     LocalAgentToolApprovalDecision, LocalAgentToolApprovalResult, LocalAgentToolInvocationRecord,
@@ -13,7 +13,7 @@ use chatos_local_agent_protocol::{
 use serde_json::json;
 use sqlx::Row;
 pub(super) async fn list_pending(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     limit: u32,
 ) -> Result<Vec<LocalAgentToolInvocationRecord>, ClientStorageError> {
@@ -34,9 +34,9 @@ pub(super) async fn list_pending(
          i.result_json, i.error_text, i.version, i.claim_token, i.claim_until_unix_ms, \
          i.created_at_unix_ms, i.updated_at_unix_ms \
          FROM local_agent_tool_invocations i JOIN local_agent_runs r ON r.run_id = i.run_id \
-         WHERE r.owner_user_id = ? AND r.status = 'waiting_tool_result' \
+         WHERE r.owner_user_id = $1 AND r.status = 'waiting_tool_result' \
          AND i.status = 'pending' AND i.approval_status = 'pending' \
-         ORDER BY i.created_at_unix_ms, i.invocation_id LIMIT ?",
+         ORDER BY i.created_at_unix_ms, i.invocation_id LIMIT $2",
     )
     .bind(owner_user_id)
     .bind(i64::from(limit))
@@ -50,7 +50,7 @@ pub(super) async fn list_pending(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn decide(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     command: &IdempotentCommand,
     owner_user_id: &str,
     invocation_id: &str,
@@ -63,16 +63,16 @@ pub(super) async fn decide(
     now_unix_ms: i64,
 ) -> Result<LocalAgentToolApprovalResult, ClientStorageError> {
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? {
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? {
             return Ok(replay);
         }
         let current = fetch_invocation(&mut connection, invocation_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(invocation_id.to_string()))?;
         let run =
-            sqlx::query("SELECT status, owner_user_id FROM local_agent_runs WHERE run_id = ?")
+            sqlx::query("SELECT status, owner_user_id FROM local_agent_runs WHERE run_id = $1")
                 .bind(&current.run_id)
                 .fetch_optional(&mut *connection)
                 .await
@@ -103,10 +103,10 @@ pub(super) async fn decide(
             ),
         };
         let updated = sqlx::query(
-            "UPDATE local_agent_tool_invocations SET approval_status = ?, status = ?, \
-             approval_decided_by = ?, approval_reason = ?, approval_decided_at_unix_ms = ?, \
-             error_text = ?, version = version + 1, updated_at_unix_ms = ? \
-             WHERE invocation_id = ? AND version = ? AND status = 'pending' \
+            "UPDATE local_agent_tool_invocations SET approval_status = $1, status = $2, \
+             approval_decided_by = $3, approval_reason = $4, approval_decided_at_unix_ms = $5, \
+             error_text = $6, version = version + 1, updated_at_unix_ms = $7 \
+             WHERE invocation_id = $8 AND version = $9 AND status = 'pending' \
              AND approval_status = 'pending'",
         )
         .bind(approval_status)
@@ -126,7 +126,7 @@ pub(super) async fn decide(
                 "tool approval state changed: {invocation_id}"
             )));
         }
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             &mut connection,
             event_id,
             &current.run_id,
@@ -156,14 +156,14 @@ pub(super) async fn decide(
         let invocation = fetch_invocation(&mut connection, invocation_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(invocation_id.to_string()))?;
-        let run = SqliteClientStorage::fetch_run_on(&mut connection, &current.run_id)
+        let run = PostgresClientStorage::fetch_run_on(&mut connection, &current.run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(current.run_id.clone()))?;
         let response = LocalAgentToolApprovalResult { invocation, run };
-        SqliteClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
+        PostgresClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
             .await?;
         Ok(response)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }

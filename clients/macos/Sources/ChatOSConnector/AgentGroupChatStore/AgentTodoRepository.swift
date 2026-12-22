@@ -1,6 +1,5 @@
 import ChatOSCore
 import Foundation
-import SQLite3
 
 enum AgentTodoRepository {
     struct StartState {
@@ -18,7 +17,7 @@ enum AgentTodoRepository {
     }
 
     static func insertEventRecipients(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         recipients: [EventRecipient],
         nowUnixMs: Int64,
@@ -43,17 +42,18 @@ enum AgentTodoRepository {
         try AgentGroupChatDatabase.execute(
             handle,
             """
-            INSERT OR IGNORE INTO local_agent_todo_event_recipients (
+            INSERT INTO local_agent_todo_event_recipients (
                 owner_user_id, event_key, todo_id, event_kind, recipient_agent_id,
                 delivery_id, message_id, created_at_unix_ms
             ) VALUES \(placeholders)
+            ON CONFLICT DO NOTHING
             """,
             values
         )
     }
 
     static func markInProgress(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoIDs: [String],
         nowUnixMs: Int64,
@@ -74,11 +74,11 @@ enum AgentTodoRepository {
             """,
             values
         )
-        return Int(sqlite3_changes(handle))
+        return Int(handle.changes)
     }
 
     static func reorderForAgent(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         orderedTodoIDs: [String],
@@ -97,7 +97,7 @@ enum AgentTodoRepository {
     }
 
     static func reorderForTeam(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         teamRoomID: String,
         orderedTodoIDs: [String],
@@ -116,7 +116,7 @@ enum AgentTodoRepository {
     }
 
     static func insertDependencies(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         prerequisiteTodoIDs: [String],
@@ -149,7 +149,7 @@ enum AgentTodoRepository {
     }
 
     static func insertSources(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         sources: [LocalAgentTodoSourceDraft],
@@ -173,10 +173,11 @@ enum AgentTodoRepository {
         try AgentGroupChatDatabase.execute(
             handle,
             """
-            INSERT OR IGNORE INTO local_agent_todo_sources (
+            INSERT INTO local_agent_todo_sources (
                 owner_user_id, todo_id, conversation_id, message_id, relation,
                 created_at_unix_ms
             ) VALUES \(rowPlaceholders)
+            ON CONFLICT DO NOTHING
             """,
             values
         )
@@ -186,7 +187,7 @@ enum AgentTodoRepository {
     /// Readiness, active membership, and an already occupied executor lane are evaluated by the
     /// same statement so account-wide scheduling does not issue two SELECTs per Agent.
     static func nextReadyBatch(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         limit: Int,
         preparedStatement: () -> Void
@@ -255,7 +256,7 @@ enum AgentTodoRepository {
     }
 
     static func pendingAgentIDs(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         limit: Int,
         preparedStatement: () -> Void
@@ -278,7 +279,7 @@ enum AgentTodoRepository {
     }
 
     static func running(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -298,7 +299,7 @@ enum AgentTodoRepository {
     }
 
     static func runningCount(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -315,7 +316,7 @@ enum AgentTodoRepository {
     }
 
     static func nextReady(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -356,7 +357,7 @@ enum AgentTodoRepository {
     /// lane predicates in this statement avoids separate outstanding-delivery and running-Todo
     /// probes while preserving the surrounding transaction's atomic start decision.
     static func startState(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -414,13 +415,13 @@ enum AgentTodoRepository {
             """,
             [.text(ownerUserID), .text(agentID), .text(ownerUserID), .text(agentID)],
             row: { statement in
-                let todo: LocalAgentTodo? = if sqlite3_column_type(statement, 1) == SQLITE_NULL {
+                let todo: LocalAgentTodo? = if statement.text(1) == nil {
                     nil
                 } else {
                     try AgentGroupChatRowMapper.todo(statement)
                 }
                 return StartState(
-                    agentIsActive: sqlite3_column_int64(statement, 19) != 0,
+                    agentIsActive: statement.integer(19) != 0,
                     todo: todo
                 )
             }
@@ -431,7 +432,7 @@ enum AgentTodoRepository {
     }
 
     static func dependenciesCreateCycle(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         prerequisiteTodoIDs: [String],
         todoID: String,
@@ -463,7 +464,7 @@ enum AgentTodoRepository {
     }
 
     static func incompleteDependencyCount(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         preparedStatement: () -> Void
@@ -485,7 +486,7 @@ enum AgentTodoRepository {
     }
 
     static func ready(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         todoID: String,
@@ -516,7 +517,7 @@ enum AgentTodoRepository {
     }
 
     static func nextProgressSequence(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         preparedStatement: () -> Void
@@ -529,11 +530,11 @@ enum AgentTodoRepository {
             FROM local_agent_todo_events WHERE owner_user_id = ? AND todo_id = ?
             """,
             [.text(ownerUserID), .text(todoID)]
-        ) { sqlite3_column_int64($0, 0) }.first ?? 1
+        ) { $0.integer(0) }.first ?? 1
     }
 
     static func nextSortOrder(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -543,11 +544,11 @@ enum AgentTodoRepository {
             handle,
             "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM local_agent_todos WHERE owner_user_id = ? AND agent_id = ?",
             [.text(ownerUserID), .text(agentID)]
-        ) { sqlite3_column_int64($0, 0) }.first ?? 0
+        ) { $0.integer(0) }.first ?? 0
     }
 
     static func readyDependents(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         prerequisiteTodoID: String,
         preparedStatement: () -> Void

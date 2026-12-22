@@ -168,7 +168,7 @@ extension LocalAgentChatToolProvider {
     }
 
     func recordMessageAttempt(_ content: String, rejected: Bool) async {
-        guard let localStore = store as? SQLiteAgentGroupChatStore else { return }
+        guard let localStore = store as? PostgresAgentGroupChatStore else { return }
         try? await localStore.recordAgentMessageAttempt(
             ownerUserID: context.ownerUserID,
             characterCount: content.count,
@@ -178,7 +178,7 @@ extension LocalAgentChatToolProvider {
     }
 
     func recordSuccessfulMessage(_ content: String, documentCount: Int) async {
-        guard let localStore = store as? SQLiteAgentGroupChatStore else { return }
+        guard let localStore = store as? PostgresAgentGroupChatStore else { return }
         let identity = [context.ownerUserID, context.agentID, context.runID]
             .joined(separator: "\u{0}")
         let fingerprint = SHA256.hash(data: Data(identity.utf8))
@@ -197,7 +197,7 @@ extension LocalAgentChatToolProvider {
         _ outcome: AgentDocumentCreationMetricOutcome,
         bytes: Int = 0
     ) async {
-        guard let localStore = store as? SQLiteAgentGroupChatStore else { return }
+        guard let localStore = store as? PostgresAgentGroupChatStore else { return }
         try? await localStore.recordAgentDocumentCreation(
             ownerUserID: context.ownerUserID,
             outcome: outcome,
@@ -207,7 +207,7 @@ extension LocalAgentChatToolProvider {
     }
 
     func recordRejection(_ reason: AgentCommunicationRejectionMetricReason) async {
-        guard let localStore = store as? SQLiteAgentGroupChatStore else { return }
+        guard let localStore = store as? PostgresAgentGroupChatStore else { return }
         try? await localStore.recordAgentToolRejection(
             ownerUserID: context.ownerUserID,
             reason: reason,

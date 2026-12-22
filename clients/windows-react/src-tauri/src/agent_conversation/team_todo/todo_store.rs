@@ -31,7 +31,7 @@ impl AgentConversationStore {
               ON member.owner_user_id = todo.owner_user_id
              AND member.room_id = todo.team_room_id
              AND member.agent_id = todo.agent_id
-            WHERE todo.owner_user_id = ?1 AND todo.team_room_id = ?2
+            WHERE todo.owner_user_id = $1 AND todo.team_room_id = $2
               AND member.status = 'active' {terminal_filter}
             ORDER BY
               CASE todo.status
@@ -116,7 +116,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         require_active_team_member(&transaction, owner_user_id, team_id, agent_id)?;
@@ -124,7 +124,7 @@ impl AgentConversationStore {
         let sort_order = transaction
             .query_row(
                 "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM local_agent_todos \
-                 WHERE owner_user_id = ?1 AND agent_id = ?2",
+                 WHERE owner_user_id = $1 AND agent_id = $2",
                 params![owner_user_id, agent_id],
                 |row| row.get::<_, i64>(0),
             )
@@ -143,8 +143,8 @@ impl AgentConversationStore {
                     source_message_id, request_key, title, detail, priority, sort_order,
                     status, blocked_reason, result, created_at_unix_ms, updated_at_unix_ms,
                     execution_plan_json, execution_contract_json
-                ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9,
-                          'pending', '', '', ?10, ?10, ?11, ?12)
+                ) VALUES ($1, $2, $3, $4, NULL, NULL, $5, $6, $7, $8, $9,
+                          'pending', '', '', $10, $10, $11, $12)
                 "#,
                 params![
                     owner_user_id,
@@ -203,7 +203,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         validate_dependencies(
@@ -216,7 +216,7 @@ impl AgentConversationStore {
         let existing_contract_json: Option<String> = transaction
             .query_row(
                 "SELECT execution_contract_json FROM local_agent_todos \
-                 WHERE owner_user_id = ?1 AND team_room_id = ?2 AND id = ?3",
+                 WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3",
                 params![owner_user_id, team_id, todo_id],
                 |row| row.get(0),
             )
@@ -238,10 +238,10 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_todos
-                SET title = ?1, detail = ?2, priority = ?3,
-                    execution_contract_json = ?4, updated_at_unix_ms = ?5
-                WHERE owner_user_id = ?6 AND team_room_id = ?7 AND id = ?8
-                  AND updated_at_unix_ms = ?9
+                SET title = $1, detail = $2, priority = $3,
+                    execution_contract_json = $4, updated_at_unix_ms = $5
+                WHERE owner_user_id = $6 AND team_room_id = $7 AND id = $8
+                  AND updated_at_unix_ms = $9
                 "#,
                 params![
                     title,
@@ -262,7 +262,7 @@ impl AgentConversationStore {
         transaction
             .execute(
                 "DELETE FROM local_agent_todo_dependencies \
-                 WHERE owner_user_id = ?1 AND todo_id = ?2",
+                 WHERE owner_user_id = $1 AND todo_id = $2",
                 params![owner_user_id, todo_id],
             )
             .map_err(|_| team_todo_store_error())?;
@@ -292,14 +292,14 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         let active_ids = {
             let mut statement = transaction
                 .prepare(
-                    "SELECT id FROM local_agent_todos WHERE owner_user_id = ?1 \
-                     AND team_room_id = ?2 AND status NOT IN ('completed', 'cancelled') \
+                    "SELECT id FROM local_agent_todos WHERE owner_user_id = $1 \
+                     AND team_room_id = $2 AND status NOT IN ('completed', 'cancelled') \
                      ORDER BY priority DESC, sort_order, created_at_unix_ms, id",
                 )
                 .map_err(|_| team_todo_store_error())?;
@@ -331,12 +331,12 @@ impl AgentConversationStore {
                 .execute(
                     r#"
                     UPDATE local_agent_todos
-                    SET priority = ?1, sort_order = ?2,
+                    SET priority = $1, sort_order = $2,
                         updated_at_unix_ms = CASE
-                          WHEN updated_at_unix_ms >= ?3 THEN updated_at_unix_ms + 1
-                          ELSE ?3
+                          WHEN updated_at_unix_ms >= $3 THEN updated_at_unix_ms + 1
+                          ELSE $3
                         END
-                    WHERE owner_user_id = ?4 AND team_room_id = ?5 AND id = ?6
+                    WHERE owner_user_id = $4 AND team_room_id = $5 AND id = $6
                       AND status NOT IN ('completed', 'cancelled')
                     "#,
                     params![
@@ -373,13 +373,13 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         let state: Option<String> = transaction
             .query_row(
-                "SELECT status FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3 AND updated_at_unix_ms = ?4",
+                "SELECT status FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3 AND updated_at_unix_ms = $4",
                 params![owner_user_id, team_id, todo_id, expected_updated_at_unix_ms],
                 |row| row.get(0),
             )
@@ -401,9 +401,9 @@ impl AgentConversationStore {
         let updated_at_unix_ms = now_unix_ms.max(expected_updated_at_unix_ms.saturating_add(1));
         let changed = transaction
             .execute(
-                "UPDATE local_agent_todos SET status = 'cancelled', updated_at_unix_ms = ?1 \
-                 WHERE owner_user_id = ?2 AND team_room_id = ?3 AND id = ?4 \
-                 AND updated_at_unix_ms = ?5 AND status IN ('pending', 'blocked')",
+                "UPDATE local_agent_todos SET status = 'cancelled', updated_at_unix_ms = $1 \
+                 WHERE owner_user_id = $2 AND team_room_id = $3 AND id = $4 \
+                 AND updated_at_unix_ms = $5 AND status IN ('pending', 'blocked')",
                 params![
                     updated_at_unix_ms,
                     owner_user_id,
@@ -421,9 +421,9 @@ impl AgentConversationStore {
                 r#"
                 UPDATE project_agent_deliveries
                 SET status = 'cancelled', last_error = 'Todo 已由用户取消。',
-                    completed_at_unix_ms = ?1
-                WHERE owner_user_id = ?2 AND trigger_kind = 'todo' AND status = 'pending'
-                  AND (deduplication_key = ?3 OR deduplication_key LIKE ?4)
+                    completed_at_unix_ms = $1
+                WHERE owner_user_id = $2 AND trigger_kind = 'todo' AND status = 'pending'
+                  AND (deduplication_key = $3 OR deduplication_key LIKE $4)
                 "#,
                 params![
                     updated_at_unix_ms,

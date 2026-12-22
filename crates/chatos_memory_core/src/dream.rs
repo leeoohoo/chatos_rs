@@ -90,7 +90,7 @@ pub(crate) struct Candidate {
 impl LocalMemory {
     pub(crate) async fn index_facts(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         scope: &str,
         id: &str,
         observations: &[Observation],
@@ -102,7 +102,7 @@ impl LocalMemory {
             return Err(Error::Invalid("facts"));
         }
         let (agent, project): (String, String) =
-            sqlx::query_as("SELECT agent,project FROM mem_scopes WHERE ns=? AND scope=?")
+            sqlx::query_as("SELECT agent,project FROM mem_scopes WHERE ns=$1 AND scope=$2")
                 .bind(&self.ns)
                 .bind(scope)
                 .fetch_one(&mut *c)
@@ -118,7 +118,7 @@ impl LocalMemory {
                 _ => return Err(Error::Invalid("project fact")),
             };
             let fact = hash(&(layer(o.scope), &project, domain, &o.key))?;
-            sqlx::query("INSERT INTO mem_facts(ns,scope,summary_id,fact_id,layer,name,value,expires) VALUES(?,?,?,?,?,?,?,?)")
+            sqlx::query("INSERT INTO mem_facts(ns,scope,summary_id,fact_id,layer,name,value,expires) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
                 .bind(&self.ns).bind(scope).bind(id).bind(fact).bind(layer(o.scope)).bind(&o.key).bind(&o.value).bind(&o.expires_at).execute(&mut *c).await?;
         }
         Ok(())
@@ -128,25 +128,25 @@ impl LocalMemory {
     // read in the same snapshot as raw history. An expired value never resurrects an older one.
     pub(crate) async fn dream(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         scope: &Scope,
         current: Option<&str>,
     ) -> Result<Vec<Candidate>> {
         let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,String,i64,bool,String,bool,String,i64)>(
             "WITH active AS (
-              SELECT c.ns,c.scope,c.summary_id,max(r.at_us) at_us,max(r.turn=ifnull(?1,'')) cur,json_group_array(r.id) refs
+              SELECT c.ns,c.scope,c.summary_id,max(r.at_us) at_us,bool_or(r.turn=coalesce($1,'')) cur,json_agg(r.id)::text refs
               FROM mem_scopes p JOIN mem_coverage c USING(ns,scope) JOIN mem_records r USING(ns,scope,unit)
-              WHERE p.ns=?2 AND p.project=?3 AND EXISTS(SELECT 1 FROM mem_facts f
+              WHERE p.ns=$2 AND p.project=$3 AND EXISTS(SELECT 1 FROM mem_facts f
                 WHERE (f.ns,f.scope,f.summary_id)=(c.ns,c.scope,c.summary_id))
-              GROUP BY c.scope,c.summary_id)
+              GROUP BY c.ns,c.scope,c.summary_id)
              SELECT f.fact_id,f.layer,f.name,f.value,f.expires,a.summary_id,a.at_us,a.cur,a.refs,
                EXISTS(SELECT 1 FROM mem_muted m JOIN mem_inputs original USING(ns,scope,unit)
                 WHERE (original.ns,original.scope,original.summary_id)=(a.ns,a.scope,a.summary_id)
                 AND m.fact_id<>f.fact_id),
-               (SELECT json_group_array(json(o.payload)) FROM mem_overrides o WHERE (o.ns,o.fact_id)=(f.ns,f.fact_id)),
+               (SELECT COALESCE(json_agg(o.payload::json)::text,'[]') FROM mem_overrides o WHERE (o.ns,o.fact_id)=(f.ns,f.fact_id)),
                (SELECT count(*) FROM mem_edits e WHERE (e.ns,e.fact_id)=(f.ns,f.fact_id))
              FROM active a JOIN mem_facts f USING(ns,scope,summary_id) JOIN mem_scopes p USING(ns,scope)
-             WHERE (f.layer='project' OR (f.layer='agent' AND p.agent=?4) OR (f.layer='thread' AND p.scope=?5))
+             WHERE (f.layer='project' OR (f.layer='agent' AND p.agent=$4) OR (f.layer='thread' AND p.scope=$5))
              ORDER BY a.at_us DESC,a.summary_id,f.fact_id")
             .bind(current).bind(&self.ns).bind(&scope.project).bind(&scope.agent).bind(scope.key()?).fetch_all(&mut *c).await?;
         let mut candidates = BTreeMap::<String, Candidate>::new();
@@ -235,7 +235,10 @@ impl LocalMemory {
     }
 
     pub async fn review(&self, scope: &Scope, kind: Layer) -> Result<Vec<Fact>> {
-        let mut tx = self.read.begin().await?;
+        let mut tx = self
+            .read
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
         let items = self.dream(&mut tx, scope, None).await?;
         tx.commit().await?;
         Ok(items
@@ -256,7 +259,7 @@ impl LocalMemory {
         action: Action,
     ) -> Result<Receipt> {
         let key = scope.key()?;
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let edit = Edit {
             fact_id: fact_id.into(),
             operation_id: operation.into(),
@@ -264,7 +267,7 @@ impl LocalMemory {
             action,
         };
         let existing: Option<String> =
-            sqlx::query_scalar("SELECT payload FROM mem_edits WHERE ns=? AND op=?")
+            sqlx::query_scalar("SELECT payload FROM mem_edits WHERE ns=$1 AND op=$2")
                 .bind(&self.ns)
                 .bind(operation)
                 .fetch_optional(&mut *tx)
@@ -291,7 +294,7 @@ impl LocalMemory {
 
     pub(crate) async fn apply_edit(
         &self,
-        c: &mut SqliteConnection,
+        c: &mut PgConnection,
         key: &str,
         edit: &Edit,
         publish: bool,
@@ -310,14 +313,14 @@ impl LocalMemory {
             Action::Forget => "forget",
         };
         let payload = serde_json::to_string(edit)?;
-        let n=sqlx::query("INSERT OR IGNORE INTO mem_edits(ns,op,fact_id,revision,field,payload) VALUES(?,?,?,?,?,?)")
+        let n=sqlx::query("INSERT INTO mem_edits(ns,op,fact_id,revision,field,payload) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
             .bind(&self.ns).bind(&edit.operation_id).bind(&edit.fact_id).bind(edit.revision).bind(field).bind(&payload).execute(&mut *c).await?;
         if n.rows_affected() > 0 {
             self.changed(c, key, "edit", &edit.operation_id, publish)
                 .await?
         } else {
             let prior: String =
-                sqlx::query_scalar("SELECT payload FROM mem_edits WHERE ns=? AND op=?")
+                sqlx::query_scalar("SELECT payload FROM mem_edits WHERE ns=$1 AND op=$2")
                     .bind(&self.ns)
                     .bind(&edit.operation_id)
                     .fetch_one(c)

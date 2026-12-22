@@ -14,7 +14,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentDeliveryRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -43,7 +43,7 @@
 - Delivery 写事务、claim UPDATE 和调度业务编排仍由 facade 持有。
 - Run 聚合根的读取仍位于 facade。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

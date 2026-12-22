@@ -1,5 +1,5 @@
 pub(super) async fn write_back_task_run_started(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
@@ -25,7 +25,7 @@ pub(super) async fn write_back_task_run_started(
 }
 
 pub(super) async fn write_back_terminal_task_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
@@ -60,24 +60,24 @@ pub(super) async fn write_back_terminal_task_run(
 }
 
 pub(super) async fn recover_failed_graphs_for_finished_turn(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     turn_id: &str,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
     let graph_ids: Vec<String> = sqlx::query_scalar(
         "WITH related_graphs AS (\
            SELECT graph_id FROM local_task_graphs \
-           WHERE source_entity_type = 'conversation_turn' AND source_entity_id = ? \
+           WHERE source_entity_type = 'conversation_turn' AND source_entity_id = $1 \
            UNION \
            SELECT task.graph_id FROM local_agent_tool_invocations invocation \
-           JOIN local_tasks task ON task.task_id = json_extract(invocation.arguments_json, '$.task_id') \
-           WHERE invocation.run_id = (SELECT run_id FROM local_conversation_turns WHERE turn_id = ?) \
+           JOIN local_tasks task ON task.task_id = payload_field(invocation.arguments_json, '$.task_id') \
+           WHERE invocation.run_id = (SELECT run_id FROM local_conversation_turns WHERE turn_id = $2) \
              AND invocation.tool_name = 'retry_task' \
-             AND json_extract(task.input_json, '$.retry_coordinator_run_id') = invocation.run_id\
+             AND payload_field(task.input_json, '$.retry_coordinator_run_id') = invocation.run_id\
          ) \
          SELECT graph.graph_id FROM related_graphs related \
          JOIN local_task_graphs graph ON graph.graph_id = related.graph_id \
-         WHERE EXISTS (SELECT 1 FROM local_tasks task WHERE task.graph_id = graph.graph_id \
+         WHERE EXISTS (SELECT 1::bigint FROM local_tasks task WHERE task.graph_id = graph.graph_id \
              AND task.status IN ('failed','blocked')) \
          ORDER BY graph.created_at_unix_ms, graph.graph_id",
     )
@@ -98,7 +98,7 @@ pub(super) async fn recover_failed_graphs_for_finished_turn(
 }
 
 async fn schedule_graph_recovery(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph: &LocalTaskGraph,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
@@ -111,7 +111,7 @@ async fn schedule_graph_recovery(
     let has_unreviewed_side_effects: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM local_agent_runs run \
          JOIN local_tasks task ON task.task_id = run.owner_entity_id \
-         WHERE task.graph_id = ? AND run.owner_entity_type = 'task' \
+         WHERE task.graph_id = $1 AND run.owner_entity_type = 'task' \
            AND run.status = 'needs_review')",
     )
     .bind(graph_id)
@@ -129,11 +129,11 @@ async fn schedule_graph_recovery(
            ON conversation.conversation_id = turn.conversation_id \
          JOIN local_conversation_messages message \
            ON message.message_id = turn.user_message_id \
-         WHERE (turn.turn_id = ? OR turn.run_id IN (\
-             SELECT json_extract(task.input_json, '$.retry_coordinator_run_id') \
-             FROM local_tasks task WHERE task.graph_id = ?\
+         WHERE (turn.turn_id = $1 OR turn.run_id IN (\
+             SELECT payload_field(task.input_json, '$.retry_coordinator_run_id') \
+             FROM local_tasks task WHERE task.graph_id = $2\
          )) \
-         ORDER BY turn.created_at_unix_ms DESC, turn.rowid DESC LIMIT 1",
+         ORDER BY turn.created_at_unix_ms DESC, turn.insertion_order DESC LIMIT 1",
     )
     .bind(&graph.source_entity_id)
     .bind(graph_id)
@@ -157,8 +157,8 @@ async fn schedule_graph_recovery(
     let turn_id: String = source.try_get("turn_id").db()?;
     let source_run_id: String = source.try_get("run_id").db()?;
     let latest_turn_id: Option<String> = sqlx::query_scalar(
-        "SELECT turn_id FROM local_conversation_turns WHERE conversation_id = ? \
-         ORDER BY created_at_unix_ms DESC, rowid DESC LIMIT 1",
+        "SELECT turn_id FROM local_conversation_turns WHERE conversation_id = $1 \
+         ORDER BY created_at_unix_ms DESC, insertion_order DESC LIMIT 1",
     )
     .bind(&conversation_id)
     .fetch_optional(&mut *connection)
@@ -168,7 +168,7 @@ async fn schedule_graph_recovery(
         return Ok(false);
     }
     let Some(mut source_run) =
-        SqliteClientStorage::fetch_run_on(connection, &source_run_id).await?
+        PostgresClientStorage::fetch_run_on(connection, &source_run_id).await?
     else {
         return Ok(false);
     };
@@ -191,10 +191,10 @@ async fn schedule_graph_recovery(
         return Ok(false);
     }
     let already_scheduled: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM local_agent_events WHERE run_id = ? \
+        "SELECT EXISTS(SELECT 1 FROM local_agent_events WHERE run_id = $1 \
              AND event_type = 'task_graph_recovery_scheduled' \
-             AND json_extract(payload_json, '$.graph_id') = ? \
-             AND json_extract(payload_json, '$.terminal_signature') = ?)",
+             AND payload_field(payload_json, '$.graph_id') = $2 \
+             AND payload_field(payload_json, '$.terminal_signature') = $3)",
     )
     .bind(&source_run_id)
     .bind(graph_id)
@@ -231,10 +231,10 @@ async fn schedule_graph_recovery(
     let continuation =
         crate::run_continuation::for_resume(connection, &source_run, &recovery).await?;
     let updated = sqlx::query(
-        "UPDATE local_agent_runs SET input_json = ?, status = 'continuation_ready', \
-         version = version + 1, continuation_input_json = ?, \
-         updated_at_unix_ms = ? WHERE run_id = ? AND status IN ('succeeded','failed') \
-         AND version = ?",
+        "UPDATE local_agent_runs SET input_json = $1, status = 'continuation_ready', \
+         version = version + 1, continuation_input_json = $2, \
+         updated_at_unix_ms = $3 WHERE run_id = $4 AND status IN ('succeeded','failed') \
+         AND version = $5",
     )
     .bind(serde_json::to_string(&source_run.input)?)
     .bind(serde_json::to_string(&continuation)?)
@@ -249,7 +249,7 @@ async fn schedule_graph_recovery(
             "source Main Chat changed while scheduling Task recovery: {source_run_id}"
         )));
     }
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         &Uuid::new_v4().to_string(),
         &source_run_id,
@@ -286,7 +286,7 @@ fn graph_terminal_signature(graph: &LocalTaskGraph) -> Result<String, ClientStor
 
 #[cfg(test)]
 pub(super) async fn write_back_graph(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
@@ -297,7 +297,7 @@ pub(super) async fn write_back_graph(
 }
 
 pub(super) async fn reconcile_graph_writeback(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph: &LocalTaskGraph,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
@@ -321,7 +321,7 @@ pub(super) async fn reconcile_graph_writeback(
     let terminal_signature = graph_terminal_signature(graph)?;
     let already_written: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM local_task_graph_writebacks \
-         WHERE graph_id = ? AND terminal_signature = ?)",
+         WHERE graph_id = $1 AND terminal_signature = $2)",
     )
     .bind(graph_id)
     .bind(&terminal_signature)
@@ -341,7 +341,7 @@ pub(super) async fn reconcile_graph_writeback(
          JOIN local_agent_runs source_run ON source_run.run_id = turn.run_id \
          JOIN local_conversation_messages message \
            ON message.message_id = turn.user_message_id \
-         WHERE turn.turn_id = ?",
+         WHERE turn.turn_id = $1",
     )
     .bind(&graph.source_entity_id)
     .fetch_optional(&mut *connection)
@@ -366,7 +366,7 @@ pub(super) async fn reconcile_graph_writeback(
     let english = !contains_cjk(&source_message_content);
     let generation: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(generation), 0) + 1 FROM local_task_graph_writebacks \
-         WHERE graph_id = ?",
+         WHERE graph_id = $1",
     )
     .bind(graph_id)
     .fetch_one(&mut *connection)
@@ -390,7 +390,7 @@ pub(super) async fn reconcile_graph_writeback(
     sqlx::query(
         "INSERT INTO local_conversation_messages(\
          message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, \
-         created_at_unix_ms) VALUES(?, ?, ?, ?, 'assistant', ?, ?, ?)",
+         created_at_unix_ms) VALUES($1, $2, $3, $4, 'assistant', $5, $6, $7)",
     )
     .bind(&message_id)
     .bind(&conversation_id)
@@ -428,7 +428,7 @@ pub(super) async fn reconcile_graph_writeback(
     sqlx::query(
         "INSERT INTO local_task_graph_writebacks(\
          graph_id, generation, terminal_signature, message_id, terminal_status, \
-         created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?)",
+         created_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6)",
     )
     .bind(graph_id)
     .bind(generation)
@@ -440,15 +440,15 @@ pub(super) async fn reconcile_graph_writeback(
     .await
     .db()?;
     sqlx::query(
-        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-         WHERE conversation_id = ?",
+        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+         WHERE conversation_id = $2",
     )
     .bind(now_unix_ms)
     .bind(&conversation_id)
     .execute(&mut *connection)
     .await
     .db()?;
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         &format!("task-writeback:{graph_id}:{generation}"),
         &source_run_id,

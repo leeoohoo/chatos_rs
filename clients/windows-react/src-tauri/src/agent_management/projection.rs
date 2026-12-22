@@ -97,7 +97,9 @@ pub(crate) async fn save_agent_profile(
     Ok(store.present_profile(saved, &preview_session))
 }
 
-pub(super) fn map_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProfileSummary> {
+pub(super) fn map_profile(
+    row: &crate::postgres::Row<'_>,
+) -> crate::postgres::Result<AgentProfileSummary> {
     let id: String = row.get(0)?;
     let name: String = row.get(1)?;
     let description: String = row.get(2)?;

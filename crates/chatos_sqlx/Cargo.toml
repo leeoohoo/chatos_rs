@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Required Notice: Copyright (c) 2025 AI Chat Team
+
+[package]
+name = "chatos_sqlx"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+uuid = ["sqlx-postgres/uuid"]
+
+[dependencies]
+# Enable codecs and migrations on the PostgreSQL driver directly. The generic
+# feature groups would also resolve optional drivers into every lockfile.
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "derive"] }
+sqlx-core = { version = "0.9.0", default-features = false, features = ["migrate"] }
+sqlx-postgres = { version = "0.9.0", default-features = false, features = ["chrono", "json", "migrate"] }
+sqlx-macros = { version = "0.9.0", default-features = false, features = ["migrate"] }

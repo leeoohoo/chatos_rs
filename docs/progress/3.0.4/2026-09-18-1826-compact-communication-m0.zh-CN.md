@@ -44,4 +44,4 @@
 
 ## 下一步
 
-进入 M1 本地文档闭环：扩展 `LocalAgentRunReferenceVault` 的文档权威记录，实现 `chat_document_create`，为四个发送工具增加 `document_refs` 和统一正文上限，在本地 SQLite 消息事务中绑定 Markdown 附件，并补齐跨 Run/Agent、伪造、重复消费、大小边界和离线读取测试。
+进入 M1 本地文档闭环：扩展 `LocalAgentRunReferenceVault` 的文档权威记录，实现 `chat_document_create`，为四个发送工具增加 `document_refs` 和统一正文上限，在本地数据库消息事务中绑定 Markdown 附件，并补齐跨 Run/Agent、伪造、重复消费、大小边界和离线读取测试。

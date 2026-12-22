@@ -42,7 +42,7 @@
 
 ## 并行改动与剩余风险
 
-4 份既有并行改动继续保持未提交：两个 Agent Group Chat ViewModel、`StoryWorkbenchView.swift` 和 `SQLiteAgentGroupChatStoreTests.swift`。登录后真实账号关键路径仍需要运行时 Secret，且必须避免与当前用户实例争抢本地运行时资源。
+4 份既有并行改动继续保持未提交：两个 Agent Group Chat ViewModel、`StoryWorkbenchView.swift` 和群聊存储测试文件。登录后真实账号关键路径仍需要运行时 Secret，且必须避免与当前用户实例争抢本地运行时资源。
 
 ## 下一步
 

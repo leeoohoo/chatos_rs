@@ -23,9 +23,9 @@ impl AgentConversationStore {
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id
                  AND profile.id = member.agent_id
-                WHERE member.owner_user_id = ?1 AND member.room_id = ?2
+                WHERE member.owner_user_id = $1 AND member.room_id = $2
                   AND member.status = 'active' AND profile.status = 'active'
-                  AND room.status = 'active' AND room.conversation_kind = ?3
+                  AND room.status = 'active' AND room.conversation_kind = $3
                 ORDER BY member.joined_at_unix_ms, member.agent_id
                 "#,
             )
@@ -72,13 +72,13 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let binding = load_agent_communication_tool_binding(&transaction, owner_user_id, run_id)?;
         let existing_receipt = transaction
             .query_row(
                 "SELECT requested_limit, output_json FROM windows_agent_chat_read_receipts \
-                 WHERE owner_user_id = ?1 AND run_id = ?2 AND request_key = ?3",
+                 WHERE owner_user_id = $1 AND run_id = $2 AND request_key = $3",
                 params![owner_user_id, run_id, request_key],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
@@ -107,21 +107,21 @@ impl AgentConversationStore {
                      AND room.id = message.room_id
                     JOIN project_agent_room_members member
                       ON member.owner_user_id = message.owner_user_id
-                     AND member.room_id = message.room_id AND member.agent_id = ?1
+                     AND member.room_id = message.room_id AND member.agent_id = $1
                     LEFT JOIN local_agent_profiles sender
                       ON sender.owner_user_id = message.owner_user_id
                      AND sender.id = message.sender_id AND message.sender_kind = 'agent'
                     LEFT JOIN project_agent_read_cursors cursor
                       ON cursor.owner_user_id = message.owner_user_id
-                     AND cursor.room_id = message.room_id AND cursor.agent_id = ?1
-                    WHERE message.owner_user_id = ?2 AND room.status = 'active'
+                     AND cursor.room_id = message.room_id AND cursor.agent_id = $1
+                    WHERE message.owner_user_id = $2 AND room.status = 'active'
                       AND room.conversation_kind IN ('project_team', 'agent_agent_direct')
                       AND member.status = 'active'
                       AND NOT (
                         message.sender_kind = 'system'
                         AND message.causation_id IN ('heartbeat', 'todo', 'todo_status')
                       )
-                      AND NOT (message.sender_kind = 'agent' AND message.sender_id = ?1)
+                      AND NOT (message.sender_kind = 'agent' AND message.sender_id = $1)
                       AND (
                         cursor.message_id IS NULL
                         OR message.created_at_unix_ms > cursor.message_created_at_unix_ms
@@ -131,7 +131,7 @@ impl AgentConversationStore {
                         )
                       )
                     ORDER BY message.created_at_unix_ms, message.id
-                    LIMIT ?3
+                    LIMIT $3
                     "#,
                 )
                 .map_err(|_| team_todo_store_error())?;
@@ -226,7 +226,7 @@ impl AgentConversationStore {
                     INSERT INTO project_agent_read_cursors (
                         owner_user_id, room_id, agent_id, message_id,
                         message_created_at_unix_ms, updated_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    ) VALUES ($1, $2, $3, $4, $5, $6)
                     ON CONFLICT(owner_user_id, room_id, agent_id) DO UPDATE SET
                         message_id = excluded.message_id,
                         message_created_at_unix_ms = excluded.message_created_at_unix_ms,
@@ -269,7 +269,7 @@ impl AgentConversationStore {
             .execute(
                 "INSERT INTO windows_agent_chat_read_receipts (owner_user_id, run_id, \
                  request_key, requested_limit, output_json, created_at_unix_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES ($1, $2, $3, $4, $5, $6)",
                 params![
                     owner_user_id,
                     run_id,

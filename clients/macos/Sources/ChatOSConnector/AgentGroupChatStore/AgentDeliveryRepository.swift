@@ -1,9 +1,8 @@
 import ChatOSCore
-import SQLite3
 
 enum AgentDeliveryRepository {
     static func insert(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         deliveries: [ProjectAgentDelivery],
         preparedStatement: () -> Void
     ) throws {
@@ -48,7 +47,7 @@ enum AgentDeliveryRepository {
     }
 
     static func reactivateFailed(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deliveryIDs: [String],
         preparedStatement: () -> Void
@@ -69,11 +68,11 @@ enum AgentDeliveryRepository {
             """,
             values
         )
-        return Int(sqlite3_changes(handle))
+        return Int(handle.changes)
     }
 
     static func delivery(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deliveryID: String,
         preparedStatement: () -> Void
@@ -95,37 +94,37 @@ enum AgentDeliveryRepository {
     /// The first attempt has the bare key. Later attempts use a suffix. Bound
     /// each lookup to that Todo's range in the owner/deduplication index.
     static func latestTodoAttempts(
-        _ handle: OpaquePointer?, ownerUserID: String, todoIDsJSON: String,
+        _ handle: DesktopPostgres, ownerUserID: String, todoIDsJSON: String,
         preparedStatement: () -> Void
     ) throws -> [String: TodoAttempt] {
         preparedStatement()
         let rows = try AgentGroupChatDatabase.query(
             handle,
             """
-            WITH selected(todo) AS (SELECT value FROM json_each(?2))
+            WITH selected(todo) AS (SELECT value FROM json_array_elements_text(?2::json))
             SELECT \(columns), selected.todo, EXISTS (
                 SELECT 1 FROM local_agent_todo_attempt_history h
                 WHERE h.owner_user_id = ?1 AND h.todo_id = selected.todo AND h.delivery_id = d.id
             )
-            FROM selected CROSS JOIN project_agent_deliveries d ON d.rowid = (
-                SELECT p.rowid FROM project_agent_deliveries p
+            FROM selected JOIN project_agent_deliveries d ON d.insertion_order = (
+                SELECT p.insertion_order FROM project_agent_deliveries p
                 WHERE p.owner_user_id = ?1 AND p.trigger_kind = 'todo'
                   AND p.deduplication_key BETWEEN 'todo:' || selected.todo AND 'todo:' || selected.todo || ':attempt:~'
                   AND (p.deduplication_key = 'todo:' || selected.todo
                        OR p.deduplication_key LIKE 'todo:' || selected.todo || ':attempt:%')
-                ORDER BY p.created_at_unix_ms DESC, p.rowid DESC LIMIT 1
+                ORDER BY p.created_at_unix_ms DESC, p.insertion_order DESC LIMIT 1
             )
             """,
             [.text(ownerUserID), .text(todoIDsJSON)]
         ) { row in
             (string(row, 16), TodoAttempt(delivery: try AgentGroupChatRowMapper.delivery(row),
-                                          archived: sqlite3_column_int(row, 17) != 0))
+                                          archived: row.integer(17) != 0))
         }
         return Dictionary(uniqueKeysWithValues: rows)
     }
 
     static func delivery(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deduplicationKey: String,
         preparedStatement: () -> Void
@@ -140,7 +139,7 @@ enum AgentDeliveryRepository {
     }
 
     static func deliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deliveryIDs: [String],
         preparedStatement: () -> Void
@@ -157,7 +156,7 @@ enum AgentDeliveryRepository {
     }
 
     static func deliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deduplicationKeys: [String],
         preparedStatement: () -> Void
@@ -176,7 +175,7 @@ enum AgentDeliveryRepository {
     }
 
     static func nextPendingDeliveryID(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         roomID: String?,
@@ -226,7 +225,7 @@ enum AgentDeliveryRepository {
     }
 
     static func completeObservedManagerWakes(
-        _ handle: OpaquePointer?, ownerUserID: String, agentID: String,
+        _ handle: DesktopPostgres, ownerUserID: String, agentID: String,
         cursors: [ProjectAgentReadCursor], nowUnixMs: Int64, preparedStatement: () -> Void
     ) throws {
         guard !cursors.isEmpty else { return }
@@ -260,7 +259,7 @@ enum AgentDeliveryRepository {
     }
 
     static func outstandingCount(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         targetAgentID: String,
         triggerKind: ProjectAgentDeliveryTriggerKind,
@@ -279,7 +278,7 @@ enum AgentDeliveryRepository {
     }
 
     static func hasOutstandingDeliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         lane: LocalAgentRunLane?,
         preparedStatement: () -> Void
@@ -291,7 +290,7 @@ enum AgentDeliveryRepository {
             SELECT EXISTS(
                 SELECT 1 FROM project_agent_deliveries
                 WHERE owner_user_id = ? AND status IN ('pending', 'running')
-                  AND (? IS NULL OR CASE WHEN trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
+                  AND (?::text IS NULL OR CASE WHEN trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
                 LIMIT 1
             )
             """,
@@ -300,7 +299,7 @@ enum AgentDeliveryRepository {
     }
 
     static func hasPendingDeliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String?,
         lane: LocalAgentRunLane?,
@@ -336,7 +335,7 @@ enum AgentDeliveryRepository {
     }
 
     static func countForRootMessage(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         rootMessageID: String,
         preparedStatement: () -> Void
@@ -353,7 +352,7 @@ enum AgentDeliveryRepository {
     }
 
     static func outstandingDeliveryIDs(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
@@ -371,7 +370,7 @@ enum AgentDeliveryRepository {
     }
 
     static func outstandingDeliveryIDs(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -389,9 +388,8 @@ enum AgentDeliveryRepository {
         ) { string($0, 0) }
     }
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
     private static let columns = "owner_user_id, id, room_id, message_id, root_message_id, target_agent_id, trigger_kind, status, attempt, hop_count, deduplication_key, response_message_id, last_error, claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms"

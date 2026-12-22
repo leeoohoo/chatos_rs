@@ -1,6 +1,8 @@
 #[tokio::test]
-async fn large_hook_outputs_spill_outside_sqlite_and_expire() {
-    let store = SqliteClientStorage::connect_memory().await.expect("store");
+async fn large_hook_outputs_spill_outside_postgres_and_expire() {
+    let store = PostgresClientStorage::connect_isolated()
+        .await
+        .expect("store");
     let base_event = event();
     store
         .prepare_hook_event(&base_event, 10)

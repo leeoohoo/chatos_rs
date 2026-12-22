@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn late_replacement_link_retracts_the_internal_cancellation_callback() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -157,7 +157,7 @@ async fn late_replacement_link_retracts_the_internal_cancellation_callback() {
 
 #[tokio::test]
 async fn multi_task_graph_writes_each_delivery_then_a_status_summary() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -207,8 +207,8 @@ async fn multi_task_graph_writes_each_delivery_then_a_status_summary() {
         .await
         .expect("start Turn");
     sqlx::query(
-        "UPDATE local_agent_runs SET input_json = json_remove(input_json, '$.agent_id') \
-         WHERE run_id = ?",
+        "UPDATE local_agent_runs SET input_json = (input_json::jsonb - 'agent_id')::text \
+         WHERE run_id = $1",
     )
     .bind(&turn.run_id)
     .execute(&storage.pool)

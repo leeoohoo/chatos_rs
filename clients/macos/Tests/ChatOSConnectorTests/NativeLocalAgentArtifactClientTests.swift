@@ -48,7 +48,7 @@ final class NativeLocalAgentArtifactClientTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: relocated)
         let host = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: hostExecutable,
-            databaseURL: alias.appendingPathComponent("local-agent.sqlite3")
+            databaseURL: alias.appendingPathComponent("local-agent.pgstore")
         ))
         do {
             try await host.startForBootstrap(ownerUserID: "alice")
@@ -60,7 +60,7 @@ final class NativeLocalAgentArtifactClientTests: XCTestCase {
                 codeReadWorker: worker
             )
             let service = NativeAgentGroupChatService(
-                databaseURL: root.appendingPathComponent("AgentGroupChat.sqlite3"),
+                databaseURL: root.appendingPathComponent("AgentGroupChat.pgstore"),
                 agentArtifactStore: client, codeReadWorker: worker
             )
             let store = try await service.store()

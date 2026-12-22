@@ -2,7 +2,7 @@
 
 - 时间：2026-09-18 20:08:55 CST（Asia/Shanghai）
 - 阶段：原生客户端重构阶段 0——行为冻结与可测基线。
-- 本轮目标：增加真实历史 Agent Group Chat SQLite fixture 与迁移 golden test，在拆分 Store 前锁定兼容行为。
+- 本轮目标：增加真实历史 Agent Group Chat 数据库 fixture 与迁移 golden test，在拆分 Store 前锁定兼容行为。
 - 起始提交：`99778d458`
 - 本轮代码提交：`c32cd73dd`
 

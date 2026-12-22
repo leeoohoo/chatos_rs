@@ -28,7 +28,7 @@ pub struct ConversationRealtimeCursor {
     conversation_version: u64,
     affected: bool,
     refresh_transcript: bool,
-    // None skips SQLite reads. An empty list reconciles local history.
+    // None skips PostgreSQL reads. An empty list reconciles local history.
     local_turn_ids: Option<Vec<String>>,
     // Run progress can change without a new Turn revision. Send only identifiers
     // that passed conversation routing, never the process payload.

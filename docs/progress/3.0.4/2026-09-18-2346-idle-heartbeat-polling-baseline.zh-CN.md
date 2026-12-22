@@ -8,20 +8,20 @@
 
 ## 实际改动
 
-1. 在 Debug 测试诊断中增加 SQLite `total_changes` 读取，仅供测试计算前后差值；Release 不包含该诊断入口。
+1. 在 Debug 测试诊断中增加数据库 `total_changes` 读取，仅供测试计算前后差值；Release 不包含该诊断入口。
 2. 扩展 opt-in Store 基线，对 heartbeat 全部关闭的 20 Agent fixture 连续执行 500 次 `nextAgentHeartbeatDue`。
 3. 同时记录 500 次轮询耗时、prepared statement 数量和数据库 change 数量，并冻结三轮一致结果。
 4. 断言每轮只执行 500 条只读查询且产生 0 次数据库变更，防止未来空闲轮询意外写盘。
 
 ## 涉及文件
 
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 - `clients/macos/Tests/ChatOSConnectorTests/AgentGroupChatStorePerformanceBaselineTests.swift`
 
 ## 业务不变量
 
 - 不修改 heartbeat 到期计算、间隔、唤醒、Delivery 创建、账号隔离或调度策略。
-- 不修改 SQLite schema、SQL 或事务；新增诊断只读取 SQLite 自带累计 change 计数。
+- 不修改数据库结构、SQL 或事务；新增诊断只读取数据库自带累计 change 计数。
 - 不以延长轮询周期换取更低耗时，也不把本轮 Store 微基准冒充完整 App 空闲 CPU 结论。
 - 工作区中原有的 ViewModel、Workspace 和 Store 测试并行改动未被暂存、提交或覆盖。
 

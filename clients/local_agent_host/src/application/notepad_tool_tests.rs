@@ -5,7 +5,7 @@ use super::{
     notepad_model_tools, LocalNotepadToolExecutor, LocalToolExecutor, NOTEPAD_CREATE_NOTE_TOOL,
     NOTEPAD_LIST_NOTES_TOOL, NOTEPAD_READ_NOTE_TOOL, NOTEPAD_TOOL_NAMES, NOTEPAD_UPDATE_NOTE_TOOL,
 };
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CreateRunCommand, HostCommand, HostRequestEnvelope, LocalAgentToolApprovalStatus,
     LocalAgentToolInvocationRecord, LocalAgentToolOutcome, LocalAgentToolStatus,
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 async fn runtime_with_parent(owner: &str) -> Arc<LocalAgentRuntime> {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -96,7 +96,7 @@ async fn local_notepad_tools_create_read_update_and_search_for_active_owner() {
                 json!({
                     "folder": " work / ideas ",
                     "title": " Local Host ",
-                    "content": "# Local Host\n\nSQLite-backed note",
+                    "content": "# Local Host\n\nPostgreSQL-backed note",
                     "tags": [" Rust ", "rust", "Offline"]
                 }),
             ))
@@ -116,7 +116,7 @@ async fn local_notepad_tools_create_read_update_and_search_for_active_owner() {
             .execute_tool(&invocation(
                 2,
                 NOTEPAD_LIST_NOTES_TOOL,
-                json!({"query": "SQLite", "limit": 20}),
+                json!({"query": "PostgreSQL", "limit": 20}),
             ))
             .await
             .expect("list outcome"),
@@ -146,7 +146,7 @@ async fn local_notepad_tools_create_read_update_and_search_for_active_owner() {
             .await
             .expect("read outcome"),
     );
-    assert_eq!(read["content"], "# Local Host\n\nSQLite-backed note");
+    assert_eq!(read["content"], "# Local Host\n\nPostgreSQL-backed note");
 }
 
 #[tokio::test]

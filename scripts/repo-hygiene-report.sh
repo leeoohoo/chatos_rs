@@ -53,12 +53,12 @@ print_header "Large Files Over 20MB"
 bash "$ROOT_DIR/scripts/check-large-files.sh" --threshold 20 | tail -n +2 | head -n "$TOP_N"
 
 print_header "Tracked Runtime Artifacts"
-git -C "$ROOT_DIR" ls-files | rg '(^|/)(__pycache__/|.*\.pyc$|.*\.pyo$|.*\.sqlite3$|.*\.sqlite3-shm$|.*\.sqlite3-wal$|.*\.db$|.*\.db-shm$|.*\.db-wal$|.*\.DS_Store$)' || true
+git -C "$ROOT_DIR" ls-files | rg '(^|/)(__pycache__/|.*\.pyc$|.*\.pyo$|.*\.pgstore\.owner\.lock$|.*\.db$|.*\.db-shm$|.*\.db-wal$|.*\.DS_Store$)' || true
 
 print_header "Local Runtime And Cache Artifacts"
 find "$ROOT_DIR" \
   \( -path "$ROOT_DIR/.git" -o -path "$ROOT_DIR/target-shared" \) -prune \
-  -o \( -name '.DS_Store' -o -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name '*.sqlite3' -o -name '*.sqlite3-shm' -o -name '*.sqlite3-wal' -o -name '*.db' -o -name '*.db-shm' -o -name '*.db-wal' \) -print \
+  -o \( -name '.DS_Store' -o -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name '*.pgstore.owner.lock' -o -name '*.db' -o -name '*.db-shm' -o -name '*.db-wal' \) -print \
   | sed "s#^$ROOT_DIR/##" | sort | head -n "$TOP_N"
 
 print_header "Suggested Commands"

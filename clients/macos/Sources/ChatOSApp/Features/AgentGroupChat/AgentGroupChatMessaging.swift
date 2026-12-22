@@ -193,7 +193,7 @@ extension AgentGroupChatViewModel {
         isStoppingAgents = false
     }
 
-    func resolveStore() async throws -> SQLiteAgentGroupChatStore {
+    func resolveStore() async throws -> PostgresAgentGroupChatStore {
         if let openedStore { return openedStore }
         let store = try await service.store()
         openedStore = store

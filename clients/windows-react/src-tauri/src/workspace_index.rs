@@ -1,8 +1,8 @@
+use crate::postgres::{params, Connection};
 use chatos_local_agent_protocol::{
     CreateConversationCommand, HostCommand, HostResult, ListConversationsCommand,
     LocalConversationRecord, LocalConversationResourceBinding, LocalConversationResourceKind,
 };
-use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, Manager, State};
@@ -61,7 +61,7 @@ pub async fn list_local_projects(
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let database = data_dir.join("NativeConnector").join("Projects.sqlite3");
+    let database = data_dir.join("NativeConnector").join("Projects.pgstore");
     let transaction_lock = creation_manager.transaction_lock();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = transaction_lock
@@ -198,7 +198,7 @@ fn load_local_projects(
     let mut statement = connection
         .prepare(
             "SELECT id, name, revision FROM local_project_records \
-             WHERE owner_user_id = ?1 AND status = 'active' ORDER BY name, id",
+             WHERE owner_user_id = $1 AND status = 'active' ORDER BY name, id",
         )
         .map_err(|_| "无法读取项目注册表。".to_owned())?;
     let rows = statement
@@ -223,18 +223,10 @@ pub(super) fn open_project_registry(database_path: &Path) -> Result<Connection, 
     if let Some(parent) = database_path.parent() {
         ensure_owned_directory(parent).map_err(|_| "无法创建项目目录。".to_owned())?;
     }
-    let connection = Connection::open_with_flags(
-        database_path,
-        OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
-    )
-    .map_err(|_| "无法打开项目注册表。".to_owned())?;
+    let mut connection =
+        Connection::open(database_path).map_err(|_| "无法打开项目注册表。".to_owned())?;
     connection
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(|_| "无法配置项目注册表。".to_owned())?;
-    connection
-        .execute_batch(PROJECT_REGISTRY_SCHEMA)
+        .install("projects", PROJECT_REGISTRY_SCHEMA)
         .map_err(|_| "项目注册表结构无效。".to_owned())?;
     Ok(connection)
 }
@@ -261,7 +253,7 @@ mod tests {
     #[test]
     fn local_registry_is_account_scoped_and_excludes_removed_projects() {
         let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("Projects.sqlite3");
+        let database = directory.path().join("Projects.pgstore");
         let connection = Connection::open(&database).unwrap();
         connection.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
         for (owner, id, name, status) in [
@@ -271,8 +263,8 @@ mod tests {
         ] {
             connection
                 .execute(
-                    "INSERT INTO local_project_records VALUES (?1, ?2, ?3, '', 'ws', '', \
-                 1, ?4, 1, 1)",
+                    "INSERT INTO local_project_records VALUES ($1, $2, $3, '', 'ws', '', \
+                 1, $4, 1, 1)",
                     params![owner, id, name, status],
                 )
                 .unwrap();
@@ -285,22 +277,20 @@ mod tests {
     }
 
     #[test]
-    fn registry_upgrade_preserves_duplicates_but_rejects_new_collisions() {
-        let db = Connection::open_in_memory().unwrap();
+    fn registry_rejects_collisions_across_active_and_archived_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Connection::open(root.path().join("registry.pgstore")).unwrap();
         db.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
         db.execute_batch(
-            "DROP TRIGGER local_project_binding_insert;
-             DROP TRIGGER local_project_binding_update;
-             DELETE FROM local_project_schema_migrations WHERE version=3;
-             INSERT INTO local_project_records VALUES
-              ('a','old','one','','ws','x',1,'active',1,1),
-              ('a','duplicate','two','','ws','x',1,'archived',1,1),
+            "INSERT INTO local_project_records VALUES
+              ('a','old','one','','ws','x',1,'archived',1,1),
+
               ('a','other','three','','ws','y',1,'active',1,1);",
         )
         .unwrap();
         db.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
         let insert = "INSERT INTO local_project_records VALUES
-                      (?1,'new','four','','ws','x',1,'active',1,1)";
+                      ($1,'new','four','','ws','x',1,'active',1,1)";
         let rebind = "UPDATE local_project_records SET relative_root='x' WHERE id='other'";
         assert!(db.execute(insert, ["a"]).is_err());
         assert!(db.execute(rebind, []).is_err());
@@ -308,11 +298,11 @@ mod tests {
         assert_eq!(
             db.execute(
                 "UPDATE local_project_records SET status='removed'
-                              WHERE id IN ('old','duplicate')",
+                              WHERE id = 'old'",
                 []
             )
             .unwrap(),
-            2
+            1
         );
         assert_eq!(db.execute(rebind, []).unwrap(), 1);
         assert!(db

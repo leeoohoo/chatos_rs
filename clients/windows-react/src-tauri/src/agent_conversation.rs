@@ -1,4 +1,5 @@
 use crate::conversation_history::ConversationContext;
+use crate::postgres::{params, Connection, OptionalExtension};
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, CreateConversationCommand,
     GetConversationRuntimeSettingsCommand, GetLatestCapabilityPolicySnapshotCommand, GetRunCommand,
@@ -9,7 +10,6 @@ use chatos_local_agent_protocol::{
     LocalModelConfigSnapshot, PutConversationRuntimeSettingsCommand, ResumeConversationTurnCommand,
     StartConversationTurnCommand,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -84,7 +84,7 @@ pub(crate) use team_query_commands::{
 };
 use validation::*;
 
-const DATABASE_FILENAME: &str = "AgentGroupChat.sqlite3";
+const DATABASE_FILENAME: &str = "AgentGroupChat.pgstore";
 const MAIN_CHAT_PROFILE: &str = "main_chat";
 const MAX_ITERATIONS: u32 = 32;
 const SCHEMA: &str = include_str!("agent_conversation/schema.sql");
@@ -597,9 +597,10 @@ impl AgentConversationStore {
         reject_link_or_non_file(&database)?;
         let mut connection = open_database(&database, false)?;
         connection
-            .execute_batch(SCHEMA)
+            .install("profiles", crate::agent_management::SCHEMA)
             .map_err(|_| store_error())?;
-        connector_storage::agent_migrations::conversations(&mut connection)
+        connection
+            .install("agent_conversations", SCHEMA)
             .map_err(|_| store_error())?;
         Ok(Self { database })
     }

@@ -3,12 +3,12 @@
 
 use super::{
     ClientStorageError, LocalMemoryOutboxRecord, LocalMemoryOutboxStatus, LocalMemoryOutboxStore,
-    LocalMemorySyncStatus, SqliteClientStorage, SqliteResultExt,
+    LocalMemorySyncStatus, PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_ports::LocalMemoryRunClaim;
 use serde_json::Value;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 use std::ops::ControlFlow;
 use std::str::FromStr;
 use uuid::Uuid;
@@ -16,24 +16,23 @@ use uuid::Uuid;
 mod claims;
 mod recovery;
 use claims::transition_claim;
-pub(super) use recovery::SCHEMA_V63;
 
 const SELECT_RECORD: &str =
     "SELECT record_id, tenant_id, source_id, thread_id, payload_json, status, attempt_count, \
      version, claim_token, claim_until_unix_ms, next_attempt_at_unix_ms, last_error, \
      created_at_unix_ms, updated_at_unix_ms FROM local_memory_outbox \
-     WHERE source_id = ? AND record_id = ?";
+     WHERE source_id = $1 AND record_id = $2";
 
 const PENDING_CONVERSATION: &str = "FROM local_memory_outbox \
-             WHERE tenant_id = ? AND thread_id = ? AND status != 'synced' AND json_valid(payload_json) \
+             WHERE tenant_id = $1 AND thread_id = $2 AND status != 'synced' AND (payload_json IS JSON) \
              AND source_id = (SELECT source_id FROM local_memory_projection_config \
-               WHERE owner_user_id = ?) \
-             AND json_extract(payload_json, '$.metadata.conversation_id') = ? \
-             AND json_extract(payload_json, '$.role') IN ('user', 'assistant') \
-             AND COALESCE(json_extract(payload_json, '$.response_status'), '') != 'tool_calls'";
+               WHERE owner_user_id = $3) \
+             AND payload_field(payload_json, '$.metadata.conversation_id') = $4 \
+             AND payload_field(payload_json, '$.role') IN ('user', 'assistant') \
+             AND COALESCE(payload_field(payload_json, '$.response_status'), '') != 'tool_calls'";
 
 #[async_trait]
-impl LocalMemoryOutboxStore for SqliteClientStorage {
+impl LocalMemoryOutboxStore for PostgresClientStorage {
     fn memory_outbox_revision(&self) -> u64 {
         *self.memory_outbox_activity.borrow()
     }
@@ -69,12 +68,12 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         validate_enqueue(record_id, tenant_id, source_id, thread_id, payload)?;
         let started = std::time::Instant::now();
         let mut connection = self.acquire_write().await?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             let owned: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM local_agent_runs WHERE run_id = ? \
-                 AND owner_user_id = ? AND status = 'model_running' AND version = ? \
-                 AND claim_token = ? AND claim_until_unix_ms > ?)",
+                "SELECT EXISTS(SELECT 1 FROM local_agent_runs WHERE run_id = $1 \
+                 AND owner_user_id = $2 AND status = 'model_running' AND version = $3 \
+                 AND claim_token = $4 AND claim_until_unix_ms > $5)",
             )
             .bind(&claim.run_id)
             .bind(tenant_id)
@@ -93,7 +92,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
             sqlx::query(
                 "INSERT INTO local_agent_step_memory(\
                  run_id, claim_token, run_version, record_id, tenant_id, source_id, \
-                 thread_id, payload_json, created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 thread_id, payload_json, created_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9) \
                  ON CONFLICT(run_id, claim_token, source_id, record_id) DO NOTHING",
             )
             .bind(&claim.run_id)
@@ -110,7 +109,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
             .db()?;
             let existing = sqlx::query(
                 "SELECT tenant_id, thread_id, payload_json FROM local_agent_step_memory \
-                 WHERE run_id = ? AND claim_token = ? AND source_id = ? AND record_id = ?",
+                 WHERE run_id = $1 AND claim_token = $2 AND source_id = $3 AND record_id = $4",
             )
             .bind(&claim.run_id)
             .bind(&claim.claim_token)
@@ -145,7 +144,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
     ) -> Result<LocalMemoryOutboxRecord, ClientStorageError> {
         validate_enqueue(record_id, tenant_id, source_id, thread_id, payload)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = enqueue_on(
             &mut connection,
             record_id,
@@ -252,7 +251,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
                WHEN status = 'retry_scheduled' THEN next_attempt_at_unix_ms \
                WHEN status = 'syncing' THEN claim_until_unix_ms \
              END) FROM local_memory_outbox \
-             WHERE tenant_id = ? AND status IN ('retry_scheduled', 'syncing')",
+             WHERE tenant_id = $1 AND status IN ('retry_scheduled', 'syncing')",
         )
         .bind(tenant_id)
         .fetch_one(&mut *connection)
@@ -295,8 +294,8 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         validate_scope_value("thread_id", thread_id)?;
         validate_scope_value("conversation_id", conversation_id)?;
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT DISTINCT json_extract(payload_json, '$.conversation_turn_id') \
-             {PENDING_CONVERSATION} AND json_type(payload_json, '$.conversation_turn_id') = 'text'"
+            "SELECT DISTINCT payload_field(payload_json, '$.conversation_turn_id') \
+             {PENDING_CONVERSATION} AND payload_kind(payload_json, '$.conversation_turn_id') = 'string'"
         )))
         .bind(tenant_id)
         .bind(thread_id)
@@ -327,8 +326,8 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
                AS next_retry_at_unix_ms, \
              MAX(CASE WHEN status = 'synced' THEN updated_at_unix_ms END) \
                AS last_synced_at_unix_ms, \
-             (SELECT COUNT(*) FROM local_memory_quarantine WHERE tenant_id = ?1 AND source_id = ?2) AS quarantined_count \
-             FROM local_memory_outbox WHERE tenant_id = ?1 AND source_id = ?2",
+             (SELECT COUNT(*) FROM local_memory_quarantine WHERE tenant_id = $1 AND source_id = $2) AS quarantined_count \
+             FROM local_memory_outbox WHERE tenant_id = $1 AND source_id = $2",
         )
         .bind(tenant_id)
         .bind(source_id)
@@ -337,7 +336,7 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         .db()?;
         let last_failure = sqlx::query(
             "SELECT last_error, updated_at_unix_ms FROM local_memory_outbox \
-             WHERE tenant_id = ? AND source_id = ? AND last_error IS NOT NULL \
+             WHERE tenant_id = $1 AND source_id = $2 AND last_error IS NOT NULL \
              ORDER BY updated_at_unix_ms DESC, record_id DESC LIMIT 1",
         )
         .bind(tenant_id)
@@ -376,26 +375,26 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
         terms: &[&str],
         message_id: Option<&str>,
     ) -> Result<Vec<LocalMemoryOutboxRecord>, ClientStorageError> {
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "SELECT * FROM local_memory_outbox WHERE tenant_id = ",
         );
         query
             .push_bind(tenant_id)
             .push(" AND source_id = ")
             .push_bind(source_id);
-        query.push(" AND status != 'synced' AND json_valid(payload_json) AND json_extract(payload_json, '$.metadata.memory_project_id') IN (")
+        query.push(" AND status != 'synced' AND (payload_json IS JSON) AND payload_field(payload_json, '$.metadata.memory_project_id') IN (")
             .push_bind(project_id).push(", ").push_bind(format!("project:{project_id}")).push(")");
         query.push(
-            " AND json_extract(payload_json, '$.role') IN ('user','assistant')
-            AND COALESCE(json_extract(payload_json, '$.metadata.hidden'), 0) != 1",
+            " AND payload_field(payload_json, '$.role') IN ('user','assistant')
+            AND COALESCE(payload_field(payload_json, '$.metadata.hidden'), 'false') NOT IN ('true','1')",
         );
         if let Some(id) = message_id {
             query.push(" AND record_id = ").push_bind(id);
         }
         for term in terms {
-            query.push(" AND (instr(lower(COALESCE(json_extract(payload_json, '$.content'), '')), lower(")
-                .push_bind(*term).push(")) > 0 OR (json_extract(payload_json, '$.role') = 'user' AND EXISTS (SELECT 1 FROM json_each(payload_json, '$.metadata.ui_attachments') a
-                    WHERE instr(lower(json_extract(a.value, '$.display_name')), lower(")
+            query.push(" AND (strpos(lower(COALESCE(payload_field(payload_json, '$.content'), '')), lower(")
+                .push_bind(*term).push(")) > 0 OR (payload_field(payload_json, '$.role') = 'user' AND EXISTS (SELECT 1 FROM payload_items(payload_json, '$.metadata.ui_attachments') a
+                    WHERE strpos(lower(payload_field(a.value, '$.display_name')), lower(")
                 .push_bind(*term).push(")) > 0)))");
         }
         query.push(" ORDER BY created_at_unix_ms DESC, record_id DESC LIMIT 10");
@@ -410,14 +409,14 @@ impl LocalMemoryOutboxStore for SqliteClientStorage {
     }
 }
 
-impl SqliteClientStorage {
+impl PostgresClientStorage {
     pub async fn backfill_project_history(
         &self,
         owner_user_id: &str,
         source_id: &str,
     ) -> Result<(), ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = super::project_history_write::backfill_ask_user(
             &mut connection,
             owner_user_id,
@@ -437,7 +436,7 @@ impl SqliteClientStorage {
         let mut connection = self.acquire_write().await.db()?;
         sqlx::query(
             "INSERT INTO local_memory_projection_config(owner_user_id,source_id,updated_at_unix_ms) \
-             VALUES(?,?,?) ON CONFLICT(owner_user_id) DO UPDATE SET \
+             VALUES($1,$2,$3) ON CONFLICT(owner_user_id) DO UPDATE SET \
              source_id=EXCLUDED.source_id,updated_at_unix_ms=EXCLUDED.updated_at_unix_ms",
         )
         .bind(owner_user_id)
@@ -450,10 +449,7 @@ impl SqliteClientStorage {
     }
 }
 
-fn non_negative_count(
-    row: &sqlx::sqlite::SqliteRow,
-    field: &str,
-) -> Result<u64, ClientStorageError> {
+fn non_negative_count(row: &sqlx::postgres::PgRow, field: &str) -> Result<u64, ClientStorageError> {
     u64::try_from(row.try_get::<i64, _>(field).db()?)
         .map_err(|_| ClientStorageError::InvalidState(format!("invalid Memory {field}")))
 }
@@ -477,7 +473,7 @@ fn validate_scope_value(label: &str, value: &str) -> Result<(), ClientStorageErr
 /// Called inside the Run commit transaction, before updating the Run (which
 /// discards its staging rows). A rejected transition rolls back publication too.
 pub(super) async fn publish_step_records(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
     claim_token: &str,
     version: u64,
@@ -485,7 +481,7 @@ pub(super) async fn publish_step_records(
 ) -> Result<(), ClientStorageError> {
     let rows = sqlx::query(
         "SELECT record_id, tenant_id, source_id, thread_id, payload_json \
-         FROM local_agent_step_memory WHERE run_id = ? AND claim_token = ? AND run_version = ?",
+         FROM local_agent_step_memory WHERE run_id = $1 AND claim_token = $2 AND run_version = $3",
     )
     .bind(run_id)
     .bind(claim_token)
@@ -510,7 +506,7 @@ pub(super) async fn publish_step_records(
 }
 
 pub(super) async fn enqueue_on(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     record_id: &str,
     tenant_id: &str,
     source_id: &str,
@@ -535,8 +531,8 @@ pub(super) async fn enqueue_on(
                 )
             {
                 sqlx::query(
-                    "UPDATE local_memory_outbox SET payload_json = ?, version = version + 1, \
-                     updated_at_unix_ms = ? WHERE source_id = ? AND record_id = ? \
+                    "UPDATE local_memory_outbox SET payload_json = $1, version = version + 1, \
+                     updated_at_unix_ms = $2 WHERE source_id = $3 AND record_id = $4 \
                      AND status IN ('pending', 'retry_scheduled')",
                 )
                 .bind(serde_json::to_string(&immutable_replay)?)
@@ -558,10 +554,10 @@ pub(super) async fn enqueue_on(
             && mutable_projection_payload(payload)
         {
             sqlx::query(
-                "UPDATE local_memory_outbox SET payload_json = ?, status = 'pending', \
+                "UPDATE local_memory_outbox SET payload_json = $1, status = 'pending', \
                  attempt_count = 0, version = version + 1, claim_token = NULL, \
                  claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, last_error = NULL, \
-                 updated_at_unix_ms = ? WHERE source_id = ? AND record_id = ?",
+                 updated_at_unix_ms = $2 WHERE source_id = $3 AND record_id = $4",
             )
             .bind(serde_json::to_string(payload)?)
             .bind(now_unix_ms)
@@ -582,7 +578,7 @@ pub(super) async fn enqueue_on(
         "INSERT INTO local_memory_outbox(\
          record_id, tenant_id, source_id, thread_id, payload_json, status, attempt_count, \
          version, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES(?, ?, ?, ?, ?, 'pending', 0, 1, ?, ?)",
+         VALUES($1, $2, $3, $4, $5, 'pending', 0, 1, $6, $7)",
     )
     .bind(record_id)
     .bind(tenant_id)
@@ -665,7 +661,7 @@ fn memory_routing_upgrade_replay_is_compatible(existing: &Value, replay: &Value)
 }
 
 async fn fetch_record(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     source_id: &str,
     record_id: &str,
 ) -> Result<Option<LocalMemoryOutboxRecord>, ClientStorageError> {
@@ -680,7 +676,7 @@ async fn fetch_record(
 }
 
 fn decode_record(
-    row: sqlx::sqlite::SqliteRow,
+    row: sqlx::postgres::PgRow,
 ) -> Result<LocalMemoryOutboxRecord, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let payload: String = row.try_get("payload_json").db()?;

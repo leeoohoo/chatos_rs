@@ -7,7 +7,7 @@ extension LocalAgentGroupChatScheduler {
     /// Keep the delivery and Run resumable, but make the shared task board and manager wake-up
     /// reflect that Human review is required.
     func suspendTodoForReview(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         delivery: ProjectAgentDelivery,
         runID: String?,
@@ -71,7 +71,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     func failDeliveryAndNotifyManager(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         delivery: ProjectAgentDelivery,
         runID: String?,

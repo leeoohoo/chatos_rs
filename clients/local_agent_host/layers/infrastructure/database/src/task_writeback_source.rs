@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{task_callback_display::callback_prefers_english, ClientStorageError, SqliteResultExt};
+use super::{task_callback_display::callback_prefers_english, ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::LocalTaskGraphNotificationPolicy;
 use serde_json::Value;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 pub(super) struct CallbackSource {
     pub(super) graph_id: String,
@@ -30,7 +30,7 @@ pub(super) struct CallbackSource {
 }
 
 pub(super) async fn callback_source(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     task_id: &str,
 ) -> Result<Option<CallbackSource>, ClientStorageError> {
     let row = sqlx::query(
@@ -53,7 +53,7 @@ pub(super) async fn callback_source(
          JOIN local_agent_runs source_run ON source_run.run_id = turn.run_id \
          JOIN local_conversation_messages message \
            ON message.message_id = turn.user_message_id \
-         WHERE t.task_id = ?",
+         WHERE t.task_id = $1",
     )
     .bind(task_id)
     .fetch_optional(&mut *connection)

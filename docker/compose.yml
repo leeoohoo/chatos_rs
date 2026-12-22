@@ -192,6 +192,7 @@ services:
       PLUGIN_MANAGEMENT_APP_PASSWORD: ${PLUGIN_MANAGEMENT_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}
       LOCAL_CONNECTOR_APP_PASSWORD: ${LOCAL_CONNECTOR_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}
       MEMORY_ENGINE_APP_PASSWORD: ${MEMORY_ENGINE_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}
+      HARNESS_APP_PASSWORD: ${HARNESS_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}
       CONFIG_CENTER_MIGRATOR_PASSWORD: ${CONFIG_CENTER_MIGRATOR_PASSWORD:-${POSTGRES_MIGRATION_PASSWORD:?POSTGRES_MIGRATION_PASSWORD is required}}
       USER_SERVICE_MIGRATOR_PASSWORD: ${USER_SERVICE_MIGRATOR_PASSWORD:-${POSTGRES_MIGRATION_PASSWORD:?POSTGRES_MIGRATION_PASSWORD is required}}
       PLUGIN_MANAGEMENT_MIGRATOR_PASSWORD: ${PLUGIN_MANAGEMENT_MIGRATOR_PASSWORD:-${POSTGRES_MIGRATION_PASSWORD:?POSTGRES_MIGRATION_PASSWORD is required}}
@@ -352,6 +353,11 @@ services:
   harness:
     image: ${HARNESS_IMAGE:-harness/harness:latest}
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-provision:
+        condition: service_completed_successfully
     environment:
       GITNESS_HTTP_HOST: 0.0.0.0
       GITNESS_HTTP_PORT: 3000
@@ -375,20 +381,20 @@ services:
       GITNESS_CI_PARALLEL_WORKERS: ${HARNESS_CI_PARALLEL_WORKERS:-2}
       GITNESS_CI_CONTAINER_NETWORKS: ${HARNESS_CI_CONTAINER_NETWORKS:-${CHATOS_DOCKER_NETWORK:-chatos-cloud}}
       GITNESS_DOCKER_HOST: "unix:///var/run/docker.sock"
-      GITNESS_DATABASE_DRIVER: sqlite3
-      GITNESS_DATABASE_DATASOURCE: /data/database.sqlite
+      GITNESS_DATABASE_DRIVER: postgres
+      GITNESS_DATABASE_DATASOURCE: "postgres://harness_app:${HARNESS_APP_PASSWORD:-${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}}@postgres:5432/harness?sslmode=disable"
       GITNESS_GIT_ROOT: /data
       GITNESS_REGISTRY_STORAGE_TYPE: filesystem
       GITNESS_REGISTRY_FILESYSTEM_ROOT_DIRECTORY: /data/registry
       XDG_CACHE_HOME: /data
     volumes:
-      - harness-data:/data
+      - harness-files:/data
       - /var/run/docker.sock:/var/run/docker.sock
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "wget -q -O /dev/null http://127.0.0.1:3000/api/v1/system/health || exit 1"
+          "wget -Y off -T 3 -q -O /dev/null http://127.0.0.1:3000/api/v1/system/health || exit 1"
         ]
       interval: 10s
       timeout: 5s
@@ -675,7 +681,7 @@ volumes:
   minio-data:
   local-connector-data:
   plugin-management-data:
-  harness-data:
+  harness-files:
 
 secrets:
   config_center_mtls_ca:

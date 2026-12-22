@@ -6,7 +6,7 @@ use super::*;
 #[tokio::test]
 async fn health_reports_active_idle_and_durable_queue_at_the_claim_boundary() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -102,7 +102,7 @@ async fn health_reports_active_idle_and_durable_queue_at_the_claim_boundary() {
 #[tokio::test]
 async fn pressure_gate_applies_before_the_next_claim_without_cancelling_active_work() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -253,7 +253,7 @@ async fn pressure_gate_applies_before_the_next_claim_without_cancelling_active_w
 #[tokio::test]
 async fn admission_close_drains_active_work_and_prevents_the_next_durable_claim() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

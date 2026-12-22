@@ -39,7 +39,7 @@ pub(crate) async fn create_agent_team(
         .path()
         .app_data_dir()
         .map_err(|_| "项目注册表不可用。".to_owned())?;
-    let project_database = data_dir.join("NativeConnector").join("Projects.sqlite3");
+    let project_database = data_dir.join("NativeConnector").join("Projects.pgstore");
     let store = conversations.inner().clone();
     let owner = input.owner_user_id.clone();
     let project_id = input.project_id.clone();

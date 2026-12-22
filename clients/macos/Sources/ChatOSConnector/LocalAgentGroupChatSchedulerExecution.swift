@@ -4,7 +4,7 @@ import Foundation
 
 extension LocalAgentGroupChatScheduler {
     func runClaimedDelivery(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         projectID: String,
         room: ProjectAgentRoom,
@@ -642,7 +642,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     static func boundInputAttachments(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         roomID: String,
         triggerMessageID: String,

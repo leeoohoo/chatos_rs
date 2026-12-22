@@ -132,15 +132,16 @@ async fn execute(db: &LocalMemory, cmd: &Command) -> Result<HostResult, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infrastructure::SqliteClientStorage;
+    use crate::infrastructure::PostgresClientStorage;
     use chatos_local_agent_protocol::DeviceAgentMessage;
 
     #[tokio::test]
     async fn scoped_import_replay_and_compose_exclude_the_current_turn() {
         let temp = tempfile::tempdir().unwrap();
-        let store = SqliteClientStorage::connect_file(temp.path().join("host.sqlite").as_path())
-            .await
-            .unwrap();
+        let store =
+            PostgresClientStorage::connect_local(temp.path().join("host.pgstore").as_path())
+                .await
+                .unwrap();
         let db = store.device_memory("owner", "chatos").await.unwrap();
         let mut cmd = Command {
             tenant_id: "owner".into(),

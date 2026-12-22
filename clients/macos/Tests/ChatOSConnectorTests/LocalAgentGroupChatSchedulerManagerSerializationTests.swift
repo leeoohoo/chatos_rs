@@ -196,7 +196,7 @@ extension LocalAgentGroupChatSchedulerTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let (service, agent, team, direct) = try await managerFixture(folder)
         let firstStore = try await service.store()
-        let secondStore = try SQLiteAgentGroupChatStore(databaseURL: folder.appendingPathComponent("chat.db"))
+        let secondStore = try PostgresAgentGroupChatStore(databaseURL: folder.appendingPathComponent("chat.db"))
         for room in [team, direct] {
             _ = try await firstStore.postMessage(
                 ownerUserID: "alice", roomID: room.id,

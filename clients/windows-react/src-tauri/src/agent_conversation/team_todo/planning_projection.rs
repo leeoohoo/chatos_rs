@@ -19,7 +19,7 @@ pub(super) fn load_todo_assignee_options(
             JOIN project_agent_rooms room
               ON room.owner_user_id = member.owner_user_id
              AND room.id = member.room_id
-            WHERE member.owner_user_id = ?1 AND member.room_id = ?2
+            WHERE member.owner_user_id = $1 AND member.room_id = $2
               AND member.status = 'active' AND profile.status = 'active'
             ORDER BY profile.name, profile.id
             "#,

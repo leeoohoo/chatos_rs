@@ -2,7 +2,7 @@
 
 ## 本轮目标
 
-将 `replaceAgentTodoDependencies(...)` 中仍直接留在 SQLite facade 的递归依赖循环检测读取迁移到 `AgentTodoRepository`，继续收窄阶段 1 的持久化职责边界。
+将 `replaceAgentTodoDependencies(...)` 中仍直接留在存储层入口的递归依赖循环检测读取迁移到 `AgentTodoRepository`，继续收窄阶段 1 的持久化职责边界。
 
 ## 起始提交
 
@@ -17,7 +17,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentTodoRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 

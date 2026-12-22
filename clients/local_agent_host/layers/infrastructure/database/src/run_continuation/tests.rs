@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use crate::{IdempotentCommand, LocalAgentRunStore, SqliteClientStorage};
+use crate::{IdempotentCommand, LocalAgentRunStore, PostgresClientStorage};
 use chatos_local_agent_protocol::LocalAgentRunStatus;
 
 fn historical_run() -> LocalAgentRunRecord {
@@ -56,7 +56,7 @@ fn resume_is_added_without_replacing_tool_results() {
 
 #[tokio::test]
 async fn missing_historical_continuation_is_rebuilt_without_reexecuting_tool() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let run = historical_run();
@@ -76,9 +76,8 @@ async fn missing_historical_continuation_is_rebuilt_without_reexecuting_tool() {
         "INSERT INTO local_agent_tool_invocations(\
          invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
          side_effecting, status, result_json, error_text, version, claim_token, \
-         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES('invocation-stage', ?, 'batch-stage', 'call-stage', \
-         'stage_edit_batch', '{}', 1, 'succeeded', ?, NULL, 3, NULL, NULL, 1500, 1600)",
+         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) VALUES('invocation-stage', $1, 'batch-stage', 'call-stage', \
+         'stage_edit_batch', '{}', TRUE, 'succeeded', $2, NULL, 3, NULL, NULL, 1500, 1600)",
     )
     .bind(&run.run_id)
     .bind(r#"{"changed":true,"path":"plan.md"}"#)
@@ -108,7 +107,7 @@ async fn missing_historical_continuation_is_rebuilt_without_reexecuting_tool() {
     );
     drop(connection);
     let invocation_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = ?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = $1")
             .bind(&run.run_id)
             .fetch_one(&storage.pool)
             .await
@@ -121,7 +120,7 @@ async fn missing_historical_continuation_is_rebuilt_without_reexecuting_tool() {
 
 #[tokio::test]
 async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut run = historical_run();
@@ -151,7 +150,7 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
         sqlx::query(
             "INSERT INTO local_memory_outbox(\
              record_id,tenant_id,source_id,thread_id,payload_json,status,attempt_count,version,created_at_unix_ms,updated_at_unix_ms) \
-             VALUES(?,?,'chatos','thread',?,'synced',1,1,1000,1000)",
+             VALUES($1,$2,'chatos','thread',$3,'synced',1,1,1000,1000)",
         )
         .bind(format!("{}:tool:batch-1:{slot}", run.run_id))
         .bind(&run.owner_user_id)
@@ -195,7 +194,7 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
         .await
         .expect("persist paused run");
     let mut connection = storage.pool.acquire().await.expect("connection");
-    sqlx::query("UPDATE local_agent_runs SET continuation_input_json=?, terminal_outcome_json=? WHERE run_id=?")
+    sqlx::query("UPDATE local_agent_runs SET continuation_input_json=$1, terminal_outcome_json=$2 WHERE run_id=$3")
         .bind(run.continuation_input.as_ref().unwrap().to_string())
         .bind(run.terminal_outcome.as_ref().unwrap().to_string())
         .bind(&run.run_id)
@@ -204,12 +203,11 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
         .execute(&mut *connection).await.expect("original conversation");
     sqlx::query(
         "INSERT INTO local_conversation_turns(turn_id,conversation_id,user_message_id,run_id,status,created_at_unix_ms,updated_at_unix_ms) \
-         VALUES('turn-1','conversation-1','message-1',?,'failed',1,1)",
+         VALUES('turn-1','conversation-1','message-1',$1,'failed',1,1)",
     ).bind(&run.run_id).execute(&mut *connection).await.expect("failed turn");
     for invocation in &invocations {
         sqlx::query(
-            "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,status,result_json,version,created_at_unix_ms,updated_at_unix_ms) \
-             VALUES(?,?,'batch-1',?,'todo_acceptance_update','{}',1,'succeeded',?,1,1,1)",
+            "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,status,result_json,version,created_at_unix_ms,updated_at_unix_ms) VALUES($1,$2,'batch-1',$3,'todo_acceptance_update','{}',TRUE,'succeeded',$4,1,1,1)",
         )
         .bind(invocation["invocation_id"].as_str())
         .bind(&run.run_id)
@@ -229,7 +227,7 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
             .expect("no duplicate recovery"),
         0
     );
-    let mut recovered = SqliteClientStorage::fetch_run_on(&mut connection, &run.run_id)
+    let mut recovered = PostgresClientStorage::fetch_run_on(&mut connection, &run.run_id)
         .await
         .expect("read original run")
         .expect("existing run");
@@ -247,7 +245,7 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
 
 #[tokio::test]
 async fn waiting_user_resume_restores_the_whole_batch_and_replaces_ask_user_output() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut run = historical_run();
@@ -286,8 +284,7 @@ async fn waiting_user_resume_restores_the_whole_batch_and_replaces_ask_user_outp
             "INSERT INTO local_agent_tool_invocations(\
              invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
              side_effecting, status, result_json, error_text, version, claim_token, \
-             claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) \
-             VALUES(?, ?, 'batch-mixed', ?, ?, '{}', 1, 'succeeded', ?, NULL, 3, NULL, NULL, 1500, 1600)",
+             claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) VALUES($1, $2, 'batch-mixed', $3, $4, '{}', TRUE, 'succeeded', $5, NULL, 3, NULL, NULL, 1500, 1600)",
         )
         .bind(invocation_id)
         .bind(&run.run_id)
@@ -323,7 +320,7 @@ async fn waiting_user_resume_restores_the_whole_batch_and_replaces_ask_user_outp
 
 #[tokio::test]
 async fn waiting_plan_guidance_restores_the_saved_plan_output_before_the_message() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut run = historical_run();
@@ -350,9 +347,8 @@ async fn waiting_plan_guidance_restores_the_saved_plan_output_before_the_message
         "INSERT INTO local_agent_tool_invocations(\
          invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
          side_effecting, status, result_json, error_text, version, claim_token, \
-         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES('invocation-plan', ?, 'batch-plan', 'call-plan', \
-         'requirement_plan_save', '{}', 1, 'succeeded', ?, NULL, 3, NULL, NULL, 1500, 1600)",
+         claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms) VALUES('invocation-plan', $1, 'batch-plan', 'call-plan', \
+         'requirement_plan_save', '{}', TRUE, 'succeeded', $2, NULL, 3, NULL, NULL, 1500, 1600)",
     )
     .bind(&run.run_id)
     .bind(r#"{"plan":{"revision":2},"requires_user_confirmation":true}"#)

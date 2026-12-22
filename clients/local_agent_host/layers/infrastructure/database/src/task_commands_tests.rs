@@ -49,7 +49,7 @@ fn graph(graph_id: &str, with_child: bool) -> CreateTaskGraphCommand {
     }
 }
 
-async fn finish_next_success(storage: &SqliteClientStorage, run_id: &str, now_unix_ms: i64) {
+async fn finish_next_success(storage: &PostgresClientStorage, run_id: &str, now_unix_ms: i64) {
     storage
         .start_next_task_run(
             "user-1",
@@ -101,7 +101,7 @@ async fn finish_next_success(storage: &SqliteClientStorage, run_id: &str, now_un
 
 #[tokio::test]
 async fn cancelling_review_task_abandons_workflow_but_preserves_uncertain_run() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_task_graph(
             &command("create-review"),
@@ -130,7 +130,7 @@ async fn cancelling_review_task_abandons_workflow_but_preserves_uncertain_run() 
         .unwrap();
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-         claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = ?, \
+         claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = $1, \
          updated_at_unix_ms = 3_001 WHERE run_id = 'review-run'",
     )
     .bind(
@@ -256,7 +256,7 @@ async fn cancelling_review_task_abandons_workflow_but_preserves_uncertain_run() 
 
 #[tokio::test]
 async fn cancel_and_retry_recompute_blocked_descendants() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -313,7 +313,7 @@ async fn cancel_and_retry_recompute_blocked_descendants() {
 
 #[tokio::test]
 async fn cancelling_running_task_terminates_its_active_run() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -435,7 +435,7 @@ async fn cancelling_running_task_terminates_its_active_run() {
 
 #[tokio::test]
 async fn force_restart_rewinds_descendants_and_preserves_run_history() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage

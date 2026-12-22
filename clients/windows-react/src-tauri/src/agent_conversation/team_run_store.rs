@@ -27,8 +27,8 @@ impl AgentConversationStore {
         let connection = open_database(&self.database, true)?;
         let exists: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = ?1 \
-                 AND id = ?2 AND status = 'active' AND conversation_kind = 'project_team')",
+                "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = $1 \
+                 AND id = $2 AND status = 'active' AND conversation_kind = 'project_team')",
                 params![owner_user_id, team_id],
                 |row| row.get(0),
             )
@@ -39,7 +39,7 @@ impl AgentConversationStore {
         let message_count = connection
             .query_row(
                 "SELECT count(*) FROM project_agent_messages \
-                 WHERE owner_user_id = ?1 AND room_id = ?2",
+                 WHERE owner_user_id = $1 AND room_id = $2",
                 params![owner_user_id, team_id],
                 |row| row.get::<_, i64>(0),
             )
@@ -54,7 +54,7 @@ impl AgentConversationStore {
                     COALESCE(sum(CASE status WHEN 'failed' THEN 1 ELSE 0 END), 0),
                     COALESCE(sum(CASE status WHEN 'cancelled' THEN 1 ELSE 0 END), 0)
                 FROM project_agent_deliveries
-                WHERE owner_user_id = ?1 AND room_id = ?2
+                WHERE owner_user_id = $1 AND room_id = $2
                 "#,
                 params![owner_user_id, team_id],
                 |row| {
@@ -80,7 +80,7 @@ impl AgentConversationStore {
                 JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                 ORDER BY run.updated_at_unix_ms DESC, run.run_id DESC
                 LIMIT 500
                 "#,

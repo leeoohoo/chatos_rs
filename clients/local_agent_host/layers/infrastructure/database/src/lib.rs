@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-//! SQLite implementation of the Local Agent Host storage ports.
+//! PostgreSQL implementation of the Local Agent Host storage ports.
 
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
@@ -9,19 +9,8 @@ use chatos_local_agent_protocol::{
     LocalAgentRunRecord, LocalAgentRunStatus,
 };
 use serde_json::Value;
-use sqlx::{
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    Row, SqliteConnection, SqlitePool,
-};
-use std::{
-    path::Path,
-    str::FromStr,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use sqlx::{postgres::PgConnectOptions, PgConnection, PgPool, Row};
+use std::{path::Path, str::FromStr, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 mod artifact_store;
@@ -36,16 +25,8 @@ mod conversation_runtime_settings_store;
 mod conversation_store;
 mod hook_event_store;
 mod maintenance;
-#[cfg(test)]
-mod maintenance_backup_tests;
 mod memory_cache_store;
 mod memory_outbox_store;
-mod migration;
-mod migration_backup_policy;
-#[cfg(all(test, unix))]
-mod migration_crash_tests;
-#[cfg(test)]
-mod migration_tests;
 mod model_snapshot_store;
 mod model_step_store;
 mod notepad_store;
@@ -76,6 +57,7 @@ mod run_record;
 mod run_recovery_store;
 mod run_store;
 mod schema;
+mod storage_health;
 use chatos_local_agent_domain::task_callback_display;
 mod delivery_store;
 mod task_commands;
@@ -119,62 +101,57 @@ pub use receipt_cache::ReceiptCacheUsage;
 use run_record::{decode_run, decode_run_summary};
 use schema::RUN_SELECT;
 
-const FILE_DATABASE_MAX_CONNECTIONS: u32 = 4;
-const MEMORY_DATABASE_MAX_CONNECTIONS: u32 = 1;
-const FILE_DATABASE_WRITE_QUEUE_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Converts SQLx failures inside the SQLite adapter without leaking SQLx into
+/// Converts SQLx failures inside the PostgreSQL adapter without leaking SQLx into
 /// the application-facing storage ports. The identity implementation keeps
 /// transaction helpers readable when they already return the port error.
-pub(crate) trait SqliteResultExt<T> {
+pub(crate) trait PgResultExt<T> {
     fn db(self) -> Result<T, ClientStorageError>;
 }
 
-impl<T> SqliteResultExt<T> for Result<T, sqlx::Error> {
+impl<T> PgResultExt<T> for Result<T, sqlx::Error> {
     fn db(self) -> Result<T, ClientStorageError> {
-        self.map_err(ClientStorageError::database)
+        self.map_err(storage_health::postgres_error)
     }
 }
 
-impl<T> SqliteResultExt<T> for Result<T, ClientStorageError> {
+impl<T> PgResultExt<T> for Result<T, ClientStorageError> {
     fn db(self) -> Result<T, ClientStorageError> {
         self
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct SqliteClientStorage {
-    pub(crate) pool: SqlitePool,
-    write_pool: SqlitePool,
+pub struct PostgresClientStorage {
+    pub(crate) pool: PgPool,
+    write_pool: PgPool,
+    health: storage_health::StorageHealth,
     pub(crate) artifact_root: std::path::PathBuf,
     pub(crate) artifact_staging_root: std::path::PathBuf,
     pub(crate) hook_output_root: std::path::PathBuf,
     pub(crate) memory_outbox_activity: watch::Sender<u64>,
-    pub(crate) memory_outbox_revision_tracking: Arc<AtomicBool>,
     _temporary_root: Option<std::sync::Arc<tempfile::TempDir>>,
     isolated_project_terminals: bool,
 }
 
-impl SqliteClientStorage {
+impl PostgresClientStorage {
     /// Prevent an interrupted device-only outbox from being drained by a cloud worker.
     pub async fn uses_device_memory(&self, owner: &str) -> Result<bool, ClientStorageError> {
-        let installed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mem_device_owners')",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .db()?;
+        let installed: bool =
+            sqlx::query_scalar("SELECT to_regclass('mem_device_owners') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await
+                .db()?;
         if !installed {
             return Ok(false);
         }
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_device_owners WHERE owner=?)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mem_device_owners WHERE owner=$1)")
             .bind(owner)
             .fetch_one(&self.pool)
             .await
             .db()
     }
 
-    /// The device engine uses the same WAL and writer queue as the conversation store.
+    /// The device engine uses the same database and writer queue as the conversation store.
     pub async fn device_memory(
         &self,
         owner: &str,
@@ -189,15 +166,17 @@ impl SqliteClientStorage {
         .await?;
         // The Host outbox is partitioned by owner only. Pin it to one source so a
         // later launch cannot drain pending records into a different destination.
-        let mut tx = self.write_pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write_pool.begin().await?;
         sqlx::query("CREATE TABLE IF NOT EXISTS mem_device_owners(owner TEXT PRIMARY KEY, source TEXT NOT NULL);").execute(&mut *tx).await?;
-        sqlx::query("INSERT OR IGNORE INTO mem_device_owners(owner,source) VALUES(?,?)")
-            .bind(owner)
-            .bind(source)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO mem_device_owners(owner,source) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(owner)
+        .bind(source)
+        .execute(&mut *tx)
+        .await?;
         let bound: String =
-            sqlx::query_scalar("SELECT source FROM mem_device_owners WHERE owner=?")
+            sqlx::query_scalar("SELECT source FROM mem_device_owners WHERE owner=$1")
                 .bind(owner)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -213,149 +192,111 @@ impl SqliteClientStorage {
         self
     }
 
-    pub async fn connect_file(path: &Path) -> Result<Self, ClientStorageError> {
-        maintenance::create_database_parent(path)?;
-        let requires_existing_database_backup = path
-            .metadata()
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false);
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
-        let artifact_root = path.with_extension("artifacts");
-        let artifact_staging_root = path.with_extension("artifact-staging");
-        Self::connect_with_options(
-            options,
-            Some((path, requires_existing_database_backup)),
-            artifact_root,
-            artifact_staging_root,
-            None,
-            FILE_DATABASE_MAX_CONNECTIONS,
-        )
-        .await
+    // Multi-query pages must not see different commits between related reads.
+    pub(crate) async fn read_snapshot(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ClientStorageError> {
+        self.pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .db()
     }
 
-    pub async fn connect_memory() -> Result<Self, ClientStorageError> {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .db()?
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
-        let (artifact_root, temporary_root) = maintenance::temporary_artifact_root()?;
-        let artifact_staging_root = temporary_root.path().join("artifact-staging");
-        Self::connect_with_options(
-            options,
-            None,
-            artifact_root,
-            artifact_staging_root,
-            Some(temporary_root),
-            MEMORY_DATABASE_MAX_CONNECTIONS,
-        )
-        .await
+    pub async fn connect_local(path: &Path) -> Result<Self, ClientStorageError> {
+        Self::connect_store(path, None).await
     }
 
-    async fn connect_with_options(
-        options: SqliteConnectOptions,
-        file_context: Option<(&Path, bool)>,
-        artifact_root: std::path::PathBuf,
-        artifact_staging_root: std::path::PathBuf,
-        temporary_root: Option<std::sync::Arc<tempfile::TempDir>>,
-        max_connections: u32,
+    pub async fn connect_isolated() -> Result<Self, ClientStorageError> {
+        let root = Arc::new(tempfile::tempdir().map_err(ClientStorageError::database)?);
+        Self::connect_store(&root.path().join("host.pgstore"), Some(root.clone())).await
+    }
+
+    async fn connect_store(
+        path: &Path,
+        temporary_root: Option<Arc<tempfile::TempDir>>,
     ) -> Result<Self, ClientStorageError> {
-        // A small file-backed pool lets WAL readers serve foreground IPC while
-        // a background scheduler or memory-sync transaction is active.
-        let pool = SqlitePoolOptions::new()
-            .min_connections(1)
-            .max_connections(max_connections)
+        let schema =
+            chatos_desktop_postgres::schema_name(path).map_err(ClientStorageError::database)?;
+        let lease = tokio::task::spawn_blocking(chatos_desktop_postgres::DatabaseLease::acquire)
+            .await
+            .map_err(ClientStorageError::database)?
+            .map_err(ClientStorageError::database)?;
+        let options =
+            PgConnectOptions::from_str(&lease.url().map_err(ClientStorageError::database)?)
+                .db()?
+                .options([("search_path", schema.as_str())]);
+        let pools = || {
+            // The pools can outlive the Host store, e.g. during a memory sync.
+            let guard = lease.clone();
+            sqlx::postgres::PgPoolOptions::new().after_connect(move |_, _| {
+                let _ = &guard;
+                Box::pin(async { Ok(()) })
+            })
+        };
+        let pool = pools()
+            .max_connections(4)
             .connect_with(options.clone())
             .await
             .db()?;
+        let mut tx = pool.begin().await.db()?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(&schema)
+            .execute(&mut *tx)
+            .await
+            .db()?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA IF NOT EXISTS {schema}"
+        )))
+        .execute(&mut *tx)
+        .await
+        .db()?;
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('client_schema') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .db()?;
+        if !installed {
+            sqlx::raw_sql(concat!(
+                include_str!("schema.sql"),
+                include_str!("indexes_and_triggers.sql")
+            ))
+            .execute(&mut *tx)
+            .await
+            .db()?;
+        }
+        let version: i64 = sqlx::query_scalar("SELECT max(version) FROM client_schema")
+            .fetch_one(&mut *tx)
+            .await
+            .db()?;
+        if version != 1 {
+            return Err(ClientStorageError::InvalidState(format!(
+                "unsupported Host database version {version}"
+            )));
+        }
+        tx.commit().await.db()?;
+        let artifact_root = path.with_extension("artifacts");
+        let artifact_staging_root = path.with_extension("artifact-staging");
         maintenance::create_private_directory(&artifact_root)?;
         maintenance::create_private_directory(&artifact_staging_root)?;
         let hook_output_root = artifact_root.join(".hook-outputs");
         maintenance::create_private_directory(&hook_output_root)?;
         maintenance::remove_stale_artifact_staging_files(&artifact_staging_root)?;
-        let (memory_outbox_activity, _) = watch::channel(0);
-        let memory_outbox_revision_tracking = Arc::new(AtomicBool::new(false));
-        let mut storage = Self {
-            write_pool: pool.clone(),
+        let storage = Self {
+            write_pool: pools()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(60))
+                .connect_lazy_with(options),
             pool,
+            health: storage_health::StorageHealth::default(),
             artifact_root,
             artifact_staging_root,
             hook_output_root,
-            memory_outbox_activity,
-            memory_outbox_revision_tracking,
+            memory_outbox_activity: watch::channel(0).0,
             _temporary_root: temporary_root,
             isolated_project_terminals: false,
         };
-        if let Some((path, _)) = file_context {
-            maintenance::restrict_file_permissions(path)?;
-        }
-        maintenance::verify_integrity(&storage.pool).await?;
-        let version = storage.current_schema_version().await?;
-        if version > migration::SCHEMA_VERSION {
-            return Err(ClientStorageError::InvalidState(format!(
-                "database schema version {version} is newer than supported {}",
-                migration::SCHEMA_VERSION
-            )));
-        }
-        let requires_migration = version < migration::SCHEMA_VERSION;
-        let should_compact = migration::requires_compaction(version)
-            && file_context.is_some_and(|(_, existed)| existed);
-        let migration_backup = if requires_migration {
-            if let Some((path, true)) = file_context {
-                Some(
-                    maintenance::create_migration_backup(
-                        &storage.pool,
-                        path,
-                        version,
-                        migration::SCHEMA_VERSION,
-                    )
-                    .await?,
-                )
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        // A failed migration must release every SQLite handle before returning.
-        // On Windows an implicit pool drop can leave the WAL/SHM sidecars locked
-        // long enough to prevent recovery cleanup (and can make the next open
-        // observe a stale migration writer). Close the pool explicitly on the
-        // error path so callers can safely retry or remove the database.
-        if let Err(error) = storage.migrate().await {
-            storage.pool.close().await;
-            return Err(error);
-        }
-        storage
-            .memory_outbox_revision_tracking
-            .store(true, Ordering::Release);
         storage
             .prune_hook_output_blobs(chrono::Utc::now().timestamp_millis())
             .await?;
-        if requires_migration {
-            maintenance::verify_integrity(&storage.pool).await?;
-            if should_compact {
-                maintenance::compact_database(&storage.pool).await?;
-                maintenance::verify_integrity(&storage.pool).await?;
-            }
-            if let (Some((path, _)), Some(backup)) = (file_context, migration_backup.as_deref()) {
-                maintenance::prune_superseded_migration_backups(path, backup);
-            }
-        }
-        if max_connections > 1 {
-            // SQLite accepts one writer. Queue Host writes before they reach
-            // SQLite, so a contending write never occupies a reader connection
-            // or burns the database's busy timeout against another Host write.
-            // Startup and in-memory storage use a shared pool.
-            storage.write_pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(FILE_DATABASE_WRITE_QUEUE_TIMEOUT)
-                .connect_lazy_with(options);
-        }
         Ok(storage)
     }
 
@@ -365,7 +306,7 @@ impl SqliteClientStorage {
     }
 
     pub(crate) async fn insert_event(
-        connection: &mut SqliteConnection,
+        connection: &mut PgConnection,
         event_id: &str,
         run_id: &str,
         event_type: &str,
@@ -375,7 +316,7 @@ impl SqliteClientStorage {
         sqlx::query(
             "INSERT INTO local_agent_events(\
              event_id, run_id, event_type, payload_json, created_at_unix_ms) \
-             VALUES(?, ?, ?, ?, ?)",
+             VALUES($1, $2, $3, $4, $5)",
         )
         .bind(event_id)
         .bind(run_id)
@@ -389,7 +330,7 @@ impl SqliteClientStorage {
     }
 
     pub(crate) async fn fetch_run_on(
-        connection: &mut SqliteConnection,
+        connection: &mut PgConnection,
         run_id: &str,
     ) -> Result<Option<LocalAgentRunRecord>, ClientStorageError> {
         sqlx::query(RUN_SELECT)
@@ -402,7 +343,7 @@ impl SqliteClientStorage {
     }
 
     pub(crate) async fn insert_run_on(
-        connection: &mut SqliteConnection,
+        connection: &mut PgConnection,
         run: &LocalAgentRunRecord,
     ) -> Result<(), ClientStorageError> {
         sqlx::query(
@@ -413,8 +354,8 @@ impl SqliteClientStorage {
              claim_until_unix_ms, next_attempt_at_unix_ms, pending_tool_batch_json, \
              terminal_outcome_json, checkpoint_json, continuation_input_json, \
              created_at_unix_ms, updated_at_unix_ms) \
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, \
-             ?, NULL, ?, ?)",
+             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULL, NULL, NULL, NULL, NULL, \
+             $15, NULL, $16, $17)",
         )
         .bind(&run.run_id)
         .bind(&run.owner_user_id)
@@ -439,7 +380,7 @@ impl SqliteClientStorage {
             if is_unique_violation(&error) {
                 ClientStorageError::Conflict(format!("run id already exists: {}", run.run_id))
             } else {
-                ClientStorageError::database(error)
+                crate::storage_health::postgres_error(error)
             }
         })?;
         Ok(())

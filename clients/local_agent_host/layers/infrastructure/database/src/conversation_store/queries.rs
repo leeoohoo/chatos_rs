@@ -4,17 +4,17 @@ fn map_turn_insert_error(error: sqlx::Error, conversation_id: &str) -> ClientSto
             "conversation already has an active Turn or an id was reused: {conversation_id}"
         ))
     } else {
-        ClientStorageError::database(error)
+        crate::storage_health::postgres_error(error)
     }
 }
 
 pub(super) async fn next_message_ordinal(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
 ) -> Result<i64, ClientStorageError> {
     let current = sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(MAX(ordinal), 0) FROM local_conversation_messages \
-         WHERE conversation_id = ?",
+         WHERE conversation_id = $1",
     )
     .bind(conversation_id)
     .fetch_one(&mut *connection)
@@ -27,7 +27,7 @@ pub(super) async fn next_message_ordinal(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn insert_user_message_on(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     turn_id: &str,
     message_id: &str,
@@ -40,7 +40,7 @@ pub(super) async fn insert_user_message_on(
     let inserted = sqlx::query(
         "INSERT INTO local_conversation_messages(\
          message_id, conversation_id, turn_id, ordinal, role, content_json, \
-         metadata_json, created_at_unix_ms) VALUES(?, ?, ?, ?, 'user', ?, ?, ?)",
+         metadata_json, created_at_unix_ms) VALUES($1, $2, $3, $4, 'user', $5, $6, $7)",
     )
     .bind(message_id)
     .bind(conversation_id)
@@ -55,7 +55,7 @@ pub(super) async fn insert_user_message_on(
         return Err(if is_unique_violation(&error) {
             ClientStorageError::Conflict(format!("message id already exists: {message_id}"))
         } else {
-            ClientStorageError::database(error)
+            crate::storage_health::postgres_error(error)
         });
     }
     if let Some(target) = message_metadata.get("companion_review_task_id") {
@@ -83,7 +83,7 @@ pub(super) async fn insert_user_message_on(
             "INSERT INTO local_conversation_message_attachments(\
              attachment_id, conversation_id, turn_id, message_id, ordinal, display_name, \
              media_type, byte_size, sha256, authorized_local_ref, metadata_json, \
-             created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             created_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(&attachment.attachment_id)
         .bind(conversation_id)
@@ -106,7 +106,7 @@ pub(super) async fn insert_user_message_on(
                     attachment.attachment_id
                 ))
             } else {
-                ClientStorageError::database(error)
+                crate::storage_health::postgres_error(error)
             });
         }
     }
@@ -114,7 +114,7 @@ pub(super) async fn insert_user_message_on(
 }
 
 pub(super) async fn fetch_conversation(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
 ) -> Result<Option<LocalConversationDetail>, ClientStorageError> {
     let Some(conversation) = fetch_conversation_record(connection, conversation_id).await? else {
@@ -123,7 +123,7 @@ pub(super) async fn fetch_conversation(
     let turns = sqlx::query(
         "SELECT turn_id, conversation_id, user_message_id, run_id, status, \
          created_at_unix_ms, updated_at_unix_ms FROM local_conversation_turns \
-         WHERE conversation_id = ? ORDER BY created_at_unix_ms, turn_id",
+         WHERE conversation_id = $1 ORDER BY created_at_unix_ms, turn_id",
     )
     .bind(conversation_id)
     .fetch_all(&mut *connection)
@@ -135,7 +135,7 @@ pub(super) async fn fetch_conversation(
     let messages = sqlx::query(
         "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json, \
          metadata_json, created_at_unix_ms FROM local_conversation_messages \
-         WHERE conversation_id = ? ORDER BY ordinal",
+         WHERE conversation_id = $1 ORDER BY ordinal",
     )
     .bind(conversation_id)
     .fetch_all(&mut *connection)
@@ -150,7 +150,7 @@ pub(super) async fn fetch_conversation(
          a.metadata_json, a.created_at_unix_ms \
          FROM local_conversation_message_attachments a \
          JOIN local_conversation_messages m ON m.message_id = a.message_id \
-         WHERE a.conversation_id = ? ORDER BY m.ordinal, a.ordinal",
+         WHERE a.conversation_id = $1 ORDER BY m.ordinal, a.ordinal",
     )
     .bind(conversation_id)
     .fetch_all(&mut *connection)
@@ -168,12 +168,12 @@ pub(super) async fn fetch_conversation(
 }
 
 pub(super) async fn fetch_conversation_record(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
 ) -> Result<Option<LocalConversationRecord>, ClientStorageError> {
     sqlx::query(
         "SELECT conversation_id, owner_user_id, title, resource_kind, resource_id, version, created_at_unix_ms, \
-         updated_at_unix_ms FROM local_conversations WHERE conversation_id = ?",
+         updated_at_unix_ms FROM local_conversations WHERE conversation_id = $1",
     )
     .bind(conversation_id)
     .fetch_optional(&mut *connection)
@@ -184,14 +184,14 @@ pub(super) async fn fetch_conversation_record(
 }
 
 pub(super) async fn fetch_conversation_record_for_owner(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalConversationRecord>, ClientStorageError> {
     sqlx::query(
         "SELECT conversation_id, owner_user_id, title, resource_kind, resource_id, version, created_at_unix_ms, \
          updated_at_unix_ms FROM local_conversations \
-         WHERE conversation_id = ? AND owner_user_id = ?",
+         WHERE conversation_id = $1 AND owner_user_id = $2",
     )
     .bind(conversation_id)
     .bind(owner_user_id)
@@ -203,7 +203,7 @@ pub(super) async fn fetch_conversation_record_for_owner(
 }
 
 async fn fetch_conversation_context_for_owner(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalConversationDetail>, ClientStorageError> {
@@ -215,7 +215,7 @@ async fn fetch_conversation_context_for_owner(
     let turns = sqlx::query(
         "SELECT turn_id, conversation_id, user_message_id, run_id, status, \
          created_at_unix_ms, updated_at_unix_ms FROM local_conversation_turns \
-         WHERE conversation_id = ? ORDER BY created_at_unix_ms, turn_id",
+         WHERE conversation_id = $1 ORDER BY created_at_unix_ms, turn_id",
     )
     .bind(conversation_id)
     .fetch_all(&mut *connection)
@@ -233,7 +233,7 @@ async fn fetch_conversation_context_for_owner(
 }
 
 async fn fetch_conversation_for_owner(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalConversationDetail>, ClientStorageError> {
@@ -247,7 +247,7 @@ async fn fetch_conversation_for_owner(
 }
 
 async fn fetch_snapshot(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     query: &chatos_local_agent_protocol::GetConversationSnapshotCommand,
 ) -> Result<Option<chatos_local_agent_protocol::LocalConversationSnapshot>, ClientStorageError> {
     let id = &query.conversation_id;
@@ -259,7 +259,7 @@ async fn fetch_snapshot(
     let active_turn = sqlx::query(
         "SELECT turn_id, conversation_id, user_message_id, run_id, status,
                 created_at_unix_ms, updated_at_unix_ms FROM local_conversation_turns
-         WHERE conversation_id = ? AND status = 'running'",
+         WHERE conversation_id = $1 AND status = 'running'",
     )
     .bind(id)
     .fetch_optional(&mut *connection)
@@ -269,7 +269,7 @@ async fn fetch_snapshot(
     .transpose()?;
     let message_count = if query.include_message_count {
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM local_conversation_messages WHERE conversation_id = ?",
+            "SELECT COUNT(*) FROM local_conversation_messages WHERE conversation_id = $1",
         )
         .bind(id)
         .fetch_one(&mut *connection)
@@ -283,7 +283,7 @@ async fn fetch_snapshot(
         sqlx::query(
             "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json,
                     metadata_json, created_at_unix_ms FROM local_conversation_messages
-             WHERE conversation_id = ? AND message_id = ? AND role = 'user'",
+             WHERE conversation_id = $1 AND message_id = $2 AND role = 'user'",
         )
         .bind(id)
         .bind(message_id)

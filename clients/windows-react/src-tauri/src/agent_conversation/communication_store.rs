@@ -14,9 +14,7 @@ impl AgentConversationStore {
         if let Some(room) = load_direct_room(&connection, owner_user_id, &direct_key)? {
             return Ok(room);
         }
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| store_error())?;
+        let transaction = connection.transaction().map_err(|_| store_error())?;
         if let Some(room) = load_direct_room(&transaction, owner_user_id, &direct_key)? {
             transaction.commit().map_err(|_| store_error())?;
             return Ok(room);
@@ -24,7 +22,7 @@ impl AgentConversationStore {
         let profile: Option<(String, String)> = transaction
             .query_row(
                 "SELECT name, description FROM local_agent_profiles \
-                 WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
+                 WHERE owner_user_id = $1 AND id = $2 AND status = 'active'",
                 params![owner_user_id, agent_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -44,8 +42,8 @@ impl AgentConversationStore {
                     owner_user_id, id, project_id, name, goal, default_agent_id, status,
                     created_at_unix_ms, updated_at_unix_ms, conversation_kind, direct_key,
                     project_manager_agent_id
-                ) VALUES (?1, ?2, ?3, ?4, '', ?5, 'active', ?6, ?6,
-                          'human_agent_direct', ?7, NULL)
+                ) VALUES ($1, $2, $3, $4, '', $5, 'active', $6, $6,
+                          'human_agent_direct', $7, NULL)
                 "#,
                 params![
                     owner_user_id,
@@ -64,7 +62,7 @@ impl AgentConversationStore {
                 INSERT INTO project_agent_room_members (
                     owner_user_id, room_id, agent_id, role, responsibility,
                     plugin_allowlist_json, status, joined_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'active', ?6)
+                ) VALUES ($1, $2, $3, $4, $5, '[]', 'active', $6)
                 "#,
                 params![owner_user_id, room_id, agent_id, name, description, now],
             )
@@ -99,7 +97,7 @@ impl AgentConversationStore {
                   ON member.owner_user_id = room.owner_user_id AND member.room_id = room.id
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id AND profile.id = member.agent_id
-                WHERE room.owner_user_id = ?1 AND room.id = ?2
+                WHERE room.owner_user_id = $1 AND room.id = $2
                   AND room.conversation_kind = 'human_agent_direct'
                   AND room.status = 'active' AND member.status = 'active'
                   AND profile.status = 'active' AND room.default_agent_id = member.agent_id
@@ -138,7 +136,7 @@ impl AgentConversationStore {
         let active_member_count: i64 = connection
             .query_row(
                 "SELECT count(*) FROM project_agent_room_members \
-                 WHERE owner_user_id = ?1 AND room_id = ?2 AND status = 'active'",
+                 WHERE owner_user_id = $1 AND room_id = $2 AND status = 'active'",
                 params![owner_user_id, room_id],
                 |row| row.get(0),
             )
@@ -202,7 +200,7 @@ impl AgentConversationStore {
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id
                  AND profile.id = member.agent_id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                   AND delivery.status = 'pending' AND delivery.trigger_kind != 'todo'
                   AND room.status = 'active'
                   AND (room.conversation_kind = 'agent_agent_direct'
@@ -236,9 +234,9 @@ impl AgentConversationStore {
                             model_config_id: row.get(10)?,
                             thinking_level: row.get(11)?,
                             default_plugin_ids: parse_identifier_array(&row.get::<_, String>(12)?)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                                .map_err(|_| crate::postgres::Error::InvalidQuery)?,
                             default_skill_ids: parse_identifier_array(&row.get::<_, String>(13)?)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                                .map_err(|_| crate::postgres::Error::InvalidQuery)?,
                         },
                     })
                 },
@@ -288,22 +286,20 @@ impl AgentConversationStore {
         validate_identifier(run_id)?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let changed = transaction
             .execute(
                 r#"
                 UPDATE project_agent_deliveries
                 SET status = 'running', attempt = attempt + 1,
-                    claimed_at_unix_ms = ?1, last_error = NULL
-                WHERE owner_user_id = ?2 AND id = ?3 AND room_id = ?4
-                  AND target_agent_id = ?5 AND status = 'pending'
+                    claimed_at_unix_ms = $1, last_error = NULL
+                WHERE owner_user_id = $2 AND id = $3 AND room_id = $4
+                  AND target_agent_id = $5 AND status = 'pending'
                   AND trigger_kind != 'todo'
                   AND NOT EXISTS (
                     SELECT 1 FROM project_agent_deliveries active
-                    WHERE active.owner_user_id = ?2 AND active.target_agent_id = ?5
-                      AND active.status = 'running' AND active.id != ?3
+                    WHERE active.owner_user_id = $2 AND active.target_agent_id = $5
+                      AND active.status = 'running' AND active.id != $3
                       AND active.trigger_kind != 'todo'
                   )
                 "#,
@@ -323,7 +319,7 @@ impl AgentConversationStore {
             .execute(
                 "INSERT INTO windows_agent_delivery_runs (owner_user_id, delivery_id, turn_id, \
                  run_id, status, created_at_unix_ms, updated_at_unix_ms) \
-                 VALUES (?1, ?2, ?3, ?4, 'ready', ?5, ?5)",
+                 VALUES ($1, $2, $3, $4, 'ready', $5, $5)",
                 params![
                     owner_user_id,
                     pending.delivery_id,
@@ -355,7 +351,7 @@ impl AgentConversationStore {
                 JOIN project_agent_rooms room
                   ON room.owner_user_id = delivery.owner_user_id
                  AND room.id = delivery.room_id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                   AND room.status = 'active'
                   AND (room.conversation_kind = 'agent_agent_direct'
                        OR (room.conversation_kind = 'human_agent_direct'

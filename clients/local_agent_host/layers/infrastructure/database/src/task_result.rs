@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, SqliteResultExt};
+use super::{ClientStorageError, PgResultExt};
 use serde_json::Value;
-use sqlx::{sqlite::SqliteRow, Row};
+use sqlx::{postgres::PgRow, Row};
 
 pub(super) fn decode_result_gate(
-    row: &SqliteRow,
+    row: &PgRow,
 ) -> Result<(Option<String>, Option<String>), ClientStorageError> {
     let stored: Option<String> = row.try_get("latest_result_report_json").db()?;
     let Some(stored) = stored else {
@@ -55,7 +55,7 @@ fn result_gate_from_reports(
     Ok((status, reason))
 }
 
-pub(super) fn decode_result_summary(row: &SqliteRow) -> Result<Option<String>, ClientStorageError> {
+pub(super) fn decode_result_summary(row: &PgRow) -> Result<Option<String>, ClientStorageError> {
     let outcome: Option<String> = row.try_get("latest_terminal_outcome_json").db()?;
     let Some(outcome) = outcome else {
         return Ok(None);

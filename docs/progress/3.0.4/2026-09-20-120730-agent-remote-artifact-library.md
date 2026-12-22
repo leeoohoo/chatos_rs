@@ -13,7 +13,7 @@
 - Native Agent 服务增加远端列表与下载入口。
 - Agent 工作区新增“云端 Agent 文档”，支持刷新、分页、下载、SHA-256/大小复核、另存为和 Markdown 预览。
 - 本地消息附件与远端文档共用同一个 Markdown 预览组件。
-- UI 明确提示：云端文档发现能力不等同于本地 SQLite 群聊消息跨设备同步。
+- UI 明确提示：云端文档发现能力不等同于本地数据库群聊消息跨设备同步。
 
 ## 涉及文件
 
@@ -35,7 +35,7 @@
 - 仅 `uploaded` artifact 进入列表；staged/deleting 对象不作为可预览文档暴露。
 - 列表与 UI 不暴露 MinIO bucket/object key、预签名 URL、本地路径或内部幂等键。
 - 下载内容仍要求 UTF-8 Markdown 且不超过统一 2 MiB 产品限制；UI 再复核大小和 SHA-256。
-- 本地消息、附件关系和 Agent Run 仍由当前设备 SQLite 驱动，远端 artifact 不反向触发任务。
+- 本地消息、附件关系和 Agent Run 仍由当前设备数据库驱动，远端 artifact 不反向触发任务。
 
 ## 验证结果
 

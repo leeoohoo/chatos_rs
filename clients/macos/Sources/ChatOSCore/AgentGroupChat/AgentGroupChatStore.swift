@@ -603,7 +603,7 @@ public extension AgentGroupChatStore {
         )
     }
 
-    /// Compatibility implementation for alternate stores and test doubles. SQLite overrides this
+    /// Compatibility implementation for alternate stores and test doubles. Postgres overrides this
     /// requirement with one joined query on the executor hot path.
     func runningTodoForDelivery(
         ownerUserID: String,

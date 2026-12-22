@@ -46,7 +46,7 @@ public struct AgentWorkerResourcePolicy: Sendable, Equatable {
     }
 }
 
-/// Launches exactly one helper process for one Agent Run. Model, Memory, tools and SQLite remain
+/// Launches exactly one helper process for one Agent Run. Model, Memory, tools and Postgres remain
 /// parent-owned capabilities and are invoked through the versioned pipe protocol; the worker owns
 /// the orchestration loop, timeout state and checkpoint transitions for only this Run.
 public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {

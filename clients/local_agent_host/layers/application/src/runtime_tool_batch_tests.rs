@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
     CreateRunCommand, HostCommand, HostRequestEnvelope, HostResult, LocalAgentRunStatus,
@@ -37,7 +37,7 @@ fn create_command() -> HostCommand {
 #[tokio::test]
 async fn tool_batch_is_durable_and_resumes_after_all_results() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

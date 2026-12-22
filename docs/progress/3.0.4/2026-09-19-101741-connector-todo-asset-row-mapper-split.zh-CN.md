@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Todo 与 Team Asset 行映射
 
 - 时间：2026-09-19 10:17:41（Asia/Shanghai）
-- 本轮目标：保持列索引、JSON 解码、校验和错误文本不变，将 Todo、Team Asset 与 Todo Asset Snapshot 的纯 SQLite 行映射移出 Store facade。
+- 本轮目标：保持列索引、JSON 解码、校验和错误文本不变，将 Todo、Team Asset 与 Todo Asset Snapshot 的纯数据库行映射移出 Store facade。
 - 起始提交：`e826acd9c`
 - 代码提交：`b79641c09`
 
@@ -14,7 +14,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatRowMapper.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -41,7 +41,7 @@
 - Proposal 与 Delivery 的纯映射仍位于 facade，适合后续独立迁移。
 - Message 映射依赖附件和 mention 子查询，不能按当前纯 mapper 边界直接搬移。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

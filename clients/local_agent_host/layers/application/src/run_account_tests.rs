@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand,
     CreateRunCommand, CreateTaskGraphCommand, GetEventCursorCommand, GetRunCommand, HostCommand,
@@ -58,7 +58,7 @@ fn task_graph(graph_id: &str, task_id: &str, owner_user_id: &str) -> HostCommand
 #[tokio::test]
 async fn run_detail_mutations_and_events_are_owner_scoped() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -192,7 +192,7 @@ async fn run_detail_mutations_and_events_are_owner_scoped() {
 #[tokio::test]
 async fn model_and_tool_workers_claim_only_their_active_account() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -275,7 +275,7 @@ async fn model_and_tool_workers_claim_only_their_active_account() {
 #[tokio::test]
 async fn model_commit_requires_the_claimed_run_owner() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -354,7 +354,7 @@ async fn model_commit_requires_the_claimed_run_owner() {
 #[tokio::test]
 async fn ready_tasks_materialize_only_for_the_active_account() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

@@ -4,7 +4,7 @@
 use super::memory_sync::*;
 use async_trait::async_trait;
 use chatos_ai_runtime::{MemoryContextCache, MemoryRecordWriter, MemoryScope, SaveRecordInput};
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::{
     ClientStorageError, LocalMemoryContextCacheEntry, LocalMemoryContextCacheStore,
     LocalMemoryOutboxStore,
@@ -71,7 +71,7 @@ fn scoped_user_record(tenant_id: &str, message_id: &str) -> SaveRecordInput {
 #[tokio::test]
 async fn context_cache_round_trips_by_exact_memory_scope() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -147,7 +147,7 @@ async fn context_cache_rejects_expired_or_locally_overtaken_facts() {
 #[tokio::test]
 async fn local_writer_enqueues_before_remote_sync() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -170,7 +170,7 @@ async fn local_writer_enqueues_before_remote_sync() {
 #[tokio::test]
 async fn sync_worker_completes_success_and_schedules_network_failure() {
     let success_store = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -205,7 +205,7 @@ async fn sync_worker_completes_success_and_schedules_network_failure() {
     assert_eq!(worker.run_once().await.expect("idle"), MemorySyncTick::Idle);
 
     let failure_store = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -242,7 +242,7 @@ async fn sync_worker_completes_success_and_schedules_network_failure() {
 #[tokio::test]
 async fn sync_worker_never_claims_another_accounts_outbox() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -299,7 +299,7 @@ async fn sync_worker_never_claims_another_accounts_outbox() {
 #[tokio::test]
 async fn retry_deadline_uses_request_completion_time() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -338,7 +338,7 @@ async fn retry_deadline_uses_request_completion_time() {
 #[tokio::test]
 async fn malformed_local_record_becomes_visible_retry_instead_of_stopping_worker() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

@@ -3,7 +3,7 @@
 
 use super::{
     is_unique_violation, ClientStorageError, IdempotentCommand, LocalConversationStore,
-    SqliteClientStorage, SqliteResultExt,
+    PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
@@ -14,11 +14,11 @@ use chatos_local_agent_protocol::{
     StartConversationTurnCommand, LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
 };
 use serde_json::json;
-use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
+use sqlx::{postgres::PgRow, PgConnection, Row};
 use std::str::FromStr;
 
 #[async_trait]
-impl LocalConversationStore for SqliteClientStorage {
+impl LocalConversationStore for PostgresClientStorage {
     async fn create_conversation(
         &self,
         command: &IdempotentCommand,
@@ -29,7 +29,7 @@ impl LocalConversationStore for SqliteClientStorage {
             .validate()
             .map_err(ClientStorageError::InvalidState)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -75,9 +75,9 @@ impl LocalConversationStore for SqliteClientStorage {
                     }
                 };
                 let updated = sqlx::query(
-                    "UPDATE local_conversations SET resource_kind = ?, resource_id = ?, \
-                     version = version + 1, updated_at_unix_ms = ? \
-                     WHERE conversation_id = ? AND owner_user_id = ? AND version = ? \
+                    "UPDATE local_conversations SET resource_kind = $1, resource_id = $2, \
+                     version = version + 1, updated_at_unix_ms = $3 \
+                     WHERE conversation_id = $4 AND owner_user_id = $5 AND version = $6 \
                        AND resource_kind IS NULL AND resource_id IS NULL",
                 )
                 .bind(resource_kind)
@@ -97,7 +97,7 @@ impl LocalConversationStore for SqliteClientStorage {
                             resource.resource_id
                         ))
                     } else {
-                        ClientStorageError::database(error)
+                        crate::storage_health::postgres_error(error)
                     });
                 }
                 let detail = fetch_conversation(&mut connection, &conversation.conversation_id)
@@ -111,7 +111,7 @@ impl LocalConversationStore for SqliteClientStorage {
             let inserted = sqlx::query(
                 "INSERT INTO local_conversations(\
                  conversation_id, owner_user_id, title, resource_kind, resource_id, version, \
-                 created_at_unix_ms, updated_at_unix_ms) VALUES(?, ?, ?, ?, ?, 1, ?, ?)",
+                 created_at_unix_ms, updated_at_unix_ms) VALUES($1, $2, $3, $4, $5, 1, $6, $7)",
             )
             .bind(&conversation.conversation_id)
             .bind(&conversation.owner_user_id)
@@ -146,7 +146,7 @@ impl LocalConversationStore for SqliteClientStorage {
                         conversation.conversation_id
                     ))
                 } else {
-                    ClientStorageError::database(error)
+                    crate::storage_health::postgres_error(error)
                 });
             }
             let detail = fetch_conversation(&mut connection, &conversation.conversation_id)
@@ -185,7 +185,7 @@ impl LocalConversationStore for SqliteClientStorage {
     ) -> Result<Option<chatos_local_agent_protocol::LocalConversationSnapshot>, ClientStorageError>
     {
         query.validate().map_err(ClientStorageError::InvalidState)?;
-        let mut tx = self.pool.begin().await.db()?;
+        let mut tx = self.read_snapshot().await?;
         let snapshot = fetch_snapshot(&mut tx, query).await?;
         tx.commit().await.db()?;
         Ok(snapshot)
@@ -213,8 +213,8 @@ impl LocalConversationStore for SqliteClientStorage {
              a.metadata_json, a.created_at_unix_ms \
              FROM local_conversation_message_attachments a \
              JOIN local_conversations c ON c.conversation_id = a.conversation_id \
-             WHERE c.owner_user_id = ? AND a.conversation_id = ? \
-               AND a.authorized_local_ref = ? \
+             WHERE c.owner_user_id = $1 AND a.conversation_id = $2 \
+               AND a.authorized_local_ref = $3 \
              ORDER BY a.created_at_unix_ms DESC, a.attachment_id DESC LIMIT 1",
         )
         .bind(owner_user_id)
@@ -241,15 +241,15 @@ impl LocalConversationStore for SqliteClientStorage {
                   AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id
              JOIN local_conversation_turns t ON t.turn_id = m.turn_id AND t.conversation_id = c.conversation_id
              JOIN local_agent_runs origin ON origin.run_id = t.run_id AND origin.owner_user_id = c.owner_user_id
-             WHERE a.attachment_id = ? AND c.owner_user_id = ?
-               AND ((c.resource_kind = 'project' AND c.resource_id = ?)
-                    OR (c.resource_kind != 'project' AND json_extract(origin.input_json, '$.project_id') = ?))
+             WHERE a.attachment_id = $1 AND c.owner_user_id = $2
+               AND ((c.resource_kind = 'project' AND c.resource_id = $3)
+                    OR (c.resource_kind != 'project' AND payload_field(origin.input_json, '$.project_id') = $4))
                AND EXISTS (
                     SELECT 1 FROM local_agent_tool_invocations i
-                    JOIN json_each(i.result_json, '$.messages') hit
-                    JOIN json_each(hit.value, '$.attachments') attachment
-                    WHERE i.run_id = ? AND i.tool_name = 'search_project_history' AND i.status = 'succeeded'
-                      AND json_extract(attachment.value, '$.attachment_id') = a.attachment_id
+                    CROSS JOIN payload_items(i.result_json, '$.messages') hit
+                    CROSS JOIN payload_items(hit.value, '$.attachments') attachment
+                    WHERE i.run_id = $5 AND i.tool_name = 'search_project_history' AND i.status = 'succeeded'
+                      AND payload_field(attachment.value, '$.attachment_id') = a.attachment_id
                )",
         )
         .bind(attachment_id).bind(owner_user_id).bind(project_id).bind(project_id).bind(run_id)
@@ -280,8 +280,8 @@ impl LocalConversationStore for SqliteClientStorage {
              a.display_name, a.media_type, a.byte_size, a.sha256, a.authorized_local_ref, \
              a.metadata_json, a.created_at_unix_ms \
              FROM (SELECT turn_id, created_at_unix_ms FROM local_conversation_turns \
-                   WHERE conversation_id = ? \
-                   ORDER BY created_at_unix_ms DESC, turn_id DESC LIMIT ?) recent \
+                   WHERE conversation_id = $1 \
+                   ORDER BY created_at_unix_ms DESC, turn_id DESC LIMIT $2) recent \
              JOIN local_conversation_messages m ON m.turn_id = recent.turn_id \
              JOIN local_conversation_message_attachments a ON a.message_id = m.message_id \
              ORDER BY recent.created_at_unix_ms, recent.turn_id, m.ordinal, a.ordinal",
@@ -355,7 +355,7 @@ impl LocalConversationStore for SqliteClientStorage {
     ) -> Result<LocalConversationTurnStart, ClientStorageError> {
         turn.validate().map_err(ClientStorageError::InvalidState)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -364,7 +364,7 @@ impl LocalConversationStore for SqliteClientStorage {
                 sqlx::query(
                     "INSERT INTO local_conversations(\
                      conversation_id, owner_user_id, title, resource_kind, resource_id, version, \
-                     created_at_unix_ms, updated_at_unix_ms) VALUES(?, ?, ?, ?, ?, 1, ?, ?) \
+                     created_at_unix_ms, updated_at_unix_ms) VALUES($1, $2, $3, $4, $5, 1, $6, $7) \
                      ON CONFLICT(conversation_id) DO NOTHING",
                 )
                 .bind(&seed.conversation_id)
@@ -487,8 +487,8 @@ impl LocalConversationStore for SqliteClientStorage {
                 "SELECT run.run_id FROM local_agent_runs run \
                  JOIN local_conversation_turns old_turn ON old_turn.run_id = run.run_id \
                  WHERE run.status = 'continuation_ready' \
-                   AND json_extract(run.input_json, '$.task_graph_recovery.type') = 'task_graph_recovery' \
-                   AND old_turn.conversation_id = ? \
+                   AND payload_field(run.input_json, '$.task_graph_recovery.type') = 'task_graph_recovery' \
+                   AND old_turn.conversation_id = $1 \
                    AND old_turn.status IN ('succeeded','failed')",
             )
             .bind(&turn.conversation_id)
@@ -501,11 +501,11 @@ impl LocalConversationStore for SqliteClientStorage {
                    WHERE source_turn.run_id = local_agent_runs.run_id \
                      AND source_turn.status = 'failed') THEN 'failed' ELSE 'succeeded' END, \
                  version = version + 1, \
-                 continuation_input_json = NULL, updated_at_unix_ms = ? \
+                 continuation_input_json = NULL, updated_at_unix_ms = $1 \
                  WHERE status = 'continuation_ready' \
-                   AND json_extract(input_json, '$.task_graph_recovery.type') = 'task_graph_recovery' \
+                   AND payload_field(input_json, '$.task_graph_recovery.type') = 'task_graph_recovery' \
                    AND run_id IN (SELECT run_id FROM local_conversation_turns \
-                     WHERE conversation_id = ? AND status IN ('succeeded','failed'))",
+                     WHERE conversation_id = $2 AND status IN ('succeeded','failed'))",
             )
             .bind(now_unix_ms)
             .bind(&turn.conversation_id)
@@ -528,7 +528,7 @@ impl LocalConversationStore for SqliteClientStorage {
             sqlx::query(
                 "INSERT INTO local_conversation_turns(\
                  turn_id, conversation_id, user_message_id, run_id, status, \
-                 created_at_unix_ms, updated_at_unix_ms) VALUES(?, ?, ?, ?, 'running', ?, ?)",
+                 created_at_unix_ms, updated_at_unix_ms) VALUES($1, $2, $3, $4, 'running', $5, $6)",
             )
             .bind(&turn.turn_id)
             .bind(&turn.conversation_id)
@@ -575,8 +575,8 @@ impl LocalConversationStore for SqliteClientStorage {
             )
             .await?;
             let updated = sqlx::query(
-                "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-                 WHERE conversation_id = ? AND version = ?",
+                "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+                 WHERE conversation_id = $2 AND version = $3",
             )
             .bind(now_unix_ms)
             .bind(&turn.conversation_id)

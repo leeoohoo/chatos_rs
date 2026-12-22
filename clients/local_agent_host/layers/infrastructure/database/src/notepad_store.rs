@@ -7,7 +7,7 @@ use super::notepad_support::{
 };
 use super::{
     is_unique_violation, ClientStorageError, IdempotentCommand, LocalNotepadImageWrite,
-    LocalNotepadStore, SqliteClientStorage, SqliteResultExt,
+    LocalNotepadStore, PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
@@ -15,10 +15,10 @@ use chatos_local_agent_protocol::{
 };
 
 #[async_trait]
-impl LocalNotepadStore for SqliteClientStorage {
+impl LocalNotepadStore for PostgresClientStorage {
     async fn initialize_notepad(&self, owner_user_id: &str) -> Result<u64, ClientStorageError> {
         let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM local_notepad_notes WHERE owner_user_id = ?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM local_notepad_notes WHERE owner_user_id = $1")
                 .bind(owner_user_id)
                 .fetch_one(&self.pool)
                 .await
@@ -33,7 +33,7 @@ impl LocalNotepadStore for SqliteClientStorage {
         owner_user_id: &str,
     ) -> Result<Vec<String>, ClientStorageError> {
         let mut folders = sqlx::query_scalar::<_, String>(
-            "SELECT path FROM local_notepad_folders WHERE owner_user_id = ? ORDER BY path",
+            "SELECT path FROM local_notepad_folders WHERE owner_user_id = $1 ORDER BY path",
         )
         .bind(owner_user_id)
         .fetch_all(&self.pool)
@@ -51,7 +51,7 @@ impl LocalNotepadStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<String, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -74,7 +74,7 @@ impl LocalNotepadStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<u64, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -90,9 +90,9 @@ impl LocalNotepadStore for SqliteClientStorage {
                 "INSERT INTO local_notepad_folders(\
                  owner_user_id, path, created_at_unix_ms, updated_at_unix_ms) \
                  SELECT owner_user_id, \
-                   CASE WHEN path = ? THEN ? ELSE ? || substr(path, length(?) + 1) END, \
-                   ?, ? FROM local_notepad_folders WHERE owner_user_id = ? \
-                   AND (path = ? OR instr(path, ? || '/') = 1) \
+                   CASE WHEN path = $1 THEN $2 ELSE $3 || substr(path, length($4) + 1) END, \
+                   $5, $6 FROM local_notepad_folders WHERE owner_user_id = $7 \
+                   AND (path = $8 OR strpos(path, $9 || '/') = 1) \
                  ON CONFLICT(owner_user_id, path) DO NOTHING",
             )
             .bind(from)
@@ -108,8 +108,8 @@ impl LocalNotepadStore for SqliteClientStorage {
             .await
             .db()?;
             sqlx::query(
-                "DELETE FROM local_notepad_folders WHERE owner_user_id = ? \
-                 AND (path = ? OR instr(path, ? || '/') = 1)",
+                "DELETE FROM local_notepad_folders WHERE owner_user_id = $1 \
+                 AND (path = $2 OR strpos(path, $3 || '/') = 1)",
             )
             .bind(owner_user_id)
             .bind(from)
@@ -119,10 +119,10 @@ impl LocalNotepadStore for SqliteClientStorage {
             .db()?;
             let affected = sqlx::query(
                 "UPDATE local_notepad_notes SET folder = CASE \
-                   WHEN folder = ? THEN ? ELSE ? || substr(folder, length(?) + 1) END, \
-                 version = version + 1, updated_at_unix_ms = ? \
-                 WHERE owner_user_id = ? \
-                 AND (folder = ? OR instr(folder, ? || '/') = 1)",
+                   WHEN folder = $1 THEN $2 ELSE $3 || substr(folder, length($4) + 1) END, \
+                 version = version + 1, updated_at_unix_ms = $5 \
+                 WHERE owner_user_id = $6 \
+                 AND (folder = $7 OR strpos(folder, $8 || '/') = 1)",
             )
             .bind(from)
             .bind(to)
@@ -152,15 +152,15 @@ impl LocalNotepadStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<u64, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
             }
             ensure_folder_exists(&mut connection, owner_user_id, folder).await?;
             let descendant_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM local_notepad_folders WHERE owner_user_id = ? \
-                 AND instr(path, ? || '/') = 1",
+                "SELECT COUNT(*) FROM local_notepad_folders WHERE owner_user_id = $1 \
+                 AND strpos(path, $2 || '/') = 1",
             )
             .bind(owner_user_id)
             .bind(folder)
@@ -168,8 +168,8 @@ impl LocalNotepadStore for SqliteClientStorage {
             .await
             .db()?;
             let note_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM local_notepad_notes WHERE owner_user_id = ? \
-                 AND (folder = ? OR instr(folder, ? || '/') = 1)",
+                "SELECT COUNT(*) FROM local_notepad_notes WHERE owner_user_id = $1 \
+                 AND (folder = $2 OR strpos(folder, $3 || '/') = 1)",
             )
             .bind(owner_user_id)
             .bind(folder)
@@ -184,8 +184,8 @@ impl LocalNotepadStore for SqliteClientStorage {
             }
             if recursive {
                 sqlx::query(
-                    "DELETE FROM local_notepad_notes WHERE owner_user_id = ? \
-                     AND (folder = ? OR instr(folder, ? || '/') = 1)",
+                    "DELETE FROM local_notepad_notes WHERE owner_user_id = $1 \
+                     AND (folder = $2 OR strpos(folder, $3 || '/') = 1)",
                 )
                 .bind(owner_user_id)
                 .bind(folder)
@@ -194,8 +194,8 @@ impl LocalNotepadStore for SqliteClientStorage {
                 .await
                 .db()?;
                 sqlx::query(
-                    "DELETE FROM local_notepad_folders WHERE owner_user_id = ? \
-                     AND (path = ? OR instr(path, ? || '/') = 1)",
+                    "DELETE FROM local_notepad_folders WHERE owner_user_id = $1 \
+                     AND (path = $2 OR strpos(path, $3 || '/') = 1)",
                 )
                 .bind(owner_user_id)
                 .bind(folder)
@@ -205,7 +205,7 @@ impl LocalNotepadStore for SqliteClientStorage {
                 .db()?;
             } else {
                 sqlx::query(
-                    "DELETE FROM local_notepad_folders WHERE owner_user_id = ? AND path = ?",
+                    "DELETE FROM local_notepad_folders WHERE owner_user_id = $1 AND path = $2",
                 )
                 .bind(owner_user_id)
                 .bind(folder)
@@ -231,10 +231,10 @@ impl LocalNotepadStore for SqliteClientStorage {
     ) -> Result<Vec<LocalNotepadNote>, ClientStorageError> {
         let rows = match query.filter(|value| !value.is_empty()) {
             Some(query) => sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{NOTE_SELECT} WHERE owner_user_id = ? AND (\
-                     instr(lower(title), lower(?)) > 0 OR instr(lower(folder), lower(?)) > 0 OR \
-                     instr(lower(content), lower(?)) > 0 OR instr(lower(tags_json), lower(?)) > 0) \
-                     ORDER BY updated_at_unix_ms DESC, note_id LIMIT ?"
+                "{NOTE_SELECT} WHERE owner_user_id = $1 AND (\
+                     strpos(lower(title), lower($2)) > 0 OR strpos(lower(folder), lower($3)) > 0 OR \
+                     strpos(lower(content), lower($4)) > 0 OR strpos(lower(tags_json), lower($5)) > 0) \
+                     ORDER BY updated_at_unix_ms DESC, note_id LIMIT $6"
             )))
             .bind(owner_user_id)
             .bind(query)
@@ -246,8 +246,8 @@ impl LocalNotepadStore for SqliteClientStorage {
             .await
             .db()?,
             None => sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{NOTE_SELECT} WHERE owner_user_id = ? \
-                     ORDER BY updated_at_unix_ms DESC, note_id LIMIT ?"
+                "{NOTE_SELECT} WHERE owner_user_id = $1 \
+                     ORDER BY updated_at_unix_ms DESC, note_id LIMIT $2"
             )))
             .bind(owner_user_id)
             .bind(i64::from(limit))
@@ -271,7 +271,7 @@ impl LocalNotepadStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalNotepadNoteDetail, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -280,7 +280,7 @@ impl LocalNotepadStore for SqliteClientStorage {
             let inserted = sqlx::query(
                 "INSERT INTO local_notepad_notes(\
                  owner_user_id, note_id, title, folder, content, tags_json, version, \
-                 created_at_unix_ms, updated_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                 created_at_unix_ms, updated_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6, 1, $7, $8)",
             )
             .bind(owner_user_id)
             .bind(note_id)
@@ -299,7 +299,7 @@ impl LocalNotepadStore for SqliteClientStorage {
                         "notepad note already exists: {note_id}"
                     )))
                 }
-                Err(error) => return Err(ClientStorageError::database(error)),
+                Err(error) => return Err(crate::storage_health::postgres_error(error)),
             }
             let detail = fetch_note(&mut connection, owner_user_id, note_id)
                 .await?
@@ -327,7 +327,7 @@ impl LocalNotepadStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalNotepadNoteDetail, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -348,9 +348,9 @@ impl LocalNotepadStore for SqliteClientStorage {
             let content = update.content.as_deref().unwrap_or(&current.content);
             let tags = update.tags.as_deref().unwrap_or(&current.note.tags);
             let changed = sqlx::query(
-                "UPDATE local_notepad_notes SET title = ?, folder = ?, content = ?, \
-                 tags_json = ?, version = version + 1, updated_at_unix_ms = ? \
-                 WHERE owner_user_id = ? AND note_id = ? AND version = ?",
+                "UPDATE local_notepad_notes SET title = $1, folder = $2, content = $3, \
+                 tags_json = $4, version = version + 1, updated_at_unix_ms = $5 \
+                 WHERE owner_user_id = $6 AND note_id = $7 AND version = $8",
             )
             .bind(title)
             .bind(folder)
@@ -390,14 +390,14 @@ impl LocalNotepadStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if Self::replay::<String>(&mut connection, command).await?.is_some() {
                 return Ok(());
             }
             let deleted = sqlx::query(
-                "DELETE FROM local_notepad_notes WHERE owner_user_id = ? AND note_id = ? \
-                 AND version = ?",
+                "DELETE FROM local_notepad_notes WHERE owner_user_id = $1 AND note_id = $2 \
+                 AND version = $3",
             )
             .bind(owner_user_id)
             .bind(note_id)
@@ -409,7 +409,7 @@ impl LocalNotepadStore for SqliteClientStorage {
             .db()?;
             if deleted.rows_affected() != 1 {
                 let exists: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM local_notepad_notes WHERE owner_user_id = ? AND note_id = ?",
+                    "SELECT COUNT(*) FROM local_notepad_notes WHERE owner_user_id = $1 AND note_id = $2",
                 )
                 .bind(owner_user_id)
                 .bind(note_id)
@@ -437,7 +437,7 @@ impl LocalNotepadStore for SqliteClientStorage {
     ) -> Result<LocalNotepadImage, ClientStorageError> {
         let image = &write.image;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -451,7 +451,7 @@ impl LocalNotepadStore for SqliteClientStorage {
             sqlx::query(
                 "INSERT INTO local_notepad_images(\
                  owner_user_id, image_id, note_id, name, mime_type, size, sha256, data, \
-                 created_at_unix_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 created_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             )
             .bind(&image.owner_user_id)
             .bind(&image.image_id)

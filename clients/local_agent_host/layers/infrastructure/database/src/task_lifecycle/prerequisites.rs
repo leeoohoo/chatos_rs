@@ -20,23 +20,22 @@ const TASK_WRITE_SCOPE_FROM: &str = "CASE \
                 AND source_conversation.conversation_id = g.source_entity_id) \
             OR (g.source_entity_type = 'agent_direct_message' \
                 AND source_conversation.resource_kind = 'project' \
-                AND source_conversation.resource_id = json_extract(t.input_json, '$.project_id') \
-                AND source_conversation.conversation_id = json_extract(t.input_json, '$.source_conversation_id'))) \
+                AND source_conversation.resource_id = payload_field(t.input_json, '$.project_id') \
+                AND source_conversation.conversation_id = payload_field(t.input_json, '$.source_conversation_id'))) \
          LEFT JOIN local_conversation_turns source_turn \
            ON g.source_entity_type = 'conversation_turn' \
           AND source_turn.turn_id = g.source_entity_id \
          LEFT JOIN local_conversations turn_conversation \
            ON turn_conversation.conversation_id = source_turn.conversation_id";
 
-const READY_TO_START: &str =
-    "AND t.status = 'ready' AND t.active_run_id IS NULL \
+const READY_TO_START: &str = "AND t.status = 'ready' AND t.active_run_id IS NULL \
      AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
        WHERE f.task_id = t.task_id AND f.state = 'held') \
-     AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
-          OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?)";
+     AND (payload_field(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
+          OR payload_field(t.input_json, '$.schedule.run_at_unix_ms')::bigint <= $2)";
 
 fn scheduled_task_write_scope(
-    row: &SqliteRow,
+    row: &PgRow,
     task_id: &str,
     input: &Value,
     isolated_project_terminals: bool,
@@ -47,7 +46,12 @@ fn scheduled_task_write_scope(
         let conversation_id: Option<String> = row.try_get("scope_conversation_id").db()?;
         let input_conversation = ["source_conversation_id", "conversation_id"]
             .into_iter()
-            .find_map(|key| input.get(key).and_then(Value::as_str).filter(|id| !id.is_empty()));
+            .find_map(|key| {
+                input
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+            });
         scope.starts_with("project:")
             && profile == "task_execution"
             && conversation_id.is_some()
@@ -66,7 +70,7 @@ struct ActiveWriteScope {
 }
 
 async fn active_write_scopes(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     isolated_project_terminals: bool,
 ) -> Result<Vec<ActiveWriteScope>, ClientStorageError> {
@@ -75,7 +79,7 @@ async fn active_write_scopes(
          EXISTS(SELECT 1 FROM local_task_followup_reviews f \
            WHERE f.task_id = t.task_id AND f.state = 'held') AS paused, \
          {TASK_WRITE_SCOPE_FROM} \
-         WHERE g.owner_user_id = ? AND t.active_run_id IS NOT NULL \
+         WHERE g.owner_user_id = $1 AND t.active_run_id IS NOT NULL \
            AND t.status IN ('ready','running') ORDER BY t.created_at_unix_ms, t.task_id"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -121,7 +125,7 @@ fn find_write_lock_blocker<'a>(
 }
 
 pub(super) async fn task_write_lock_blockers(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     ready_task_ids: &[String],
     now_unix_ms: i64,
@@ -134,8 +138,8 @@ pub(super) async fn task_write_lock_blockers(
              AND r.owner_entity_id = t.task_id) \
          AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
            WHERE f.task_id = t.task_id AND f.state = 'pending') AS can_modify, \
-         {TASK_WRITE_SCOPE_FROM} WHERE g.owner_user_id = ? {READY_TO_START} \
-         AND t.task_id IN (SELECT value FROM json_each(?))"
+         {TASK_WRITE_SCOPE_FROM} WHERE g.owner_user_id = $1 {READY_TO_START} \
+         AND t.task_id IN (SELECT value FROM payload_items($3))"
     );
     let candidates = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(owner_user_id)
@@ -163,7 +167,8 @@ pub(super) async fn task_write_lock_blockers(
     let active = active_write_scopes(connection, owner_user_id, isolated_project_terminals).await?;
     let mut blockers = HashMap::new();
     for (task_id, scope_key, paths, input) in waiting_writers {
-        let Some(mut blocker) = find_write_lock_blocker(&active, &scope_key, &paths).cloned() else {
+        let Some(mut blocker) = find_write_lock_blocker(&active, &scope_key, &paths).cloned()
+        else {
             continue;
         };
         if let Some(input) = input {
@@ -177,7 +182,7 @@ pub(super) async fn task_write_lock_blockers(
 }
 
 async fn task_input_with_prerequisites(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     task_id: &str,
     input_json: &str,
@@ -186,10 +191,10 @@ async fn task_input_with_prerequisites(
     let rows = sqlx::query(
         "WITH dependencies(prerequisite_task_id) AS (\
            SELECT prerequisite_task_id FROM local_task_dependencies \
-           WHERE graph_id = ? AND task_id = ? \
+           WHERE graph_id = $1 AND task_id = $2 \
            UNION \
            SELECT prerequisite_task_id FROM local_task_external_dependencies \
-           WHERE task_id = ?\
+           WHERE task_id = $3\
          ) SELECT prerequisite.task_id, prerequisite.title, prerequisite.input_json, \
          run.run_id, run.terminal_outcome_json \
          FROM dependencies dependency \
@@ -341,13 +346,13 @@ async fn task_input_with_prerequisites(
 }
 
 async fn task_graph_context(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     current_task_id: &str,
 ) -> Result<Option<Value>, ClientStorageError> {
     let task_rows = sqlx::query(
         "SELECT task_id, title, status, input_json FROM local_tasks \
-         WHERE graph_id = ? ORDER BY created_at_unix_ms, task_id",
+         WHERE graph_id = $1 ORDER BY created_at_unix_ms, task_id",
     )
     .bind(graph_id)
     .fetch_all(&mut *connection)
@@ -357,11 +362,11 @@ async fn task_graph_context(
         return Ok(None);
     }
     let dependency_rows = sqlx::query(
-        "SELECT task_id, prerequisite_task_id FROM local_task_dependencies WHERE graph_id = ? \
+        "SELECT task_id, prerequisite_task_id FROM local_task_dependencies WHERE graph_id = $1 \
          UNION SELECT external.task_id, external.prerequisite_task_id \
          FROM local_task_external_dependencies external \
          JOIN local_tasks task ON task.task_id = external.task_id \
-         WHERE task.graph_id = ? ORDER BY task_id, prerequisite_task_id",
+         WHERE task.graph_id = $2 ORDER BY task_id, prerequisite_task_id",
     )
     .bind(graph_id)
     .bind(graph_id)
@@ -393,9 +398,10 @@ async fn task_graph_context(
                     .get("requirement_id")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let duplicate = requirement_id.as_ref().is_some_and(|id| {
-                    requirement_ids.iter().any(|existing| existing == id)
-                }) || (requirement_id.is_none() && requirements.contains(requirement));
+                let duplicate = requirement_id
+                    .as_ref()
+                    .is_some_and(|id| requirement_ids.iter().any(|existing| existing == id))
+                    || (requirement_id.is_none() && requirements.contains(requirement));
                 if !duplicate {
                     if let Some(requirement_id) = requirement_id {
                         requirement_ids.push(requirement_id);

@@ -16,11 +16,11 @@ impl AgentConversationStore {
                 r#"
                 SELECT
                     (SELECT count(*) FROM local_agent_creation_proposals
-                     WHERE owner_user_id = ?1 AND room_id = ?2 AND status = 'pending') +
+                     WHERE owner_user_id = $1 AND room_id = $2 AND status = 'pending') +
                     (SELECT count(*) FROM local_agent_removal_proposals
-                     WHERE owner_user_id = ?1 AND room_id = ?2 AND status = 'pending') +
+                     WHERE owner_user_id = $1 AND room_id = $2 AND status = 'pending') +
                     (SELECT count(*) FROM local_agent_membership_proposals
-                     WHERE owner_user_id = ?1 AND source_room_id = ?2 AND status = 'pending')
+                     WHERE owner_user_id = $1 AND source_room_id = $2 AND status = 'pending')
                 "#,
                 params![owner_user_id, team_id],
                 |row| row.get::<_, i64>(0),
@@ -50,9 +50,7 @@ impl AgentConversationStore {
         }
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         require_project_team_manager(&transaction, owner_user_id, team_id, editor_agent_id)?;
         let existing = read_project_dashboard(&transaction, owner_user_id, team_id)?;
         let revision = match existing.as_ref() {
@@ -67,9 +65,9 @@ impl AgentConversationStore {
                 .execute(
                     r#"
                     UPDATE local_agent_project_dashboards
-                    SET dashboard_json = ?1, revision = ?2, updated_by_agent_id = ?3,
-                        updated_at_unix_ms = ?4
-                    WHERE owner_user_id = ?5 AND team_room_id = ?6 AND revision = ?7
+                    SET dashboard_json = $1, revision = $2, updated_by_agent_id = $3,
+                        updated_at_unix_ms = $4
+                    WHERE owner_user_id = $5 AND team_room_id = $6 AND revision = $7
                     "#,
                     params![
                         encoded,
@@ -92,7 +90,7 @@ impl AgentConversationStore {
                     INSERT INTO local_agent_project_dashboards (
                         owner_user_id, team_room_id, dashboard_json, revision,
                         updated_by_agent_id, updated_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, 1, ?4, ?5)
+                    ) VALUES ($1, $2, $3, 1, $4, $5)
                     "#,
                     params![
                         owner_user_id,

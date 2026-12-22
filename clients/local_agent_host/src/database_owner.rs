@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// A cooperative Host ownership lock, acquired before opening SQLite and held
+/// A cooperative Host ownership lock, acquired before opening PostgreSQL and held
 /// until the process exits. Never delete the persistent lock file: unlinking it
 /// would allow a new process to lock a different inode while this one is alive.
 #[derive(Debug)]
@@ -80,7 +80,7 @@ impl DatabaseOwner {
         file.sync_all()?;
         Ok(Self {
             _file: file,
-            // Preserve the configured path for SQLite's existing artifact-root
+            // Preserve the configured path for PostgreSQL's existing artifact-root
             // convention. Canonicalization is for lock identity/diagnostics;
             // changing a filename symlink to its target here would silently
             // move the associated `.artifacts` directory.

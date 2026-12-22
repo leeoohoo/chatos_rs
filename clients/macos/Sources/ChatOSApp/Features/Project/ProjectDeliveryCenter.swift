@@ -8,7 +8,7 @@ struct ProjectDeliveryCenter: View {
     let projectID: String
     var openTodo: ((String) -> Void)?
     var draftRequest: ((String) -> Void)?
-    @State private var teamCursor: SQLiteAgentGroupChatStore.TeamDeliveryCursor?
+    @State private var teamCursor: PostgresAgentGroupChatStore.TeamDeliveryCursor?
     @State private var items: [ProjectDelivery] = []
     @State private var filter: ProjectDelivery.Stage?
     @State private var focus: String?

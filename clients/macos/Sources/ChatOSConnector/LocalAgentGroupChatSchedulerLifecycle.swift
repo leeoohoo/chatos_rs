@@ -4,7 +4,7 @@ import Foundation
 
 extension LocalAgentGroupChatScheduler {
     /// Stops both queued and active work for the current project. The caller should first cancel
-    /// its in-process scheduler task so no model or Plugin call remains active while SQLite closes
+    /// its in-process scheduler task so no model or Plugin call remains active while Postgres closes
     /// the durable queue.
     @discardableResult
     public func stopProject(ownerUserID: String, projectID: String) async throws -> Int {
@@ -165,7 +165,7 @@ extension LocalAgentGroupChatScheduler {
         ))
     }
 
-    func publishTodoWakeupChange(store: SQLiteAgentGroupChatStore, delivery: ProjectAgentDelivery) async {
+    func publishTodoWakeupChange(store: PostgresAgentGroupChatStore, delivery: ProjectAgentDelivery) async {
         guard delivery.triggerKind == .todoStatus,
               let teamRoomID = try? await store.teamRoomForTodoWakeup(
                 ownerUserID: delivery.ownerUserID, deliveryID: delivery.id
@@ -406,7 +406,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     func recoverCommittedCommunicationTool(
-        run: LocalAgentGroupChatRun, store: SQLiteAgentGroupChatStore
+        run: LocalAgentGroupChatRun, store: PostgresAgentGroupChatStore
     ) async throws -> LocalAgentGroupChatRun? {
         let context = run.context
         guard context.lane == .manager, run.checkpoint.toolVisibility != nil,
@@ -442,7 +442,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     func runClaimedDeliveryHandlingFailure(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         projectID: String,
         room: ProjectAgentRoom,

@@ -26,4 +26,4 @@
 ## 剩余风险与下一步
 
 - Agent Workspace 结构拆分完成；并行批量读取改动已迁移到新文件但仍未提交，待其所有者或后续获授权单元处理。
-- 其余并行修改仍保留：`AgentGroupChatViewModel.swift`、`StoryWorkbenchView.swift`、`SQLiteAgentGroupChatStoreTests.swift`。
+- 其余并行修改仍保留：`AgentGroupChatViewModel.swift`、`StoryWorkbenchView.swift`、群聊存储测试文件。

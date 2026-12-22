@@ -41,13 +41,16 @@ impl LocalMemory {
     ) -> Result<TranscriptPage> {
         let identity = hash(&(&self.ns, checked(thread)?, checked(conversation)?))?;
         let (at, last) = cursor(before, &identity)?;
-        let mut tx = self.read.begin().await?;
+        let mut tx = self
+            .read
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
         let limit = limit.clamp(1, 100) as usize;
         let mut units = sqlx::query_as::<_, (i64, String, String)>(
             "SELECT min(r.at_us) as first_at,r.unit,r.turn FROM mem_records r
-             JOIN mem_scopes s USING(ns,scope) WHERE r.ns=? AND s.thread=? AND r.conversation=?
-             GROUP BY r.unit HAVING (min(r.at_us),r.unit)<(?,?)
-             ORDER BY first_at DESC,r.unit DESC LIMIT ?",
+             JOIN mem_scopes s USING(ns,scope) WHERE r.ns=$1 AND s.thread=$2 AND r.conversation=$3
+             GROUP BY r.unit,r.turn HAVING (min(r.at_us),r.unit)<($4,$5)
+             ORDER BY first_at DESC,r.unit DESC LIMIT $6",
         )
         .bind(&self.ns)
         .bind(thread)
@@ -66,7 +69,7 @@ impl LocalMemory {
         let ids = units.iter().map(|r| &r.1).collect::<Vec<_>>();
         let rows=sqlx::query_as::<_,(String,String,String)>(
             "SELECT r.payload,s.agent,s.project FROM mem_records r JOIN mem_scopes s USING(ns,scope)
-             WHERE r.ns=? AND s.thread=? AND r.conversation=? AND r.unit IN (SELECT value FROM json_each(?))
+             WHERE r.ns=$1 AND s.thread=$2 AND r.conversation=$3 AND r.unit IN (SELECT value FROM json_array_elements_text($4::json))
              ORDER BY r.at_us,r.id")
             .bind(&self.ns).bind(thread).bind(conversation).bind(serde_json::to_string(&ids)?)
             .fetch_all(&mut *tx).await?;
@@ -107,31 +110,18 @@ impl LocalMemory {
             .split_whitespace()
             .map(|s| s.to_ascii_lowercase())
             .collect::<Vec<_>>();
-        let phrase = terms
-            .iter()
-            .filter(|s| s.chars().count() >= 3)
-            .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        // MATCH is a candidate filter only. Short CJK terms and punctuation use literal
-        // substring comparisons in this project's rows. Never interpret input as FTS syntax.
-        let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        // Literal substring matching preserves short CJK terms and punctuation.
+        let mut query=sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "SELECT r.payload,s.thread,s.agent,r.at_us,r.id FROM mem_records r JOIN mem_scopes s USING(ns,scope) WHERE r.ns=");
         query.push_bind(&self.ns).push(" AND s.project=").push_bind(project)
             .push(" AND (r.at_us,r.id)<(").push_bind(at).push(",").push_bind(last).push(")")
-            .push(" AND length(trim(r.body))>0 AND json_extract(r.payload,'$.thread_kind') IN ('main_chat','agent_conversation','agent_task','todo_execution')");
+            .push(" AND length(trim(r.body))>0 AND (r.payload::json->>'thread_kind') IN ('main_chat','agent_conversation','agent_task','todo_execution')");
         if let Some(id) = &q.message_id {
             query.push(" AND r.id=").push_bind(id);
         }
-        if !phrase.is_empty() {
-            query
-                .push(" AND r.rowid IN (SELECT rowid FROM mem_search WHERE mem_search MATCH ")
-                .push_bind(phrase)
-                .push(")");
-        }
         for term in terms {
             query
-                .push(" AND instr(lower(r.body),")
+                .push(" AND strpos(lower(r.body),")
                 .push_bind(term)
                 .push(")>0");
         }

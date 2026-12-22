@@ -21,8 +21,8 @@ pub(super) fn existing_draft(
     transaction
         .query_row(
             &format!(
-                "SELECT draft_json FROM {table} WHERE owner_user_id = ?1 AND {room_column} = ?2 \
-                 AND proposer_agent_id = ?3 AND source_delivery_id = ?4 AND request_key = ?5"
+                "SELECT draft_json FROM {table} WHERE owner_user_id = $1 AND {room_column} = $2 \
+                 AND proposer_agent_id = $3 AND source_delivery_id = $4 AND request_key = $5"
             ),
             params![
                 owner_user_id,
@@ -52,8 +52,8 @@ pub(super) fn resolve_creation(
             FROM local_agent_creation_proposals proposal
             JOIN project_agent_rooms room
               ON room.owner_user_id = proposal.owner_user_id AND room.id = proposal.room_id
-            WHERE proposal.owner_user_id = ?1 AND proposal.room_id = ?2
-              AND proposal.id = ?3 AND proposal.status = 'pending'
+            WHERE proposal.owner_user_id = $1 AND proposal.room_id = $2
+              AND proposal.id = $3 AND proposal.status = 'pending'
               AND room.status = 'active'
             "#,
             params![owner_user_id, source_room_id, proposal_id],
@@ -78,8 +78,8 @@ pub(super) fn resolve_creation(
                     default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds,
                     heartbeat_prompt, last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                     avatar_data, status, created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', '[]', 0, 900, '',
-                          NULL, NULL, NULL, 'active', ?8, ?8)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, '[]', '[]', 0, 900, '',
+                          NULL, NULL, NULL, 'active', $8, $8)
                 "#,
                 params![
                     owner_user_id,
@@ -100,7 +100,7 @@ pub(super) fn resolve_creation(
                     INSERT INTO project_agent_room_members (
                         owner_user_id, room_id, agent_id, role, responsibility,
                         plugin_allowlist_json, status, joined_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'active', ?6)
+                    ) VALUES ($1, $2, $3, $4, $5, '[]', 'active', $6)
                     "#,
                     params![
                         owner_user_id,
@@ -114,9 +114,9 @@ pub(super) fn resolve_creation(
                 .map_err(|_| proposal_store_error())?;
             transaction
                 .execute(
-                    "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, ?1), \
-                     updated_at_unix_ms = max(updated_at_unix_ms, ?2) WHERE owner_user_id = ?3 \
-                     AND id = ?4 AND status = 'active' AND conversation_kind = 'project_team'",
+                    "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, $1), \
+                     updated_at_unix_ms = greatest(updated_at_unix_ms, $2) WHERE owner_user_id = $3 \
+                     AND id = $4 AND status = 'active' AND conversation_kind = 'project_team'",
                     params![agent_id, now_unix_ms, owner_user_id, source_room_id],
                 )
                 .map_err(|_| proposal_store_error())?;
@@ -132,8 +132,8 @@ pub(super) fn resolve_creation(
     let status = if approved { "approved" } else { "rejected" };
     let changed = transaction
         .execute(
-            "UPDATE local_agent_creation_proposals SET status = ?1, created_agent_id = ?2, \
-             resolved_at_unix_ms = ?3 WHERE owner_user_id = ?4 AND room_id = ?5 AND id = ?6 \
+            "UPDATE local_agent_creation_proposals SET status = $1, created_agent_id = $2, \
+             resolved_at_unix_ms = $3 WHERE owner_user_id = $4 AND room_id = $5 AND id = $6 \
              AND status = 'pending'",
             params![
                 status,
@@ -179,7 +179,7 @@ pub(super) fn resolve_membership(
     let (proposer_agent_id, draft_json): (String, String) = transaction
         .query_row(
             "SELECT proposer_agent_id, draft_json FROM local_agent_membership_proposals \
-             WHERE owner_user_id = ?1 AND source_room_id = ?2 AND id = ?3 AND status = 'pending'",
+             WHERE owner_user_id = $1 AND source_room_id = $2 AND id = $3 AND status = 'pending'",
             params![owner_user_id, source_room_id, proposal_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -194,10 +194,10 @@ pub(super) fn resolve_membership(
             .query_row(
                 "SELECT member.status FROM local_agent_profiles profile \
                  LEFT JOIN project_agent_room_members member ON member.owner_user_id = profile.owner_user_id \
-                   AND member.agent_id = profile.id AND member.room_id = ?2 \
-                 WHERE profile.owner_user_id = ?1 AND profile.id = ?3 AND profile.status = 'active' \
-                   AND EXISTS(SELECT 1 FROM project_agent_rooms room WHERE room.owner_user_id = ?1 \
-                     AND room.id = ?2 AND room.status = 'active' AND room.conversation_kind = 'project_team')",
+                   AND member.agent_id = profile.id AND member.room_id = $2 \
+                 WHERE profile.owner_user_id = $1 AND profile.id = $3 AND profile.status = 'active' \
+                   AND EXISTS(SELECT 1 FROM project_agent_rooms room WHERE room.owner_user_id = $1 \
+                     AND room.id = $2 AND room.status = 'active' AND room.conversation_kind = 'project_team')",
                 params![owner_user_id, draft.target_team_room_id, draft.target_agent_id],
                 |row| row.get(0),
             )
@@ -209,9 +209,9 @@ pub(super) fn resolve_membership(
             Some("removed") => {
                 transaction
                     .execute(
-                        "UPDATE project_agent_room_members SET role = ?1, responsibility = ?2, \
-                         plugin_allowlist_json = '[]', status = 'active', joined_at_unix_ms = ?3 \
-                         WHERE owner_user_id = ?4 AND room_id = ?5 AND agent_id = ?6 \
+                        "UPDATE project_agent_room_members SET role = $1, responsibility = $2, \
+                         plugin_allowlist_json = '[]', status = 'active', joined_at_unix_ms = $3 \
+                         WHERE owner_user_id = $4 AND room_id = $5 AND agent_id = $6 \
                            AND status = 'removed'",
                         params![
                             draft.role,
@@ -231,7 +231,7 @@ pub(super) fn resolve_membership(
                         INSERT INTO project_agent_room_members (
                             owner_user_id, room_id, agent_id, role, responsibility,
                             plugin_allowlist_json, status, joined_at_unix_ms
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'active', ?6)
+                        ) VALUES ($1, $2, $3, $4, $5, '[]', 'active', $6)
                         "#,
                         params![
                             owner_user_id,
@@ -248,9 +248,9 @@ pub(super) fn resolve_membership(
         }
         transaction
             .execute(
-                "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, ?1), \
-                 updated_at_unix_ms = max(updated_at_unix_ms, ?2) \
-                 WHERE owner_user_id = ?3 AND id = ?4 AND status = 'active' \
+                "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, $1), \
+                 updated_at_unix_ms = greatest(updated_at_unix_ms, $2) \
+                 WHERE owner_user_id = $3 AND id = $4 AND status = 'active' \
                    AND conversation_kind = 'project_team'",
                 params![
                     draft.target_agent_id,
@@ -264,8 +264,8 @@ pub(super) fn resolve_membership(
     let status = if approved { "approved" } else { "rejected" };
     let changed = transaction
         .execute(
-            "UPDATE local_agent_membership_proposals SET status = ?1, resolved_at_unix_ms = ?2 \
-             WHERE owner_user_id = ?3 AND source_room_id = ?4 AND id = ?5 AND status = 'pending'",
+            "UPDATE local_agent_membership_proposals SET status = $1, resolved_at_unix_ms = $2 \
+             WHERE owner_user_id = $3 AND source_room_id = $4 AND id = $5 AND status = 'pending'",
             params![
                 status,
                 now_unix_ms,
@@ -319,8 +319,8 @@ pub(super) fn resolve_removal(
             FROM local_agent_removal_proposals proposal
             JOIN project_agent_rooms room
               ON room.owner_user_id = proposal.owner_user_id AND room.id = proposal.room_id
-            WHERE proposal.owner_user_id = ?1 AND proposal.room_id = ?2
-              AND proposal.id = ?3 AND proposal.status = 'pending'
+            WHERE proposal.owner_user_id = $1 AND proposal.room_id = $2
+              AND proposal.id = $3 AND proposal.status = 'pending'
               AND room.status = 'active' AND room.conversation_kind = 'project_team'
             "#,
             params![owner_user_id, source_room_id, proposal_id],
@@ -340,15 +340,15 @@ pub(super) fn resolve_removal(
             .execute(
                 "UPDATE project_agent_deliveries SET status = CASE WHEN status = 'pending' \
                  THEN 'cancelled' ELSE 'failed' END, last_error = '成员已由 Human 确认移出当前团队。', \
-                 completed_at_unix_ms = ?1 WHERE owner_user_id = ?2 AND room_id = ?3 \
-                 AND target_agent_id = ?4 AND status IN ('pending', 'running')",
+                 completed_at_unix_ms = $1 WHERE owner_user_id = $2 AND room_id = $3 \
+                 AND target_agent_id = $4 AND status IN ('pending', 'running')",
                 params![now_unix_ms, owner_user_id, source_room_id, draft.target_agent_id],
             )
             .map_err(|_| proposal_store_error())?;
         let changed = transaction
             .execute(
-                "UPDATE project_agent_room_members SET status = 'removed' WHERE owner_user_id = ?1 \
-                 AND room_id = ?2 AND agent_id = ?3 AND status = 'active'",
+                "UPDATE project_agent_room_members SET status = 'removed' WHERE owner_user_id = $1 \
+                 AND room_id = $2 AND agent_id = $3 AND status = 'active'",
                 params![owner_user_id, source_room_id, draft.target_agent_id],
             )
             .map_err(|_| proposal_store_error())?;
@@ -358,8 +358,8 @@ pub(super) fn resolve_removal(
         if default_agent_id.as_deref() == Some(&draft.target_agent_id) {
             let replacement = transaction
                 .query_row(
-                    "SELECT agent_id FROM project_agent_room_members WHERE owner_user_id = ?1 \
-                     AND room_id = ?2 AND status = 'active' ORDER BY joined_at_unix_ms, agent_id LIMIT 1",
+                    "SELECT agent_id FROM project_agent_room_members WHERE owner_user_id = $1 \
+                     AND room_id = $2 AND status = 'active' ORDER BY joined_at_unix_ms, agent_id LIMIT 1",
                     params![owner_user_id, source_room_id],
                     |row| row.get::<_, String>(0),
                 )
@@ -367,8 +367,8 @@ pub(super) fn resolve_removal(
                 .map_err(|_| proposal_store_error())?;
             transaction
                 .execute(
-                    "UPDATE project_agent_rooms SET default_agent_id = ?1, updated_at_unix_ms = ?2 \
-                     WHERE owner_user_id = ?3 AND id = ?4 AND status = 'active'",
+                    "UPDATE project_agent_rooms SET default_agent_id = $1, updated_at_unix_ms = $2 \
+                     WHERE owner_user_id = $3 AND id = $4 AND status = 'active'",
                     params![replacement, now_unix_ms, owner_user_id, source_room_id],
                 )
                 .map_err(|_| proposal_store_error())?;
@@ -377,8 +377,8 @@ pub(super) fn resolve_removal(
     let status = if approved { "approved" } else { "rejected" };
     let changed = transaction
         .execute(
-            "UPDATE local_agent_removal_proposals SET status = ?1, resolved_at_unix_ms = ?2 \
-             WHERE owner_user_id = ?3 AND room_id = ?4 AND id = ?5 AND status = 'pending'",
+            "UPDATE local_agent_removal_proposals SET status = $1, resolved_at_unix_ms = $2 \
+             WHERE owner_user_id = $3 AND room_id = $4 AND id = $5 AND status = 'pending'",
             params![
                 status,
                 now_unix_ms,

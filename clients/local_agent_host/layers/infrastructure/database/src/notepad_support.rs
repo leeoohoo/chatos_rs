@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, SqliteResultExt};
+use super::{ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::{LocalNotepadNote, LocalNotepadNoteDetail};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 pub(super) const NOTE_SELECT: &str =
     "SELECT owner_user_id, note_id, title, folder, content, tags_json, \
      version, created_at_unix_ms, updated_at_unix_ms FROM local_notepad_notes";
 
 pub(super) async fn fetch_note(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     note_id: &str,
 ) -> Result<Option<LocalNotepadNoteDetail>, ClientStorageError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{NOTE_SELECT} WHERE owner_user_id = ? AND note_id = ?"
+        "{NOTE_SELECT} WHERE owner_user_id = $1 AND note_id = $2"
     )))
     .bind(owner_user_id)
     .bind(note_id)
@@ -33,7 +33,7 @@ pub(super) async fn fetch_note(
 }
 
 pub(super) fn decode_note(
-    row: sqlx::sqlite::SqliteRow,
+    row: sqlx::postgres::PgRow,
 ) -> Result<LocalNotepadNote, ClientStorageError> {
     let note_id: String = row.try_get("note_id").db()?;
     let version: i64 = row.try_get("version").db()?;
@@ -54,7 +54,7 @@ pub(super) fn decode_note(
 }
 
 pub(super) async fn insert_folder_ancestors(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     folder: &str,
     now_unix_ms: i64,
@@ -68,7 +68,7 @@ pub(super) async fn insert_folder_ancestors(
         sqlx::query(
             "INSERT INTO local_notepad_folders(\
              owner_user_id, path, created_at_unix_ms, updated_at_unix_ms) \
-             VALUES(?, ?, ?, ?) ON CONFLICT(owner_user_id, path) DO NOTHING",
+             VALUES($1, $2, $3, $4) ON CONFLICT(owner_user_id, path) DO NOTHING",
         )
         .bind(owner_user_id)
         .bind(path)
@@ -82,12 +82,12 @@ pub(super) async fn insert_folder_ancestors(
 }
 
 pub(super) async fn folder_exists(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     folder: &str,
 ) -> Result<bool, ClientStorageError> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM local_notepad_folders WHERE owner_user_id = ? AND path = ?",
+        "SELECT COUNT(*) FROM local_notepad_folders WHERE owner_user_id = $1 AND path = $2",
     )
     .bind(owner_user_id)
     .bind(folder)
@@ -98,7 +98,7 @@ pub(super) async fn folder_exists(
 }
 
 pub(super) async fn ensure_folder_exists(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     folder: &str,
 ) -> Result<(), ClientStorageError> {

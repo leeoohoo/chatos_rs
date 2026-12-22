@@ -26,4 +26,4 @@
 ## 剩余风险与下一步
 
 - `ProjectAgentGroupChatView` 已进入单一 UI 文件建议范围；下一步拆分 `AppModel` 长生命周期协调职责。
-- 未覆盖并行修改：`AgentGroupChatViewModel.swift`、`AgentGroupChatWorkspaceView.swift`、`StoryWorkbenchView.swift`、`SQLiteAgentGroupChatStoreTests.swift`。
+- 未覆盖并行修改：`AgentGroupChatViewModel.swift`、`AgentGroupChatWorkspaceView.swift`、`StoryWorkbenchView.swift`、群聊存储测试文件。

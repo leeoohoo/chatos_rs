@@ -6,7 +6,7 @@ import Foundation
 /// tool_result_read. The raw tool receipt is already durable before this read-only snapshot.
 struct LocalAgentManagerContextProvider: AgentContextProviding {
     let base: any AgentContextProviding
-    let store: SQLiteAgentGroupChatStore
+    let store: PostgresAgentGroupChatStore
     let context: LocalAgentChatRunContext
     let inboxSession: LocalAgentManagerInboxSession
     var readToolName = LocalAgentChatToolProvider.readAllUnreadToolName

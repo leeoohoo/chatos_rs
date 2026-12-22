@@ -225,7 +225,7 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
 
     private func waitUntilSettled(
         viewModel: AgentGroupChatViewModel,
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws {
         var priorCount = await store.preparedStatementCountForTesting()
         var stableChecks = 0

@@ -3,7 +3,7 @@
 
 use super::*;
 
-async fn due(p: &sqlx::SqlitePool) {
+async fn due(p: &sqlx::PgPool) {
     sqlx::query("UPDATE mem_jobs SET due_ms=0")
         .execute(p)
         .await

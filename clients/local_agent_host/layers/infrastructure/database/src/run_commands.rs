@@ -3,21 +3,21 @@
 
 use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle, tool_store,
-    ClientStorageError, SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalAgentRunStatus};
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cancel_run_on(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
     expected_version: Option<u64>,
     reason: &str,
     event_id: &str,
     now_unix_ms: i64,
 ) -> Result<LocalAgentRunRecord, ClientStorageError> {
-    let current = SqliteClientStorage::fetch_run_on(connection, run_id)
+    let current = PostgresClientStorage::fetch_run_on(connection, run_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(run_id.to_string()))?;
     let already_reconciled_review_conversation = current.status == LocalAgentRunStatus::NeedsReview
@@ -36,7 +36,7 @@ pub(crate) async fn cancel_run_on(
         "UPDATE local_agent_runs SET status = 'cancelled', version = version + 1, \
          claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, \
          pending_tool_batch_json = NULL, continuation_input_json = NULL, \
-         terminal_outcome_json = ?, updated_at_unix_ms = ? WHERE run_id = ? AND version = ?",
+         terminal_outcome_json = $1, updated_at_unix_ms = $2 WHERE run_id = $3 AND version = $4",
     )
     .bind(serde_json::to_string(
         &serde_json::json!({"reason": reason}),
@@ -60,7 +60,7 @@ pub(crate) async fn cancel_run_on(
         now_unix_ms,
     )
     .await?;
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         event_id,
         run_id,
@@ -69,7 +69,7 @@ pub(crate) async fn cancel_run_on(
         now_unix_ms,
     )
     .await?;
-    let run = SqliteClientStorage::fetch_run_on(connection, run_id)
+    let run = PostgresClientStorage::fetch_run_on(connection, run_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(run_id.to_string()))?;
     task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;

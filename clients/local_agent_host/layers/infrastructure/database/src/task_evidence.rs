@@ -3,13 +3,13 @@
 
 use super::{
     tool_store_execution::{tool_batch_continuation, tool_batch_event_payload},
-    ClientStorageError, SqliteResultExt,
+    ClientStorageError, PgResultExt,
 };
 use chatos_local_agent_ports::TaskRunEvidenceSource;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 pub(super) async fn source(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     run_id: &str,
 ) -> Result<Option<TaskRunEvidenceSource>, ClientStorageError> {
@@ -17,7 +17,7 @@ pub(super) async fn source(
             "SELECT t.task_id, t.input_json, r.status, r.terminal_outcome_json \
              FROM local_agent_runs r JOIN local_tasks t ON r.owner_entity_id = t.task_id \
              JOIN local_task_graphs g ON g.graph_id = t.graph_id AND g.owner_user_id = r.owner_user_id \
-             WHERE r.run_id = ? AND r.owner_user_id = ? AND r.owner_entity_type = 'task'",
+             WHERE r.run_id = $1 AND r.owner_user_id = $2 AND r.owner_entity_type = 'task'",
         )
         .bind(run_id)
         .bind(owner_user_id)
@@ -50,20 +50,20 @@ pub(super) async fn source(
 /// A final outcome can close the Run with only a run_succeeded event. Recreate
 /// that batch's normal inspector summary without changing the event stream.
 async fn reported_batch_summary(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     run_id: &str,
 ) -> Result<Option<chatos_local_agent_protocol::LocalAgentEventRecord>, ClientStorageError> {
     let row = sqlx::query(
         "SELECT e.cursor, e.event_id, e.created_at_unix_ms,
-                json_extract(e.payload_json, '$.batch_id') AS batch_id
+                payload_field(e.payload_json, '$.batch_id') AS batch_id
          FROM local_agent_events e JOIN local_agent_runs r ON r.run_id = e.run_id
-         WHERE e.run_id = ? AND r.owner_user_id = ? AND e.event_type = 'run_succeeded'
-           AND json_extract(e.payload_json, '$.source') = 'task_outcome_report'
+         WHERE e.run_id = $1 AND r.owner_user_id = $2 AND e.event_type = 'run_succeeded'
+           AND payload_field(e.payload_json, '$.source') = 'task_outcome_report'
            AND NOT EXISTS (
                SELECT 1 FROM local_agent_events b
                WHERE b.run_id = e.run_id AND b.event_type = 'tool_batch_completed'
-                 AND json_extract(b.payload_json, '$.batch_id') = json_extract(e.payload_json, '$.batch_id')
+                 AND payload_field(b.payload_json, '$.batch_id') = payload_field(e.payload_json, '$.batch_id')
            )
          ORDER BY e.cursor DESC LIMIT 1",
     )

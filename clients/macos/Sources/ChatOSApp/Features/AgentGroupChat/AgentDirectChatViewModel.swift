@@ -46,7 +46,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     private let scheduler: LocalAgentGroupChatScheduler
     private let builderService: LocalAgentBuilderService
     private let projectsService: NativeLocalProjectsService
-    private var openedStore: SQLiteAgentGroupChatStore?
+    private var openedStore: PostgresAgentGroupChatStore?
     private var schedulerTask: Task<Void, Never>?
     private var schedulerNeedsAnotherPass = false
     private var communicationSchedulerTask: Task<Void, Never>?
@@ -240,7 +240,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     private func startSupplementaryLoad(
         conversation: ProjectAgentRoom,
         messages: [ProjectAgentMessage],
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) {
         supplementaryLoadTask?.cancel()
         let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
@@ -325,7 +325,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     }
 
     private func reconcilePersistedSchedulerIssue(
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws {
         guard let issue = schedulerIssue else { return }
         let delivery = try await store.delivery(ownerUserID: ownerUserID, deliveryID: issue.deliveryID)
@@ -626,7 +626,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         }
     }
 
-    private func resolveStore() async throws -> SQLiteAgentGroupChatStore {
+    private func resolveStore() async throws -> PostgresAgentGroupChatStore {
         if let openedStore { return openedStore }
         let store = try await service.store()
         openedStore = store

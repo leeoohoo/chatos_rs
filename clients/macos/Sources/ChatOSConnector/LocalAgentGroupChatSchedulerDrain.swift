@@ -215,7 +215,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     func drainAccountQueue(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         maximumRuns: Int,
         lane: LocalAgentRunLane?
@@ -414,7 +414,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     private func accountDrainClaimContext(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String
     ) async throws -> AccountDrainClaimContext {
         let teams = try await store.listRooms(ownerUserID: ownerUserID, includeArchived: false)
@@ -449,7 +449,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     func drain(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         room: ProjectAgentRoom,
         maximumRuns: Int,
@@ -626,7 +626,7 @@ extension LocalAgentGroupChatScheduler {
     /// the manager reaches `todo_update` before the executor child receives CPU time.
     private func prepareClaimedWork(
         _ work: ClaimedWork,
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String
     ) async throws -> PreparedClaimedWork? {
         do {
@@ -669,7 +669,7 @@ extension LocalAgentGroupChatScheduler {
 
     private func runPreparedClaimedWork(
         _ prepared: PreparedClaimedWork,
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String
     ) async -> OrderedDeliveryAttemptReceipt {
         let work = prepared.work

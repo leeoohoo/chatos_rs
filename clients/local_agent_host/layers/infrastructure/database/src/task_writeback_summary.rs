@@ -2,16 +2,16 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    task_conversation_writeback::needs_review_tool_detail, ClientStorageError, SqliteClientStorage,
-    SqliteResultExt,
+    task_conversation_writeback::needs_review_tool_detail, ClientStorageError, PgResultExt,
+    PostgresClientStorage,
 };
 use chatos_local_agent_domain::summary::TaskSummary;
 use chatos_local_agent_protocol::{LocalAgentRunStatus, LocalTaskStatus};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 pub(super) async fn graph_task_summaries(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     english: bool,
 ) -> Result<Vec<Value>, ClientStorageError> {
@@ -22,7 +22,7 @@ pub(super) async fn graph_task_summaries(
          OR EXISTS(SELECT 1 FROM local_task_external_dependencies d \
                    WHERE d.task_id = t.task_id) AS has_prerequisites, \
          t.terminal_run_id \
-         FROM local_tasks t WHERE t.graph_id = ? ORDER BY t.created_at_unix_ms, t.task_id",
+         FROM local_tasks t WHERE t.graph_id = $1 ORDER BY t.created_at_unix_ms, t.task_id",
     )
     .bind(graph_id)
     .fetch_all(&mut *connection)
@@ -45,7 +45,7 @@ pub(super) async fn graph_task_summaries(
             .map_err(ClientStorageError::InvalidState)?;
         let run_id: Option<String> = row.try_get("terminal_run_id").db()?;
         let run = if let Some(run_id) = run_id.as_deref() {
-            SqliteClientStorage::fetch_run_on(connection, run_id).await?
+            PostgresClientStorage::fetch_run_on(connection, run_id).await?
         } else {
             None
         };

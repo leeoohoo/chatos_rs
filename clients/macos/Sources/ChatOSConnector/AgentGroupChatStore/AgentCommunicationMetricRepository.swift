@@ -1,8 +1,8 @@
-import SQLite3
+import ChatOSCore
 
 enum AgentCommunicationMetricRepository {
     static func snapshot(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         preparedStatement: () -> Void
     ) throws -> [AgentCommunicationMetricRow] {
@@ -21,16 +21,15 @@ enum AgentCommunicationMetricRepository {
             AgentCommunicationMetricRow(
                 name: string(statement, 0),
                 dimension: string(statement, 1),
-                count: sqlite3_column_int64(statement, 2),
-                totalValue: sqlite3_column_int64(statement, 3),
-                maximumValue: sqlite3_column_int64(statement, 4),
-                updatedAtUnixMs: sqlite3_column_int64(statement, 5)
+                count: statement.integer(2),
+                totalValue: statement.integer(3),
+                maximumValue: statement.integer(4),
+                updatedAtUnixMs: statement.integer(5)
             )
         }
     }
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 }

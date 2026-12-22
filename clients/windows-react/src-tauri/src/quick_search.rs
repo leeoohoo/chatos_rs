@@ -7,7 +7,7 @@ use applications::*;
 #[cfg(test)]
 mod tests;
 
-use rusqlite::{params, Connection, OpenFlags};
+use crate::postgres::params;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,

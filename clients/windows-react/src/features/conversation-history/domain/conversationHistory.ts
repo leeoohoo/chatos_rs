@@ -118,7 +118,7 @@ function mergePage(
     });
   }
 
-  // A Memory page supplies complete turns. Live SQLite overlays can omit
+  // A Memory page supplies complete turns. Live PostgreSQL overlays can omit
   // remote-only replies. Match the Host's keys only within the same turn.
   const replaceTurn = origin !== "live" && incoming.visible_replies !== undefined;
   const incomingMessages = visibleMessages(incoming).filter((message) => accepted.has(message.turn_id));

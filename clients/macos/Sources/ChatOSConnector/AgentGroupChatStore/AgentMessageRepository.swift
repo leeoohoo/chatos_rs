@@ -1,5 +1,4 @@
 import ChatOSCore
-import SQLite3
 
 enum AgentMessageRepository {
     struct Cursor {
@@ -20,7 +19,7 @@ enum AgentMessageRepository {
     private static let columns = "owner_user_id, id, room_id, sender_kind, sender_id, content, reply_to_message_id, source_run_id, causation_id, root_message_id, hop_count, created_at_unix_ms, project_selection_json"
 
     static func insert(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         messages: [ProjectAgentMessage],
         preparedStatement: () -> Void
     ) throws {
@@ -58,7 +57,7 @@ enum AgentMessageRepository {
     }
 
     static func insertMentions(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageID: String,
         agentIDs: [String],
@@ -88,7 +87,7 @@ enum AgentMessageRepository {
     }
 
     static func updateContents(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         updates: [(messageID: String, content: String)],
         preparedStatement: () -> Void
@@ -118,7 +117,7 @@ enum AgentMessageRepository {
             """,
             values
         )
-        return Int(sqlite3_changes(handle))
+        return Int(handle.changes)
     }
 
     // Apply visibility before pagination so a call never leaves gaps in the timeline.
@@ -128,13 +127,13 @@ enum AgentMessageRepository {
         """
 
     static func list(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         afterUnixMs: Int64?,
         limit: Int,
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
         var predicate = historyPredicate
@@ -156,11 +155,11 @@ enum AgentMessageRepository {
     }
 
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageID: String,
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> ProjectAgentMessage? {
         preparedStatement()
         return try AgentGroupChatDatabase.query(
@@ -172,12 +171,12 @@ enum AgentMessageRepository {
     }
 
     static func findByCausationID(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         causationID: String,
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> ProjectAgentMessage? {
         preparedStatement()
         return try AgentGroupChatDatabase.query(
@@ -193,13 +192,13 @@ enum AgentMessageRepository {
     }
 
     static func pageForward(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         after cursor: Cursor?,
         limit: Int,
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var predicate = historyPredicate
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
@@ -224,13 +223,13 @@ enum AgentMessageRepository {
     }
 
     static func pageBackward(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         before cursor: Cursor?,
         limit: Int,
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var predicate = historyPredicate
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
@@ -255,14 +254,14 @@ enum AgentMessageRepository {
     }
 
     static func listUnread(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         agentID: String,
         after cursor: Cursor?,
         limit: Int,
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var predicate = historyPredicate
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
@@ -337,13 +336,13 @@ enum AgentMessageRepository {
     }
 
     static func listAllUnread(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         limit: Int,
         readThrough: [String: String] = [:],
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         let boundary = inboxReadBoundary(readThrough)
         preparedStatement()
@@ -365,7 +364,7 @@ enum AgentMessageRepository {
     }
 
     static func hasNewInboxMessages(
-        _ handle: OpaquePointer?, ownerUserID: String, agentID: String,
+        _ handle: DesktopPostgres, ownerUserID: String, agentID: String,
         readThrough: [String: String], preparedStatement: () -> Void
     ) throws -> Bool {
         let boundary = inboxReadBoundary(readThrough)
@@ -381,11 +380,11 @@ enum AgentMessageRepository {
     }
 
     static func findMany(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageIDs: [String],
         preparedStatement: () -> Void,
-        row: (OpaquePointer) throws -> ProjectAgentMessage
+        row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         guard !messageIDs.isEmpty else { return [] }
         let placeholders = Array(repeating: "?", count: messageIDs.count).joined(separator: ",")
@@ -402,7 +401,7 @@ enum AgentMessageRepository {
     /// Reads only the ownership field needed to validate Todo source links. Source validation
     /// must not hydrate message mentions and attachments for every referenced message.
     static func roomIDs(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageIDs: [String],
         preparedStatement: () -> Void
@@ -426,7 +425,7 @@ enum AgentMessageRepository {
     }
 
     static func mentions(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageID: String,
         preparedStatement: () -> Void
@@ -443,7 +442,7 @@ enum AgentMessageRepository {
     }
 
     static func attachments(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageID: String,
         preparedStatement: () -> Void
@@ -466,9 +465,9 @@ enum AgentMessageRepository {
 
     /// Hydrates relation-backed message fields for an entire page in two fixed queries. Message
     /// pages used to issue one mentions query and one attachments query per row, which made a
-    /// 50-message first paint perform 100 avoidable SQLite round trips.
+    /// 50-message first paint perform 100 avoidable Postgres round trips.
     static func relations(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageIDs: [String],
         preparedStatement: () -> Void
@@ -521,8 +520,7 @@ enum AgentMessageRepository {
         )
     }
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 }

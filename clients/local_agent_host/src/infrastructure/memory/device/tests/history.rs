@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{Device, MemoryRecordWriter, SaveRecordInput, SqliteClientStorage};
+use super::{Device, MemoryRecordWriter, PostgresClientStorage, SaveRecordInput};
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, CommitStepCommand, CreateConversationCommand,
     GetConversationHistoryCommand, HostCommand, HostRequestEnvelope, HostResult,
@@ -107,7 +107,7 @@ async fn complete_turn(runtime: &LocalAgentRuntime, n: u32, version: u64) {
 
 #[tokio::test]
 async fn device_history_pages_complete_turns_before_and_after_text_projection() {
-    let store = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let store = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let device = Arc::new(Device(
         store.device_memory("account", "chatos").await.unwrap(),
     ));

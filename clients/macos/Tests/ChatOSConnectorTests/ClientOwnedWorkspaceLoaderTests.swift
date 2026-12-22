@@ -11,7 +11,7 @@ final class ClientOwnedWorkspaceLoaderTests: XCTestCase {
     func testOfflineRelationsDoNotHideLocalProjectsAndUnpairedProjectsRemainVisible() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let registry = try SQLiteProjectRegistry(databaseURL: url)
+        let registry = try PostgresProjectRegistry(databaseURL: url)
         let project = try await registry.create(ownerUserID: "alice", draft: .init(name: "Local", workspaceID: "ws"))
         let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: OfflineRelations(), ownerUserID: "alice")
         let local = try await loader.loadLocal(deviceID: nil)
@@ -26,7 +26,7 @@ final class ClientOwnedWorkspaceLoaderTests: XCTestCase {
     func testRelationsCannotCreateOrRenameProjectsAndChooseLatestActiveConversation() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let registry = try SQLiteProjectRegistry(databaseURL: url)
+        let registry = try PostgresProjectRegistry(databaseURL: url)
         let project = try await registry.create(ownerUserID: "alice", draft: .init(name: "Local", workspaceID: "ws", relativeRoot: "目录/a%20b #x"))
         let remote = FixedRelations(snapshot: .init(contacts: [], conversations: [
             conversation("archived", project: project.id, time: 30, archived: true),
@@ -47,7 +47,7 @@ final class ClientOwnedWorkspaceLoaderTests: XCTestCase {
     func testCancelledRefreshIsNotReportedAsOfflineSuccess() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let registry = try SQLiteProjectRegistry(databaseURL: url)
+        let registry = try PostgresProjectRegistry(databaseURL: url)
         let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: CancelledRelations(), ownerUserID: "alice")
         do {
             _ = try await loader.refresh(deviceID: nil)
@@ -58,7 +58,7 @@ final class ClientOwnedWorkspaceLoaderTests: XCTestCase {
     func testDeletionDuringRemoteRefreshCannotResurrectProject() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let registry = try SQLiteProjectRegistry(databaseURL: url)
+        let registry = try PostgresProjectRegistry(databaseURL: url)
         let project = try await registry.create(ownerUserID: "alice", draft: .init(name: "Local", workspaceID: "ws"))
         let remote = DeletingRelations(registry: registry, project: project)
         let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: remote, ownerUserID: "alice")
@@ -86,7 +86,7 @@ private struct FixedRelations: WorkspaceRelationsRemoteServicing {
 }
 
 private struct DeletingRelations: WorkspaceRelationsRemoteServicing {
-    let registry: SQLiteProjectRegistry
+    let registry: PostgresProjectRegistry
     let project: LocalProjectRecord
 
     func fetchWorkspaceRelations() async throws -> WorkspaceRelationsSnapshot {

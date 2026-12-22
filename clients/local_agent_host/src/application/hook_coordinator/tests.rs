@@ -11,7 +11,7 @@ use crate::{
     LocalToolRegistry, LocalToolScheduler, SchedulerTick, ToolSchedulerTick,
 };
 use chatos_agent_profiles::MAIN_CHAT_PROFILE_KEY;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore, LocalPluginHookBundleStore};
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand,
@@ -228,12 +228,12 @@ impl LocalHookRunner for FakeHookRunner {
 }
 
 async fn fixture() -> (
-    Arc<SqliteClientStorage>,
+    Arc<PostgresClientStorage>,
     Arc<LocalAgentRuntime>,
     FakeHookRunner,
 ) {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -246,7 +246,7 @@ async fn fixture() -> (
 }
 
 async fn activate_bundle(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     bundle_id: &str,
     hooks: Vec<LocalPluginHookDefinition>,
 ) {
@@ -254,7 +254,7 @@ async fn activate_bundle(
 }
 
 async fn activate_bundle_with_policy(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     bundle_id: &str,
     hooks: Vec<LocalPluginHookDefinition>,
     task_policy: Option<LocalPluginTaskPolicy>,

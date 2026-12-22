@@ -107,11 +107,11 @@ def main() -> int:
                 runtime_pending.append(dependency["pkg"])
                 runtime_dependencies.add(packages[dependency["pkg"]]["name"])
         forbidden_runtime_dependencies = runtime_dependencies.intersection(
-            {"chatos_client_storage", "sqlx", "sqlx-core", "sqlx-sqlite"}
+            {"chatos_client_storage", "sqlx", "sqlx-core", "sqlx-postgres", "chatos_desktop_postgres"}
         )
         if forbidden_runtime_dependencies:
             violations.append(
-                f"{layer} transitively depends on SQLite infrastructure: "
+                f"{layer} transitively depends on PostgreSQL infrastructure: "
                 + ", ".join(sorted(forbidden_runtime_dependencies))
             )
 

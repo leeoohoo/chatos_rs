@@ -143,7 +143,7 @@ impl AssertionServer {
 async fn project_history_calls_the_assertion_service_and_reads_remote_messages() {
     let server = AssertionServer::start();
     let store = Arc::new(
-        chatos_client_storage::SqliteClientStorage::connect_memory()
+        chatos_client_storage::PostgresClientStorage::connect_isolated()
             .await
             .unwrap(),
     );

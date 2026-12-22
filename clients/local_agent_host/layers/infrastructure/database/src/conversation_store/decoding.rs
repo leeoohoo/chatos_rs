@@ -1,5 +1,5 @@
 pub(super) fn decode_conversation(
-    row: SqliteRow,
+    row: PgRow,
 ) -> Result<LocalConversationRecord, ClientStorageError> {
     let resource_kind: Option<String> = row.try_get("resource_kind").db()?;
     let resource_id: Option<String> = row.try_get("resource_id").db()?;
@@ -34,9 +34,7 @@ pub(super) fn decode_conversation(
     })
 }
 
-pub(super) fn decode_turn(
-    row: SqliteRow,
-) -> Result<LocalConversationTurnRecord, ClientStorageError> {
+pub(super) fn decode_turn(row: PgRow) -> Result<LocalConversationTurnRecord, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     Ok(LocalConversationTurnRecord {
         turn_id: row.try_get("turn_id").db()?,
@@ -51,7 +49,7 @@ pub(super) fn decode_turn(
 }
 
 pub(super) fn decode_message(
-    row: SqliteRow,
+    row: PgRow,
 ) -> Result<LocalConversationMessageRecord, ClientStorageError> {
     let role: String = row.try_get("role").db()?;
     let content: String = row.try_get("content_json").db()?;
@@ -70,7 +68,7 @@ pub(super) fn decode_message(
 }
 
 pub(super) fn decode_attachment(
-    row: SqliteRow,
+    row: PgRow,
 ) -> Result<LocalConversationAttachmentRecord, ClientStorageError> {
     let metadata: String = row.try_get("metadata_json").db()?;
     Ok(LocalConversationAttachmentRecord {
@@ -89,7 +87,7 @@ pub(super) fn decode_attachment(
     })
 }
 
-fn decode_u64(row: &SqliteRow, field: &str) -> Result<u64, ClientStorageError> {
+fn decode_u64(row: &PgRow, field: &str) -> Result<u64, ClientStorageError> {
     let value: i64 = row.try_get(field).db()?;
     u64::try_from(value)
         .map_err(|_| ClientStorageError::InvalidState(format!("invalid {field}: {value}")))

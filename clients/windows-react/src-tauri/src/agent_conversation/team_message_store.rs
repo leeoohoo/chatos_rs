@@ -43,13 +43,11 @@ impl AgentConversationStore {
         }
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let default_agent_id = transaction
             .query_row(
                 "SELECT default_agent_id FROM project_agent_rooms \
-                 WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active' \
+                 WHERE owner_user_id = $1 AND id = $2 AND status = 'active' \
                    AND conversation_kind = 'project_team'",
                 params![owner_user_id, team_id],
                 |row| row.get::<_, Option<String>>(0),
@@ -61,7 +59,7 @@ impl AgentConversationStore {
             let mut statement = transaction
                 .prepare(
                     "SELECT agent_id FROM project_agent_room_members \
-                     WHERE owner_user_id = ?1 AND room_id = ?2 AND status = 'active'",
+                     WHERE owner_user_id = $1 AND room_id = $2 AND status = 'active'",
                 )
                 .map_err(|_| team_store_error())?;
             let rows = statement
@@ -92,7 +90,7 @@ impl AgentConversationStore {
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
                     hop_count, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, 'human', ?1, ?4, NULL, NULL, NULL, ?2, 0, ?5)
+                ) VALUES ($1, $2, $3, 'human', $1, $4, NULL, NULL, NULL, $2, 0, $5)
                 "#,
                 params![owner_user_id, message_id, team_id, content, now],
             )
@@ -101,7 +99,7 @@ impl AgentConversationStore {
             transaction
                 .execute(
                     "INSERT INTO project_agent_message_mentions (\
-                     owner_user_id, message_id, agent_id, position) VALUES (?1, ?2, ?3, ?4)",
+                     owner_user_id, message_id, agent_id, position) VALUES ($1, $2, $3, $4)",
                     params![owner_user_id, message_id, agent_id, position as i64],
                 )
                 .map_err(|_| team_store_error())?;
@@ -122,8 +120,8 @@ impl AgentConversationStore {
                         target_agent_id, trigger_kind, status, attempt, hop_count,
                         deduplication_key, response_message_id, last_error,
                         claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, 'pending', 0, 0,
-                              ?7, NULL, NULL, NULL, NULL, ?8)
+                    ) VALUES ($1, $2, $3, $4, $4, $5, $6, 'pending', 0, 0,
+                              $7, NULL, NULL, NULL, NULL, $8)
                     "#,
                     params![
                         owner_user_id,
@@ -178,8 +176,8 @@ impl AgentConversationStore {
         let connection = open_database(&self.database, true)?;
         let exists: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = ?1 \
-                 AND id = ?2 AND status = 'active' AND conversation_kind = 'project_team')",
+                "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = $1 \
+                 AND id = $2 AND status = 'active' AND conversation_kind = 'project_team')",
                 params![owner_user_id, team_id],
                 |row| row.get(0),
             )
@@ -192,7 +190,7 @@ impl AgentConversationStore {
                 connection
                     .query_row(
                         "SELECT created_at_unix_ms, id FROM project_agent_messages \
-                         WHERE owner_user_id = ?1 AND room_id = ?2 AND id = ?3",
+                         WHERE owner_user_id = $1 AND room_id = $2 AND id = $3",
                         params![owner_user_id, team_id, message_id],
                         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
                     )
@@ -211,13 +209,13 @@ impl AgentConversationStore {
                     FROM (
                         SELECT id, sender_kind, sender_id, content, created_at_unix_ms
                         FROM project_agent_messages
-                        WHERE owner_user_id = ?1 AND room_id = ?2
+                        WHERE owner_user_id = $1 AND room_id = $2
                           AND (
-                            ?3 IS NULL
-                            OR created_at_unix_ms < ?3
-                            OR (created_at_unix_ms = ?3 AND id < ?4)
+                            $3 IS NULL
+                            OR created_at_unix_ms < $3
+                            OR (created_at_unix_ms = $3 AND id < $4)
                           )
-                        ORDER BY created_at_unix_ms DESC, id DESC LIMIT ?5
+                        ORDER BY created_at_unix_ms DESC, id DESC LIMIT $5
                     ) recent
                     ORDER BY created_at_unix_ms, id
                     "#,
@@ -273,7 +271,7 @@ impl AgentConversationStore {
                     JOIN project_agent_messages message
                       ON message.owner_user_id = mention.owner_user_id
                      AND message.id = mention.message_id
-                    WHERE mention.owner_user_id = ?1 AND message.room_id = ?2
+                    WHERE mention.owner_user_id = $1 AND message.room_id = $2
                     ORDER BY mention.message_id, mention.position, mention.agent_id
                     LIMIT 20000
                     "#,
@@ -308,7 +306,7 @@ impl AgentConversationStore {
                     JOIN project_agent_messages message
                       ON message.owner_user_id = attachment.owner_user_id
                      AND message.id = attachment.message_id
-                    WHERE attachment.owner_user_id = ?1 AND message.room_id = ?2
+                    WHERE attachment.owner_user_id = $1 AND message.room_id = $2
                     ORDER BY attachment.message_id, attachment.position
                     LIMIT 4000
                     "#,
@@ -367,7 +365,7 @@ impl AgentConversationStore {
                            response_message_id, last_error, created_at_unix_ms,
                            completed_at_unix_ms
                     FROM project_agent_deliveries
-                    WHERE owner_user_id = ?1 AND room_id = ?2
+                    WHERE owner_user_id = $1 AND room_id = $2
                     ORDER BY created_at_unix_ms DESC, id DESC LIMIT 500
                     "#,
                 )

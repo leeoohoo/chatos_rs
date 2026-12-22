@@ -142,7 +142,7 @@ async fn measure_history_first_page() {
         .env("HOME", &folder)
         .env("CHATOS_MEMORY_ACCESS_TOKEN", "test")
         .arg("--database")
-        .arg(folder.join("test.sqlite3"))
+        .arg(folder.join("test.pgstore"))
         .args([
             "--owner-user-id",
             &tenant,

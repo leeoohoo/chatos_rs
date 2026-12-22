@@ -1,8 +1,8 @@
+use crate::postgres::params;
 use chatos_local_agent_protocol::{
     CreateConversationCommand, HostCommand, HostResult, LocalConversationRecord,
     LocalConversationResourceBinding, LocalConversationResourceKind,
 };
-use rusqlite::params;
 use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, Manager, State};
@@ -40,7 +40,7 @@ pub async fn prepare_project_conversation(
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let database = data_dir.join("NativeConnector").join("Projects.sqlite3");
+    let database = data_dir.join("NativeConnector").join("Projects.pgstore");
     let owner = owner_user_id.clone();
     let requested_project_id = project_id.clone();
     let project = tauri::async_runtime::spawn_blocking(move || {
@@ -95,7 +95,7 @@ fn load_project_context(
     let mut statement = connection
         .prepare(
             "SELECT id, name, description, workspace_id, relative_root, revision \
-             FROM local_project_records WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
+             FROM local_project_records WHERE owner_user_id = $1 AND id = $2 AND status = 'active'",
         )
         .map_err(|_| "无法读取项目注册表。".to_owned())?;
     let project = statement
@@ -110,7 +110,7 @@ fn load_project_context(
             })
         })
         .map_err(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => "项目不存在或已停用。".to_owned(),
+            crate::postgres::Error::QueryReturnedNoRows => "项目不存在或已停用。".to_owned(),
             _ => "项目注册表包含无效数据。".to_owned(),
         })?;
     validate_project_context(&project)?;
@@ -174,13 +174,13 @@ fn validate_route_identifier(value: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::postgres::Connection;
     use crate::workspace_index::PROJECT_REGISTRY_SCHEMA;
-    use rusqlite::Connection;
 
     #[test]
     fn project_context_requires_an_active_account_scoped_registry_record() {
         let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("Projects.sqlite3");
+        let database = directory.path().join("Projects.pgstore");
         let connection = Connection::open(&database).unwrap();
         connection.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
         connection

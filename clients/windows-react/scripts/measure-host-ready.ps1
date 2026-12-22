@@ -147,7 +147,7 @@ try {
         }
         New-Item -ItemType Directory -Path $runRoot | Out-Null
         $runRoots.Add($runRoot)
-        $databasePath = Join-Path $runRoot "host.sqlite"
+        $databasePath = Join-Path $runRoot "host.pgstore"
 
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
         $startInfo.FileName = $resolvedExecutable

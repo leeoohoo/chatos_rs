@@ -1,19 +1,41 @@
+// On an unexpected primary-key miss, distinguish a missing event from a
+// damaged index within the same transaction. Never execute a Hook from the
+// fallback scan or treat the scan as permission to continue.
+async fn missing_event(connection: &mut sqlx::PgConnection, event_id: &str) -> ClientStorageError {
+    match sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM local_hook_events NOT INDEXED WHERE event_id = $1)",
+    )
+    .bind(event_id)
+    .fetch_one(&mut *connection)
+    .await
+    .db()
+    {
+        Ok(true) => ClientStorageError::MaintenanceRequired(format!(
+            "local_hook_events primary key index missed an existing event: {event_id}"
+        )),
+        Ok(false) => ClientStorageError::NotFound(event_id.to_owned()),
+        Err(error) => error,
+    }
+}
+
 async fn fetch_event(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     event_id: &str,
-) -> Result<Option<LocalHookEventRecord>, ClientStorageError> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{EVENT_SELECT} WHERE event_id = ?"
+) -> Result<LocalHookEventRecord, ClientStorageError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{EVENT_SELECT} WHERE event_id = $1"
     )))
     .bind(event_id)
     .fetch_optional(&mut *connection)
     .await
-    .db()?
-    .map(decode_event)
-    .transpose()
+    .db()?;
+    match row {
+        Some(row) => decode_event(row),
+        None => Err(missing_event(connection, event_id).await),
+    }
 }
 
-fn decode_event(row: SqliteRow) -> Result<LocalHookEventRecord, ClientStorageError> {
+fn decode_event(row: PgRow) -> Result<LocalHookEventRecord, ClientStorageError> {
     Ok(LocalHookEventRecord {
         spec: LocalHookEventSpec {
             event_id: row.try_get("event_id").db()?,
@@ -38,11 +60,11 @@ fn decode_event(row: SqliteRow) -> Result<LocalHookEventRecord, ClientStorageErr
 }
 
 async fn fetch_invocation(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     invocation_id: &str,
 ) -> Result<Option<LocalHookInvocationRecord>, ClientStorageError> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{INVOCATION_SELECT} WHERE invocation_id = ?"
+        "{INVOCATION_SELECT} WHERE invocation_id = $1"
     )))
     .bind(invocation_id)
     .fetch_optional(&mut *connection)
@@ -52,7 +74,7 @@ async fn fetch_invocation(
     .transpose()
 }
 
-fn decode_invocation(row: SqliteRow) -> Result<LocalHookInvocationRecord, ClientStorageError> {
+fn decode_invocation(row: PgRow) -> Result<LocalHookInvocationRecord, ClientStorageError> {
     Ok(LocalHookInvocationRecord {
         spec: LocalHookInvocationSpec {
             invocation_id: row.try_get("invocation_id").db()?,
@@ -83,7 +105,7 @@ fn decode_invocation(row: SqliteRow) -> Result<LocalHookInvocationRecord, Client
 }
 
 fn decode_invocation_diagnostic(
-    row: SqliteRow,
+    row: PgRow,
 ) -> Result<LocalPluginHookInvocationDiagnostic, ClientStorageError> {
     Ok(LocalPluginHookInvocationDiagnostic {
         invocation_id: row.try_get("invocation_id").db()?,

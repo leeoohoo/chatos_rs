@@ -1,6 +1,6 @@
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resume_conversation_turn(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     command: &IdempotentCommand,
     turn: &ResumeConversationTurnCommand,
     continuation_input: &Value,
@@ -9,9 +9,9 @@ pub(super) async fn resume_conversation_turn(
 ) -> Result<LocalConversationTurnUpdate, ClientStorageError> {
     turn.validate().map_err(ClientStorageError::InvalidState)?;
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? {
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? {
             return Ok(replay);
         }
         verify_conversation_version(
@@ -43,8 +43,8 @@ pub(super) async fn resume_conversation_turn(
             .map_err(|_| ClientStorageError::InvalidState("run version exceeds i64".to_string()))?;
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \
-             terminal_outcome_json = NULL, continuation_input_json = ?, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND status = ? AND version = ?",
+             terminal_outcome_json = NULL, continuation_input_json = $1, updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND status = $4 AND version = $5",
         )
         .bind(serde_json::to_string(&continuation_input)?)
         .bind(now_unix_ms)
@@ -70,8 +70,8 @@ pub(super) async fn resume_conversation_turn(
         // needs_review closes the visible Turn as failed. Reopen it in this same
         // transaction so the resumed Run can finish and publish its new result.
         sqlx::query(
-            "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? \
-             WHERE turn_id = ? AND run_id = ?",
+            "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = $1 \
+             WHERE turn_id = $2 AND run_id = $3",
         )
         .bind(now_unix_ms)
         .bind(&turn.turn_id)
@@ -117,7 +117,7 @@ pub(super) async fn resume_conversation_turn(
             now_unix_ms,
         )
         .await?;
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             &mut connection,
             event_id,
             &current.run_id,
@@ -126,7 +126,7 @@ pub(super) async fn resume_conversation_turn(
             now_unix_ms,
         )
         .await?;
-        let run = SqliteClientStorage::fetch_run_on(&mut connection, &current.run_id)
+        let run = PostgresClientStorage::fetch_run_on(&mut connection, &current.run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(current.run_id.clone()))?;
         let response = build_update(
@@ -137,16 +137,16 @@ pub(super) async fn resume_conversation_turn(
             run,
         )
         .await?;
-        SqliteClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
+        PostgresClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
             .await?;
         Ok(response)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 pub(super) async fn cancel_conversation_turn(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     command: &IdempotentCommand,
     turn: &CancelConversationTurnCommand,
     event_id: &str,
@@ -154,9 +154,9 @@ pub(super) async fn cancel_conversation_turn(
 ) -> Result<LocalConversationTurnUpdate, ClientStorageError> {
     turn.validate().map_err(ClientStorageError::InvalidState)?;
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? {
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? {
             return Ok(replay);
         }
         verify_conversation_version(
@@ -189,16 +189,16 @@ pub(super) async fn cancel_conversation_turn(
             run,
         )
         .await?;
-        SqliteClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
+        PostgresClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
             .await?;
         Ok(response)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 pub(super) async fn guide_conversation_turn(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     command: &IdempotentCommand,
     turn: &GuideConversationTurnCommand,
     event_id: &str,
@@ -206,9 +206,9 @@ pub(super) async fn guide_conversation_turn(
 ) -> Result<LocalConversationTurnUpdate, ClientStorageError> {
     turn.validate().map_err(ClientStorageError::InvalidState)?;
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? {
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? {
             return Ok(replay);
         }
         verify_conversation_version(
@@ -276,7 +276,7 @@ pub(super) async fn guide_conversation_turn(
             "INSERT INTO local_conversation_guidance(\
              message_id, conversation_id, turn_id, run_id, payload_json, \
              delivered_run_version, created_at_unix_ms, delivered_at_unix_ms) \
-             VALUES(?, ?, ?, ?, ?, NULL, ?, NULL)",
+             VALUES($1, $2, $3, $4, $5, NULL, $6, NULL)",
         )
         .bind(&turn.message_id)
         .bind(&turn.conversation_id)
@@ -311,7 +311,7 @@ pub(super) async fn guide_conversation_turn(
                WHEN status = 'model_running' THEN NULL ELSE claim_until_unix_ms END, \
              next_attempt_at_unix_ms = CASE \
                WHEN status = 'retry_scheduled' THEN NULL ELSE next_attempt_at_unix_ms END, \
-             updated_at_unix_ms = ? WHERE run_id = ? AND version = ?",
+             updated_at_unix_ms = $1 WHERE run_id = $2 AND version = $3",
         )
         .bind(now_unix_ms)
         .bind(&current.run_id)
@@ -332,7 +332,7 @@ pub(super) async fn guide_conversation_turn(
             now_unix_ms,
         )
         .await?;
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             &mut connection,
             event_id,
             &current.run_id,
@@ -345,7 +345,7 @@ pub(super) async fn guide_conversation_turn(
             now_unix_ms,
         )
         .await?;
-        let run = SqliteClientStorage::fetch_run_on(&mut connection, &current.run_id)
+        let run = PostgresClientStorage::fetch_run_on(&mut connection, &current.run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(current.run_id.clone()))?;
         let response = build_update(
@@ -356,10 +356,10 @@ pub(super) async fn guide_conversation_turn(
             run,
         )
         .await?;
-        SqliteClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
+        PostgresClientStorage::record_receipt(&mut connection, command, &response, now_unix_ms)
             .await?;
         Ok(response)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }

@@ -78,4 +78,21 @@ SELECT format(
 SQL
 done
 
-echo "Provisioned 6 PostgreSQL databases and isolated application roles."
+# Harness installs its own tables and trusted extensions on startup. Keep its
+# DDL privileges local to its database, separate from the SQLx service roles.
+export HARNESS_APP_PASSWORD="${HARNESS_APP_PASSWORD:-$default_app_password}"
+psql --host "$postgres_host" --port "$postgres_port" \
+  --username "$postgres_admin_user" --dbname "$postgres_admin_database" \
+  --set ON_ERROR_STOP=1 <<'SQL'
+\getenv harness_password HARNESS_APP_PASSWORD
+SELECT 'CREATE ROLE harness_app LOGIN'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'harness_app') \gexec
+ALTER ROLE harness_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+  PASSWORD :'harness_password';
+SELECT 'CREATE DATABASE harness OWNER harness_app'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'harness') \gexec
+REVOKE ALL PRIVILEGES ON DATABASE harness FROM PUBLIC;
+GRANT CONNECT, CREATE, TEMPORARY ON DATABASE harness TO harness_app;
+SQL
+
+echo "Provisioned ${#database_specs[@]} service databases and the Harness database."

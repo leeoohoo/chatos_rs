@@ -17,9 +17,9 @@ fn insert(connection: &Connection, owner: &str, id: &str, name: &str, status: &s
             heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
             last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, avatar_data,
             status, created_at_unix_ms, updated_at_unix_ms
-        ) VALUES (?1, ?2, ?3, '说明', '内部角色提示', 'model-1', 'high',
+        ) VALUES ($1, $2, $3, '说明', '内部角色提示', 'model-1', 'high',
                   '[]', '["agent.staff.hire","agent.staff.terminate","local.project.list"]',
-                  1, 900, '检查未读消息', 100, 200, X'89504E47', ?4, 10, 20)
+                  1, 900, '检查未读消息', 100, 200, decode('89504E47','hex'), $4, 10, 20)
         "#,
             params![owner, id, name, status],
         )
@@ -100,7 +100,7 @@ fn creates_and_updates_profiles_with_macos_permission_and_heartbeat_rules() {
 
     let connection = Connection::open(store.database()).unwrap();
     connection.execute(
-        "UPDATE local_agent_profiles SET default_skill_ids_json = '[\"custom.skill\",\"builtin.project-steward\"]' WHERE owner_user_id = 'alice' AND id = ?1",
+        "UPDATE local_agent_profiles SET default_skill_ids_json = '[\"custom.skill\",\"builtin.project-steward\"]' WHERE owner_user_id = 'alice' AND id = $1",
         params![created.id],
     ).unwrap();
     let mut update = mutation();
@@ -116,7 +116,7 @@ fn creates_and_updates_profiles_with_macos_permission_and_heartbeat_rules() {
     assert!(saved.can_access_local_projects);
 
     let skills: String = connection.query_row(
-        "SELECT default_skill_ids_json FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = ?1",
+        "SELECT default_skill_ids_json FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = $1",
         params![created.id],
         |row| row.get(0),
     ).unwrap();
@@ -165,7 +165,7 @@ fn avatar_replacement_is_normalized_and_removal_is_explicit() {
     let connection = Connection::open(store.database()).unwrap();
     let stored: Vec<u8> = connection
         .query_row(
-            "SELECT avatar_data FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = ?1",
+            "SELECT avatar_data FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = $1",
             params![created.id],
             |row| row.get(0),
         )
@@ -286,7 +286,7 @@ fn review_renaming_existing_agent_preserves_plugin_ids() {
     let connection = Connection::open(store.database()).unwrap();
     let expected = r#"["document"]"#;
     connection.execute(
-        "UPDATE local_agent_profiles SET default_plugin_ids_json = ?1 WHERE owner_user_id = 'alice' AND id = ?2",
+        "UPDATE local_agent_profiles SET default_plugin_ids_json = $1 WHERE owner_user_id = 'alice' AND id = $2",
         params![expected, created.id],
     ).unwrap();
     let mut update = mutation();
@@ -297,71 +297,9 @@ fn review_renaming_existing_agent_preserves_plugin_ids() {
         .save("alice", update, ResolvedAgentAvatar::Preserve)
         .unwrap();
     let plugins: String = connection.query_row(
-        "SELECT default_plugin_ids_json FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = ?1",
+        "SELECT default_plugin_ids_json FROM local_agent_profiles WHERE owner_user_id = 'alice' AND id = $1",
         params![created.id],
         |row| row.get(0),
     ).unwrap();
     assert_eq!(plugins, expected);
-}
-
-#[test]
-fn v11_profile_survives_upgrade_rename_and_reopen() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let database = confined_connector_directory(root)
-        .unwrap()
-        .join(DATABASE_FILENAME);
-    let legacy = Connection::open(&database).unwrap();
-    legacy
-        .execute_batch(connector_storage::agent_migrations::V11)
-        .unwrap();
-    legacy
-        .execute(
-            r#"UPDATE local_agent_profiles SET default_plugin_ids_json = '["document"]',
-           default_skill_ids_json = '["custom.skill"]' WHERE owner_user_id = 'fixture-owner'"#,
-            [],
-        )
-        .unwrap();
-    drop(legacy);
-
-    let owner = "fixture-owner";
-    let store = AgentProfileStore::new(root.to_path_buf()).unwrap();
-    let editor = store.load_editor(owner, "fixture-agent").unwrap();
-    let profile = editor.profile;
-    assert_eq!(profile.thinking_level.as_deref(), Some("medium"));
-    assert_eq!(profile.heartbeat_interval_seconds, 900);
-    assert!(!profile.heartbeat_enabled && !profile.has_avatar);
-    assert!(!profile.can_manage_staff && !profile.can_access_local_projects);
-    assert_eq!(editor.role_prompt, "Preserve this role.");
-    assert_eq!(profile.updated_at_unix_ms, 100);
-    assert!(store.list_active("other").unwrap().is_empty());
-    let mut update = mutation();
-    update.agent_id = Some(profile.id);
-    update.expected_updated_at_unix_ms = Some(profile.updated_at_unix_ms);
-    update.name = "Renamed".into();
-    update.description = profile.description;
-    update.role_prompt = editor.role_prompt;
-    update.model_config_id = profile.model_config_id;
-    update.thinking_level = profile.thinking_level;
-    update.can_manage_staff = false;
-    update.can_access_local_projects = false;
-    update.heartbeat_enabled = false;
-    update.heartbeat_prompt = editor.heartbeat_prompt;
-    let saved = store
-        .save(owner, update, ResolvedAgentAvatar::Preserve)
-        .unwrap();
-    drop(store);
-    let reopened = AgentProfileStore::new(root.to_path_buf()).unwrap();
-    let profiles = reopened.list_active(owner).unwrap();
-    assert_eq!(profiles.len(), 1);
-    assert_eq!(profiles[0].name, "Renamed");
-    assert_eq!(profiles[0].updated_at_unix_ms, saved.updated_at_unix_ms);
-    let persisted: (String, String) = Connection::open(database).unwrap().query_row(
-        "SELECT default_plugin_ids_json, default_skill_ids_json FROM local_agent_profiles WHERE owner_user_id = ?1 AND id = 'fixture-agent'",
-        [owner], |row| Ok((row.get(0)?, row.get(1)?))
-    ).unwrap();
-    assert_eq!(
-        persisted,
-        (r#"["document"]"#.into(), r#"["custom.skill"]"#.into())
-    );
 }

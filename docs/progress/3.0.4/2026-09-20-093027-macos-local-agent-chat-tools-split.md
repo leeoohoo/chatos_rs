@@ -33,4 +33,4 @@
 ## 剩余风险与下一步
 
 - Tool Provider 拆分已达到主文件职责收敛目标；下一步拆分 `LocalAgentGroupChatScheduler.swift` 的租约/drain、执行和恢复策略。
-- 未纳入并行修改：Agent Group Chat 两个 UI 文件、`SQLiteAgentGroupChatStoreTests.swift`，以及本轮测试期间新出现的 `StoryWorkbenchView.swift`。
+- 未纳入并行修改：Agent Group Chat 两个 UI 文件、群聊存储测试文件，以及本轮测试期间新出现的 `StoryWorkbenchView.swift`。

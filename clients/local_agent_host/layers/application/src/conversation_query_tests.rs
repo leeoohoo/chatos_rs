@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, CreateConversationCommand, GetConversationCommand,
     GetConversationHistoryCommand, HostCommand, HostRequestEnvelope, HostResult,
@@ -23,7 +23,7 @@ fn request(command_id: &str, command: HostCommand) -> HostRequestEnvelope {
 #[tokio::test]
 async fn persists_unique_owner_scoped_resource_bindings() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -106,7 +106,7 @@ fn list(
 #[tokio::test]
 async fn pages_owner_conversations_and_rejects_cross_account_access() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

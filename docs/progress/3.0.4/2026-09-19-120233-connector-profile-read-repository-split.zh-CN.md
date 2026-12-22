@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Profile 读取 Repository
 
 - 时间：2026-09-19 12:02:33（Asia/Shanghai）
-- 本轮目标：保持 Profile 查询 SQL、过滤、排序和 statement 计数不变，建立首个按聚合根划分的 SQLite repository 读取边界。
+- 本轮目标：保持 Profile 查询 SQL、过滤、排序和 statement 计数不变，建立首个按聚合根划分的数据库 repository 读取边界。
 - 起始提交：`1aa5fdf9d`
 - 代码提交：`fd65a6fbc`
 
@@ -14,7 +14,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentProfileRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -41,7 +41,7 @@
 - Profile 创建、更新和 heartbeat 调度仍由 facade 编排，尚未进入 repository。
 - 其他聚合根尚未采用同样的 repository 边界。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

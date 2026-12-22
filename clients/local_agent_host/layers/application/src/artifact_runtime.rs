@@ -130,7 +130,7 @@ fn parse_cursor(value: &str) -> Result<(i64, String), LocalAgentRuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         DeleteArtifactCommand, GetArtifactDataCommand, GetArtifactFileCommand, HostRequestEnvelope,
         ListArtifactsCommand, LOCAL_AGENT_PROTOCOL_VERSION,
@@ -147,7 +147,7 @@ mod tests {
     }
 
     fn create_command(
-        storage: &SqliteClientStorage,
+        storage: &PostgresClientStorage,
         owner: &str,
         key: &str,
         content: &str,
@@ -178,7 +178,7 @@ mod tests {
     #[tokio::test]
     async fn artifacts_are_file_backed_owner_scoped_and_idempotent() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -318,7 +318,7 @@ mod tests {
     #[tokio::test]
     async fn staged_artifact_digest_mismatch_is_rejected() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -345,7 +345,7 @@ mod tests {
     #[tokio::test]
     async fn staged_artifact_symbolic_link_is_rejected() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

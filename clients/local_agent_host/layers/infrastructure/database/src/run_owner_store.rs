@@ -3,16 +3,16 @@
 
 use super::{
     decode_run, run_commands, run_record::decode_event, ClientStorageError, IdempotentCommand,
-    SqliteClientStorage, SqliteResultExt, RUN_SELECT,
+    PgResultExt, PostgresClientStorage, RUN_SELECT,
 };
 use chatos_local_agent_protocol::{
     LocalAgentEventPayloadMode, LocalAgentEventRecord, LocalAgentRunRecord, LocalAgentRunStatus,
 };
 use serde_json::Value;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 pub(super) async fn get_run(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     run_id: &str,
 ) -> Result<Option<LocalAgentRunRecord>, ClientStorageError> {
@@ -22,7 +22,7 @@ pub(super) async fn get_run(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn renew_claim(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     run_id: &str,
     claim_token: &str,
@@ -34,9 +34,9 @@ pub(super) async fn renew_claim(
     let mut connection = storage.acquire_write().await?;
     let elapsed = queued.elapsed().as_millis() as i64;
     let updated = sqlx::query(
-        "UPDATE local_agent_runs SET claim_until_unix_ms = MAX(claim_until_unix_ms, ?) \
-         WHERE run_id = ? AND owner_user_id = ? AND status = 'model_running' \
-         AND version = ? AND claim_token = ? AND claim_until_unix_ms > ?",
+        "UPDATE local_agent_runs SET claim_until_unix_ms = GREATEST(claim_until_unix_ms, $1) \
+         WHERE run_id = $2 AND owner_user_id = $3 AND status = 'model_running' \
+         AND version = $4 AND claim_token = $5 AND claim_until_unix_ms > $6",
     )
     .bind(claim_until_unix_ms.saturating_add(elapsed))
     .bind(run_id)
@@ -51,12 +51,12 @@ pub(super) async fn renew_claim(
 }
 
 async fn fetch_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     run_id: &str,
 ) -> Result<Option<LocalAgentRunRecord>, ClientStorageError> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{RUN_SELECT} AND owner_user_id = ?"
+        "{RUN_SELECT} AND owner_user_id = $2"
     )))
     .bind(run_id)
     .bind(owner_user_id)
@@ -69,7 +69,7 @@ async fn fetch_run(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resume_run(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     command: &IdempotentCommand,
     owner_user_id: &str,
     run_id: &str,
@@ -80,14 +80,14 @@ pub(super) async fn resume_run(
     now_unix_ms: i64,
 ) -> Result<LocalAgentRunRecord, ClientStorageError> {
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection)
+    PostgresClientStorage::begin_write(&mut connection)
         .await
         .db()?;
     let result = async {
         let current = fetch_run(&mut connection, owner_user_id, run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.to_string()))?;
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command)
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command)
             .await
             .db()?
         {
@@ -106,8 +106,8 @@ pub(super) async fn resume_run(
                 .await?;
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'continuation_ready', \
-             version = version + 1, continuation_input_json = ?, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND owner_user_id = ? AND status = ? AND version = ?",
+             version = version + 1, continuation_input_json = $1, updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND owner_user_id = $4 AND status = $5 AND version = $6",
         )
         .bind(serde_json::to_string(&continuation_input)?)
         .bind(now_unix_ms)
@@ -130,7 +130,7 @@ pub(super) async fn resume_run(
             now_unix_ms,
         )
         .await?;
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             &mut connection,
             event_id,
             run_id,
@@ -143,18 +143,18 @@ pub(super) async fn resume_run(
         let run = fetch_run(&mut connection, owner_user_id, run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.to_string()))?;
-        SqliteClientStorage::record_receipt(&mut connection, command, &run, now_unix_ms)
+        PostgresClientStorage::record_receipt(&mut connection, command, &run, now_unix_ms)
             .await
             .db()?;
         Ok(run)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn cancel_run(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     command: &IdempotentCommand,
     owner_user_id: &str,
     run_id: &str,
@@ -164,14 +164,14 @@ pub(super) async fn cancel_run(
     now_unix_ms: i64,
 ) -> Result<LocalAgentRunRecord, ClientStorageError> {
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection)
+    PostgresClientStorage::begin_write(&mut connection)
         .await
         .db()?;
     let result = async {
         fetch_run(&mut connection, owner_user_id, run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.to_string()))?;
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command)
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command)
             .await
             .db()?
         {
@@ -186,17 +186,17 @@ pub(super) async fn cancel_run(
             now_unix_ms,
         )
         .await?;
-        SqliteClientStorage::record_receipt(&mut connection, command, &run, now_unix_ms)
+        PostgresClientStorage::record_receipt(&mut connection, command, &run, now_unix_ms)
             .await
             .db()?;
         Ok(run)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 pub(super) async fn list_events(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     after_cursor: i64,
     limit: u32,
@@ -217,15 +217,15 @@ pub(super) async fn list_events(
     // Unfiltered cursor scans keep their owner-scoped EXISTS query and only
     // consult Run input when an event does not carry its own routing fields.
     const RUN_ROUTE: &str = "CASE \
-        WHEN json_type(r.input_json, '$.conversation_id') = 'text' THEN \
-          json_object('conversation_id', json_extract(r.input_json, '$.conversation_id')) \
+        WHEN payload_kind(r.input_json, '$.conversation_id') = 'string' THEN \
+          json_build_object('conversation_id', payload_field(r.input_json, '$.conversation_id')) \
         WHEN r.owner_entity_type = 'task' \
-          AND json_type(r.input_json, '$.source_conversation_id') = 'text' \
-          AND json_type(r.input_json, '$.source_turn_id') = 'text' THEN \
-          json_object('conversation_id', json_extract(r.input_json, '$.source_conversation_id'), \
-                      'task_turn_id', json_extract(r.input_json, '$.source_turn_id')) \
-        WHEN json_type(r.input_json, '$.source_conversation_id') = 'text' THEN \
-          json_object('conversation_id', json_extract(r.input_json, '$.source_conversation_id')) \
+          AND payload_kind(r.input_json, '$.source_conversation_id') = 'string' \
+          AND payload_kind(r.input_json, '$.source_turn_id') = 'string' THEN \
+          json_build_object('conversation_id', payload_field(r.input_json, '$.source_conversation_id'), \
+                      'task_turn_id', payload_field(r.input_json, '$.source_turn_id')) \
+        WHEN payload_kind(r.input_json, '$.source_conversation_id') = 'string' THEN \
+          json_build_object('conversation_id', payload_field(r.input_json, '$.source_conversation_id')) \
         ELSE 'null' END";
     let fallback = if run_id.is_some() {
         RUN_ROUTE.to_owned()
@@ -237,41 +237,41 @@ pub(super) async fn list_events(
     };
     let select = format!(
             "SELECT e.cursor, e.event_id, e.run_id, e.event_type, \
-             CASE ? WHEN 3 THEN e.payload_json WHEN 2 THEN \
+             CASE ? WHEN 3 THEN e.payload_json::json WHEN 2 THEN \
                CASE WHEN e.event_type = 'tool_batch_requested' THEN \
-                 json_object('tool_calls', json(COALESCE((SELECT json_group_array(\
-                   json_object('call_id', substr(json_extract(tool_call.value, '$.call_id'), 1, 128), \
-                     'tool_name', substr(json_extract(tool_call.value, '$.tool_name'), 1, 128))) \
-                   FROM (SELECT value FROM json_each(e.payload_json, '$.tool_calls') LIMIT 32) \
-                     AS tool_call), '[]'))) \
-               ELSE json_object(\
-                 'call_id', substr(json_extract(e.payload_json, '$.call_id'), 1, 128), \
-                 'status', substr(json_extract(e.payload_json, '$.status'), 1, 64), \
+                 json_build_object('tool_calls', COALESCE((SELECT json_agg(\
+                   json_build_object('call_id', substr(payload_field(tool_call.value, '$.call_id'), 1, 128), \
+                     'tool_name', substr(payload_field(tool_call.value, '$.tool_name'), 1, 128))) \
+                   FROM (SELECT value FROM payload_items(e.payload_json, '$.tool_calls') LIMIT 32) \
+                     AS tool_call), '[]')) \
+               ELSE json_build_object(\
+                 'call_id', substr(payload_field(e.payload_json, '$.call_id'), 1, 128), \
+                 'status', substr(payload_field(e.payload_json, '$.status'), 1, 64), \
                  'phase', CASE WHEN e.event_type = 'model_transport_phase' \
-                   THEN substr(json_extract(e.payload_json, '$.phase'), 1, 64) ELSE NULL END, \
+                   THEN substr(payload_field(e.payload_json, '$.phase'), 1, 64) ELSE NULL END, \
                  'run_version', CASE WHEN e.event_type IN (\
                    'model_request_dispatched', 'model_response_saved', 'model_transport_phase', 'run_claimed') \
-                   THEN json_extract(e.payload_json, '$.run_version') ELSE NULL END, \
+                   THEN e.payload_json::json -> 'run_version' ELSE NULL END, \
                  'resume_saved_response', CASE WHEN e.event_type IN ('run_claimed', 'claim_expired_requeued') \
-                   THEN json(COALESCE(e.payload_json -> '$.resume_saved_response', 'false')) ELSE NULL END, \
-                 'reason', CASE WHEN json_type(e.payload_json, '$.reason') = 'text' \
-                   THEN substr(json_extract(e.payload_json, '$.reason'), 1, 4000) ELSE NULL END, \
-                 'error', CASE WHEN json_type(e.payload_json, '$.error') = 'text' \
-                   THEN substr(json_extract(e.payload_json, '$.error'), 1, 4000) ELSE NULL END) END \
+                   THEN COALESCE(e.payload_json::json -> 'resume_saved_response', 'false') ELSE NULL END, \
+                 'reason', CASE WHEN payload_kind(e.payload_json, '$.reason') = 'string' \
+                   THEN substr(payload_field(e.payload_json, '$.reason'), 1, 4000) ELSE NULL END, \
+                 'error', CASE WHEN payload_kind(e.payload_json, '$.error') = 'string' \
+                   THEN substr(payload_field(e.payload_json, '$.error'), 1, 4000) ELSE NULL END) END \
              WHEN 1 THEN \
                CASE \
-                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' \
-                   AND json_type(e.payload_json, '$.turn_id') = 'text' THEN \
-                   json_object('conversation_id', \
-                     json_extract(e.payload_json, '$.conversation_id'), \
-                     'turn_id', json_extract(e.payload_json, '$.turn_id')) \
-                 WHEN json_type(e.payload_json, '$.conversation_id') = 'text' THEN \
-                   json_object('conversation_id', json_extract(e.payload_json, '$.conversation_id')) \
-                 WHEN json_type(e.payload_json, '$.source_conversation_id') = 'text' THEN \
-                   json_object('conversation_id', \
-                     json_extract(e.payload_json, '$.source_conversation_id')) \
+                 WHEN payload_kind(e.payload_json, '$.conversation_id') = 'string' \
+                   AND payload_kind(e.payload_json, '$.turn_id') = 'string' THEN \
+                   json_build_object('conversation_id', \
+                     payload_field(e.payload_json, '$.conversation_id'), \
+                     'turn_id', payload_field(e.payload_json, '$.turn_id')) \
+                 WHEN payload_kind(e.payload_json, '$.conversation_id') = 'string' THEN \
+                   json_build_object('conversation_id', payload_field(e.payload_json, '$.conversation_id')) \
+                 WHEN payload_kind(e.payload_json, '$.source_conversation_id') = 'string' THEN \
+                   json_build_object('conversation_id', \
+                     payload_field(e.payload_json, '$.source_conversation_id')) \
                  ELSE {fallback} END \
-               ELSE 'null' END AS payload_json, \
+               ELSE 'null' END::text AS payload_json, \
              e.created_at_unix_ms FROM local_agent_events e"
     );
     let rows = if let Some(run_id) = run_id {
@@ -287,7 +287,7 @@ pub(super) async fn list_events(
              WHERE r.owner_user_id = ? AND e.cursor > ? AND e.run_id = ? \
              {event_type_filter} ORDER BY e.cursor {order} LIMIT ?"
         );
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(crate::schema::number_parameters(&sql)))
             .bind(payload_mode)
             .bind(owner_user_id)
             .bind(after_cursor)
@@ -307,7 +307,7 @@ pub(super) async fn list_events(
                WHERE r.run_id = e.run_id AND r.owner_user_id = ?) \
              ORDER BY e.cursor LIMIT ?"
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
+        sqlx::query(sqlx::AssertSqlSafe(crate::schema::number_parameters(&sql)))
             .bind(payload_mode)
             .bind(owner_user_id)
             .bind(after_cursor)
@@ -331,7 +331,7 @@ pub(super) async fn list_events(
 // versions and missing main-Run links in one indexed query. A Task's source
 // Turn is a separate hint and cannot stand in for a main-Run association.
 async fn resolve_conversation_routes(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     events: &mut [LocalAgentEventRecord],
 ) -> Result<(), ClientStorageError> {
@@ -351,11 +351,11 @@ async fn resolve_conversation_routes(
     let routes = sqlx::query_as::<_, (i64, String, i64, Option<String>)>(
         "SELECT page.key, c.conversation_id, c.version, \
              CASE WHEN t.conversation_id = c.conversation_id THEN t.turn_id END \
-         FROM json_each(?) page \
-         LEFT JOIN local_conversation_turns t ON t.run_id = json_extract(page.value, '$[1]') \
+         FROM payload_items($1) page \
+         LEFT JOIN local_conversation_turns t ON t.run_id = (page.value::json ->> 1) \
          CROSS JOIN local_conversations c \
-         WHERE c.conversation_id = COALESCE(json_extract(page.value, '$[0]'), t.conversation_id) \
-           AND c.owner_user_id = ?",
+         WHERE c.conversation_id = COALESCE((page.value::json ->> 0), t.conversation_id) \
+           AND c.owner_user_id = $2",
     )
     .bind(serde_json::to_string(&keys)?)
     .bind(owner)
@@ -374,14 +374,14 @@ async fn resolve_conversation_routes(
 }
 
 pub(super) async fn latest_event_cursor(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
 ) -> Result<i64, ClientStorageError> {
     let mut connection = storage.pool.acquire().await.db()?;
     Ok(sqlx::query_scalar::<_, Option<i64>>(
         "SELECT MAX(e.cursor) FROM local_agent_events e \
          INNER JOIN local_agent_runs r ON r.run_id = e.run_id \
-         WHERE r.owner_user_id = ?",
+         WHERE r.owner_user_id = $1",
     )
     .bind(owner_user_id)
     .fetch_one(&mut *connection)
@@ -391,7 +391,7 @@ pub(super) async fn latest_event_cursor(
 }
 
 pub(super) async fn list_events_unscoped(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     after_cursor: i64,
     limit: u32,
     run_id: Option<&str>,
@@ -400,7 +400,7 @@ pub(super) async fn list_events_unscoped(
     let rows = if let Some(run_id) = run_id {
         sqlx::query(
             "SELECT cursor, event_id, run_id, event_type, payload_json, created_at_unix_ms \
-             FROM local_agent_events WHERE cursor > ? AND run_id = ? ORDER BY cursor LIMIT ?",
+             FROM local_agent_events WHERE cursor > $1 AND run_id = $2 ORDER BY cursor LIMIT $3",
         )
         .bind(after_cursor)
         .bind(run_id)
@@ -411,7 +411,7 @@ pub(super) async fn list_events_unscoped(
     } else {
         sqlx::query(
             "SELECT cursor, event_id, run_id, event_type, payload_json, created_at_unix_ms \
-             FROM local_agent_events WHERE cursor > ? ORDER BY cursor LIMIT ?",
+             FROM local_agent_events WHERE cursor > $1 ORDER BY cursor LIMIT $2",
         )
         .bind(after_cursor)
         .bind(i64::from(limit))

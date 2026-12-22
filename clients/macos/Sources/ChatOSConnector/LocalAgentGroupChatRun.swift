@@ -121,7 +121,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
     }
 }
 
-/// Lightweight task-board projection produced directly by SQLite. The task board must not decode
+/// Lightweight task-board projection produced directly by Postgres. The task board must not decode
 /// every historical Run (including model messages and tool payloads) just to display four fields.
 public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
     public var id: UUID { runID }
@@ -155,7 +155,7 @@ public struct LocalAgentTodoRunSummary: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Lightweight history-row projection produced directly by SQLite. The run-history list only
+/// Lightweight history-row projection produced directly by Postgres. The run-history list only
 /// needs presentation metadata; model messages, tool receipts and event payloads are decoded when
 /// the Human opens one Run in the inspector.
 public struct LocalAgentRunHistorySummary: Sendable, Equatable, Identifiable {

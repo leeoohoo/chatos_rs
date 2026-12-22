@@ -47,7 +47,7 @@ async fn invalid_review_tool_result_resumes_the_model_and_delivers_a_normal_repl
         }
     }
 
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = Arc::new(LocalAgentRuntime::new(storage));
     runtime.initialize("user-1").await.unwrap();
     add_project_conversation(
@@ -549,7 +549,7 @@ async fn review_tool_result_feeds_fresh_context_then_dispatches_remaining_work()
         }
     }
 
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = Arc::new(LocalAgentRuntime::new(storage));
     runtime.initialize("user-1").await.unwrap();
     add_project_conversation(

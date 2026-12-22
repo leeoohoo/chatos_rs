@@ -83,7 +83,7 @@ impl LocalAgentRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         GetCapabilityPolicySnapshotCommand, GetLatestCapabilityPolicySnapshotCommand,
         GetModelConfigSnapshotCommand, HostRequestEnvelope, ListLatestModelConfigSnapshotsCommand,
@@ -132,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn host_routes_idempotent_model_snapshot_publication_and_read() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

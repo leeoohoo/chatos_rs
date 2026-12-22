@@ -2,7 +2,7 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
-extension SQLiteAgentGroupChatStore {
+extension PostgresAgentGroupChatStore {
     /// Recheck the stored run, trigger and membership together on the store actor.
     func privateNoteGrants(_ context: LocalAgentChatRunContext) throws -> [String]? {
         let owner = context.ownerUserID
@@ -23,11 +23,11 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
     private static let provider = ProductToolProviderID.notepad
     private static let binding = ProductToolSkillBindingID.privateNotepad
     private let context: LocalAgentChatRunContext
-    private let store: SQLiteAgentGroupChatStore
+    private let store: PostgresAgentGroupChatStore
     private let service: NativeLocalAgentNotepadService
     private let productSkills: ProductToolSkillSession
 
-    public init(context: LocalAgentChatRunContext, store: SQLiteAgentGroupChatStore,
+    public init(context: LocalAgentChatRunContext, store: PostgresAgentGroupChatStore,
                 service: NativeLocalAgentNotepadService, productSkills: ProductToolSkillSession) {
         self.context = context
         self.store = store

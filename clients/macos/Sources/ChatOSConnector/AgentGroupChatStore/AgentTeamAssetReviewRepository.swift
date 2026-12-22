@@ -1,6 +1,5 @@
 import ChatOSCore
 import Foundation
-import SQLite3
 
 enum AgentTeamAssetReviewRepository {
     static let columns = """
@@ -54,7 +53,7 @@ enum AgentTeamAssetReviewRepository {
     }
 
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         reviewID: String,
         preparedStatement: () -> Void
@@ -69,7 +68,7 @@ enum AgentTeamAssetReviewRepository {
     }
 
     static func list(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         teamRoomID: String?,
         reviewerAgentID: String?,
@@ -116,7 +115,7 @@ enum AgentTeamAssetReviewRepository {
     }
 
     private static func row(
-        _ statement: OpaquePointer?,
+        _ statement: PGRow,
         ownerUserID: String
     ) throws -> LocalAgentTeamAssetReview {
         guard let category = LocalAgentTeamAssetCategory(rawValue: string(statement, 6)),
@@ -129,7 +128,7 @@ enum AgentTeamAssetReviewRepository {
             teamRoomID: string(statement, 1),
             todoID: string(statement, 2),
             todoEventID: string(statement, 3),
-            suggestionIndex: Int(sqlite3_column_int64(statement, 4)),
+            suggestionIndex: Int(statement.integer(4)),
             sourceAgentID: string(statement, 5),
             suggestion: .init(
                 category: category,
@@ -142,25 +141,24 @@ enum AgentTeamAssetReviewRepository {
             resolvedAssetRevision: optionalInteger(statement, 12).map(Int.init),
             reviewedByAgentID: optionalString(statement, 13),
             reviewReason: string(statement, 14),
-            createdAtUnixMs: sqlite3_column_int64(statement, 15),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 16)
+            createdAtUnixMs: statement.integer(15),
+            updatedAtUnixMs: statement.integer(16)
         )
         try review.validate()
         return review
     }
 
-    private static func string(_ statement: OpaquePointer?, _ index: Int32) -> String {
-        guard let pointer = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: pointer)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
-    private static func optionalString(_ statement: OpaquePointer?, _ index: Int32) -> String? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
+    private static func optionalString(_ statement: PGRow, _ index: Int32) -> String? {
+        guard statement.text(index) != nil else { return nil }
         return string(statement, index)
     }
 
-    private static func optionalInteger(_ statement: OpaquePointer?, _ index: Int32) -> Int64? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
-        return sqlite3_column_int64(statement, index)
+    private static func optionalInteger(_ statement: PGRow, _ index: Int32) -> Int64? {
+        guard statement.text(index) != nil else { return nil }
+        return statement.integer(index)
     }
 }

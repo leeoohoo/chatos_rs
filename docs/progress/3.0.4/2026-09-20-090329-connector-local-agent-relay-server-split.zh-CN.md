@@ -12,7 +12,7 @@
 
 - Core 的 Profile、Proposal、Conversation、Todo、Asset、Run/Delivery、Store Contract 与 Validation 已按职责独立。
 - Connector 的 Database、Schema、Migration、RowMapper 和各聚合 repository 已独立。
-- SQLite facade 中已无直接返回业务数据的 `SELECT`；唯一剩余 `SELECT` 是 Todo 开始时写入资产快照使用的 `INSERT ... SELECT`。
+- 存储层入口中已无直接返回业务数据的 `SELECT`；唯一剩余 `SELECT` 是 Todo 开始时写入资产快照使用的 `INSERT ... SELECT`。
 - 原数据库迁移、契约测试、Store 测试、冻结查询基准和全量测试持续通过。
 - 因此阶段 1 达到“调用方不感知、持久化兼容、读取职责收窄、无循环依赖”的退出条件。
 

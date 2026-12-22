@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Todo 读取 Repository
 
 - 时间：2026-09-19 13:49:22（Asia/Shanghai）
-- 本轮目标：保持 Todo 查询、幂等创建和 DEBUG statement 计数不变，建立 Todo 聚合根的基础 SQLite repository 读取边界。
+- 本轮目标：保持 Todo 查询、幂等创建和 DEBUG statement 计数不变，建立 Todo 聚合根的基础数据库 repository 读取边界。
 - 起始提交：`6cee1b955`
 - 代码提交：`5fa93f9ba`
 
@@ -15,7 +15,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentTodoRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -45,7 +45,7 @@
 - Todo 写事务、依赖、来源、progress 与事件收件人逻辑仍由 facade 编排。
 - Proposal、Delivery 与 Run 聚合根尚未建立完整 repository 读取边界。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

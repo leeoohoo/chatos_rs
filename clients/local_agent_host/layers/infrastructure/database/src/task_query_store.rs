@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, SqliteClientStorage, SqliteResultExt};
+use super::{ClientStorageError, PgResultExt, PostgresClientStorage};
 use chatos_local_agent_protocol::{
     LocalDeliveryTask, LocalTaskGraphListScope, LocalTaskGraphPage, LocalTaskGraphSummary,
     LocalTaskRecord, TaskGraphProgress,
@@ -9,7 +9,7 @@ use chatos_local_agent_protocol::{
 use sqlx::Row;
 
 pub(super) async fn list_graphs(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     scope: LocalTaskGraphListScope,
     project_id: Option<&str>,
@@ -44,21 +44,22 @@ pub(super) async fn list_graphs(
     };
     // Filter before cursor/limit, without parsing Task inputs on unfiltered requests.
     let project_filter = if project_id.is_some() {
-        " AND json_valid(t.input_json) AND json_extract(t.input_json, '$.project_id') = ?"
+        " AND (t.input_json IS JSON) AND payload_field(t.input_json, '$.project_id') = ?"
     } else {
         ""
     };
     // The delivery center requests All without a source filter. Seek first,
-    // then aggregate the page plus one sentinel. CROSS JOIN keeps the bounded
-    // page outermost even when SQLite estimates the project index as cheaper.
+    // then aggregate the page plus one sentinel before joining the tasks.
     let page_project = project_id
         .filter(|_| scope == LocalTaskGraphListScope::All && source_entity_type.is_none());
     let graph_source = if page_project.is_some() {
-        format!("(SELECT graph_id FROM local_project_graph_activity
+        format!(
+            "(SELECT graph_id FROM local_project_graph_activity
                    WHERE owner_user_id=? AND project_id=?{cursor_filter}
                    ORDER BY updated_at_unix_ms DESC,graph_id DESC LIMIT ?) page
-                 CROSS JOIN local_task_graphs g ON g.graph_id=page.graph_id
-                 CROSS JOIN local_tasks t INDEXED BY local_tasks_graph_status ON t.graph_id=g.graph_id")
+                 JOIN local_task_graphs g ON g.graph_id=page.graph_id
+                 JOIN local_tasks t ON t.graph_id=g.graph_id"
+        )
     } else {
         "local_task_graphs g JOIN local_tasks t ON t.graph_id=g.graph_id".to_string()
     };
@@ -73,12 +74,12 @@ pub(super) async fn list_graphs(
              g.created_at_unix_ms, MAX(t.updated_at_unix_ms) AS updated_at_unix_ms, \
              COUNT(*) AS task_count, \
              SUM(CASE WHEN t.status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded_task_count, \
-             MAX(t.status IN ('pending','ready')) AS has_waiting, \
-             MAX(t.status = 'running') AS has_running, \
-             MAX(t.active_run_id IS NOT NULL) AS has_run, \
-             MAX(t.status = 'failed') AS has_failed, \
-             MAX(t.status = 'cancelled') AS has_cancelled, \
-             MAX(t.status = 'blocked') AS has_blocked \
+             bool_or(t.status IN ('pending','ready')) AS has_waiting, \
+             bool_or(t.status = 'running') AS has_running, \
+             bool_or(t.active_run_id IS NOT NULL) AS has_run, \
+             bool_or(t.status = 'failed') AS has_failed, \
+             bool_or(t.status = 'cancelled') AS has_cancelled, \
+             bool_or(t.status = 'blocked') AS has_blocked \
            FROM {graph_source} \
            WHERE g.owner_user_id = ?{source_filter}{project_filter} GROUP BY g.graph_id\
          ) SELECT graph_id, owner_user_id, source_entity_type, source_entity_id, \
@@ -87,7 +88,7 @@ pub(super) async fn list_graphs(
          FROM summaries WHERE 1 = 1{scope_filter}{outer_cursor} \
          ORDER BY updated_at_unix_ms DESC, graph_id DESC{outer_limit}"
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(crate::schema::number_parameters(&sql)));
     if let Some(project) = page_project {
         query = query.bind(owner_user_id).bind(project);
         if let (Some(ts), Some(id)) = (before_updated_at_unix_ms, before_graph_id) {
@@ -108,8 +109,15 @@ pub(super) async fn list_graphs(
         }
         query = query.bind(i64::from(limit) + 1);
     }
-    let mut connection = storage.pool.begin().await.db()?;
-    let rows = query.fetch_all(&mut *connection).await.db()?;
+    // A single SELECT already has a consistent PostgreSQL snapshot. Only the
+    // delivery view needs to keep it across a second query for the page's tasks.
+    let (rows, delivery_snapshot) = if let Some(project) = project_id {
+        let mut tx = storage.read_snapshot().await?;
+        let rows = query.fetch_all(&mut *tx).await.db()?;
+        (rows, Some((project, tx)))
+    } else {
+        (query.fetch_all(&storage.pool).await.db()?, None)
+    };
     let mut graphs = rows
         .into_iter()
         .map(|row| {
@@ -142,11 +150,13 @@ pub(super) async fn list_graphs(
         super::continuation_row(&graphs, has_more)?
             .map(|last| (last.updated_at_unix_ms, last.graph_id.clone()))
             .unzip();
-    let delivery_tasks = match project_id {
-        Some(project) => delivery_tasks(&mut connection, owner_user_id, project, &graphs).await?,
-        None => None,
+    let delivery_tasks = if let Some((project, mut tx)) = delivery_snapshot {
+        let tasks = delivery_tasks(&mut tx, owner_user_id, project, &graphs).await?;
+        tx.commit().await.db()?;
+        tasks
+    } else {
+        None
     };
-    connection.commit().await.db()?;
     Ok(LocalTaskGraphPage {
         graphs,
         delivery_tasks,
@@ -199,7 +209,7 @@ fn validate_page(
 // Keep the candidate set limited to the requested page. The source index can
 // seek each Turn directly, including when a conversation has a long history.
 pub(super) async fn graph_presence(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner: &str,
     conversation: &str,
     turns: &[&str],
@@ -213,11 +223,11 @@ pub(super) async fn graph_presence(
         "WITH scoped AS NOT MATERIALIZED (\
            SELECT g.source_entity_id AS turn_id, t.status FROM local_task_graphs g \
            JOIN local_tasks t ON t.graph_id=g.graph_id \
-           WHERE g.owner_user_id=?2 AND g.source_entity_type='conversation_turn' \
-             AND json_type(t.input_json, '$.source_conversation_id')='text' \
-             AND trim(json_extract(t.input_json, '$.source_conversation_id'), char(9,10,11,12,13,32))=?3\
+           WHERE g.owner_user_id=$2 AND g.source_entity_type='conversation_turn' \
+             AND payload_kind(t.input_json, '$.source_conversation_id')='string' \
+             AND btrim(payload_field(t.input_json, '$.source_conversation_id'), chr(9)||chr(10)||chr(11)||chr(12)||chr(13)||' ')=$3\
          ) SELECT page.value, EXISTS(SELECT 1 FROM scoped WHERE turn_id=page.value \
-              AND status IN ('pending','ready','running')) FROM json_each(?1) page \
+              AND status IN ('pending','ready','running')) FROM payload_items($1) page \
            WHERE EXISTS(SELECT 1 FROM scoped WHERE turn_id=page.value) ORDER BY page.key",
     )
     .bind(serde_json::to_string(turns)?)
@@ -229,7 +239,7 @@ pub(super) async fn graph_presence(
 }
 
 pub(super) async fn prerequisites(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner: &str,
     conversation: &str,
     ids: &[String],
@@ -243,9 +253,9 @@ pub(super) async fn prerequisites(
             .map_err(ClientStorageError::InvalidState)?;
     }
     let sql = format!(
-        "SELECT scoped.*, (SELECT json_group_array(prerequisite_task_id ORDER BY prerequisite_task_id) \
+        "SELECT scoped.*, (SELECT coalesce(json_agg(prerequisite_task_id ORDER BY prerequisite_task_id)::text,'[]') \
           FROM local_task_dependencies d WHERE d.graph_id=scoped.graph_id AND d.task_id=scoped.task_id) \
-          AS prerequisite_ids FROM ({SCOPED_TASK_SELECT} AND t.task_id IN (SELECT value FROM json_each(?))) scoped"
+          AS prerequisite_ids FROM ({SCOPED_TASK_SELECT} AND t.task_id IN (SELECT value FROM payload_items($5))) scoped"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(conversation)
@@ -268,7 +278,7 @@ pub(super) async fn prerequisites(
 }
 
 async fn delivery_tasks(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     owner: &str,
     project: &str,
     graphs: &[LocalTaskGraphSummary],
@@ -278,17 +288,17 @@ async fn delivery_tasks(
         return Ok(None);
     }
     let ids = graphs.iter().map(|g| &g.graph_id).collect::<Vec<_>>();
-    // Keep the page outermost. Otherwise SQLite can scan every matching
+    // Keep the page outermost. Otherwise PostgreSQL can scan every matching
     // project task and walk the JSON array once for each of those tasks.
     let rows = sqlx::query(
         "SELECT g.owner_user_id, t.graph_id, t.task_id, t.title, t.status, t.version, t.active_run_id, \
           t.updated_at_unix_ms, t.input_json, f.state AS followup_review_state, \
           r.terminal_outcome_json AS latest_terminal_outcome_json \
-         FROM json_each(?) page CROSS JOIN local_task_graphs g ON g.graph_id=page.value \
-         CROSS JOIN local_tasks t ON t.graph_id=g.graph_id \
+         FROM payload_items($1) page JOIN local_task_graphs g ON g.graph_id=page.value \
+         JOIN local_tasks t ON t.graph_id=g.graph_id \
          LEFT JOIN local_task_followup_reviews f ON f.task_id=t.task_id \
          LEFT JOIN local_agent_runs r ON r.run_id=t.terminal_run_id AND r.owner_user_id=g.owner_user_id \
-         WHERE g.owner_user_id=? AND json_valid(t.input_json) AND json_extract(t.input_json,'$.project_id')=? \
+         WHERE g.owner_user_id=$2 AND (t.input_json IS JSON) AND payload_field(t.input_json,'$.project_id')=$3 \
          ORDER BY page.key,t.task_id",
     )
     .bind(serde_json::to_string(&ids)?)

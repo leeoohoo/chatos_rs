@@ -188,6 +188,11 @@ try {
 
     $sidecarPath = Join-Path $InstallDirectory "chatos_local_agent_host.exe"
     Assert-FileExists -Path $sidecarPath -Description "Installed Local Agent Host"
+    foreach ($resource in @("bin/postgres.exe", "bin/initdb.exe", "bin/pg_ctl.exe", "bin/libpq.dll",
+                             "bin/vcruntime140.dll", "bin/vcruntime140_1.dll", "bin/msvcp140.dll",
+                             "lib/plpgsql.dll", "share/postgres.bki")) {
+        Assert-FileExists -Path (Join-Path $InstallDirectory "postgresql/$resource") -Description "Installed PostgreSQL $resource"
+    }
 
     $applications = @(Get-ChildItem -LiteralPath $InstallDirectory -File -Filter "*.exe" |
         Where-Object { $_.Name -ne "chatos_local_agent_host.exe" -and $_.Name -notmatch "^unins" })
@@ -257,6 +262,12 @@ try {
             $report.nativeProcessPaths += $nativeWindow.processPath
             if ($launched.ExitCode -ne 0) {
                 throw "Installed ChatOS application startup run $index exited with code $($launched.ExitCode)"
+            }
+            $pgData = Join-Path $runDataRoot "ChatOS/DesktopPostgres/18/store/data"
+            Assert-FileExists -Path (Join-Path $pgData "PG_VERSION") -Description "Isolated PostgreSQL cluster"
+            if ((Get-Content (Join-Path $pgData "PG_VERSION") -Raw).Trim() -ne "18" -or
+                (Test-Path (Join-Path $pgData "postmaster.pid"))) {
+                throw "Installed PostgreSQL did not initialize and stop cleanly."
             }
         }
         $durations = [long[]]@($report.applicationRuns | ForEach-Object { $_.durationMs })

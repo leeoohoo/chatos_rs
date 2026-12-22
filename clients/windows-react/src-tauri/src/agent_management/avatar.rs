@@ -113,7 +113,7 @@ pub(crate) fn agent_avatar_protocol(
     store.protocol_response(request)
 }
 
-pub(super) fn parse_identifiers(json: String) -> rusqlite::Result<Vec<String>> {
+pub(super) fn parse_identifiers(json: String) -> crate::postgres::Result<Vec<String>> {
     let values: Vec<String> = serde_json::from_str(&json).map_err(|_| invalid_row())?;
     if values.len() > 100 {
         return Err(invalid_row());
@@ -128,7 +128,7 @@ pub(super) fn parse_identifiers(json: String) -> rusqlite::Result<Vec<String>> {
     Ok(values)
 }
 
-pub(super) fn integer_bool(value: i64) -> rusqlite::Result<bool> {
+pub(super) fn integer_bool(value: i64) -> crate::postgres::Result<bool> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
@@ -136,7 +136,7 @@ pub(super) fn integer_bool(value: i64) -> rusqlite::Result<bool> {
     }
 }
 
-pub(super) fn validate_identifier(value: &str) -> rusqlite::Result<()> {
+pub(super) fn validate_identifier(value: &str) -> crate::postgres::Result<()> {
     if value.is_empty()
         || value.chars().count() > 512
         || value.trim() != value
@@ -147,7 +147,7 @@ pub(super) fn validate_identifier(value: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_agent_identifier(value: &str) -> rusqlite::Result<()> {
+pub(super) fn validate_agent_identifier(value: &str) -> crate::postgres::Result<()> {
     validate_identifier(value)?;
     if value.chars().any(|character| {
         !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
@@ -157,7 +157,11 @@ pub(super) fn validate_agent_identifier(value: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_text(value: &str, maximum: usize, optional: bool) -> rusqlite::Result<()> {
+pub(super) fn validate_text(
+    value: &str,
+    maximum: usize,
+    optional: bool,
+) -> crate::postgres::Result<()> {
     if (!optional && value.is_empty())
         || value.chars().count() > maximum
         || value.trim() != value

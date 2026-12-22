@@ -51,7 +51,7 @@ async fn windows_appcontainer_runner_executes_an_active_user_prompt_hook() {
     .expect("blocking command fixture");
     let installation_root = installation.canonicalize().expect("canonical installation");
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

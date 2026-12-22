@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-MONITORED = ("axum", "tower-http", "sqlx")
+MONITORED = ("axum", "tower-http", "sqlx", "sqlx-core", "sqlx-macros", "sqlx-postgres")
 SKIP_DIRS = {
     ".build",  # SwiftPM products and staged client installation sources
     ".git",
@@ -25,7 +25,16 @@ SKIP_DIRS = {
 
 BASELINE: dict[str, dict[str, str]] = {
     "Cargo.toml": {
+        "sqlx": "chatos_sqlx",
+    },
+    "crates/chatos_sqlx/Cargo.toml": {
         "sqlx": "0.9.0",
+        "sqlx-core": "0.9.0",
+        "sqlx-macros": "0.9.0",
+        "sqlx-postgres": "0.9.0",
+    },
+    "clients/local_agent_host/Cargo.toml": {
+        "sqlx": "workspace",
     },
     "clients/local_agent_host/layers/infrastructure/database/Cargo.toml": {
         "sqlx": "workspace",
@@ -60,12 +69,12 @@ BASELINE: dict[str, dict[str, str]] = {
     "local_connector_service/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.9.0",
+        "sqlx": "workspace",
     },
     "memory_engine/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.9.0",
+        "sqlx": "chatos_sqlx",
     },
     "official_website_service/backend/Cargo.toml": {
         "axum": "0.8",
@@ -74,15 +83,15 @@ BASELINE: dict[str, dict[str, str]] = {
     "plugin_management_service/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.9.0",
+        "sqlx": "workspace",
     },
     "tools/postgres-user-migration/Cargo.toml": {
-        "sqlx": "0.9.0",
+        "sqlx": "chatos_sqlx",
     },
     "user_service/backend/Cargo.toml": {
         "axum": "0.8",
         "tower-http": "0.7",
-        "sqlx": "0.9.0",
+        "sqlx": "chatos_sqlx",
     },
 }
 
@@ -117,6 +126,8 @@ def dependency_version(raw_value: str) -> str | None:
     match = TABLE_VERSION_RE.search(value)
     if match:
         return match.group(1)
+    if re.search(r'\bpackage\s*=\s*"chatos_sqlx"', value):
+        return "chatos_sqlx"
     if WORKSPACE_RE.search(value):
         return "workspace"
     return None
@@ -126,6 +137,8 @@ def monitored_dependencies(path: Path) -> dict[str, str]:
     found: dict[str, str] = {}
     section: str | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
+        # Cargo accepts both name.workspace = true and name = { workspace = true }.
+        line = re.sub(r"^([\w-]+)\.workspace\s*=\s*true\s*$", r"\1 = { workspace = true }", line)
         section_match = SECTION_RE.match(line)
         if section_match:
             section = section_match.group(1)

@@ -34,7 +34,7 @@ impl LocalAgentRuntime {
     ) {
         let sender = self.model_transport_queue.get_or_init(|| {
             // The Host admits at most 16 concurrent steps. Keep telemetry bounded
-            // across the whole Host, including while SQLite is busy.
+            // across the whole Host, including while PostgreSQL is busy.
             let (send, mut receive) = tokio::sync::mpsc::channel::<ModelTransportEvent>(16 * 16);
             let runtime = Arc::downgrade(self);
             tokio::spawn(async move {

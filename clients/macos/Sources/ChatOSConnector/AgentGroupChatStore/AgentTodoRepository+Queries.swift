@@ -1,10 +1,9 @@
 import ChatOSCore
 import Foundation
-import SQLite3
 
 extension AgentTodoRepository {
     static func listProgress(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         todoID: String,
@@ -41,20 +40,20 @@ extension AgentTodoRepository {
                 ownerUserID: ownerUserID,
                 agentID: agentID,
                 todoID: string(statement, 1),
-                sequence: sqlite3_column_int64(statement, 2),
+                sequence: statement.integer(2),
                 kind: kind,
                 runID: optionalString(statement, 4),
                 stage: string(statement, 5),
                 detail: string(statement, 6),
                 assetUpdateSuggestions: suggestions,
-                createdAtUnixMs: sqlite3_column_int64(statement, 8)
+                createdAtUnixMs: statement.integer(8)
             )
         }
         return Array(newestFirst.reversed())
     }
 
     static func listDependencies(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         preparedStatement: () -> Void
@@ -78,13 +77,13 @@ extension AgentTodoRepository {
                 todoID: string(statement, 0),
                 prerequisiteTodoID: string(statement, 1),
                 prerequisiteAgentID: string(statement, 2),
-                createdAtUnixMs: sqlite3_column_int64(statement, 3)
+                createdAtUnixMs: statement.integer(3)
             )
         }
     }
 
     static func listDependencies(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoIDs: [String],
         preparedStatement: () -> Void
@@ -111,13 +110,13 @@ extension AgentTodoRepository {
                 todoID: string(statement, 0),
                 prerequisiteTodoID: string(statement, 1),
                 prerequisiteAgentID: string(statement, 2),
-                createdAtUnixMs: sqlite3_column_int64(statement, 3)
+                createdAtUnixMs: statement.integer(3)
             )
         }
     }
 
     static func listSources(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         preparedStatement: () -> Void
@@ -141,13 +140,13 @@ extension AgentTodoRepository {
                 conversationID: string(statement, 1),
                 messageID: string(statement, 2),
                 relation: relation,
-                createdAtUnixMs: sqlite3_column_int64(statement, 4)
+                createdAtUnixMs: statement.integer(4)
             )
         }
     }
 
     static func listSources(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoIDs: [String],
         preparedStatement: () -> Void
@@ -174,13 +173,13 @@ extension AgentTodoRepository {
                 conversationID: string(statement, 1),
                 messageID: string(statement, 2),
                 relation: relation,
-                createdAtUnixMs: sqlite3_column_int64(statement, 4)
+                createdAtUnixMs: statement.integer(4)
             )
         }
     }
 
     static func listForAgent(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         includeTerminal: Bool,
@@ -198,7 +197,7 @@ extension AgentTodoRepository {
     }
 
     static func listForTeam(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         teamRoomID: String,
         includeTerminal: Bool,
@@ -216,7 +215,7 @@ extension AgentTodoRepository {
     }
 
     static func listVisibleTeams(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         includeTerminal: Bool,
@@ -241,7 +240,7 @@ extension AgentTodoRepository {
     }
 
     static func findMany(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoIDs: [String],
         preparedStatement: () -> Void
@@ -260,9 +259,9 @@ extension AgentTodoRepository {
 
     /// Resolves the durable `todo:<id>[:attempt:<n>]` Delivery identity and Todo in one statement. Keeping the
     /// target Agent in the JOIN preserves the old two-read authorization semantics without an
-    /// intermediate Delivery allocation or a second SQLite round trip.
+    /// intermediate Delivery allocation or a second Postgres round trip.
     static func forDelivery(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deliveryID: String,
         requireRunning: Bool,
@@ -304,7 +303,7 @@ extension AgentTodoRepository {
     }
 
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         todoID: String,
@@ -320,7 +319,7 @@ extension AgentTodoRepository {
     }
 
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         requestKey: String,
@@ -362,7 +361,7 @@ extension AgentTodoRepository {
     """
 
     static func updateOrdering(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         scopeColumn: String,
         scopeID: String,
@@ -409,14 +408,11 @@ extension AgentTodoRepository {
         )
     }
 
-    static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
-    static func optionalString(_ statement: OpaquePointer, _ index: Int32) -> String? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
-              let value = sqlite3_column_text(statement, index) else { return nil }
-        return String(cString: value)
+    static func optionalString(_ statement: PGRow, _ index: Int32) -> String? {
+        statement.text(index)
     }
 }

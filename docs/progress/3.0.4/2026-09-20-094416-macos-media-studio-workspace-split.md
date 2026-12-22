@@ -26,4 +26,4 @@
 ## 剩余风险与下一步
 
 - Media Studio 主视图职责已收敛；下一步处理 Story Studio ViewModel 和 AppModel。
-- 未纳入并行修改：Agent Group Chat 两个 UI 文件、`StoryWorkbenchView.swift`、`SQLiteAgentGroupChatStoreTests.swift`。
+- 未纳入并行修改：Agent Group Chat 两个 UI 文件、`StoryWorkbenchView.swift`、群聊存储测试文件。

@@ -1,10 +1,9 @@
 import ChatOSCore
 import Foundation
-import SQLite3
 
 enum AgentConversationRepository {
     static func insertRooms(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         rooms: [ProjectAgentRoom],
         preparedStatement: () -> Void
     ) throws {
@@ -46,7 +45,7 @@ enum AgentConversationRepository {
     }
 
     static func insertMembers(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         members: [ProjectAgentRoomMember],
         preparedStatement: () -> Void
     ) throws {
@@ -86,7 +85,7 @@ enum AgentConversationRepository {
     }
 
     static func firstActiveMemberID(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
@@ -104,7 +103,7 @@ enum AgentConversationRepository {
     }
 
     static func activeMemberIDs(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
@@ -122,7 +121,7 @@ enum AgentConversationRepository {
     }
 
     static func listProjectRooms(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         includeArchived: Bool,
         preparedStatement: () -> Void
@@ -139,7 +138,7 @@ enum AgentConversationRepository {
     }
 
     static func listDirectRooms(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         includeArchived: Bool,
         preparedStatement: () -> Void
@@ -156,7 +155,7 @@ enum AgentConversationRepository {
     }
 
     static func listMembers(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
@@ -175,7 +174,7 @@ enum AgentConversationRepository {
     }
 
     static func listActiveMembers(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         preparedStatement: () -> Void
     ) throws -> [ProjectAgentRoomMember] {
@@ -199,7 +198,7 @@ enum AgentConversationRepository {
     }
 
     static func activeProjectRoom(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         projectID: String,
         preparedStatement: () -> Void
@@ -218,7 +217,7 @@ enum AgentConversationRepository {
     }
 
     static func directRoom(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         directKey: String,
         preparedStatement: () -> Void
@@ -237,7 +236,7 @@ enum AgentConversationRepository {
     }
 
     static func directRooms(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         directKeys: [String],
         preparedStatement: () -> Void
@@ -260,7 +259,7 @@ enum AgentConversationRepository {
     }
 
     static func room(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
@@ -275,7 +274,7 @@ enum AgentConversationRepository {
     }
 
     static func rooms(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomIDs: [String],
         preparedStatement: () -> Void
@@ -294,7 +293,7 @@ enum AgentConversationRepository {
     }
 
     static func member(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         agentID: String,
@@ -316,7 +315,7 @@ enum AgentConversationRepository {
     /// authorization can then validate a whole set of context rooms without one member SELECT per
     /// source message.
     static func activeMemberRoomIDs(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         roomIDs: [String],
@@ -343,8 +342,7 @@ enum AgentConversationRepository {
     private static let roomColumns = "owner_user_id, id, project_id, name, goal, default_agent_id, status, created_at_unix_ms, updated_at_unix_ms, conversation_kind, direct_key, project_manager_agent_id"
     private static let memberColumns = "owner_user_id, room_id, agent_id, role, responsibility, plugin_allowlist_json, status, joined_at_unix_ms"
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 }

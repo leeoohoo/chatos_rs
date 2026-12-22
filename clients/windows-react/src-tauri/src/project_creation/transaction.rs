@@ -16,7 +16,7 @@ pub(super) fn create_project_transaction(
     }
     recover_project_creations(app_data_directory, owner_user_id)?;
     let connector_directory = connector_directory(app_data_directory)?;
-    let database = connector_directory.join("Projects.sqlite3");
+    let database = connector_directory.join("Projects.pgstore");
     let mut connection = open_project_registry(&database)?;
     let state = connector_state::read_owner_state(app_data_directory, owner_user_id)?;
     let workspace = select_workspace_grant(&state, owner_user_id, &canonical_root)?;
@@ -151,7 +151,7 @@ pub(super) fn reject_duplicate_project(
     let mut statement = connection
         .prepare(
             "SELECT workspace_id, relative_root FROM local_project_records \
-             WHERE owner_user_id = ?1 AND status IN ('active', 'archived')",
+             WHERE owner_user_id = $1 AND status IN ('active', 'archived')",
         )
         .map_err(|_| creation_error())?;
     let bindings = statement
@@ -202,15 +202,13 @@ pub(super) fn insert_journal_project(
     connection: &mut Connection,
     journal: &CreationJournal,
 ) -> Result<(), String> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| creation_error())?;
+    let transaction = connection.transaction().map_err(|_| creation_error())?;
     transaction
         .execute(
             "INSERT INTO local_project_records (owner_user_id, id, name, description, \
              workspace_id, relative_root, revision, status, \
              created_at_unix_ms, updated_at_unix_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, '', 1, 'active', ?6, ?6)",
+             VALUES ($1, $2, $3, $4, $5, '', 1, 'active', $6, $6)",
             params![
                 journal.owner_user_id,
                 journal.project.id,
@@ -232,7 +230,7 @@ pub(super) fn ensure_journal_project(
         .query_row(
             "SELECT name, description, workspace_id, relative_root, \
              revision, status, created_at_unix_ms, updated_at_unix_ms \
-             FROM local_project_records WHERE owner_user_id = ?1 AND id = ?2",
+             FROM local_project_records WHERE owner_user_id = $1 AND id = $2",
             params![journal.owner_user_id, journal.project.id],
             |row| {
                 Ok((

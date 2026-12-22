@@ -74,7 +74,7 @@ if (Test-Path -LiteralPath $InstallDirectory) {
     throw "Smoke install directory already exists; refusing to reuse it: $InstallDirectory"
 }
 $workRoot = "$InstallDirectory-work"
-$databasePath = Join-Path $workRoot "host.sqlite"
+$databasePath = Join-Path $workRoot "host.pgstore"
 $pluginRoot = Join-Path $workRoot "plugin"
 $reportParent = Split-Path -Parent $ReportPath
 if (-not [string]::IsNullOrWhiteSpace($reportParent)) {

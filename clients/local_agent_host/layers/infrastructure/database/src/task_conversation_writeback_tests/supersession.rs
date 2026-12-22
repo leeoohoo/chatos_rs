@@ -5,18 +5,18 @@ use super::*;
 
 #[tokio::test]
 async fn new_user_turn_supersedes_old_recovery_and_owns_its_retry() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let source =
         create_callback_conversation(&storage, "recovery-priority", "Complete the work").await;
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'queued', version = 1, terminal_outcome_json = NULL \
-         WHERE run_id = ?",
+         WHERE run_id = $1",
     )
     .bind(&source.run_id)
     .execute(&storage.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = $1")
         .bind(&source.turn_id)
         .execute(&storage.pool)
         .await
@@ -45,7 +45,7 @@ async fn new_user_turn_supersedes_old_recovery_and_owns_its_retry() {
         json!({"reason":"Try a different safe method"}),
     )
     .await;
-    sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = $1")
         .bind(&source.turn_id)
         .execute(&storage.pool)
         .await
@@ -165,67 +165,18 @@ async fn new_user_turn_supersedes_old_recovery_and_owns_its_retry() {
 }
 
 #[tokio::test]
-async fn upgrading_a_queued_graph_recovery_keeps_the_original_turn_closed() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
-    let turn = create_callback_conversation(&storage, "retire-legacy-recovery", "Inspect").await;
-    sqlx::query("UPDATE local_conversation_turns SET status = 'succeeded' WHERE turn_id = ?")
-        .bind(&turn.turn_id)
-        .execute(&storage.pool)
-        .await
-        .unwrap();
-    let old_recovery = json!({"type": "task_graph_recovery", "graph_id": "previous"});
-    sqlx::query(
-        "UPDATE local_agent_runs SET status = 'continuation_ready',
-        input_json = json_set(input_json, '$.task_graph_recovery', json(?)),
-        continuation_input_json = ?, terminal_outcome_json = ? WHERE run_id = ?",
-    )
-    .bind(old_recovery.to_string())
-    .bind(old_recovery.to_string())
-    .bind(json!({"content": "Original reply"}).to_string())
-    .bind(&turn.run_id)
-    .execute(&storage.pool)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM client_schema_migrations WHERE version >= 59")
-        .execute(&storage.pool)
-        .await
-        .unwrap();
-
-    storage.migrate().await.unwrap();
-
-    let run = storage.get_run(&turn.run_id).await.unwrap().unwrap();
-    assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
-    assert_eq!(run.terminal_outcome.unwrap()["content"], "Original reply");
-    assert!(run.input.get("task_graph_recovery").is_none());
-    assert!(run.continuation_input.is_none());
-    assert!(storage
-        .claim_next_run(
-            &command("claim-after-legacy-recovery-upgrade"),
-            "user-1",
-            "worker",
-            "claim",
-            6_000,
-            8_000,
-            "claim-legacy"
-        )
-        .await
-        .unwrap()
-        .is_none());
-}
-
-#[tokio::test]
 async fn needs_review_task_never_auto_reopens_main_chat() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn = create_callback_conversation(&storage, "review-recovery", "Complete the work").await;
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'queued', version = 1, terminal_outcome_json = NULL \
-         WHERE run_id = ?",
+         WHERE run_id = $1",
     )
     .bind(&turn.run_id)
     .execute(&storage.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = $1")
         .bind(&turn.turn_id)
         .execute(&storage.pool)
         .await

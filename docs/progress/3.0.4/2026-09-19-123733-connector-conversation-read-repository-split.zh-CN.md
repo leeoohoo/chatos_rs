@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Conversation 读取 Repository
 
 - 时间：2026-09-19 12:37:33（Asia/Shanghai）
-- 本轮目标：保持 Room/Member 查询 SQL、过滤、排序和 statement 计数不变，建立 Conversation 聚合根的 SQLite repository 读取边界。
+- 本轮目标：保持 Room/Member 查询 SQL、过滤、排序和 statement 计数不变，建立 Conversation 聚合根的数据库 repository 读取边界。
 - 起始提交：`86ac3f1d7`
 - 代码提交：`7c7b29999`
 
@@ -14,7 +14,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentConversationRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -41,7 +41,7 @@
 - Conversation 创建、成员写入和默认 Agent/Manager 更新仍由 facade 编排。
 - Message 读取仍同时依赖主记录、mention 与附件查询，需单独设计 repository 边界。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

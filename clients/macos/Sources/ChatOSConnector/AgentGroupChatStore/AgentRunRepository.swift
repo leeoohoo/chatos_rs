@@ -1,7 +1,6 @@
 import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
-import SQLite3
 
 enum AgentRunRepository {
     struct FailedRunUpdate {
@@ -11,7 +10,7 @@ enum AgentRunRepository {
     }
 
     static func markFailed(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         updates: [FailedRunUpdate],
         preparedStatement: () -> Void
@@ -47,11 +46,11 @@ enum AgentRunRepository {
             """,
             values
         )
-        return Int(sqlite3_changes(handle))
+        return Int(handle.changes)
     }
 
     static func run(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         runID: UUID,
         preparedStatement: () -> Void
@@ -70,7 +69,7 @@ enum AgentRunRepository {
     }
 
     static func run(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         deliveryID: String,
         preparedStatement: () -> Void
@@ -92,7 +91,7 @@ enum AgentRunRepository {
     /// stop must update every matching Run, but reading them must remain constant-query as the
     /// number of active Agents grows.
     static func listForOutstandingDeliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
@@ -118,7 +117,7 @@ enum AgentRunRepository {
     /// Loads every durable Run which still owns a queued or running Delivery for one Agent.
     /// Agent archival uses this to close only that Agent's work without interrupting teammates.
     static func listForOutstandingDeliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -142,7 +141,7 @@ enum AgentRunRepository {
     }
 
     static func listUnfinished(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         projectID: String,
         limit: Int,
@@ -167,7 +166,7 @@ enum AgentRunRepository {
     /// filtering only `run.status` makes every room refresh decode stale, potentially very large
     /// Run JSON values forever.
     static func listForRunningDeliveries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         projectID: String,
         limit: Int,
@@ -205,7 +204,7 @@ enum AgentRunRepository {
     /// per active Agent are considered, and only those whose durable Delivery is still running
     /// become candidates. Agent ordering remains identical to `listAgents`.
     static func listInterrupted(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         limit: Int,
         dueAtUnixMs: Int64,
@@ -236,8 +235,8 @@ enum AgentRunRepository {
             JOIN local_agent_group_chat_runs run
               ON run.owner_user_id = ? AND run.id = ranked.id
             WHERE ranked.agent_rank <= 20 AND delivery.status = 'running'
-              AND (? IS NULL OR CASE WHEN delivery.trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
-              AND (run.status != 'paused' OR COALESCE(json_extract(run.run_json, '$.contextRetryAtUnixMs'), 0) <= ?)
+              AND (?::text IS NULL OR CASE WHEN delivery.trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
+              AND (run.status != 'paused' OR COALESCE((run.run_json::json #>> '{contextRetryAtUnixMs}')::bigint, 0) <= ?)
             ORDER BY ranked.name, ranked.agent_id,
                      ranked.updated_at_unix_ms DESC, ranked.id DESC
             LIMIT ?
@@ -252,7 +251,7 @@ enum AgentRunRepository {
     }
 
     static func listForAgent(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         limit: Int,
@@ -272,7 +271,7 @@ enum AgentRunRepository {
     }
 
     static func listForRoom(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         limit: Int,
@@ -293,7 +292,7 @@ enum AgentRunRepository {
 
     /// Projects run-history rows without materializing the large checkpoint and event payloads.
     static func listHistorySummariesForRoom(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         limit: Int,
@@ -306,7 +305,7 @@ enum AgentRunRepository {
     }
 
     static func listHistorySummariesForAgent(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         limit: Int,
@@ -319,7 +318,7 @@ enum AgentRunRepository {
     }
 
     private static func listHistorySummaries(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         scopeColumn: String,
         scopeID: String,
@@ -333,26 +332,26 @@ enum AgentRunRepository {
             """
             SELECT run.id, run.agent_id, run.delivery_id, run.project_id, run.room_id,
                    delivery.message_id, delivery.trigger_kind, run.status,
-                   COALESCE(json_array_length(run.run_json, '$.events'), 0),
-                   COALESCE(json_extract(run.run_json, '$.checkpoint.modelCalls'), 0),
-                   json_extract(run.run_json, '$.checkpoint.memory.scope.threadID'),
-                   json_extract(run.run_json, '$.checkpoint.stopReason'),
-                   (SELECT json_extract(event.value, '$.detail')
-                    FROM json_each(run.run_json, '$.events') event
-                    WHERE json_extract(event.value, '$.kind') IN ('needs_review', 'resume_failed')
-                    ORDER BY CAST(event.key AS INTEGER) DESC LIMIT 1),
-                   COALESCE(json_extract(run.run_json, '$.checkpoint.elapsedSeconds'), 0),
+                   COALESCE(json_array_length(run.run_json::json->'events'), 0),
+                   COALESCE((run.run_json::json #>> '{checkpoint,modelCalls}')::bigint, 0),
+                   (run.run_json::json #>> '{checkpoint,memory,scope,threadID}'),
+                   (run.run_json::json #>> '{checkpoint,stopReason}'),
+                   (SELECT (event.value::json #>> '{detail}')
+                    FROM json_array_elements(run.run_json::json->'events') WITH ORDINALITY event
+                    WHERE (event.value::json #>> '{kind}') IN ('needs_review', 'resume_failed')
+                    ORDER BY event.ordinality DESC LIMIT 1),
+                   COALESCE((run.run_json::json #>> '{checkpoint,elapsedSeconds}')::double precision, 0),
                    CASE WHEN length(trim(COALESCE(
-                       json_extract(run.run_json, '$.checkpoint.result'),
-                       json_extract(run.run_json, '$.checkpoint.completionResult'), ''
+                       (run.run_json::json #>> '{checkpoint,result}'),
+                       (run.run_json::json #>> '{checkpoint,completionResult}'), ''
                    ))) > 0 THEN 1 ELSE 0 END,
                    run.updated_at_unix_ms,
-                   CASE WHEN run.status = 'paused' AND json_extract(run.run_json, '$.events[#-1].kind') = 'no_progress'
-                        THEN (SELECT CASE WHEN json_extract(e.value, '$.kind') = 'tool_rejected'
-                                          THEN json_extract(e.value, '$.detail') END
-                              FROM json_each(run.run_json, '$.events') e
-                              WHERE json_extract(e.value, '$.kind') IN ('tool_rejected', 'tool_completed')
-                              ORDER BY CAST(e.key AS INTEGER) DESC LIMIT 1) END
+                   CASE WHEN run.status = 'paused' AND run.run_json::json #>> '{events,-1,kind}' = 'no_progress'
+                        THEN (SELECT CASE WHEN (e.value::json #>> '{kind}') = 'tool_rejected'
+                                          THEN (e.value::json #>> '{detail}') END
+                              FROM json_array_elements(run.run_json::json->'events') WITH ORDINALITY e
+                              WHERE (e.value::json #>> '{kind}') IN ('tool_rejected', 'tool_completed')
+                              ORDER BY e.ordinality DESC LIMIT 1) END
             FROM local_agent_group_chat_runs run
             JOIN project_agent_deliveries delivery
               ON delivery.owner_user_id = run.owner_user_id
@@ -365,10 +364,10 @@ enum AgentRunRepository {
         ) { try historySummary($0) }
     }
 
-    /// Projects only the newest Todo Run per Todo. SQLite's JSON functions inspect receipts in
+    /// Projects only the newest Todo Run per Todo. Postgres's JSON functions inspect receipts in
     /// place, avoiding allocation and Codable decoding of historical model messages and events.
     static func listLatestTodoSummariesForRoom(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         limit: Int,
@@ -380,11 +379,11 @@ enum AgentRunRepository {
             """
             WITH todo_runs AS (
                 SELECT CASE
-                           WHEN instr(substr(delivery.deduplication_key, 6), ':attempt:') > 0
+                           WHEN strpos(substr(delivery.deduplication_key, 6), ':attempt:') > 0
                            THEN substr(
                                substr(delivery.deduplication_key, 6),
                                1,
-                               instr(substr(delivery.deduplication_key, 6), ':attempt:') - 1
+                               strpos(substr(delivery.deduplication_key, 6), ':attempt:') - 1
                            )
                            ELSE substr(delivery.deduplication_key, 6)
                        END AS todo_id,
@@ -406,38 +405,26 @@ enum AgentRunRepository {
             )
             SELECT ranked.todo_id, ranked.run_id, ranked.status,
                    (SELECT COUNT(*)
-                    FROM json_each(run.run_json, '$.checkpoint.receipts')),
+                    FROM json_each(run.run_json::json #> '{checkpoint,receipts}')),
                    COALESCE((
-                       SELECT json_group_array(path)
-                       FROM (
-                           SELECT DISTINCT committed.value AS path
-                           FROM json_each(
-                               run.run_json,
-                               '$.checkpoint.receipts'
-                           ) receipt
-                           JOIN json_tree(
-                               CASE
-                                   WHEN json_valid(json_extract(receipt.value, '$.content'))
-                                   THEN json_extract(receipt.value, '$.content')
-                                   ELSE '{}'
-                               END
-                           ) tree
-                             ON tree.key = 'committed_paths' AND tree.type = 'array'
-                           JOIN json_each(tree.value) committed
-                           WHERE COALESCE(
-                               json_extract(receipt.value, '$.isError'), 0
-                           ) = 0
-                             AND committed.type = 'text'
-                           ORDER BY path
-                       )
+                       SELECT json_agg(path ORDER BY path)::text FROM (
+                           SELECT DISTINCT item #>> '{}' AS path
+                           FROM jsonb_each(run.run_json::jsonb #> '{checkpoint,receipts}') AS entry(id, receipt)
+                           CROSS JOIN LATERAL jsonb_path_query(
+                               CASE WHEN (receipt->>'content') IS JSON THEN (receipt->>'content')::jsonb ELSE '{}' END,
+                               'strict $.**.committed_paths[*]', '{}', true
+                           ) AS item
+                           WHERE COALESCE(receipt->>'isError','false') NOT IN ('true','1')
+                             AND jsonb_typeof(item) = 'string'
+                       ) paths
                    ), '[]'),
                    ranked.updated_at_unix_ms,
-                   (SELECT CAST((MAX(json_extract(event.value, '$.date'))
-                            + \(Date.timeIntervalBetween1970AndReferenceDate)) * 1000 AS INTEGER)
-                    FROM json_each(run.run_json, '$.events') event
-                    WHERE json_extract(event.value, '$.kind') = 'retry_authorized'
-                      AND json_type(event.value, '$.date') IN ('integer', 'real')),
-                   COALESCE(json_extract(run.run_json, '$.checkpoint.waitingForUser'), 0)
+                   (SELECT CAST((MAX((event.value::json #>> '{date}')::double precision)
+                            + \(Date.timeIntervalBetween1970AndReferenceDate)) * 1000 AS BIGINT)
+                    FROM json_array_elements(run.run_json::json->'events') WITH ORDINALITY event
+                    WHERE (event.value::json #>> '{kind}') = 'retry_authorized'
+                      AND json_typeof(event.value->'date') = 'number'),
+                   COALESCE((run.run_json::json #>> '{checkpoint,waitingForUser}')::boolean::int, 0)
             FROM ranked
             JOIN local_agent_group_chat_runs run
               ON run.owner_user_id = ? AND run.id = ranked.run_id
@@ -461,28 +448,27 @@ enum AgentRunRepository {
                 todoID: string(statement, 0),
                 runID: runID,
                 status: status,
-                receiptCount: Int(sqlite3_column_int64(statement, 3)),
+                receiptCount: Int(statement.integer(3)),
                 committedPaths: committedPaths,
-                updatedAtUnixMs: sqlite3_column_int64(statement, 5),
-                latestAuthorizedRetryAtUnixMs: sqlite3_column_type(statement, 6) == SQLITE_NULL
-                    ? nil : sqlite3_column_int64(statement, 6),
-                waitingForUser: sqlite3_column_int(statement, 7) != 0
+                updatedAtUnixMs: statement.integer(5),
+                latestAuthorizedRetryAtUnixMs: statement.text(6) == nil
+                    ? nil : statement.integer(6),
+                waitingForUser: statement.integer(7) != 0
             )
         }
     }
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
-    private static func optionalString(_ statement: OpaquePointer, _ index: Int32) -> String? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
+    private static func optionalString(_ statement: PGRow, _ index: Int32) -> String? {
+        guard statement.text(index) != nil else { return nil }
         return string(statement, index)
     }
 
     private static func historySummary(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> LocalAgentRunHistorySummary {
         guard let id = UUID(uuidString: string(statement, 0)),
               let triggerKind = ProjectAgentDeliveryTriggerKind(rawValue: string(statement, 6)),
@@ -499,15 +485,15 @@ enum AgentRunRepository {
             lane: triggerKind == .todo ? .executor : .manager,
             triggerKind: triggerKind,
             status: status,
-            eventCount: Int(sqlite3_column_int64(statement, 8)),
-            modelCalls: Int(sqlite3_column_int64(statement, 9)),
+            eventCount: Int(statement.integer(8)),
+            modelCalls: Int(statement.integer(9)),
             memoryThreadID: optionalString(statement, 10),
             stopReason: optionalString(statement, 16).flatMap(HistoryReadFailure.reason(forRejectedTool:))
                 ?? optionalString(statement, 11),
             diagnosticReason: optionalString(statement, 12),
-            elapsedSeconds: sqlite3_column_double(statement, 13),
-            hasResult: sqlite3_column_int(statement, 14) != 0,
-            updatedAtUnixMs: sqlite3_column_int64(statement, 15)
+            elapsedSeconds: statement.double(13),
+            hasResult: statement.integer(14) != 0,
+            updatedAtUnixMs: statement.integer(15)
         )
     }
 }

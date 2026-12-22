@@ -175,8 +175,11 @@ Harness 作为独立微服务纳入 Docker 栈：
 - Compose 服务名：`harness`
 - 默认访问地址：`http://localhost:3000`
 - 默认 SSH 端口：`3022`
-- 数据 volume：`harness-data`
+- 账号、仓库元数据和 CI 配置使用 PostgreSQL 中的 `harness` 数据库。启动时由 `postgres-provision` 创建独立角色 `harness_app`，Harness 负责建表和升级。
+- Git 文件和制品存放在 `harness-files` 卷。生产环境请在启动前单独设置 `HARNESS_APP_PASSWORD`，使用 URL 安全字符。未设置时沿用 `POSTGRES_APP_PASSWORD`。
 - 镜像：`harness/harness`
+
+已有部署需先备份并核对原来的 `harness-data` 卷。新配置会启动独立的空实例，不会自动迁移旧账号、仓库或流水线。需要保留旧实例时，请先完成数据导入与验证再切换流量。备份新版时请同时保存 PostgreSQL 数据和 `harness-files` 卷。
 
 根目录 `harness/` 是独立 Git checkout，不纳入父仓库提交。更新 Harness 源码时进入该目录使用它自己的 Git：
 

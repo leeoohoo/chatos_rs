@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{tool_store_record::decode_invocation, ClientStorageError, SqliteResultExt};
+use super::{tool_store_record::decode_invocation, ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalAgentRunStatus};
 use serde_json::{json, Value};
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 
 /// Preserve an unconsumed tool continuation whenever a Run is resumed. Waiting workflows and
 /// older Hosts may have cleared it, so reconstruct it from the durable tool invocations that
 /// correspond exactly to the latest checkpoint's function calls.
 pub(super) async fn for_resume(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     requested: &Value,
 ) -> Result<Value, ClientStorageError> {
@@ -86,7 +86,7 @@ fn apply_ask_user_answer(
 }
 
 async fn reconstruct_tool_results(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
 ) -> Result<Option<Value>, ClientStorageError> {
     let calls = latest_function_calls(&run.checkpoint);
@@ -99,7 +99,7 @@ async fn reconstruct_tool_results(
          approval_decided_by, approval_reason, approval_decided_at_unix_ms, status, \
          result_json, error_text, version, claim_token, claim_until_unix_ms, \
          created_at_unix_ms, updated_at_unix_ms \
-         FROM local_agent_tool_invocations WHERE run_id = ? \
+         FROM local_agent_tool_invocations WHERE run_id = $1 \
            AND status IN ('succeeded','failed','needs_review') \
          ORDER BY created_at_unix_ms, invocation_id",
     )
@@ -152,7 +152,7 @@ async fn reconstruct_tool_results(
 }
 
 pub(super) async fn recover_tool_results(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
 ) -> Result<Option<Value>, ClientStorageError> {
     let Some(mut tool_results) = reconstruct_tool_results(connection, run).await? else {
@@ -188,7 +188,7 @@ pub(super) async fn recover_tool_results(
 }
 
 async fn restore_recovered_batch_order(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     tool_results: &mut Value,
 ) -> Result<(), ClientStorageError> {
@@ -234,7 +234,7 @@ async fn restore_recovered_batch_order(
 }
 
 async fn legacy_memory_slots(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     tenant_id: &str,
     prefix: &str,
     count: usize,
@@ -243,9 +243,9 @@ async fn legacy_memory_slots(
         .map(|index| format!("{prefix}:{index}"))
         .collect::<Vec<_>>();
     sqlx::query_as(
-        "SELECT ids.key, record.record_id, json_extract(record.payload_json, '$.tool_call_id') \
-         FROM json_each(?) ids JOIN local_memory_outbox record ON record.record_id = ids.value \
-         WHERE record.tenant_id = ? AND json_valid(record.payload_json) ORDER BY ids.key",
+        "SELECT ids.key, record.record_id, payload_field(record.payload_json, '$.tool_call_id') \
+         FROM payload_items($1) ids JOIN local_memory_outbox record ON record.record_id = ids.value \
+         WHERE record.tenant_id = $2 AND (record.payload_json IS JSON) ORDER BY ids.key",
     )
     .bind(serde_json::to_string(&record_ids)?)
     .bind(tenant_id)
@@ -257,7 +257,7 @@ async fn legacy_memory_slots(
 /// Attach legacy keys to the claim delivered to the worker. Newly persisted
 /// results derive their keys from the call, independently of array position.
 pub(super) async fn bind_memory_records(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &mut LocalAgentRunRecord,
 ) -> Result<(), ClientStorageError> {
     let Some(continuation) = run.continuation_input.as_mut() else {
@@ -280,9 +280,9 @@ pub(super) async fn bind_memory_records(
         .filter_map(|row| row["call_id"].as_str())
         .collect::<HashSet<_>>();
     let by_call: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM local_agent_events WHERE run_id = ? \
-           AND event_type = 'tool_batch_requested' AND json_extract(payload_json, '$.batch_id') = ? \
-           AND json_extract(payload_json, '$.memory_key_by_call') = 1)",
+        "SELECT EXISTS(SELECT 1 FROM local_agent_events WHERE run_id = $1 \
+           AND event_type = 'tool_batch_requested' AND payload_field(payload_json, '$.batch_id') = $2 \
+           AND payload_field(payload_json, '$.memory_key_by_call') IN ('true','1'))",
     )
     .bind(&run.run_id)
     .bind(batch)
@@ -328,7 +328,7 @@ pub(super) async fn bind_memory_records(
 }
 
 pub(super) async fn repair_interrupted_memory_replay(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
 ) -> Result<Option<Value>, ClientStorageError> {
     let Some(continuation) = run.continuation_input.as_ref() else {

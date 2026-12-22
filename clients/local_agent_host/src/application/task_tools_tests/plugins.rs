@@ -338,7 +338,7 @@ async fn task_creation_automatically_freezes_required_policy_capabilities() {
 #[tokio::test]
 async fn composer_selected_plugin_is_mandatory_and_complementary_plugins_are_additive() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

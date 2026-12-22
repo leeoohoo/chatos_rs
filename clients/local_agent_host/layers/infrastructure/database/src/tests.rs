@@ -2,9 +2,26 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use sqlx::Connection;
+
 use std::time::Duration;
 use uuid::Uuid;
+
+#[tokio::test]
+async fn json_lookups_tolerate_escaped_nuls_and_preserve_literal_escape_sequences() {
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+    let doc = r#"{"out":"\u0000\u0000","session_id":"ok","items":["\\u0000","\\\u0000"]}"#;
+    let result: (String, String, Vec<String>) = sqlx::query_as(
+        "SELECT payload_field($1, '$.session_id'), payload_kind($1, '$.out'), \
+         ARRAY(SELECT value FROM payload_items($1, '$.items') ORDER BY key)",
+    )
+    .bind(doc)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(result.0, "ok");
+    assert_eq!(result.1, "string");
+    assert_eq!(result.2, [r"\u0000", "\\\u{fffd}"]);
+}
 
 pub(super) fn run(now: i64) -> LocalAgentRunRecord {
     LocalAgentRunRecord {

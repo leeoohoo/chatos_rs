@@ -11,7 +11,7 @@
 2. Markdown 附件点击后进入独立 Preview Sheet，不在消息 cell 中展开全文；支持搜索计数、复制全文和另存为。
 3. 普通文件卡片提供另存为，图片继续使用共享图片预览；本地文件缺失时自动复用 M2 的鉴权远端恢复。
 4. 同步状态覆盖“本机可用、等待同步、正在同步、云端已同步、同步失败”，失败卡片提供显式重试入口和有界错误提示。
-5. 同步成功或失败后通过现有本地 change stream 通知对应 room，消息列表重新读取 SQLite 权威状态，不维护第二份 UI 状态源。
+5. 同步成功或失败后通过现有本地 change stream 通知对应 room，消息列表重新读取数据库权威状态，不维护第二份 UI 状态源。
 6. 新增 `DeferredMarkdownDocumentView`，大 Markdown 在后台解析，完成后复用现有 NSTextView 单布局渲染和 16 MiB/有界条数缓存。
 7. 将附件卡片与预览从 composer 文件拆到独立 `AgentMessageAttachmentViews.swift`，避免继续扩大输入组件文件。
 8. 新增超过 1 MiB 的 Markdown 后台解析与缓存复用测试。

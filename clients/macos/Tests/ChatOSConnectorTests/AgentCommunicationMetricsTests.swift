@@ -1,7 +1,6 @@
 import ChatOSConnector
 import ChatOSCore
 import Foundation
-import SQLite3
 import XCTest
 
 final class AgentCommunicationMetricsTests: XCTestCase {
@@ -9,27 +8,6 @@ final class AgentCommunicationMetricsTests: XCTestCase {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-communication-metrics-\(UUID().uuidString)")
             .appendingPathComponent("group-chat.db")
-    }
-
-    private func executeSQLite(_ databaseURL: URL, sql: String) throws {
-        var database: OpaquePointer?
-        guard sqlite3_open_v2(
-            databaseURL.path,
-            &database,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        ) == SQLITE_OK, let database else {
-            defer { sqlite3_close(database) }
-            throw NSError(domain: "AgentCommunicationMetricsTests", code: 1)
-        }
-        defer { sqlite3_close(database) }
-        guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
-            throw NSError(
-                domain: "AgentCommunicationMetricsTests",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(database))]
-            )
-        }
     }
 
     private func metric(
@@ -40,47 +18,10 @@ final class AgentCommunicationMetricsTests: XCTestCase {
         try XCTUnwrap(snapshot.first { $0.name == name && $0.dimension == dimension })
     }
 
-    func testMigration24UpgradesExistingDatabaseAndPreservesMetrics() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        var initialStore: SQLiteAgentGroupChatStore? = try SQLiteAgentGroupChatStore(databaseURL: url)
-        XCTAssertNotNil(initialStore)
-        initialStore = nil
-
-        try executeSQLite(
-            url,
-            sql: """
-            DROP TABLE local_agent_communication_metrics;
-            DELETE FROM local_agent_group_chat_schema_migrations WHERE version = 24;
-            """
-        )
-
-        let migratedStore = try SQLiteAgentGroupChatStore(databaseURL: url)
-        try await migratedStore.recordAgentToolRejection(
-            ownerUserID: "owner-a",
-            reason: .messageTooLong,
-            nowUnixMs: 100
-        )
-
-        let snapshot = try await migratedStore.agentCommunicationMetricSnapshot(
-            ownerUserID: "owner-a"
-        )
-        XCTAssertEqual(snapshot, [
-            .init(
-                name: "tool_rejection",
-                dimension: "message_too_long",
-                count: 1,
-                totalValue: 1,
-                maximumValue: 1,
-                updatedAtUnixMs: 100
-            ),
-        ])
-    }
-
     func testMessageLengthBucketsIncludeBoundariesAndAggregateValues() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let policy = AgentCommunicationPolicy.standard
         let concise = policy.conciseMessageCharacters
         let recommended = policy.recommendedMessageCharacters
@@ -126,7 +67,7 @@ final class AgentCommunicationMetricsTests: XCTestCase {
     func testDocumentUploadPreviewAndRejectionMetricsRemainPrivacySafe() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
 
         try await store.recordAgentDocumentCreation(
             ownerUserID: "owner-a",

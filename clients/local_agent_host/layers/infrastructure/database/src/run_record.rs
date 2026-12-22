@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, SqliteResultExt};
+use super::{ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::{
     LocalAgentEventRecord, LocalAgentRunRecord, LocalAgentRunStatus, LocalAgentRunSummary,
 };
-use sqlx::{sqlite::SqliteRow, Row};
+use sqlx::{postgres::PgRow, Row};
 use std::str::FromStr;
 
-pub(super) fn decode_run(row: SqliteRow) -> Result<LocalAgentRunRecord, ClientStorageError> {
+pub(super) fn decode_run(row: PgRow) -> Result<LocalAgentRunRecord, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let input: String = row.try_get("input_json").db()?;
     let pending_tool_batch: Option<String> = row.try_get("pending_tool_batch_json").db()?;
     let terminal_outcome: Option<String> = row.try_get("terminal_outcome_json").db()?;
-    let checkpoint: Vec<u8> = row.try_get_unchecked("checkpoint_json").db()?;
+    let checkpoint: Vec<u8> = row.try_get("checkpoint_json").db()?;
     let continuation_input: Option<String> = row.try_get("continuation_input_json").db()?;
     Ok(LocalAgentRunRecord {
         run_id: row.try_get("run_id").db()?,
@@ -48,9 +48,7 @@ pub(super) fn decode_run(row: SqliteRow) -> Result<LocalAgentRunRecord, ClientSt
     })
 }
 
-pub(super) fn decode_run_summary(
-    row: SqliteRow,
-) -> Result<LocalAgentRunSummary, ClientStorageError> {
+pub(super) fn decode_run_summary(row: PgRow) -> Result<LocalAgentRunSummary, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let input: String = row.try_get("input_json").db()?;
     let terminal_outcome: Option<String> = row.try_get("terminal_outcome_json").db()?;
@@ -72,7 +70,7 @@ pub(super) fn decode_run_summary(
     })
 }
 
-pub(super) fn decode_event(row: SqliteRow) -> Result<LocalAgentEventRecord, ClientStorageError> {
+pub(super) fn decode_event(row: PgRow) -> Result<LocalAgentEventRecord, ClientStorageError> {
     let payload: String = row.try_get("payload_json").db()?;
     Ok(LocalAgentEventRecord {
         cursor: row.try_get("cursor").db()?,

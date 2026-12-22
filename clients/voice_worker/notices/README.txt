@@ -4,8 +4,9 @@ Native libraries
   sherpa-onnx v2.0.4, k2-fsa contributors (Apache-2.0.txt)
   https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4
   ONNX Runtime v1.24.4, Microsoft Corporation (ONNXRuntime-MIT.txt
-  and ONNXRuntime-ThirdParty.txt)
+  and ONNXRuntime-ThirdParty.txt, scoped to the bundled runtime)
   https://github.com/microsoft/onnxruntime/tree/v1.24.4
+  Full upstream notices at https://github.com/microsoft/onnxruntime/blob/v1.24.4/ThirdPartyNotices.txt
 
 Rust interfaces and tokenizer (Apache-2.0.txt)
   sherpa-onnx and sherpa-onnx-sys 2.0.4, k2-fsa contributors

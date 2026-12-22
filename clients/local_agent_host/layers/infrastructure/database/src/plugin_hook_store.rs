@@ -2,40 +2,18 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    ClientStorageError, IdempotentCommand, LocalPluginHookBundleStore, SqliteClientStorage,
-    SqliteResultExt,
+    ClientStorageError, IdempotentCommand, LocalPluginHookBundleStore, PgResultExt,
+    PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
     LocalPluginHookBundleRecord, LocalPluginHookBundleSpec, LOCAL_PLUGIN_HOOK_MAX_BUNDLES,
 };
-use sqlx::{QueryBuilder, Row, Sqlite};
+use sqlx::{Postgres, QueryBuilder, Row};
 use std::collections::HashMap;
 
-pub(super) const SCHEMA_V38: &[&str] = &[
-    "CREATE TABLE local_plugin_hook_bundles (\
-       owner_user_id TEXT NOT NULL,\
-       bundle_id TEXT NOT NULL,\
-       spec_json TEXT NOT NULL,\
-       created_at_unix_ms INTEGER NOT NULL,\
-       PRIMARY KEY(owner_user_id, bundle_id)\
-     )",
-    "CREATE INDEX local_plugin_hook_bundles_owner ON local_plugin_hook_bundles(\
-       owner_user_id, created_at_unix_ms, bundle_id\
-     )",
-    "CREATE TABLE local_plugin_hook_activations (\
-       owner_user_id TEXT NOT NULL,\
-       bundle_id TEXT NOT NULL,\
-       activated_at_unix_ms INTEGER NOT NULL,\
-       PRIMARY KEY(owner_user_id, bundle_id),\
-       FOREIGN KEY(owner_user_id, bundle_id) REFERENCES local_plugin_hook_bundles(\
-         owner_user_id, bundle_id\
-       ) ON DELETE CASCADE\
-     )",
-];
-
 #[async_trait]
-impl LocalPluginHookBundleStore for SqliteClientStorage {
+impl LocalPluginHookBundleStore for PostgresClientStorage {
     async fn put_plugin_hook_bundle(
         &self,
         command: &IdempotentCommand,
@@ -46,14 +24,14 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
             .validate()
             .map_err(ClientStorageError::InvalidState)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
             }
             let existing = sqlx::query(
                 "SELECT spec_json, created_at_unix_ms FROM local_plugin_hook_bundles \
-                 WHERE owner_user_id = ? AND bundle_id = ?",
+                 WHERE owner_user_id = $1 AND bundle_id = $2",
             )
             .bind(&bundle.owner_user_id)
             .bind(&bundle.bundle_id)
@@ -75,7 +53,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
                 }
             } else {
                 let count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM local_plugin_hook_bundles WHERE owner_user_id = ?",
+                    "SELECT COUNT(*) FROM local_plugin_hook_bundles WHERE owner_user_id = $1",
                 )
                 .bind(&bundle.owner_user_id)
                 .fetch_one(&mut *connection)
@@ -88,7 +66,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
                 }
                 sqlx::query(
                     "INSERT INTO local_plugin_hook_bundles(\
-                     owner_user_id, bundle_id, spec_json, created_at_unix_ms) VALUES(?, ?, ?, ?)",
+                     owner_user_id, bundle_id, spec_json, created_at_unix_ms) VALUES($1, $2, $3, $4)",
                 )
                 .bind(&bundle.owner_user_id)
                 .bind(&bundle.bundle_id)
@@ -119,7 +97,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
              INNER JOIN local_plugin_hook_activations active \
              ON active.owner_user_id = bundles.owner_user_id \
              AND active.bundle_id = bundles.bundle_id \
-             WHERE bundles.owner_user_id = ? \
+             WHERE bundles.owner_user_id = $1 \
              ORDER BY bundles.created_at_unix_ms, bundles.bundle_id",
         )
         .bind(owner_user_id)
@@ -143,7 +121,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
         let rows = sqlx::query(
             "SELECT bundles.spec_json, bundles.created_at_unix_ms \
              FROM local_plugin_hook_bundles bundles \
-             WHERE bundles.owner_user_id = ? \
+             WHERE bundles.owner_user_id = $1 \
              ORDER BY bundles.created_at_unix_ms, bundles.bundle_id",
         )
         .bind(owner_user_id)
@@ -181,7 +159,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
         if requested.is_empty() {
             return Ok(Vec::new());
         }
-        let mut query = QueryBuilder::<Sqlite>::new(
+        let mut query = QueryBuilder::<Postgres>::new(
             "SELECT spec_json, created_at_unix_ms FROM local_plugin_hook_bundles \
              WHERE owner_user_id = ",
         );
@@ -230,7 +208,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
             ));
         }
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -238,7 +216,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
             for bundle_id in &active {
                 let exists: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM local_plugin_hook_bundles \
-                     WHERE owner_user_id = ? AND bundle_id = ?",
+                     WHERE owner_user_id = $1 AND bundle_id = $2",
                 )
                 .bind(owner_user_id)
                 .bind(bundle_id)
@@ -249,7 +227,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
                     return Err(ClientStorageError::NotFound(bundle_id.clone()));
                 }
             }
-            sqlx::query("DELETE FROM local_plugin_hook_activations WHERE owner_user_id = ?")
+            sqlx::query("DELETE FROM local_plugin_hook_activations WHERE owner_user_id = $1")
                 .bind(owner_user_id)
                 .execute(&mut *connection)
                 .await
@@ -257,7 +235,7 @@ impl LocalPluginHookBundleStore for SqliteClientStorage {
             for bundle_id in &active {
                 sqlx::query(
                     "INSERT INTO local_plugin_hook_activations(\
-                     owner_user_id, bundle_id, activated_at_unix_ms) VALUES(?, ?, ?)",
+                     owner_user_id, bundle_id, activated_at_unix_ms) VALUES($1, $2, $3)",
                 )
                 .bind(owner_user_id)
                 .bind(bundle_id)
@@ -319,7 +297,9 @@ mod tests {
 
     #[tokio::test]
     async fn immutable_bundle_is_idempotent_and_owner_scoped() {
-        let store = SqliteClientStorage::connect_memory().await.expect("store");
+        let store = PostgresClientStorage::connect_isolated()
+            .await
+            .expect("store");
         let original = bundle();
         store
             .put_plugin_hook_bundle(&command("put-1"), &original, 200)

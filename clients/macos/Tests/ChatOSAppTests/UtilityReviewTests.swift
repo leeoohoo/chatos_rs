@@ -2,7 +2,6 @@ import AppKit
 import ChatOSCore
 @testable import ChatOSApp
 import Testing
-import SQLite3
 
 struct UtilityReviewTests {
     private func directory() throws -> URL {
@@ -90,7 +89,7 @@ struct UtilityReviewTests {
         #expect(entries.map(\.id) == model.entries.map(\.id))
     }
 
-    @Test func oldSchemaMigratesWithoutLosingPinsAndRetentionRemovesOnlyExpiredRows() async throws {
+    @Test func reopenPreservesPinsAndRetentionRemovesOnlyExpiredRows() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let pinned: ClipboardHistoryEntry
@@ -100,12 +99,8 @@ struct UtilityReviewTests {
             try await store.setPinned(true, id: pinned.id)
             _ = try await store.add(payload: .text("expired"), contentHash: "old", preview: "old", sourceBundleID: nil)
         }
-        var db: OpaquePointer?
-        try #require(sqlite3_open(root.appendingPathComponent("clipboard.sqlite").path, &db) == SQLITE_OK)
-        let sql = "ALTER TABLE clipboard_entries DROP COLUMN favorite_group; UPDATE clipboard_entries SET updated_at = 1000;"
-        let status = sqlite3_exec(db, sql, nil, nil, nil)
-        sqlite3_close(db)
-        try #require(status == SQLITE_OK)
+        let db = try DesktopPostgres(at: root.appendingPathComponent("clipboard.pgstore"), component: "test", schema: "SELECT 1")
+        try db.run("UPDATE clipboard_entries SET updated_at = 1000")
         let reopened = ClipboardHistoryStore(rootURL: root)
         #expect(try await reopened.entries().count == 2)
         try await reopened.setRetention(days: 7)

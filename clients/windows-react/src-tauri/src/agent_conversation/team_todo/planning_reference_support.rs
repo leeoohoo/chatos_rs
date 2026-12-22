@@ -64,10 +64,10 @@ pub(super) fn require_todo_planning_manager_tool_binding(
               ON message.owner_user_id = delivery.owner_user_id
              AND message.id = delivery.message_id
              AND message.room_id = delivery.room_id
-            WHERE run.owner_user_id = ?1 AND run.run_id = ?2
+            WHERE run.owner_user_id = $1 AND run.run_id = $2
               AND run.status IN ('ready', 'running')
-              AND delivery.status = 'running' AND delivery.room_id = ?3
-              AND delivery.target_agent_id = ?4 AND delivery.trigger_kind != 'todo'
+              AND delivery.status = 'running' AND delivery.room_id = $3
+              AND delivery.target_agent_id = $4 AND delivery.trigger_kind != 'todo'
             "#,
             params![owner_user_id, run_id, binding.team_id, binding.agent_id],
             |row| row.get::<_, String>(0),
@@ -91,7 +91,7 @@ pub(super) fn resolve_assignee_reference(
             JOIN local_agent_profiles profile
               ON profile.owner_user_id = member.owner_user_id
              AND profile.id = member.agent_id
-            WHERE member.owner_user_id = ?1 AND member.room_id = ?2
+            WHERE member.owner_user_id = $1 AND member.room_id = $2
               AND member.status = 'active' AND profile.status = 'active'
             ORDER BY member.agent_id
             "#,
@@ -126,7 +126,7 @@ pub(super) fn resolve_team_agent_references(
             JOIN local_agent_profiles profile
               ON profile.owner_user_id = member.owner_user_id
              AND profile.id = member.agent_id
-            WHERE member.owner_user_id = ?1 AND member.room_id = ?2
+            WHERE member.owner_user_id = $1 AND member.room_id = $2
               AND member.status = 'active' AND profile.status = 'active'
             ORDER BY member.agent_id
             "#,
@@ -163,8 +163,8 @@ pub(super) fn resolve_todo_references(
 ) -> Result<Vec<String>, String> {
     let mut statement = connection
         .prepare(
-            "SELECT id, status FROM local_agent_todos WHERE owner_user_id = ?1 \
-             AND team_room_id = ?2 ORDER BY id",
+            "SELECT id, status FROM local_agent_todos WHERE owner_user_id = $1 \
+             AND team_room_id = $2 ORDER BY id",
         )
         .map_err(|_| team_todo_store_error())?;
     let rows = statement

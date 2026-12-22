@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, CreateConversationCommand, CreateTaskGraphCommand,
     GetMessageTaskGraphCommand, HostCommand, HostRequestEnvelope, HostResult,
@@ -133,7 +133,7 @@ async fn create_graph(
 #[tokio::test]
 async fn message_graph_restores_server_task_runner_root_and_cross_turn_semantics() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -320,7 +320,7 @@ async fn message_graph_restores_server_task_runner_root_and_cross_turn_semantics
 #[tokio::test]
 async fn history_observes_local_graphs_for_only_the_visible_turns_and_owner() {
     use chatos_local_agent_ports::LocalAgentTaskStore;
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::new(storage.clone());
     create_conversation(&runtime, "conv").await;
     let first = start_turn(&runtime, "conv", "turn", 1).await;
@@ -383,7 +383,7 @@ async fn history_observes_local_graphs_for_only_the_visible_turns_and_owner() {
 #[tokio::test]
 async fn message_graph_embeds_latest_task_runs_in_one_snapshot() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -493,7 +493,7 @@ async fn message_graph_embeds_latest_task_runs_in_one_snapshot() {
 }
 
 #[tokio::test]
-#[ignore = "run alone with --ignored --nocapture to count SQLx statements across SQLite worker threads"]
+#[ignore = "run alone with --ignored --nocapture to count SQLx statements across PostgreSQL worker threads"]
 async fn measure_message_graph_reads() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tracing_subscriber::prelude::*;
@@ -514,7 +514,7 @@ async fn measure_message_graph_reads() {
         .unwrap();
     for size in [10_usize, 50, 200] {
         let runtime = LocalAgentRuntime::new(Arc::new(
-            SqliteClientStorage::connect_memory().await.unwrap(),
+            PostgresClientStorage::connect_isolated().await.unwrap(),
         ));
         create_conversation(&runtime, "conv").await;
         start_turn(&runtime, "conv", "turn", 1).await;

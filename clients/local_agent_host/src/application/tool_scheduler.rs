@@ -448,7 +448,7 @@ fn envelope(prefix: &str, command: HostCommand) -> HostRequestEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         ClaimNextRunCommand, CommitStepCommand, CreateRunCommand, LocalAgentRunStatus,
         LocalAgentStepOutcome, LocalAgentToolCall, LocalAgentToolStatus,
@@ -486,7 +486,7 @@ mod tests {
     #[tokio::test]
     async fn tool_scheduler_executes_and_resumes_the_run() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -593,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn tool_scheduler_renews_claim_during_long_execution() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

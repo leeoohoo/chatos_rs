@@ -2,14 +2,14 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    decode_run, ClientStorageError, IdempotentCommand, LocalRequirementSurveyStore,
-    SqliteClientStorage, SqliteResultExt,
+    decode_run, ClientStorageError, IdempotentCommand, LocalRequirementSurveyStore, PgResultExt,
+    PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
     LocalRequirementSurvey, LocalRequirementSurveyResolution, LocalRequirementSurveyStatus,
 };
-use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
+use sqlx::{postgres::PgRow, PgConnection, Row};
 
 // Older Hosts could finish a Run while it was waiting for survey answers. An
 // explicitly publish-only survey can still accept answers after its Run ends.
@@ -21,14 +21,14 @@ const SURVEY_SELECT: &str =
          WHERE invocation.run_id = survey.source_run_id \
            AND 'local-survey-' || invocation.invocation_id = survey.survey_id \
            AND invocation.tool_name = 'requirement_survey_create' AND invocation.status = 'succeeded' \
-           AND json_extract(invocation.result_json, '$.run_state') = 'continuation_ready' \
+           AND payload_field(invocation.result_json, '$.run_state') = 'continuation_ready' \
      )) THEN 'expired' \
      ELSE survey.status END AS effective_status \
      FROM local_requirement_surveys survey JOIN local_agent_runs run \
        ON run.run_id = survey.source_run_id AND run.owner_user_id = survey.owner_user_id";
 
 pub(crate) async fn reject_resume_with_open_survey(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     run_id: &str,
 ) -> Result<(), ClientStorageError> {
     let survey_id: Option<String> = sqlx::query_scalar(
@@ -38,8 +38,8 @@ pub(crate) async fn reject_resume_with_open_survey(
           AND survey.survey_id = 'local-survey-' || invocation.invocation_id \
           AND invocation.tool_name = 'requirement_survey_create' \
           AND invocation.status = 'succeeded' \
-         WHERE survey.source_run_id = ? AND survey.status = 'open' \
-           AND json_extract(invocation.result_json, '$.run_state') IS NOT 'continuation_ready' \
+         WHERE survey.source_run_id = $1 AND survey.status = 'open' \
+           AND payload_field(invocation.result_json, '$.run_state') IS DISTINCT FROM 'continuation_ready' \
          ORDER BY survey.created_at_unix_ms, survey.survey_id LIMIT 1",
     )
     .bind(run_id)
@@ -55,7 +55,7 @@ pub(crate) async fn reject_resume_with_open_survey(
 }
 
 pub(crate) async fn delete_open_surveys_for_cancelled_run(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     run_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
@@ -64,7 +64,7 @@ pub(crate) async fn delete_open_surveys_for_cancelled_run(
     // the source conversation version in this same cancellation transaction.
     let survey_ids = sqlx::query_scalar::<_, String>(
         "SELECT survey_id FROM local_requirement_surveys \
-         WHERE source_run_id = ? AND status = 'open' ORDER BY survey_id",
+         WHERE source_run_id = $1 AND status = 'open' ORDER BY survey_id",
     )
     .bind(run_id)
     .fetch_all(&mut *database)
@@ -74,7 +74,7 @@ pub(crate) async fn delete_open_surveys_for_cancelled_run(
         write_back_main_chat_survey_status(database, &survey_id, "cancelled", now_unix_ms).await?;
     }
     Ok(sqlx::query(
-        "DELETE FROM local_requirement_surveys WHERE source_run_id = ? AND status = 'open'",
+        "DELETE FROM local_requirement_surveys WHERE source_run_id = $1 AND status = 'open'",
     )
     .bind(run_id)
     .execute(&mut *database)
@@ -84,7 +84,7 @@ pub(crate) async fn delete_open_surveys_for_cancelled_run(
 }
 
 #[async_trait]
-impl LocalRequirementSurveyStore for SqliteClientStorage {
+impl LocalRequirementSurveyStore for PostgresClientStorage {
     async fn get_requirement_plan(
         &self,
         owner: &str,
@@ -128,7 +128,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         survey: &LocalRequirementSurvey,
     ) -> Result<LocalRequirementSurvey, ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut database, command).await? {
                 return Ok(replay);
@@ -136,7 +136,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             ensure_source_context(&mut database, survey).await?;
             let existing_open_survey: Option<String> = sqlx::query_scalar(
                 "SELECT survey_id FROM local_requirement_surveys \
-                 WHERE owner_user_id = ? AND source_run_id = ? AND status = 'open' \
+                 WHERE owner_user_id = $1 AND source_run_id = $2 AND status = 'open' \
                  ORDER BY created_at_unix_ms, survey_id LIMIT 1",
             )
             .bind(&survey.owner_user_id)
@@ -156,7 +156,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
                    source_run_id, source_task_id, title, description, questions_json, \
                    answers_json, status, version, created_at_unix_ms, updated_at_unix_ms, \
                    resolved_at_unix_ms\
-                 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open', 1, ?, ?, NULL)",
+                 ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, 'open', 1, $10, $11, NULL)",
             )
             .bind(&survey.owner_user_id)
             .bind(&survey.survey_id)
@@ -189,12 +189,12 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         limit: u32,
     ) -> Result<Vec<LocalRequirementSurvey>, ClientStorageError> {
         let query = format!(
-            "SELECT * FROM ({SURVEY_SELECT}) WHERE owner_user_id = ? \
-             AND (? OR removed_at_unix_ms IS NULL) \
-             AND (? IS NULL OR project_resource_id = ?) \
-             AND (? IS NULL OR source_task_id = ?) \
-             AND (? IS NULL OR effective_status = ?) \
-             ORDER BY updated_at_unix_ms DESC, survey_id DESC LIMIT ?"
+            "SELECT * FROM ({SURVEY_SELECT}) WHERE owner_user_id = $1 \
+             AND ($2 OR removed_at_unix_ms IS NULL) \
+             AND ($3 IS NULL OR project_resource_id = $4) \
+             AND ($5 IS NULL OR source_task_id = $6) \
+             AND ($7 IS NULL OR effective_status = $8) \
+             ORDER BY updated_at_unix_ms DESC, survey_id DESC LIMIT $9"
         );
         let status = status.map(LocalRequirementSurveyStatus::as_str);
         sqlx::query(sqlx::AssertSqlSafe(query))
@@ -221,7 +221,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         survey_id: &str,
     ) -> Result<Option<LocalRequirementSurvey>, ClientStorageError> {
         let query =
-            format!("{SURVEY_SELECT} WHERE survey.owner_user_id = ? AND survey.survey_id = ?");
+            format!("{SURVEY_SELECT} WHERE survey.owner_user_id = $1 AND survey.survey_id = $2");
         sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(owner_user_id)
             .bind(survey_id)
@@ -242,14 +242,14 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         event_id: &str,
     ) -> Result<(), ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if let Some(()) = Self::replay(&mut database, command).await? {
                 return Ok(());
             }
             let run_id: Option<String> = sqlx::query_scalar(
-                "UPDATE local_requirement_surveys SET removed_at_unix_ms = ? \
-                 WHERE owner_user_id = ? AND survey_id = ? AND removed_at_unix_ms IS NULL \
+                "UPDATE local_requirement_surveys SET removed_at_unix_ms = $1 \
+                 WHERE owner_user_id = $2 AND survey_id = $3 AND removed_at_unix_ms IS NULL \
                  RETURNING source_run_id",
             )
             .bind(now_unix_ms)
@@ -271,7 +271,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             } else {
                 let exists: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM local_requirement_surveys \
-                     WHERE owner_user_id = ? AND survey_id = ?)",
+                     WHERE owner_user_id = $1 AND survey_id = $2)",
                 )
                 .bind(owner_user_id)
                 .bind(survey_id)
@@ -297,15 +297,15 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
         run_event_id: &str,
     ) -> Result<LocalRequirementSurveyResolution, ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut database, command).await? {
                 return Ok(replay);
             }
             let updated = sqlx::query(
-                "UPDATE local_requirement_surveys SET answers_json = ?, status = 'resolved', \
-                   version = ?, updated_at_unix_ms = ?, resolved_at_unix_ms = ? \
-                 WHERE owner_user_id = ? AND survey_id = ? AND status = 'open' AND version = ?",
+                "UPDATE local_requirement_surveys SET answers_json = $1, status = 'resolved', \
+                   version = $2, updated_at_unix_ms = $3, resolved_at_unix_ms = $4 \
+                 WHERE owner_user_id = $5 AND survey_id = $6 AND status = 'open' AND version = $7",
             )
             .bind(serde_json::to_string(&survey.answers)?)
             .bind(to_i64(survey.version, "survey version")?)
@@ -336,9 +336,9 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             });
             let publishes_only: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM local_agent_tool_invocations \
-                 WHERE run_id = ? AND 'local-survey-' || invocation_id = ? \
+                 WHERE run_id = $1 AND 'local-survey-' || invocation_id = $2 \
                    AND tool_name = 'requirement_survey_create' AND status = 'succeeded' \
-                   AND json_extract(result_json, '$.run_state') = 'continuation_ready')",
+                   AND payload_field(result_json, '$.run_state') = 'continuation_ready')",
             )
             .bind(&survey.source_run_id)
             .bind(&survey.survey_id)
@@ -347,12 +347,11 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             .db()?;
             if !publishes_only {
                 let resumed = sqlx::query(
-                    "UPDATE local_agent_runs SET input_json = json_set(input_json, \
-                   '$.requirement_plan_binding', json(?)), \
+                    "UPDATE local_agent_runs SET input_json = jsonb_set(input_json::jsonb, '{requirement_plan_binding}', $1::jsonb)::text, \
                    status = 'continuation_ready', version = version + 1, \
-                   continuation_input_json = ?, claim_token = NULL, claim_until_unix_ms = NULL, \
-                   updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND owner_user_id = ? AND status = 'waiting_user'",
+                   continuation_input_json = $2, claim_token = NULL, claim_until_unix_ms = NULL, \
+                   updated_at_unix_ms = $3 \
+                 WHERE run_id = $4 AND owner_user_id = $5 AND status = 'waiting_user'",
                 )
                 .bind(serde_json::to_string(&plan_binding)?)
                 .bind(serde_json::to_string(&continuation)?)
@@ -378,7 +377,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
             sqlx::query(
                 "INSERT INTO local_agent_events(\
                    event_id, run_id, event_type, payload_json, created_at_unix_ms\
-                 ) VALUES(?, ?, 'requirement_survey_resolved', ?, ?)",
+                 ) VALUES($1, $2, 'requirement_survey_resolved', $3, $4)",
             )
             .bind(run_event_id)
             .bind(&survey.source_run_id)
@@ -412,7 +411,7 @@ impl LocalRequirementSurveyStore for SqliteClientStorage {
 }
 
 pub(crate) async fn write_back_main_chat_survey_status(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     survey_id: &str,
     status: &str,
     now_unix_ms: i64,
@@ -430,7 +429,7 @@ pub(crate) async fn write_back_main_chat_survey_status(
          FROM local_requirement_surveys survey \
          JOIN local_agent_runs run ON run.run_id = survey.source_run_id \
          JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
-         WHERE survey.survey_id = ? AND run.profile_key = 'main_chat' \
+         WHERE survey.survey_id = $1 AND run.profile_key = 'main_chat' \
            AND run.owner_entity_type = 'conversation_turn' \
            AND run.owner_entity_id = turn.turn_id \
            AND turn.conversation_id = survey.source_conversation_id",
@@ -458,7 +457,7 @@ pub(crate) async fn write_back_main_chat_survey_status(
     sqlx::query(
         "INSERT INTO local_conversation_messages(\
          message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, created_at_unix_ms) \
-         VALUES(?, ?, ?, ?, 'assistant', ?, ?, ?) \
+         VALUES($1, $2, $3, $4, 'assistant', $5, $6, $7) \
          ON CONFLICT(message_id) DO UPDATE SET content_json = excluded.content_json"
     ).bind(&message_id).bind(&conversation_id).bind(&turn_id).bind(ordinal)
         .bind(serde_json::to_string(&content)?)
@@ -487,19 +486,19 @@ pub(crate) async fn write_back_main_chat_survey_status(
     )
     .await?;
     if status != "cancelled" {
-        sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? WHERE conversation_id = ?")
+        sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 WHERE conversation_id = $2")
             .bind(now_unix_ms).bind(conversation_id).execute(&mut *database).await.db()?;
     }
     Ok(())
 }
 
 async fn ensure_source_context(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     survey: &LocalRequirementSurvey,
 ) -> Result<(), ClientStorageError> {
     let row = sqlx::query(
         "SELECT owner_user_id, owner_entity_type, owner_entity_id, input_json, status \
-         FROM local_agent_runs WHERE run_id = ?",
+         FROM local_agent_runs WHERE run_id = $1",
     )
     .bind(&survey.source_run_id)
     .fetch_optional(&mut *database)
@@ -516,8 +515,8 @@ async fn ensure_source_context(
         "waiting_tool_result" => {
             let matching_tool: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM local_agent_tool_invocations \
-                 WHERE run_id = ? AND tool_name = 'requirement_survey_create' \
-                   AND status = 'running' AND ('local-survey-' || invocation_id) = ?",
+                 WHERE run_id = $1 AND tool_name = 'requirement_survey_create' \
+                   AND status = 'running' AND ('local-survey-' || invocation_id) = $2",
             )
             .bind(&survey.source_run_id)
             .bind(&survey.survey_id)
@@ -559,7 +558,7 @@ async fn ensure_source_context(
             && row.try_get::<String, _>("owner_entity_type").db()? == "conversation_turn";
         let internal_conversation: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM local_conversations \
-             WHERE owner_user_id = ? AND conversation_id = ? AND resource_kind IS NULL",
+             WHERE owner_user_id = $1 AND conversation_id = $2 AND resource_kind IS NULL",
         )
         .bind(&survey.owner_user_id)
         .bind(&survey.source_conversation_id)
@@ -574,9 +573,9 @@ async fn ensure_source_context(
     } else {
         let resource_binding: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM local_conversations \
-             WHERE owner_user_id = ? AND conversation_id = ? \
+             WHERE owner_user_id = $1 AND conversation_id = $2 \
                AND CASE WHEN resource_kind = 'project' THEN resource_id \
-                        ELSE 'conversation:' || conversation_id END = ?",
+                        ELSE 'conversation:' || conversation_id END = $3",
         )
         .bind(&survey.owner_user_id)
         .bind(&survey.source_conversation_id)
@@ -602,7 +601,7 @@ async fn ensure_source_context(
     Ok(())
 }
 
-fn decode_survey(row: &SqliteRow) -> Result<LocalRequirementSurvey, ClientStorageError> {
+fn decode_survey(row: &PgRow) -> Result<LocalRequirementSurvey, ClientStorageError> {
     Ok(LocalRequirementSurvey {
         owner_user_id: row.try_get("owner_user_id").db()?,
         survey_id: row.try_get("survey_id").db()?,
@@ -627,11 +626,11 @@ fn decode_survey(row: &SqliteRow) -> Result<LocalRequirementSurvey, ClientStorag
 }
 
 async fn survey_write_conflict(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     owner_user_id: &str,
     survey_id: &str,
 ) -> Result<ClientStorageError, ClientStorageError> {
-    let row = sqlx::query("SELECT status, version FROM local_requirement_surveys WHERE owner_user_id = ? AND survey_id = ?")
+    let row = sqlx::query("SELECT status, version FROM local_requirement_surveys WHERE owner_user_id = $1 AND survey_id = $2")
         .bind(owner_user_id)
         .bind(survey_id)
         .fetch_optional(&mut *database)
@@ -649,7 +648,7 @@ async fn survey_write_conflict(
 
 fn to_i64(value: u64, name: &str) -> Result<i64, ClientStorageError> {
     i64::try_from(value)
-        .map_err(|_| ClientStorageError::InvalidState(format!("{name} exceeds SQLite INTEGER")))
+        .map_err(|_| ClientStorageError::InvalidState(format!("{name} exceeds PostgreSQL INTEGER")))
 }
 
 fn to_u64(value: i64, name: &str) -> Result<u64, ClientStorageError> {

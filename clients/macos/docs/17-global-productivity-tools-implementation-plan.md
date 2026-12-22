@@ -81,7 +81,7 @@ GlobalUtilityCoordinator
 
 新增 `GlobalUtilityCoordinator`，由 `AppModel` 持有并通过幂等的 `startGlobalUtilitiesIfNeeded()` 启动，方式与当前宠物悬浮协调器一致。后续若全局能力继续增多，再迁移到 `NSApplicationDelegate`，本期不需要同时重构应用入口。
 
-Coordinator 只负责生命周期和跨模块编排，不直接实现截图编码、SQLite、模糊搜索或窗口布局。
+Coordinator 只负责生命周期和跨模块编排，不直接实现截图编码、PostgreSQL、模糊搜索或窗口布局。
 
 建议成员：
 
@@ -134,7 +134,7 @@ Sources/ChatOSApp/Features/GlobalUtilities/HotKeys/
 - `CoreMedia`
 - `CoreVideo`
 - `UniformTypeIdentifiers`
-- `SQLite3`
+- 内置 PostgreSQL 运行时和 `libpq`
 
 实际链接项以编译结果为准；系统框架可以按实现文件 import 后再缩减显式 linker settings。
 
@@ -539,10 +539,10 @@ struct ClipboardHistoryEntry {
 }
 ```
 
-使用 SQLite 持久化元数据，开启 WAL。数据库位置：
+剪贴板元数据保存在本机 PostgreSQL 中。以下路径用于选择 schema，磁盘上不创建同名数据库文件。
 
 ```text
-~/Library/Application Support/ChatOS/ClipboardHistory/clipboard.sqlite
+~/Library/Application Support/ChatOS/ClipboardHistory/clipboard.pgstore
 ```
 
 大图片和复杂 payload 单独存放在同目录的 `Payloads/`，数据库只保存相对路径和摘要，避免数据库快速膨胀。
@@ -843,7 +843,7 @@ Tests/ChatOSAppTests/（如后续建立 App target 测试）
 
 现有文件需要调整：
 
-- `Package.swift`：增加系统框架和 SQLite 链接。
+- 打包时包含 PostgreSQL 运行时和 `libpq`，主程序按包内路径加载客户端库。
 - `ChatOSApp.swift`：启动全局工具协调器。
 - `AppModel.swift`：持有 coordinator、提供统一搜索导航入口，不承载四个功能的细粒度状态。
 - `SettingsView.swift`：增加“全局工具”设置 destination。
@@ -889,7 +889,7 @@ Tests/ChatOSAppTests/（如后续建立 App target 测试）
 ### 阶段 D：剪贴板历史
 
 - [ ] 实现 changeCount monitor 和敏感类型过滤。
-- [ ] 实现 SQLite store、payload 文件和清理策略。
+- [ ] 实现 PostgreSQL store、payload 文件和清理策略。
 - [ ] 实现剪贴板 Panel、过滤、恢复、删除和 pin。
 - [ ] 恢复前台应用。
 - [ ] 可选实现辅助功能授权下的自动粘贴。

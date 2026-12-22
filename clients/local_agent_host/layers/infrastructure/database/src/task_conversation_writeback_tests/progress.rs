@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn progress_summary_four_tasks_start_on_claim_update_in_place_and_deliver_full_synthesis() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn =
         create_callback_conversation(&storage, "progress", "验收财务项目并交付完整综合结论").await;
     let mut tasks = vec![
@@ -250,7 +250,7 @@ fn completed_result_detail_uses_the_report_without_keyword_filtering() {
 
 #[tokio::test]
 async fn progress_summary_failed_synthesis_falls_back_then_retry_delivers_new_generation() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn = create_callback_conversation(
         &storage,
         "progress-retry",

@@ -303,7 +303,7 @@ fn validate_image_signature(mime_type: &str, data: &[u8]) -> Result<(), LocalAge
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         CreateNotepadFolderCommand, CreateNotepadNoteCommand, GetNotepadNoteCommand,
         HostRequestEnvelope, ListNotepadFoldersCommand, ListNotepadNotesCommand,
@@ -339,7 +339,7 @@ mod tests {
     #[tokio::test]
     async fn notepad_lifecycle_is_owner_scoped_and_versioned() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

@@ -1,6 +1,6 @@
 #[allow(clippy::too_many_arguments)]
 async fn project_user_message_to_memory(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     conversation_id: &str,
     turn_id: &str,
@@ -30,7 +30,7 @@ async fn project_user_message_to_memory(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn project_conversation_message_to_memory(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     conversation_id: &str,
     turn_id: &str,
@@ -45,7 +45,7 @@ pub(crate) async fn project_conversation_message_to_memory(
     created_at_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
     let source_id = sqlx::query_scalar::<_, String>(
-        "SELECT source_id FROM local_memory_projection_config WHERE owner_user_id = ?",
+        "SELECT source_id FROM local_memory_projection_config WHERE owner_user_id = $1",
     )
     .bind(&run.owner_user_id)
     .fetch_optional(&mut *connection)
@@ -168,7 +168,7 @@ pub(crate) async fn project_conversation_message_to_memory(
 }
 
 async fn conversation_projection_agent_identity(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     conversation_id: &str,
 ) -> Result<(String, Option<String>), ClientStorageError> {
@@ -188,7 +188,7 @@ async fn conversation_projection_agent_identity(
     // Runs: Contact resource IDs are Agent IDs, while project chat is Jiguli.
     let resource = sqlx::query(
         "SELECT resource_kind, resource_id, title FROM local_conversations \
-         WHERE conversation_id = ? AND owner_user_id = ?",
+         WHERE conversation_id = $1 AND owner_user_id = $2",
     )
     .bind(conversation_id)
     .bind(&run.owner_user_id)

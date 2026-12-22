@@ -1,6 +1,6 @@
 #[tokio::test]
 async fn failed_and_expired_claims_are_retryable_after_their_deadline() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -71,7 +71,7 @@ async fn failed_and_expired_claims_are_retryable_after_their_deadline() {
 
 #[tokio::test]
 async fn claim_and_expired_lease_recovery_are_tenant_scoped() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     for (record_id, tenant_id) in [("other", "user-2"), ("owned", "user-1")] {
@@ -110,7 +110,7 @@ async fn claim_and_expired_lease_recovery_are_tenant_scoped() {
 
 #[tokio::test]
 async fn sync_status_is_scoped_and_never_exposes_payloads() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     for (record_id, tenant_id, now) in [
@@ -188,7 +188,7 @@ async fn sync_status_is_scoped_and_never_exposes_payloads() {
 
 #[tokio::test]
 async fn mutable_program_projection_rearms_a_synced_record_with_new_content() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let first = json!({
@@ -245,7 +245,7 @@ async fn mutable_program_projection_rearms_a_synced_record_with_new_content() {
 
 #[tokio::test]
 async fn invalid_json_is_isolated_atomically_and_does_not_block_the_next_record() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .configure_memory_projection("alice", "device", 1)
         .await
@@ -275,9 +275,8 @@ async fn invalid_json_is_isolated_atomically_and_does_not_block_the_next_record(
             .len(),
         1
     );
-    sqlx::query(
-        "CREATE TRIGGER fail_quarantine BEFORE INSERT ON local_memory_quarantine
-        BEGIN SELECT RAISE(ABORT, 'unavailable'); END",
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_quarantine() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'unavailable'; END; $$; CREATE TRIGGER fail_quarantine BEFORE INSERT ON local_memory_quarantine FOR EACH ROW  EXECUTE FUNCTION fail_quarantine()",
     )
     .execute(&storage.pool)
     .await
@@ -294,7 +293,7 @@ async fn invalid_json_is_isolated_atomically_and_does_not_block_the_next_record(
             .pending_count,
         2
     );
-    sqlx::query("DROP TRIGGER fail_quarantine")
+    sqlx::query("DROP TRIGGER fail_quarantine ON local_memory_quarantine")
         .execute(&storage.pool)
         .await
         .unwrap();
@@ -336,7 +335,7 @@ async fn invalid_json_is_isolated_atomically_and_does_not_block_the_next_record(
 
 #[tokio::test]
 async fn pruning_after_clock_rollback_preserves_the_new_receipt_and_stays_bounded() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     sqlx::query(
         "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
         INSERT INTO local_memory_outbox(record_id,tenant_id,source_id,thread_id,payload_json,status,

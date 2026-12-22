@@ -506,7 +506,7 @@ pub fn decode_response(frame: &[u8]) -> Result<HostResponseEnvelope, HostTranspo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         HostCommand, HostRequestEnvelope, HostResult, LOCAL_AGENT_PROTOCOL_VERSION,
     };
@@ -584,7 +584,7 @@ mod tests {
     #[tokio::test]
     async fn framed_ipc_serves_health_over_multiple_messages() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

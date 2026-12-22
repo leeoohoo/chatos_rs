@@ -39,6 +39,15 @@ for component in "$VOICE_WORKER" "$APP_PATH/Contents/Frameworks/libonnxruntime.1
   codesign --verify --strict "$component"
   lipo -verify_arch arm64 "$component"
 done
+PG_HOME="$APP_PATH/Contents/Resources/Tools/darwin-arm64/postgresql"
+for component in "$APP_PATH/Contents/MacOS/chatos_desktop_postgres" "$PG_HOME"/bin/{initdb,pg_ctl,postgres} "$PG_HOME"/lib/**/*.dylib; do
+  codesign --verify --strict "$component"
+  lipo -verify_arch arm64 "$component"
+done
+for resource in "$PG_HOME/lib/libpq.5.dylib" "$PG_HOME/lib/postgresql/plpgsql.dylib" "$PG_HOME/share/postgresql/postgres.bki" \
+    "$APP_PATH"/Contents/Resources/ChatOSSwift_ChatOSCore.bundle/{AgentGroupChat,ProjectRegistry}.sql; do
+  [[ -s "$resource" ]] || { echo "Missing PostgreSQL resource: $resource" >&2; exit 1; }
+done
 PLUGIN_PROCESS_LIST="$APP_PATH/Contents/Resources/Tools/darwin-arm64/ps"
 APP_ICON="$APP_PATH/Contents/Resources/ChatOS.icns"
 if [[ ! -f "$INFO_PLIST" || ! -x "$EXECUTABLE" || ! -x "$LOCAL_AGENT_HOST" || ! -x "$MEDIA_WORKER" || ! -x "$CODE_READ_WORKER" || ! -x "$AGENT_WORKER" || ! -x "$PLUGIN_PROCESS_LIST" || ! -f "$APP_ICON" ]]; then
@@ -170,6 +179,7 @@ if [[ "$RUN_LAUNCH_SMOKE" == "1" ]]; then
     exit 1
   fi
   env \
+    HOME="$SMOKE_ROOT" \
     CFFIXED_USER_HOME="$SMOKE_ROOT" \
     CHATOS_BUILD_SMOKE_TEST=1 \
     CHATOS_BUILD_SMOKE_TEST_EXIT_AFTER_SECONDS=6 \

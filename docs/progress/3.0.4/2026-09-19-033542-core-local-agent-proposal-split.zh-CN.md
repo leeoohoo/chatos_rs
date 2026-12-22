@@ -21,7 +21,7 @@
 - Proposal 状态 raw value 不变。
 - draft/entity 的属性、初始化器、默认值、验证、审批结果和 Codable 契约不变。
 - `LocalAgentPermission` 规则不变。
-- Store、SQLite、Tool Provider、Scheduler 和 UI 行为不变。
+- Store、数据库、Tool Provider、Scheduler 和 UI 行为不变。
 - 除新文件所需的 `Foundation` 导入外，移动声明与原声明逐字一致。
 
 ## 验证结果
@@ -32,14 +32,14 @@
 - 定向测试：43 个测试，0 失败：
   - `AgentGroupChatCodableContractTests`
   - `LocalAgentDraftTests`
-  - `SQLiteAgentGroupChatStoreTests`
+  - 群聊存储测试组
   - `LocalAgentChatToolProviderTests`
 - `swift test --package-path clients/macos`：退出码 0；完整 macOS Swift 测试通过，App target 105 个测试中 1 个按设计 opt-in 跳过、0 失败。
 
 ## 剩余风险
 
 - 本轮为声明纯移动，风险主要是后续新增类型仍写回聚合文件；需要在后续拆分中保持领域边界。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

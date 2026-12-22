@@ -14,7 +14,7 @@ impl AgentConversationStore {
             let mut statement = connection
                 .prepare(
                     "SELECT id, name FROM local_agent_profiles \
-                     WHERE owner_user_id = ?1 AND status = 'active' ORDER BY name, id",
+                     WHERE owner_user_id = $1 AND status = 'active' ORDER BY name, id",
                 )
                 .map_err(|_| team_todo_store_error())?;
             let rows = statement
@@ -40,7 +40,7 @@ impl AgentConversationStore {
                     LEFT JOIN local_agent_profiles profile
                       ON profile.owner_user_id = member.owner_user_id
                      AND profile.id = member.agent_id AND profile.status = 'active'
-                    WHERE room.owner_user_id = ?1 AND room.status = 'active'
+                    WHERE room.owner_user_id = $1 AND room.status = 'active'
                       AND room.conversation_kind = 'project_team'
                     ORDER BY room.created_at_unix_ms, room.id,
                              member.joined_at_unix_ms, member.agent_id

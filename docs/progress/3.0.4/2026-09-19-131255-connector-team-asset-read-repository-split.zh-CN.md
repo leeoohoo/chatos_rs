@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Team Asset 读取 Repository
 
 - 时间：2026-09-19 13:12:55（Asia/Shanghai）
-- 本轮目标：保持 Team Asset、Revision 与 Todo Snapshot 查询行为和 statement 计数不变，建立 Team Asset 聚合根的 SQLite repository 读取边界。
+- 本轮目标：保持 Team Asset、Revision 与 Todo Snapshot 查询行为和 statement 计数不变，建立 Team Asset 聚合根的数据库 repository 读取边界。
 - 起始提交：`81da2619e`
 - 代码提交：`4446ad5b5`
 
@@ -16,7 +16,7 @@
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatRowMapper.swift`
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentTeamAssetRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -44,7 +44,7 @@
 - Team Asset 的 upsert/archive SQL 和 Revision 写入仍由 facade 编排。
 - Todo、Proposal、Delivery 与 Run 聚合根尚未建立 repository 读取边界。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

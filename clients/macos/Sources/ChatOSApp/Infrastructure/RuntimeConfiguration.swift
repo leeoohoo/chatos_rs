@@ -95,28 +95,9 @@ enum RuntimeConfiguration {
         )
     }
 
-    /// Keep the database, WAL, attachments and HookData together. A disconnected
-    /// external volume must not silently create an empty profile on the system disk.
+    /// Stable schema identifier and attachment root, independent of any database file.
     static func localAgentDatabase(in root: URL) -> URL {
-        func database(_ directory: String) -> URL {
-            root.appendingPathComponent(directory, isDirectory: true)
-                .appendingPathComponent("local-agent.sqlite3", isDirectory: false)
-        }
-        func hasStore(_ url: URL) -> Bool {
-            let files = FileManager.default
-            do {
-                _ = try files.attributesOfItem(atPath: url.path)
-                return true
-            } catch CocoaError.fileReadNoSuchFile {
-                return (try? files.destinationOfSymbolicLink(atPath: url.deletingLastPathComponent().path)) != nil
-            } catch {
-                // Let the Host report permission and other storage failures.
-                return true
-            }
-        }
-        let device = database("DeviceAgent")
-        let existing = database("LocalAgent")
-        return hasStore(device) || !hasStore(existing) ? device : existing
+        root.appendingPathComponent("DeviceAgent/local-agent.pgstore", isDirectory: false)
     }
 
     static var contactConversationID: String {

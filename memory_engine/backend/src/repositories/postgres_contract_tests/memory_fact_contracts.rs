@@ -307,28 +307,28 @@ async fn lexical_retrieval_handles_chinese_and_enforces_thread_project_agent_sco
             "thread",
             thread_id.as_str(),
             Some("project:alpha"),
-            "open_items storage.database 当前数据库使用 sqlite",
+            "open_items storage.database 当前数据库使用 postgresql",
         ),
         (
             "project-alpha",
             "project",
             "project:alpha",
             Some("project:alpha"),
-            "decisions storage.database 项目数据库采用 sqlite",
+            "decisions storage.database 项目数据库采用 postgresql",
         ),
         (
             "project-beta",
             "project",
             "project:beta",
             Some("project:beta"),
-            "decisions storage.database 另一个项目数据库采用 sqlite",
+            "decisions storage.database 另一个项目数据库采用 postgresql",
         ),
         (
             "agent",
             "agent",
             subject.as_str(),
             None,
-            "stable_preferences storage.database agent 偏好 sqlite",
+            "stable_preferences storage.database agent 偏好 postgresql",
         ),
     ] {
         insert_fact(
@@ -353,7 +353,7 @@ async fn lexical_retrieval_handles_chinese_and_enforces_thread_project_agent_sco
         &thread_id,
         "project:alpha",
         std::slice::from_ref(&subject),
-        "数据库 sqlite",
+        "数据库 postgresql",
         20,
     )
     .await

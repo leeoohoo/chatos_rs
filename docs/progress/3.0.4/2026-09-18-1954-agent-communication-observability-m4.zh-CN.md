@@ -7,7 +7,7 @@
 
 ## 实际改动
 
-1. 新增账户隔离的 `local_agent_communication_metrics` 聚合表和 SQLite schema 24 迁移。
+1. 新增账户隔离的 `local_agent_communication_metrics` 聚合表和数据库结构 24 迁移。
 2. 记录四个发送工具的正文字符数分布，分桶为 0～300、301～800、801～2,000 和 2,001 以上；超过 2,000 字符时同时记录 `message_too_long` 拒绝原因。
 3. 记录 `chat_document_create` 的成功、空内容、过大、数量上限、Run 总量上限、名称/标题无效和本地存储失败结果，并聚合文档字节数。
 4. 记录 artifact 上传成功/失败及字节数，保留离线 outbox 和重试语义不变。

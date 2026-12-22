@@ -5,8 +5,8 @@ use super::{
     preferences::{tests_support::memory_preferences, ProjectRunEnvironmentMutation},
     runtime::{test_scope, ProjectRunManager},
 };
+use crate::postgres::params;
 use crate::workspace_index::open_project_registry;
-use rusqlite::params;
 use serde_json::json;
 use std::{fs, path::Path, time::Duration};
 
@@ -115,13 +115,13 @@ fn resolved_projection_enforces_owner_project_workspace_and_hides_absolute_paths
     let project = tempfile::tempdir().unwrap();
     let connector = app_data.path().join("NativeConnector");
     fs::create_dir_all(&connector).unwrap();
-    let connection = open_project_registry(&connector.join("Projects.sqlite3")).unwrap();
+    let connection = open_project_registry(&connector.join("Projects.pgstore")).unwrap();
     connection
         .execute(
             "INSERT INTO local_project_records(\
              id, owner_user_id, name, description, workspace_id, relative_root, \
              revision, status, created_at_unix_ms, updated_at_unix_ms\
-             ) VALUES (?1, ?2, 'Project', '', ?3, '', 1, 'active', 1, 1)",
+             ) VALUES ($1, $2, 'Project', '', $3, '', 1, 'active', 1, 1)",
             params!["project", "owner", "workspace"],
         )
         .unwrap();

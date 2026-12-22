@@ -263,12 +263,13 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
         .await
         .unwrap_err();
     assert!(error.to_string().contains("has not been confirmed"));
-    let partial_bindings: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE graph_id = ?")
-            .bind(&mixed.graph_id)
-            .fetch_one(&storage.pool)
-            .await
-            .unwrap();
+    let partial_bindings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_plan_execution_bindings WHERE graph_id = $1",
+    )
+    .bind(&mixed.graph_id)
+    .fetch_one(&storage.pool)
+    .await
+    .unwrap();
     assert_eq!(partial_bindings, 0);
     assert_eq!(
         storage
@@ -350,7 +351,7 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
         .unwrap();
     assert!(independent.input.get("requirement_plan").is_none());
     let revisions: Vec<i64> = sqlx::query_scalar(
-        "SELECT revision FROM local_plan_execution_bindings WHERE graph_id = ? ORDER BY revision",
+        "SELECT revision FROM local_plan_execution_bindings WHERE graph_id = $1 ORDER BY revision",
     )
     .bind(&mixed.graph_id)
     .fetch_all(&storage.pool)

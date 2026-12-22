@@ -68,7 +68,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
     func testProviderReadsScopedContextAndCompletesDeliveryBySendingMessage() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let first = try await store.createAgent(
             ownerUserID: "alice",
             draft: .init(

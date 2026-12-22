@@ -114,7 +114,7 @@ extension NativeLocalConnectorService {
                 ? service.sendGuidance(command)
                 : service.sendNewTurn(command))
         } catch {
-            // SQLite rejects a second insert of the same user message atomically. If
+            // Postgres rejects a second insert of the same user message atomically. If
             // the first receipt was lost, acknowledge only an exact persisted match.
             guard request.clientMessageID != nil, state.user?.id == ownerUserID,
                   let detail = try? await requireCompanionConversationClient().snapshot(

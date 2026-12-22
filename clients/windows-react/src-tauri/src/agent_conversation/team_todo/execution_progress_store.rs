@@ -58,7 +58,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let binding = load_agent_asset_tool_binding(&transaction, owner_user_id, run_id)?;
         let todo_id =
@@ -101,7 +101,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let binding = load_agent_asset_tool_binding(&transaction, owner_user_id, run_id)?;
         let todo_id = binding
@@ -111,7 +111,7 @@ impl AgentConversationStore {
         let (agent_id, status, plan_json): (String, String, String) = transaction
             .query_row(
                 "SELECT agent_id, status, execution_plan_json FROM local_agent_todos \
-                 WHERE owner_user_id = ?1 AND team_room_id = ?2 AND id = ?3",
+                 WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3",
                 params![owner_user_id, binding.team_id, todo_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -159,13 +159,13 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_todos
-                SET status = ?1,
-                    blocked_reason = CASE WHEN ?1 = 'blocked' THEN ?2 ELSE '' END,
-                    result = CASE WHEN ?1 = 'completed' THEN ?2 ELSE '' END,
+                SET status = $1,
+                    blocked_reason = CASE WHEN $1 = 'blocked' THEN $2 ELSE '' END,
+                    result = CASE WHEN $1 = 'completed' THEN $2 ELSE '' END,
                     updated_at_unix_ms = CASE
-                      WHEN updated_at_unix_ms >= ?3 THEN updated_at_unix_ms + 1 ELSE ?3 END
-                WHERE owner_user_id = ?4 AND team_room_id = ?5 AND id = ?6
-                  AND agent_id = ?7 AND status = 'in_progress'
+                      WHEN updated_at_unix_ms >= $3 THEN updated_at_unix_ms + 1 ELSE $3 END
+                WHERE owner_user_id = $4 AND team_room_id = $5 AND id = $6
+                  AND agent_id = $7 AND status = 'in_progress'
                 "#,
                 params![
                     target_status,

@@ -2,13 +2,12 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    conversation_store::decode_conversation, ClientStorageError, SqliteClientStorage,
-    SqliteResultExt,
+    conversation_store::decode_conversation, ClientStorageError, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::LocalConversationPage;
 
 pub(super) async fn list_conversations(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     before_updated_at_unix_ms: Option<i64>,
     before_conversation_id: Option<&str>,
@@ -30,7 +29,8 @@ pub(super) async fn list_conversations(
          updated_at_unix_ms FROM local_conversations WHERE owner_user_id = ?{cursor_filter} \
          ORDER BY updated_at_unix_ms DESC, conversation_id ASC LIMIT ?"
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner_user_id);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(crate::schema::number_parameters(&sql)))
+        .bind(owner_user_id);
     if let (Some(timestamp), Some(conversation_id)) =
         (before_updated_at_unix_ms, before_conversation_id)
     {

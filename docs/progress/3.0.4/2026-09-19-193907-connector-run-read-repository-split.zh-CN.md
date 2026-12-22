@@ -16,7 +16,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentRunRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -45,7 +45,7 @@
 - Run 写入、状态迁移和 Delivery 一致性检查继续由 facade 持有；本轮未移动这些业务行为。
 - macOS 阶段 1 仍需进行退出条件审计，确认职责清单、历史数据库读取、快照和循环依赖证据完整后才能进入阶段 2。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

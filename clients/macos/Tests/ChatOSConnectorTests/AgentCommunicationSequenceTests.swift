@@ -1,6 +1,6 @@
+import ChatOSCore
 import ChatOSConnector
 import Foundation
-import SQLite3
 import XCTest
 
 final class AgentCommunicationSequenceTests: XCTestCase {
@@ -13,7 +13,7 @@ final class AgentCommunicationSequenceTests: XCTestCase {
     func testMultipleDocumentFreeMessagesCrossingLimitProduceOnePrivacySafeSignal() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let fingerprint = String(repeating: "a", count: 64)
 
         try await store.recordAgentMessageSent(
@@ -45,28 +45,14 @@ final class AgentCommunicationSequenceTests: XCTestCase {
         XCTAssertEqual(metric.totalValue, 2)
         XCTAssertEqual(metric.maximumValue, 2)
 
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-        defer { sqlite3_close(database) }
-        var statement: OpaquePointer?
-        XCTAssertEqual(
-            sqlite3_prepare_v2(
-                database,
-                "SELECT run_fingerprint,character_count,document_count FROM local_agent_message_sequence_events ORDER BY sequence",
-                -1,
-                &statement,
-                nil
-            ),
-            SQLITE_OK
-        )
-        defer { sqlite3_finalize(statement) }
-        var rows = 0
-        while sqlite3_step(statement) == SQLITE_ROW {
-            rows += 1
-            let fingerprintCString = try XCTUnwrap(sqlite3_column_text(statement, 0))
-            XCTAssertEqual(String(cString: fingerprintCString), fingerprint)
-            XCTAssertGreaterThan(sqlite3_column_int64(statement, 1), 0)
-            XCTAssertEqual(sqlite3_column_int64(statement, 2), 0)
+        let db = try DesktopPostgres(at: url, component: "agent_group_chat",
+            schema: DesktopPostgres.schemaResource("AgentGroupChat"))
+        let entries = try db.run("SELECT run_fingerprint,character_count,document_count FROM local_agent_message_sequence_events ORDER BY sequence")
+        let rows = entries.count
+        for entry in entries {
+            XCTAssertEqual(entry.text(0), fingerprint)
+            XCTAssertGreaterThan(entry.integer(1), 0)
+            XCTAssertEqual(entry.integer(2), 0)
         }
         XCTAssertEqual(rows, 3)
     }
@@ -74,7 +60,7 @@ final class AgentCommunicationSequenceTests: XCTestCase {
     func testDocumentOrExpiredWindowDoesNotFlagMessageSequence() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let withDocument = String(repeating: "b", count: 64)
         try await store.recordAgentMessageSent(
             ownerUserID: "owner-a",

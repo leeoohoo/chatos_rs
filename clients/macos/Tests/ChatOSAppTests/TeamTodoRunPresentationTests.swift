@@ -41,7 +41,7 @@ final class TeamTodoRunPresentationTests: XCTestCase {
         XCTAssertEqual(presentations["todo-1"]?.committedPaths, ["new.swift"])
     }
 
-    func testBuildsPresentationFromSQLiteSummaryWithoutFullRun() {
+    func testBuildsPresentationFromPostgresSummaryWithoutFullRun() {
         let runID = UUID()
         let presentations = TeamTodoRunPresentation.presentationsByTodoID(summaries: [
             .init(

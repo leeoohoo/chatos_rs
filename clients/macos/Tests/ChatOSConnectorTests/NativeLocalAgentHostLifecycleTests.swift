@@ -3,14 +3,13 @@ import ChatOSCore
 import ChatOSWorkerRuntime
 import Darwin
 import Foundation
-import SQLite3
 import XCTest
 
 final class NativeLocalAgentHostLifecycleTests: XCTestCase {
     func testDefaultStartupTimeoutAllowsLargeDatabaseMigration() {
         let configuration = NativeLocalAgentHostConfiguration(
             executableURL: URL(fileURLWithPath: "/tmp/chatos_local_agent_host"),
-            databaseURL: URL(fileURLWithPath: "/tmp/local-agent.sqlite3")
+            databaseURL: URL(fileURLWithPath: "/tmp/local-agent.pgstore")
         )
 
         XCTAssertEqual(configuration.startupTimeout, .seconds(10 * 60))
@@ -25,7 +24,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         let wrapper = try delayedHostWrapper(realExecutable: executable, root: root)
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: wrapper.executable,
-            databaseURL: root.appendingPathComponent("agent.sqlite3"),
+            databaseURL: root.appendingPathComponent("agent.pgstore"),
             startupTimeout: .seconds(10),
             maximumConcurrentWorkItems: 3,
             initialConcurrentWorkItems: 2
@@ -71,7 +70,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         let lifecycle = NativeLocalAgentHostLifecycle(
             configuration: .init(
                 executableURL: executable,
-                databaseURL: root.appendingPathComponent("agent.sqlite3"),
+                databaseURL: root.appendingPathComponent("agent.pgstore"),
                 memorySourceID: "test-local-agent",
                 maximumConcurrentWorkItems: 4
             ),
@@ -135,7 +134,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         let wrapper = try delayedHostWrapper(realExecutable: executable, root: root)
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: wrapper.executable,
-            databaseURL: root.appendingPathComponent("agent.sqlite3"),
+            databaseURL: root.appendingPathComponent("agent.pgstore"),
             startupTimeout: .seconds(10),
             memorySourceID: "test-local-agent"
         ))
@@ -191,7 +190,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
             .appendingPathComponent("chatos-recovery-signal-\(UUID().uuidString)")
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: root.appendingPathComponent("missing-host"),
-            databaseURL: root.appendingPathComponent("agent.sqlite3"),
+            databaseURL: root.appendingPathComponent("agent.pgstore"),
             startupTimeout: .milliseconds(100)
         ))
         let command = try JSONSerialization.data(withJSONObject: ["type": "health"])
@@ -224,7 +223,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: executable,
-            databaseURL: root.appendingPathComponent("agent.sqlite3"),
+            databaseURL: root.appendingPathComponent("agent.pgstore"),
             memorySourceID: "test-local-agent"
         ))
         do {
@@ -377,7 +376,7 @@ final class NativeLocalAgentHostLifecycleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: executable,
-            databaseURL: root.appendingPathComponent("local-agent.sqlite3"),
+            databaseURL: root.appendingPathComponent("local-agent.pgstore"),
             startupTimeout: .seconds(10),
             requestTimeoutMilliseconds: 500,
             memorySourceID: "test-local-agent"

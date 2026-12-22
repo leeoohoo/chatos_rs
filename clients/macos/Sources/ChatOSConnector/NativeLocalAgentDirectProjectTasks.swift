@@ -2,7 +2,6 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 import OSLog
-import SQLite3
 
 struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let graphID: String
@@ -35,12 +34,13 @@ struct LocalAgentDirectTaskPublication: Sendable {
     let finished: Bool
 }
 
-extension SQLiteAgentGroupChatStore {
+extension PostgresAgentGroupChatStore {
     func saveDirectTaskRequest(_ request: LocalAgentDirectTaskRequest) throws {
         let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
         try execute("""
-            INSERT OR IGNORE INTO local_agent_direct_task_dispatches(owner_user_id, graph_id, request_json)
+            INSERT INTO local_agent_direct_task_dispatches(owner_user_id, graph_id, request_json)
             VALUES (?, ?, ?)
+            ON CONFLICT DO NOTHING
             """, [.text(request.source.ownerUserID), .text(request.graphID), .text(json)])
     }
 
@@ -58,16 +58,16 @@ extension SQLiteAgentGroupChatStore {
             FROM local_agent_direct_task_dispatches dispatch
             JOIN project_agent_messages message
               ON message.owner_user_id = dispatch.owner_user_id
-             AND message.id = json_extract(dispatch.request_json, '$.source.triggerMessageID')
-             AND message.room_id = json_extract(dispatch.request_json, '$.source.roomID')
-            WHERE dispatch.owner_user_id = ? AND json_extract(dispatch.request_json, '$.source.agentID') = ?
+             AND message.id = (dispatch.request_json::json #>> '{source,triggerMessageID}')
+             AND message.room_id = (dispatch.request_json::json #>> '{source,roomID}')
+            WHERE dispatch.owner_user_id = ? AND (dispatch.request_json::json #>> '{source,agentID}') = ?
             ORDER BY dispatch.finished ASC, message.created_at_unix_ms DESC, dispatch.graph_id DESC
             LIMIT 30
             """, [.text(ownerUserID), .text(agentID)]) { statement in
                 let request = try JSONDecoder().decode(
                     LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8)
                 )
-                return (request, sqlite3_column_int(statement, 1) != 0)
+                return (request, statement.integer(1) != 0)
             }
     }
 
@@ -85,25 +85,25 @@ extension SQLiteAgentGroupChatStore {
             if changedGraphIDs.isEmpty {
                 sql += " AND finished = 0"
             } else {
-                sql += " AND (finished = 0 OR graph_id IN (SELECT value FROM json_each(?)))"
+                sql += " AND (finished = 0 OR graph_id IN (SELECT value FROM json_array_elements_text(?::json)))"
                 values.append(.text(try encodeStrings(changedGraphIDs.sorted())))
             }
         }
         return try query(sql + " ORDER BY graph_id", values) { statement in
             let request = try JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8))
-            let rawVersion = sqlite3_column_type(statement, 2) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 2)
+            let rawVersion = statement.text(2) == nil ? nil : statement.integer(2)
             return .init(
                 request: request, status: Self.optionalString(statement, 1),
                 version: rawVersion.flatMap(UInt64.init(exactly:)),
-                progressCursor: sqlite3_column_int64(statement, 3),
-                finished: sqlite3_column_int(statement, 4) != 0
+                progressCursor: statement.integer(3),
+                finished: statement.integer(4) != 0
             )
         }
     }
 
     func advanceDirectTaskProgress(ownerUserID: String, graphID: String, cursor: Int64) throws {
         try execute("""
-            UPDATE local_agent_direct_task_dispatches SET progress_cursor = MAX(progress_cursor, ?)
+            UPDATE local_agent_direct_task_dispatches SET progress_cursor = GREATEST(progress_cursor, ?)
             WHERE owner_user_id = ? AND graph_id = ?
             """, [.integer(cursor), .text(ownerUserID), .text(graphID)])
     }
@@ -427,7 +427,7 @@ public actor NativeLocalAgentDirectProjectTasks {
     }
 
     private func reconcile(
-        _ publication: LocalAgentDirectTaskPublication, store: SQLiteAgentGroupChatStore
+        _ publication: LocalAgentDirectTaskPublication, store: PostgresAgentGroupChatStore
     ) async throws {
         let request = publication.request
         let owner = request.source.ownerUserID
@@ -491,7 +491,7 @@ public actor NativeLocalAgentDirectProjectTasks {
 
     private func publishProgress(
         _ request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord,
-        runID: String, after cursor: Int64, store: SQLiteAgentGroupChatStore
+        runID: String, after cursor: Int64, store: PostgresAgentGroupChatStore
     ) async throws {
         let owner = request.source.ownerUserID
         var cursor = cursor
@@ -515,7 +515,7 @@ public actor NativeLocalAgentDirectProjectTasks {
     }
 
     private func publish(
-        _ request: LocalAgentDirectTaskRequest, status: String, content: String, store: SQLiteAgentGroupChatStore
+        _ request: LocalAgentDirectTaskRequest, status: String, content: String, store: PostgresAgentGroupChatStore
     ) async throws {
         let source = request.source
         _ = try await store.postMessageIdempotently(

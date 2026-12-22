@@ -111,7 +111,7 @@ impl LocalAgentRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         GetPluginInstallationCommand, HostRequestEnvelope, ListPluginHookInvocationsCommand,
         ListPluginInstallationsCommand, LocalPluginInstallationSpec, PutPluginInstallationCommand,
@@ -150,7 +150,7 @@ mod tests {
     #[tokio::test]
     async fn host_routes_plugin_installation_lifecycle() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

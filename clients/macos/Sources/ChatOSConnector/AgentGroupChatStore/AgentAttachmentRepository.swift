@@ -1,5 +1,4 @@
 import ChatOSCore
-import SQLite3
 
 struct StoredMessageAttachment {
     let attachment: ProjectAgentMessageAttachment
@@ -25,7 +24,7 @@ struct AgentArtifactWriteCandidate {
 
 enum AgentAttachmentRepository {
     static func insert(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageID: String,
         records: [NewMessageAttachmentRecord],
@@ -68,7 +67,7 @@ enum AgentAttachmentRepository {
     }
 
     static func messageAttachment(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         messageID: String,
         attachmentID: String,
@@ -99,7 +98,7 @@ enum AgentAttachmentRepository {
                     id: string(statement, 0),
                     name: string(statement, 1),
                     mimeType: string(statement, 2),
-                    size: Int(sqlite3_column_int64(statement, 3)),
+                    size: Int(statement.integer(3)),
                     kind: kind,
                     origin: origin,
                     sha256: optionalString(statement, 7),
@@ -120,7 +119,7 @@ enum AgentAttachmentRepository {
     }
 
     static func nextSyncDue(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         preparedStatement: () -> Void
     ) throws -> Int64? {
@@ -134,15 +133,15 @@ enum AgentAttachmentRepository {
             """,
             [.text(ownerUserID)]
         ) { statement in
-            sqlite3_column_type(statement, 0) == SQLITE_NULL
+            statement.text(0) == nil
                 ? nil
-                : sqlite3_column_int64(statement, 0)
+                : statement.integer(0)
         }
         return values.first ?? nil
     }
 
     static func nextUploadCandidate(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         nowUnixMs: Int64,
         preparedStatement: () -> Void
@@ -169,28 +168,25 @@ enum AgentAttachmentRepository {
                 roomID: string(statement, 1),
                 name: string(statement, 2),
                 mimeType: string(statement, 3),
-                size: Int(sqlite3_column_int64(statement, 4)),
+                size: Int(statement.integer(4)),
                 sha256: string(statement, 5),
                 relativePath: string(statement, 6),
-                attempt: Int(sqlite3_column_int64(statement, 7)) + 1
+                attempt: Int(statement.integer(7)) + 1
             )
         }.first
     }
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
-    private static func optionalString(_ statement: OpaquePointer, _ index: Int32) -> String? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
-              let value = sqlite3_column_text(statement, index) else { return nil }
-        return String(cString: value)
+    private static func optionalString(_ statement: PGRow, _ index: Int32) -> String? {
+        statement.text(index)
     }
 
-    private static func optionalInt64(_ statement: OpaquePointer, _ index: Int32) -> Int64? {
-        sqlite3_column_type(statement, index) == SQLITE_NULL
+    private static func optionalInt64(_ statement: PGRow, _ index: Int32) -> Int64? {
+        statement.text(index) == nil
             ? nil
-            : sqlite3_column_int64(statement, index)
+            : statement.integer(index)
     }
 }

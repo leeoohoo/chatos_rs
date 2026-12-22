@@ -40,7 +40,7 @@ fn project_team_messages_route_to_mentions_or_the_default_agent() {
     let mention_count: i64 = connection
         .query_row(
             "SELECT count(*) FROM project_agent_message_mentions \
-                 WHERE owner_user_id = 'alice' AND message_id = ?1",
+                 WHERE owner_user_id = 'alice' AND message_id = $1",
             params![mentioned.message_id],
             |row| row.get(0),
         )
@@ -168,7 +168,7 @@ fn project_team_delivery_claims_the_exact_scoped_agent_binding() {
                  FROM project_agent_deliveries delivery JOIN windows_agent_delivery_runs run \
                    ON run.owner_user_id = delivery.owner_user_id \
                   AND run.delivery_id = delivery.id \
-                 WHERE delivery.owner_user_id = 'alice' AND delivery.id = ?1",
+                 WHERE delivery.owner_user_id = 'alice' AND delivery.id = $1",
             params![pending.delivery_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -273,8 +273,8 @@ fn ready_todo_uses_an_independent_executor_lane_and_blocks_on_host_failure() {
     Connection::open(store.database())
         .unwrap()
         .execute(
-            "UPDATE local_agent_todos SET execution_plan_json = ?1 \
-                 WHERE owner_user_id = 'alice' AND id = ?2",
+            "UPDATE local_agent_todos SET execution_plan_json = $1 \
+                 WHERE owner_user_id = 'alice' AND id = $2",
             params![project_write_plan, second.id],
         )
         .unwrap();

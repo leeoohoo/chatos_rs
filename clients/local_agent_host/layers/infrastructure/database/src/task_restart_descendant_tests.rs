@@ -2,7 +2,8 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    IdempotentCommand, LocalAgentRunStore, LocalAgentTaskStore, RunTransition, SqliteClientStorage,
+    IdempotentCommand, LocalAgentRunStore, LocalAgentTaskStore, PostgresClientStorage,
+    RunTransition,
 };
 use chatos_local_agent_protocol::{
     CreateTaskGraphCommand, LocalAgentRunStatus, LocalTaskDependency, LocalTaskGraphStatus,
@@ -42,7 +43,7 @@ fn graph() -> CreateTaskGraphCommand {
     }
 }
 
-async fn finish_root(storage: &SqliteClientStorage) {
+async fn finish_root(storage: &PostgresClientStorage) {
     storage
         .start_next_task_run("user-1", "run-root", "event-start-run-root", 2_000)
         .await
@@ -89,7 +90,7 @@ async fn finish_root(storage: &SqliteClientStorage) {
 
 #[tokio::test]
 async fn force_restart_cancels_running_descendant() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage

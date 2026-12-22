@@ -1,9 +1,8 @@
 import ChatOSCore
-import SQLite3
 
 enum AgentTeamAssetRepository {
     static func list(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         teamRoomID: String,
         includeArchived: Bool,
@@ -21,7 +20,7 @@ enum AgentTeamAssetRepository {
     }
 
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         teamRoomID: String,
         assetID: String,
@@ -37,7 +36,7 @@ enum AgentTeamAssetRepository {
     }
 
     static func listRevisions(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         assetID: String,
         limit: Int,
@@ -58,7 +57,7 @@ enum AgentTeamAssetRepository {
     }
 
     static func listTodoSnapshots(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         preparedStatement: () -> Void
@@ -79,7 +78,7 @@ enum AgentTeamAssetRepository {
     }
 
     static func todoSnapshot(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         todoID: String,
         assetID: String,

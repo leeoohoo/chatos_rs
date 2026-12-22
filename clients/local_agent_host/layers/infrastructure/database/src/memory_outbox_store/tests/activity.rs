@@ -1,6 +1,6 @@
 #[tokio::test]
 async fn live_conversation_records_are_committed_unsynced_and_scope_isolated() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .configure_memory_projection("user-1", "chatos", 1)
         .await
@@ -167,7 +167,7 @@ async fn live_conversation_records_are_committed_unsynced_and_scope_isolated() {
 
 #[tokio::test]
 async fn committed_outbox_work_advances_a_retained_activity_revision() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let observed = storage.memory_outbox_revision();
@@ -211,12 +211,12 @@ async fn committed_outbox_work_advances_a_retained_activity_revision() {
 
 #[tokio::test]
 async fn rolled_back_outbox_work_does_not_publish_activity() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let observed = storage.memory_outbox_revision();
     let mut connection = storage.acquire_write().await.expect("write connection");
-    SqliteClientStorage::begin_immediate(&mut connection)
+    PostgresClientStorage::begin_write(&mut connection)
         .await
         .expect("begin");
     enqueue_on(
@@ -230,7 +230,7 @@ async fn rolled_back_outbox_work_does_not_publish_activity() {
     )
     .await
     .expect("stage outbox row");
-    let rollback = SqliteClientStorage::finish_write::<()>(
+    let rollback = PostgresClientStorage::finish_write::<()>(
         &mut connection,
         Err(ClientStorageError::Conflict("force rollback".to_string())),
     )

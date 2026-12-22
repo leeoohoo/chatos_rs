@@ -274,7 +274,7 @@ function pageIntro(x, eyebrow, titleValue, subtitle) {
   body += pathEl('M824 458 H870 V374 H900', C.blue, 2) + pathEl('M824 458 H870 V554 H900', C.blue, 2);
   body += pathEl('M1090 374 H1120 V458 H1144', C.blue, 2) + pathEl('M1090 554 H1120 V458', C.blue, 2) + pathEl('M1239 502 V584', C.blue, 2);
   body += card(638, 414, 186, 88, `${pill(652, 426, '任务 1', C.blueSoft, C.blue, 56)}${text(652, 466, '建立历史 Store', 12, 680)}${text(652, 488, '无前置 · P0', 10, 450, C.secondary)}`, C.panel, 10, C.blue);
-  body += card(900, 330, 190, 88, `${pill(914, 342, '任务 2', '#EEEFF2', C.secondary, 56)}${text(914, 382, 'SQLite 缓存恢复', 12, 680)}${text(914, 404, '前置：任务 1', 10, 450, C.secondary)}`, C.panel, 10);
+  body += card(900, 330, 190, 88, `${pill(914, 342, '任务 2', '#EEEFF2', C.secondary, 56)}${text(914, 382, '本地缓存恢复', 12, 680)}${text(914, 404, '前置：任务 1', 10, 450, C.secondary)}`, C.panel, 10);
   body += card(900, 510, 190, 88, `${pill(914, 522, '任务 3', '#EEEFF2', C.secondary, 56)}${text(914, 562, 'Realtime 合并去重', 12, 680)}${text(914, 584, '前置：任务 1', 10, 450, C.secondary)}`, C.panel, 10);
   body += card(1144, 414, 190, 88, `${pill(1158, 426, '任务 4', '#EEEFF2', C.secondary, 56)}${text(1158, 466, '分页与滚动恢复', 12, 680)}${text(1158, 488, '前置：任务 2、3', 10, 450, C.secondary)}`, C.panel, 10);
   body += card(1144, 584, 190, 88, `${pill(1158, 596, '任务 5–7', '#EEEFF2', C.secondary, 66)}${text(1158, 636, '压力测试与发布门禁', 12, 680)}${text(1158, 658, '前置：任务 4', 10, 450, C.secondary)}`, C.panel, 10);

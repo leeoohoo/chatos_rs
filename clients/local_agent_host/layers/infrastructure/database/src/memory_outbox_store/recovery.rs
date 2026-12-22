@@ -3,44 +3,23 @@
 
 use super::*;
 
-pub(crate) const SCHEMA_V63: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS local_memory_quarantine (
-        id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, source_id TEXT NOT NULL,
-        thread_id TEXT NOT NULL, record_id TEXT NOT NULL, payload_json TEXT NOT NULL,
-        created_at_unix_ms INTEGER NOT NULL, quarantined_at_unix_ms INTEGER NOT NULL,
-        reason TEXT NOT NULL
-    )",
-    "CREATE INDEX IF NOT EXISTS local_memory_quarantine_scope
-     ON local_memory_quarantine(tenant_id,source_id)",
-    // Reserve a slot *before* the transition. An AFTER trigger ordered by wall
-    // time could delete NEW itself on a clock rollback, breaking the receipt.
-    "DROP TRIGGER IF EXISTS local_memory_outbox_prune",
-    "CREATE TRIGGER local_memory_outbox_prune BEFORE UPDATE OF status ON local_memory_outbox
-       WHEN NEW.status='synced' AND OLD.status<>'synced' BEGIN
-         DELETE FROM local_memory_outbox WHERE status='synced' AND (source_id,record_id) IN (
-             SELECT source_id,record_id FROM local_memory_outbox WHERE status='synced'
-             ORDER BY updated_at_unix_ms DESC,source_id,record_id LIMIT -1 OFFSET 999
-         );
-       END",
-];
-
 // Continue only after committing a quarantine. Break returns the first
 // decodable record or None when there is no eligible work.
 pub(super) async fn claim_one(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     tenant_id: &str,
     claim_token: &str,
     now_unix_ms: i64,
     claim_until_unix_ms: i64,
 ) -> Result<ControlFlow<Option<LocalMemoryOutboxRecord>>, ClientStorageError> {
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
         sqlx::query(
             "UPDATE local_memory_outbox SET status = 'retry_scheduled', claim_token = NULL, \
-             claim_until_unix_ms = NULL, next_attempt_at_unix_ms = ?, version = version + 1, \
-             updated_at_unix_ms = ? WHERE tenant_id = ? AND status = 'syncing' \
-             AND claim_until_unix_ms <= ?",
+             claim_until_unix_ms = NULL, next_attempt_at_unix_ms = $1, version = version + 1, \
+             updated_at_unix_ms = $2 WHERE tenant_id = $3 AND status = 'syncing' \
+             AND claim_until_unix_ms <= $4",
         )
         .bind(now_unix_ms)
         .bind(now_unix_ms)
@@ -50,9 +29,9 @@ pub(super) async fn claim_one(
         .await
         .db()?;
         let candidate = sqlx::query(
-            "SELECT source_id, record_id FROM local_memory_outbox WHERE tenant_id = ? AND (\
+            "SELECT source_id, record_id FROM local_memory_outbox WHERE tenant_id = $1 AND (\
              status = 'pending' OR \
-             (status = 'retry_scheduled' AND next_attempt_at_unix_ms <= ?)) \
+             (status = 'retry_scheduled' AND next_attempt_at_unix_ms <= $2)) \
              ORDER BY created_at_unix_ms, source_id, record_id LIMIT 1",
         )
         .bind(tenant_id)
@@ -66,9 +45,9 @@ pub(super) async fn claim_one(
         let source_id: String = candidate.try_get("source_id").db()?;
         let record_id: String = candidate.try_get("record_id").db()?;
         sqlx::query(
-            "UPDATE local_memory_outbox SET status = 'syncing', claim_token = ?, \
-             claim_until_unix_ms = ?, next_attempt_at_unix_ms = NULL, version = version + 1, \
-             updated_at_unix_ms = ? WHERE tenant_id = ? AND source_id = ? AND record_id = ?",
+            "UPDATE local_memory_outbox SET status = 'syncing', claim_token = $1, \
+             claim_until_unix_ms = $2, next_attempt_at_unix_ms = NULL, version = version + 1, \
+             updated_at_unix_ms = $3 WHERE tenant_id = $4 AND source_id = $5 AND record_id = $6",
         )
         .bind(claim_token)
         .bind(claim_until_unix_ms)
@@ -82,20 +61,20 @@ pub(super) async fn claim_one(
         match fetch_record(&mut connection, &source_id, &record_id).await {
             Ok(record) => Ok(ControlFlow::Break(record)),
             Err(ClientStorageError::Serialization(_)) => {
-                // Only malformed payloads are isolated. A transient SQLite
+                // Only malformed payloads are isolated. A transient PostgreSQL
                 // failure must still roll back and retry the same record.
                 sqlx::query(
                     "INSERT INTO local_memory_quarantine
                      (tenant_id,source_id,thread_id,record_id,payload_json,created_at_unix_ms,
                       quarantined_at_unix_ms,reason)
                      SELECT tenant_id,source_id,thread_id,record_id,payload_json,created_at_unix_ms,
-                            ?, 'invalid_payload_json'
-                     FROM local_memory_outbox WHERE tenant_id=? AND source_id=? AND record_id=?",
+                            $1, 'invalid_payload_json'
+                     FROM local_memory_outbox WHERE tenant_id=$2 AND source_id=$3 AND record_id=$4",
                 )
                 .bind(now_unix_ms).bind(tenant_id).bind(&source_id).bind(&record_id)
                 .execute(&mut *connection).await.db()?;
                 sqlx::query(
-                    "DELETE FROM local_memory_outbox WHERE tenant_id=? AND source_id=? AND record_id=?",
+                    "DELETE FROM local_memory_outbox WHERE tenant_id=$1 AND source_id=$2 AND record_id=$3",
                 )
                 .bind(tenant_id).bind(&source_id).bind(&record_id)
                 .execute(&mut *connection).await.db()?;
@@ -105,5 +84,5 @@ pub(super) async fn claim_one(
         }
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }

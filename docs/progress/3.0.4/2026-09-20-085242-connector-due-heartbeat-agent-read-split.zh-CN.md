@@ -2,7 +2,7 @@
 
 ## 本轮目标
 
-将 `enqueueDueAgentHeartbeats(...)` 中的到期 Agent 候选读取迁移到 `AgentProfileRepository`，继续收窄 SQLite facade 的读取职责。
+将 `enqueueDueAgentHeartbeats(...)` 中的到期 Agent 候选读取迁移到 `AgentProfileRepository`，继续收窄存储层入口的读取职责。
 
 ## 起始提交
 
@@ -18,7 +18,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentProfileRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 

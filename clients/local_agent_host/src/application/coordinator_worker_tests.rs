@@ -7,7 +7,7 @@ use super::{
 use crate::HostRequestHandler;
 use async_trait::async_trait;
 use chatos_ai_runtime::{MemoryRecordWriter, SaveRecordInput};
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, CommitStepCommand, CreateRunCommand, CreateTaskGraphCommand, HostCommand,
     HostRequestEnvelope, HostResult, LocalAgentHostSchedulerSnapshot,
@@ -125,7 +125,7 @@ fn envelope(command_id: &str, command: HostCommand) -> HostRequestEnvelope {
 #[tokio::test]
 async fn coordinator_keeps_model_claims_and_commits_inside_the_host() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -285,7 +285,7 @@ async fn coordinator_keeps_model_claims_and_commits_inside_the_host() {
 #[tokio::test]
 async fn slow_remote_memory_sync_does_not_block_local_model_scheduling() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -401,7 +401,7 @@ async fn memory_wakeup_survives_one_deadline_read_error() {
 
 async fn check_memory_wakeup(inject_error: bool) {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

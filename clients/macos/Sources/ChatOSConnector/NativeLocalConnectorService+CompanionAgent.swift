@@ -4,7 +4,7 @@ import Foundation
 extension NativeLocalConnectorService {
     func companionAgentStore() async throws -> (
         NativeAgentGroupChatService,
-        SQLiteAgentGroupChatStore
+        PostgresAgentGroupChatStore
     ) {
         guard let service = agentGroupChatService else {
             throw NativeCompanionRelayError.agentRuntimeUnavailable
@@ -18,7 +18,7 @@ extension NativeLocalConnectorService {
 
     func companionAgentWorkspace(
         ownerUserID: String,
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws -> LocalConnectorCompanionAgentWorkspace {
         let profiles = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: true)
         let activeAgents = profiles.filter { $0.status == .active }.map(Self.companionAgentSummary)
@@ -56,7 +56,7 @@ extension NativeLocalConnectorService {
     func companionAgentConversationSummary(
         ownerUserID: String,
         room: ProjectAgentRoom,
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws -> LocalConnectorCompanionAgentConversationSummary {
         let members = try await store.listMembers(ownerUserID: ownerUserID, roomID: room.id)
         let recent = try await store.pageRecentMessages(
@@ -94,7 +94,7 @@ extension NativeLocalConnectorService {
     func companionAgentConversationDetail(
         ownerUserID: String,
         roomID: String,
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws -> LocalConnectorCompanionAgentConversationDetail {
         let normalizedRoomID = roomID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedRoomID.isEmpty else { throw NativeCompanionRelayError.missingRoomID }
@@ -128,7 +128,7 @@ extension NativeLocalConnectorService {
     func companionAgentMessages(
         ownerUserID: String,
         request: CompanionAgentMessagesRequest,
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws -> LocalConnectorCompanionAgentMessagePage {
         let roomID = request.roomID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !roomID.isEmpty else { throw NativeCompanionRelayError.missingRoomID }

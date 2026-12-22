@@ -52,7 +52,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let binding = load_agent_communication_tool_binding(&transaction, owner_user_id, run_id)?;
         let trigger_context: (String, String, String, i64) = transaction
@@ -64,10 +64,10 @@ impl AgentConversationStore {
                 JOIN project_agent_deliveries delivery
                   ON delivery.owner_user_id = run.owner_user_id
                  AND delivery.id = run.delivery_id
-                WHERE run.owner_user_id = ?1 AND run.run_id = ?2
+                WHERE run.owner_user_id = $1 AND run.run_id = $2
                   AND run.status IN ('ready', 'running')
                   AND delivery.status = 'running'
-                  AND delivery.room_id = ?3 AND delivery.target_agent_id = ?4
+                  AND delivery.room_id = $3 AND delivery.target_agent_id = $4
                   AND delivery.trigger_kind != 'todo'
                 "#,
                 params![owner_user_id, run_id, binding.room_id, binding.agent_id],
@@ -141,8 +141,8 @@ impl AgentConversationStore {
         .collect::<Vec<_>>();
         let target_conversation_kind: String = transaction
             .query_row(
-                "SELECT conversation_kind FROM project_agent_rooms WHERE owner_user_id = ?1 \
-                 AND id = ?2 AND status = 'active'",
+                "SELECT conversation_kind FROM project_agent_rooms WHERE owner_user_id = $1 \
+                 AND id = $2 AND status = 'active'",
                 params![owner_user_id, target_room_id],
                 |row| row.get(0),
             )
@@ -163,8 +163,8 @@ impl AgentConversationStore {
                 SELECT id, room_id, content, reply_to_message_id,
                        root_message_id, hop_count
                 FROM project_agent_messages
-                WHERE owner_user_id = ?1 AND sender_kind = 'agent'
-                  AND sender_id = ?2 AND source_run_id = ?3 AND causation_id = ?4
+                WHERE owner_user_id = $1 AND sender_kind = 'agent'
+                  AND sender_id = $2 AND source_run_id = $3 AND causation_id = $4
                 ORDER BY created_at_unix_ms, id LIMIT 1
                 "#,
                 params![owner_user_id, binding.agent_id, run_id, request_key,],
@@ -194,7 +194,7 @@ impl AgentConversationStore {
                 let mut statement = transaction
                     .prepare(
                         "SELECT agent_id FROM project_agent_message_mentions \
-                         WHERE owner_user_id = ?1 AND message_id = ?2 ORDER BY position",
+                         WHERE owner_user_id = $1 AND message_id = $2 ORDER BY position",
                     )
                     .map_err(|_| team_todo_store_error())?;
                 let rows = statement
@@ -219,8 +219,8 @@ impl AgentConversationStore {
             }
             let spawned_delivery_count: i64 = transaction
                 .query_row(
-                    "SELECT count(*) FROM project_agent_deliveries WHERE owner_user_id = ?1 \
-                     AND message_id = ?2",
+                    "SELECT count(*) FROM project_agent_deliveries WHERE owner_user_id = $1 \
+                     AND message_id = $2",
                     params![owner_user_id, message_id],
                     |row| row.get(0),
                 )
@@ -279,7 +279,7 @@ impl AgentConversationStore {
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
                     hop_count, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, 'agent', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ) VALUES ($1, $2, $3, 'agent', $4, $5, $6, $7, $8, $9, $10, $11)
                 "#,
                 params![
                     owner_user_id,
@@ -300,7 +300,7 @@ impl AgentConversationStore {
             transaction
                 .execute(
                     "INSERT INTO project_agent_message_mentions (owner_user_id, message_id, \
-                     agent_id, position) VALUES (?1, ?2, ?3, ?4)",
+                     agent_id, position) VALUES ($1, $2, $3, $4)",
                     params![owner_user_id, message_id, target_agent_id, position as i64],
                 )
                 .map_err(|_| team_todo_store_error())?;
@@ -321,8 +321,8 @@ impl AgentConversationStore {
                         target_agent_id, trigger_kind, status, attempt, hop_count,
                         deduplication_key, response_message_id, last_error,
                         claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', 0, ?8,
-                              ?9, NULL, NULL, NULL, NULL, ?10)
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 0, $8,
+                              $9, NULL, NULL, NULL, NULL, $10)
                     "#,
                         params![
                             owner_user_id,

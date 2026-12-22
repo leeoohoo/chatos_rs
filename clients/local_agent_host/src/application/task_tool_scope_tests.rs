@@ -7,7 +7,7 @@ use super::{
     CREATE_TASKS_TOOL, CREATE_TASK_TOOL, GET_TASK_DEPENDENCY_GRAPH_TOOL, GET_TASK_TOOL,
     LIST_TASKS_TOOL, WAIT_FOR_TASK_COMPLETION_TOOL,
 };
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CreateConversationCommand, CreateTaskGraphCommand, HostCommand, HostRequestEnvelope,
     HostResult, LocalAgentToolApprovalStatus, LocalAgentToolInvocationRecord,
@@ -80,7 +80,7 @@ async fn add_project_conversation(
 
 pub(super) async fn runtime_with_project_conversations() -> Arc<LocalAgentRuntime> {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

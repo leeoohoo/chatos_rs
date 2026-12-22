@@ -1,7 +1,7 @@
 #[tokio::test]
 async fn host_start_turn_creates_missing_conversation_in_the_same_command() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -28,7 +28,7 @@ async fn host_start_turn_creates_missing_conversation_in_the_same_command() {
 #[tokio::test]
 async fn host_routes_local_conversation_and_atomic_turn_start() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -185,7 +185,7 @@ async fn host_routes_local_conversation_and_atomic_turn_start() {
             }),
         ))
         .await
-        .expect_err("conversation history must not fall back to local SQLite");
+        .expect_err("conversation history must not fall back to local PostgreSQL");
     assert!(history_error
         .to_string()
         .contains("Memory transcript source is required"));
@@ -194,7 +194,7 @@ async fn host_routes_local_conversation_and_atomic_turn_start() {
 #[tokio::test]
 async fn host_routes_conversation_resume_and_stop_with_version_checks() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -309,7 +309,7 @@ async fn host_routes_conversation_resume_and_stop_with_version_checks() {
 
 #[tokio::test]
 async fn profile_failure_reaches_conversation_history_with_the_specific_error() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
     runtime.initialize("user-1").await.unwrap();
     runtime
@@ -387,7 +387,7 @@ async fn profile_failure_reaches_conversation_history_with_the_specific_error() 
 #[tokio::test]
 async fn host_routes_guidance_into_the_next_local_model_claim() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -496,7 +496,7 @@ async fn list_and_wait_route_the_same_turn_without_changing_full_payloads() {
         ListEventsCommand, LocalAgentEventPayloadMode as Mode, WaitEventsCommand,
     };
 
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
     runtime.initialize("user-1").await.unwrap();
     runtime

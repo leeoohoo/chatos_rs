@@ -32,4 +32,4 @@
 ## 剩余风险与下一步
 
 - 本轮是纯结构迁移，风险主要是后续领域扩展间的内部可见性继续扩大；下一轮继续按职责拆分聊天/收件箱工具组并保持最小依赖。
-- 工作区中 3 个既有并行修改未纳入本轮提交：`AgentGroupChatViewModel.swift`、`AgentGroupChatWorkspaceView.swift`、`SQLiteAgentGroupChatStoreTests.swift`。
+- 工作区中 3 个既有并行修改未纳入本轮提交：`AgentGroupChatViewModel.swift`、`AgentGroupChatWorkspaceView.swift`、群聊存储测试文件。

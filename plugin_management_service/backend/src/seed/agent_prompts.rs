@@ -330,7 +330,7 @@ mod tests {
         assert!(content.contains("Local Agent Host"));
         assert!(content.contains("`create_task`"));
         assert!(content.contains("`create_tasks_with_prerequisites`"));
-        assert!(content.contains("本地 SQLite 持久化"));
+        assert!(content.contains("本地 PostgreSQL 持久化"));
         assert!(content.contains("不要在同一轮重复创建等价任务"));
         assert!(content.contains("不要把中间状态冒充最终交付物"));
         assert!(content.contains("不能退化成只读 README 的简短概览"));

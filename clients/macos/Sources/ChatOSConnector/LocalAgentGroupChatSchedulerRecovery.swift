@@ -11,7 +11,7 @@ extension LocalAgentGroupChatScheduler {
     /// checkpoint to `needsReview` before any replay. Review states are never replayed
     /// automatically, but are reconciled onto the shared Todo board as a visible blocker.
     func recoverInterruptedRuns(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         maximumRuns: Int,
         lane: LocalAgentRunLane? = nil
@@ -110,7 +110,7 @@ extension LocalAgentGroupChatScheduler {
     }
 
     private func recoverInterruptedRun(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         ownerUserID: String,
         run: LocalAgentGroupChatRun
     ) async throws -> DeliveryAttemptReceipt? {

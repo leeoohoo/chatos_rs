@@ -179,7 +179,7 @@ fn staffing_proposals_require_human_resolution_and_notify_the_proposer() {
     let resolution_count: i64 = connection
         .query_row(
             "SELECT count(*) FROM project_agent_deliveries WHERE owner_user_id = 'alice' \
-                 AND room_id = ?1 AND trigger_kind = 'mention' \
+                 AND room_id = $1 AND trigger_kind = 'mention' \
                  AND deduplication_key LIKE 'proposal-resolution:%'",
             params![source.id],
             |row| row.get(0),

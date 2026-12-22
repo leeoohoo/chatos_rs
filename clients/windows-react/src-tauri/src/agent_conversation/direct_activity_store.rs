@@ -21,9 +21,7 @@ impl AgentConversationStore {
         }
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| store_error())?;
+        let transaction = connection.transaction().map_err(|_| store_error())?;
         transaction
             .execute(
                 r#"
@@ -31,7 +29,7 @@ impl AgentConversationStore {
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
                     hop_count, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, 'human', ?1, ?4, NULL, NULL, NULL, ?2, 0, ?5)
+                ) VALUES ($1, $2, $3, 'human', $1, $4, NULL, NULL, NULL, $2, 0, $5)
                 "#,
                 params![
                     owner_user_id,
@@ -50,8 +48,8 @@ impl AgentConversationStore {
                     target_agent_id, trigger_kind, status, attempt, hop_count,
                     deduplication_key, response_message_id, last_error,
                     claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?4, ?5, 'default_agent', 'pending', 0, 0,
-                          ?6, NULL, NULL, NULL, NULL, ?7)
+                ) VALUES ($1, $2, $3, $4, $4, $5, 'default_agent', 'pending', 0, 0,
+                          $6, NULL, NULL, NULL, NULL, $7)
                 "#,
                 params![
                     owner_user_id,
@@ -70,7 +68,7 @@ impl AgentConversationStore {
                 INSERT INTO windows_agent_delivery_runs (
                     owner_user_id, delivery_id, turn_id, run_id, status,
                     created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, 'ready', ?5, ?5)
+                ) VALUES ($1, $2, $3, $4, 'ready', $5, $5)
                 "#,
                 params![owner_user_id, delivery_id, turn_id, run_id, now_unix_ms],
             )
@@ -86,9 +84,7 @@ impl AgentConversationStore {
     ) -> Result<Vec<AgentConversationActivityItem>, String> {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| store_error())?;
+        let transaction = connection.transaction().map_err(|_| store_error())?;
         let mappings = {
             let mut statement = transaction
                 .prepare(
@@ -99,8 +95,8 @@ impl AgentConversationStore {
                     JOIN windows_agent_delivery_runs run
                       ON run.owner_user_id = delivery.owner_user_id
                      AND run.delivery_id = delivery.id
-                    WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
-                      AND delivery.target_agent_id = ?3
+                    WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
+                      AND delivery.target_agent_id = $3
                     ORDER BY delivery.created_at_unix_ms, delivery.id
                     "#,
                 )
@@ -149,11 +145,12 @@ impl AgentConversationStore {
                 transaction
                     .execute(
                         r#"
-                        INSERT OR IGNORE INTO project_agent_messages (
+                        INSERT INTO project_agent_messages (
                             owner_user_id, id, room_id, sender_kind, sender_id, content,
                             reply_to_message_id, source_run_id, causation_id, root_message_id,
                             hop_count, created_at_unix_ms
-                        ) VALUES (?1, ?2, ?3, 'agent', ?4, ?5, ?6, ?7, ?6, ?6, 1, ?8)
+                        ) VALUES ($1, $2, $3, 'agent', $4, $5, $6, $7, $6, $6, 1, $8)
+                        ON CONFLICT DO NOTHING
                         "#,
                         params![
                             owner_user_id,
@@ -176,12 +173,12 @@ impl AgentConversationStore {
                     .execute(
                         r#"
                         UPDATE project_agent_deliveries
-                        SET status = ?1,
+                        SET status = $1,
                             attempt = CASE WHEN attempt = 0 THEN 1 ELSE attempt END,
-                            response_message_id = COALESCE(?2, response_message_id),
-                            claimed_at_unix_ms = COALESCE(claimed_at_unix_ms, ?3),
-                            completed_at_unix_ms = ?4
-                        WHERE owner_user_id = ?5 AND id = ?6
+                            response_message_id = COALESCE($2, response_message_id),
+                            claimed_at_unix_ms = COALESCE(claimed_at_unix_ms, $3),
+                            completed_at_unix_ms = $4
+                        WHERE owner_user_id = $5 AND id = $6
                           AND status IN ('pending', 'running')
                         "#,
                         params![
@@ -199,8 +196,8 @@ impl AgentConversationStore {
                 .execute(
                     r#"
                     UPDATE windows_agent_delivery_runs
-                    SET status = ?1, updated_at_unix_ms = ?2
-                    WHERE owner_user_id = ?3 AND delivery_id = ?4
+                    SET status = $1, updated_at_unix_ms = $2
+                    WHERE owner_user_id = $3 AND delivery_id = $4
                     "#,
                     params![
                         turn.status.as_str(),
@@ -233,8 +230,8 @@ impl AgentConversationStore {
                 JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
-                  AND delivery.target_agent_id = ?3
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
+                  AND delivery.target_agent_id = $3
                 ORDER BY run.updated_at_unix_ms DESC, run.run_id DESC
                 LIMIT 100
                 "#,

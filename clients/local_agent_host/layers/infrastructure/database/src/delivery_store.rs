@@ -1,51 +1,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt};
+use super::{ClientStorageError, IdempotentCommand, PgResultExt, PostgresClientStorage};
 use chatos_local_agent_ports::LocalDeliveryStore;
 use chatos_local_agent_protocol::{
     ListTaskReviewsCommand, LocateTaskMessageCommand, ReviewTaskDeliveryCommand,
     TaskMessageLocation, TaskReview, TaskReviewPage,
 };
-use sqlx::{Row, SqliteConnection};
-
-pub(super) const SCHEMA_V62: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS local_task_reviews (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        owner_user_id TEXT NOT NULL,
-        project_id TEXT NOT NULL,
-        task_id TEXT NOT NULL REFERENCES local_tasks(task_id) ON DELETE CASCADE,
-        task_version INTEGER NOT NULL,
-        approved INTEGER NOT NULL CHECK(approved IN (0,1)),
-        note TEXT NOT NULL,
-        message_id TEXT UNIQUE,
-        created_at_unix_ms INTEGER NOT NULL
-    )",
-    "CREATE INDEX IF NOT EXISTS local_task_review_history
-        ON local_task_reviews(owner_user_id,project_id,task_id,id)",
-    // Recover the old two-store crash window. Clients with a historical review
-    // for the same message retain its original position in their local history.
-    "INSERT INTO local_task_reviews
-        (owner_user_id,project_id,task_id,task_version,approved,note,message_id,created_at_unix_ms)
-     SELECT c.owner_user_id,c.resource_id,t.task_id,t.version,0,json_extract(m.content_json,'$.text'),
-            m.message_id,m.created_at_unix_ms
-     FROM local_conversation_messages m
-     JOIN local_conversations c ON c.conversation_id=m.conversation_id
-     JOIN local_tasks t ON t.task_id=CASE WHEN json_valid(m.metadata_json)
-         THEN json_extract(m.metadata_json,'$.companion_review_task_id') END
-     JOIN local_task_graphs g ON g.graph_id=t.graph_id AND g.owner_user_id=c.owner_user_id
-     WHERE m.role='user' AND m.message_id GLOB 'message_companion_*'
-       AND c.resource_kind='project'
-       AND CASE WHEN json_valid(t.input_json) THEN
-           json_extract(t.input_json,'$.project_id')=c.resource_id AND
-           json_extract(t.input_json,'$.source_conversation_id')=c.conversation_id END
-       AND CASE WHEN json_valid(m.content_json) THEN json_type(m.content_json,'$.text')='text' END
-     ORDER BY m.created_at_unix_ms,m.ordinal
-     ON CONFLICT(message_id) DO NOTHING",
-];
+use sqlx::{PgConnection, Row};
 
 pub(super) async fn record_companion_change(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation: &str,
     message_id: &str,
     task_id: &str,
@@ -60,12 +25,12 @@ pub(super) async fn record_companion_change(
     let result = sqlx::query(
         "INSERT INTO local_task_reviews
            (owner_user_id,project_id,task_id,task_version,approved,note,message_id,created_at_unix_ms)
-         SELECT c.owner_user_id,c.resource_id,t.task_id,t.version,0,?,?,?
+         SELECT c.owner_user_id,c.resource_id,t.task_id,t.version,false,$1,$2,$3
          FROM local_tasks t JOIN local_task_graphs g ON g.graph_id=t.graph_id
-         JOIN local_conversations c ON c.owner_user_id=g.owner_user_id AND c.conversation_id=?
-         WHERE t.task_id=? AND t.status<>'cancelled' AND c.resource_kind='project'
-           AND json_extract(t.input_json,'$.project_id')=c.resource_id
-           AND json_extract(t.input_json,'$.source_conversation_id')=c.conversation_id",
+         JOIN local_conversations c ON c.owner_user_id=g.owner_user_id AND c.conversation_id=$4
+         WHERE t.task_id=$5 AND t.status<>'cancelled' AND c.resource_kind='project'
+           AND payload_field(t.input_json,'$.project_id')=c.resource_id
+           AND payload_field(t.input_json,'$.source_conversation_id')=c.conversation_id",
     )
     .bind(note)
     .bind(message_id)
@@ -84,7 +49,7 @@ pub(super) async fn record_companion_change(
 }
 
 #[async_trait::async_trait]
-impl LocalDeliveryStore for SqliteClientStorage {
+impl LocalDeliveryStore for PostgresClientStorage {
     async fn locate_task_message(
         &self,
         q: &LocateTaskMessageCommand,
@@ -95,7 +60,7 @@ impl LocalDeliveryStore for SqliteClientStorage {
             FROM local_conversation_messages m
             JOIN local_conversation_turns t ON t.turn_id=m.turn_id AND t.conversation_id=m.conversation_id
             JOIN local_conversations c ON c.conversation_id=m.conversation_id
-            WHERE m.message_id=? AND c.conversation_id=? AND c.owner_user_id=?",
+            WHERE m.message_id=$1 AND c.conversation_id=$2 AND c.owner_user_id=$3",
         )
         .bind(&q.message_id)
         .bind(&q.conversation_id)
@@ -122,9 +87,9 @@ impl LocalDeliveryStore for SqliteClientStorage {
         q.validate().map_err(ClientStorageError::InvalidState)?;
         let rows = sqlx::query(
             "SELECT id,task_id,task_version,approved,note,message_id,created_at_unix_ms
-            FROM local_task_reviews INDEXED BY local_task_review_history
-            WHERE owner_user_id=? AND project_id=? AND task_id IN (SELECT value FROM json_each(?))
-              AND id>? ORDER BY id LIMIT 33",
+            FROM local_task_reviews
+            WHERE owner_user_id=$1 AND project_id=$2 AND task_id IN (SELECT value FROM payload_items($3))
+              AND id>$4 ORDER BY id LIMIT 33",
         )
         .bind(&q.owner_user_id)
         .bind(&q.project_id)
@@ -161,7 +126,7 @@ impl LocalDeliveryStore for SqliteClientStorage {
     ) -> Result<TaskReview, ClientStorageError> {
         q.validate().map_err(ClientStorageError::InvalidState)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(previous) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(previous);
@@ -172,7 +137,7 @@ impl LocalDeliveryStore for SqliteClientStorage {
             let id = sqlx::query_scalar(
                 "INSERT INTO local_task_reviews
                    (owner_user_id,project_id,task_id,task_version,approved,note,created_at_unix_ms)
-                 VALUES(?,?,?,?,?,?,?) RETURNING id",
+                 VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
             )
             .bind(&q.owner_user_id)
             .bind(&q.project_id)
@@ -204,21 +169,21 @@ impl LocalDeliveryStore for SqliteClientStorage {
 }
 
 async fn check_review(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     q: &ReviewTaskDeliveryCommand,
 ) -> Result<(), ClientStorageError> {
     let conflict = || ClientStorageError::Conflict("task or review changed".into());
     let row = sqlx::query(
         "SELECT t.status, run.terminal_outcome_json,
-                COALESCE(r.approved=1 AND r.task_version=t.version,0) AS approved
+                COALESCE(r.approved = TRUE AND r.task_version=t.version,false) AS approved
          FROM local_tasks t JOIN local_task_graphs g ON g.graph_id=t.graph_id
          LEFT JOIN local_agent_runs run ON run.run_id=t.terminal_run_id
               AND run.owner_user_id=g.owner_user_id
          LEFT JOIN local_task_reviews r ON r.id=(
              SELECT MAX(id) FROM local_task_reviews
-             WHERE owner_user_id=g.owner_user_id AND project_id=? AND task_id=t.task_id)
-         WHERE g.owner_user_id=? AND t.task_id=? AND t.version=?
-           AND json_extract(t.input_json,'$.project_id')=? AND COALESCE(r.id,0)=?",
+             WHERE owner_user_id=g.owner_user_id AND project_id=$1 AND task_id=t.task_id)
+         WHERE g.owner_user_id=$2 AND t.task_id=$3 AND t.version=$4
+           AND payload_field(t.input_json,'$.project_id')=$5 AND COALESCE(r.id,0)=$6",
     )
     .bind(&q.project_id)
     .bind(&q.owner_user_id)

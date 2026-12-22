@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, CommitStepCommand, CreateRunCommand, LocalAgentRunClaim, ResumeRunCommand,
     LOCAL_AGENT_PROTOCOL_VERSION,
@@ -21,7 +21,7 @@ fn envelope(command_id: &str, command: HostCommand) -> HostRequestEnvelope {
 #[tokio::test]
 async fn retry_preserves_the_next_model_attempt_across_claims() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -159,7 +159,7 @@ async fn retry_preserves_the_next_model_attempt_across_claims() {
 
 #[tokio::test]
 async fn memory_context_retries_keep_the_deadline_and_leave_model_attempts_available() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let clock = Arc::new(AtomicI64::new(10_000));
     let runtime_clock = Arc::clone(&clock);
     let runtime = LocalAgentRuntime::with_clock(

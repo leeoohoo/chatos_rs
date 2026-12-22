@@ -217,7 +217,7 @@ async fn run() -> Result<bool, String> {
         "frozen_revision": snapshots.iter().find(|s| s.profile_key == "main_chat").map(|s| &s.capability_policy_revision),
         "limits": {"requests_per_case": 16, "requests_total": 800, "seconds_per_request": 45,
             "seconds_per_case": 180, "max_output_tokens": 4096, "automatic_retries": 0},
-        "isolation": {"sqlite": "memory", "business_executors_registered": false, "business_runs_executed": false,
+        "isolation": {"postgres": "memory", "business_executors_registered": false, "business_runs_executed": false,
             "app_credentials_loaded": false, "seed_phase_excluded": true},
         "cases": reports, "negative_controls": negatives,
     });

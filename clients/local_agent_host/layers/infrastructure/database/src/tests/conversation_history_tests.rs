@@ -6,7 +6,7 @@ use sqlx::Acquire;
 
 #[tokio::test]
 async fn history_pages_are_bounded_chronological_and_cursor_stable() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-history").await;
@@ -81,7 +81,7 @@ async fn history_pages_are_bounded_chronological_and_cursor_stable() {
 
 #[tokio::test]
 async fn history_pages_never_split_a_turn_from_its_user_message() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-complete-turn-history").await;
@@ -116,7 +116,7 @@ async fn history_pages_never_split_a_turn_from_its_user_message() {
         sqlx::query(
             "INSERT INTO local_conversation_messages(\
              message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, \
-             created_at_unix_ms) VALUES(?, ?, ?, ?, 'assistant', ?, '{}', ?)",
+             created_at_unix_ms) VALUES($1, $2, $3, $4, 'assistant', $5, '{}', $6)",
         )
         .bind(format!("assistant-complete-turn-{ordinal}"))
         .bind("conversation-complete-turn-history")
@@ -149,7 +149,7 @@ async fn history_pages_never_split_a_turn_from_its_user_message() {
     sqlx::query(
         "INSERT INTO local_conversation_messages(\
          message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, \
-         created_at_unix_ms) VALUES(?, ?, ?, 6, 'assistant', ?, '{}', ?)",
+         created_at_unix_ms) VALUES($1, $2, $3, 6, 'assistant', $4, '{}', $5)",
     )
     .bind("assistant-complete-turn-second")
     .bind("conversation-complete-turn-history")
@@ -225,7 +225,7 @@ async fn history_pages_never_split_a_turn_from_its_user_message() {
 async fn history_pages_keep_ten_thousand_messages_bounded_and_cursor_stable() {
     const MESSAGE_COUNT: usize = 10_000;
     const PAGE_SIZE: u32 = 100;
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-history-10k").await;
@@ -244,9 +244,9 @@ async fn history_pages_keep_ten_thousand_messages_bounded_and_cursor_stable() {
              model_config_ref, model_config_revision, capability_policy_revision, input_json, status,\
              iteration, model_attempt, max_iterations, version, terminal_outcome_json, checkpoint_json,\
              created_at_unix_ms, updated_at_unix_ms\
-             ) VALUES(?, 'user-1', 'conversation_turn', ?, 'main_chat',\
+             ) VALUES($1, 'user-1', 'conversation_turn', $2, 'main_chat',\
              'model-1', 'revision-1', 'policy-1', '{}', 'succeeded',\
-             0, 1, 8, 1, 'null', 'null', ?, ?)",
+             0, 1, 8, 1, 'null', 'null', $3, $4)",
         )
         .bind(&run_id)
         .bind(&turn_id)
@@ -259,7 +259,7 @@ async fn history_pages_keep_ten_thousand_messages_bounded_and_cursor_stable() {
             "INSERT INTO local_conversation_turns(\
              turn_id, conversation_id, user_message_id, run_id, status,\
              created_at_unix_ms, updated_at_unix_ms\
-             ) VALUES(?, 'conversation-history-10k', ?, ?, 'succeeded', ?, ?)",
+             ) VALUES($1, 'conversation-history-10k', $2, $3, 'succeeded', $4, $5)",
         )
         .bind(&turn_id)
         .bind(&message_id)
@@ -273,7 +273,7 @@ async fn history_pages_keep_ten_thousand_messages_bounded_and_cursor_stable() {
             "INSERT INTO local_conversation_messages(\
              message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json,\
              created_at_unix_ms\
-             ) VALUES(?, 'conversation-history-10k', ?, ?, 'user', ?, '{}', ?)",
+             ) VALUES($1, 'conversation-history-10k', $2, $3, 'user', $4, '{}', $5)",
         )
         .bind(&message_id)
         .bind(&turn_id)
@@ -331,7 +331,7 @@ async fn history_pages_keep_ten_thousand_messages_bounded_and_cursor_stable() {
 
 #[tokio::test]
 async fn regression_history_preserves_intervening_turns_after_late_writeback() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "audit").await;
     for (idx, suffix) in ["a", "b", "c"].into_iter().enumerate() {
         let spec = turn("audit", 1 + 2 * idx as u64, suffix);
@@ -385,7 +385,7 @@ async fn regression_history_preserves_intervening_turns_after_late_writeback() {
 
 #[tokio::test]
 async fn turn_mutations_do_not_decode_unrelated_history() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "bounded").await;
     let first = turn("bounded", 1, "old");
     let started = start(&storage, &first, 10_000).await.unwrap();
@@ -402,7 +402,7 @@ async fn turn_mutations_do_not_decode_unrelated_history() {
         .unwrap();
     // An unreadable old message fails any accidental transcript-wide JSON decoding.
     sqlx::query(
-        "UPDATE local_conversation_messages SET content_json = 'invalid' WHERE message_id = ?",
+        "UPDATE local_conversation_messages SET content_json = 'invalid' WHERE message_id = $1",
     )
     .bind(&first.message_id)
     .execute(&storage.pool)
@@ -446,7 +446,7 @@ async fn long_conversation_routing_keeps_event_pages_bounded() {
     use chatos_local_agent_protocol::{
         HostResponseEnvelope, HostResult, LocalAgentEventPayloadMode,
     };
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "long").await;
     create(&storage, "other").await;
     sqlx::raw_sql(

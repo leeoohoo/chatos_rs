@@ -5,7 +5,7 @@ use tempfile::tempdir;
 #[test]
 fn stale_cleanup_removes_only_unreferenced_canonical_files() {
     let directory = tempdir().unwrap();
-    let database = directory.path().join("AgentGroupChat.sqlite3");
+    let database = directory.path().join("AgentGroupChat.pgstore");
     let connection = Connection::open(&database).unwrap();
     connection
         .execute_batch(
@@ -28,13 +28,13 @@ fn stale_cleanup_removes_only_unreferenced_canonical_files() {
     }
     connection
         .execute(
-            "INSERT INTO project_agent_message_attachments(relative_path) VALUES (?1)",
+            "INSERT INTO project_agent_message_attachments(relative_path) VALUES ($1)",
             ["messages/message_1/attachment_00000000000000000000000000000001"],
         )
         .unwrap();
     connection
         .execute(
-            "INSERT INTO windows_agent_document_drafts(relative_path) VALUES (?1)",
+            "INSERT INTO windows_agent_document_drafts(relative_path) VALUES ($1)",
             ["drafts/run_1/document-draft_00000000000000000000000000000003"],
         )
         .unwrap();
@@ -53,7 +53,7 @@ fn stale_cleanup_removes_only_unreferenced_canonical_files() {
 #[test]
 fn stale_cleanup_fails_closed_on_malformed_database_reference() {
     let directory = tempdir().unwrap();
-    let database = directory.path().join("AgentGroupChat.sqlite3");
+    let database = directory.path().join("AgentGroupChat.pgstore");
     let connection = Connection::open(&database).unwrap();
     connection
         .execute_batch(
@@ -69,7 +69,7 @@ fn stale_cleanup_fails_closed_on_malformed_database_reference() {
     fs::write(&orphan, b"value").unwrap();
     connection
         .execute(
-            "INSERT INTO project_agent_message_attachments(relative_path) VALUES (?1)",
+            "INSERT INTO project_agent_message_attachments(relative_path) VALUES ($1)",
             ["../outside"],
         )
         .unwrap();

@@ -2,11 +2,11 @@ use super::{
     authorization::TaskToolAuthorization, filesystem::*, resolve_execution_scope,
     resolve_team_executor_binding, ExecutionScope, TeamExecutorBinding,
 };
+use crate::postgres::Connection;
 use crate::workspace_index::PROJECT_REGISTRY_SCHEMA;
 use chatos_local_agent_protocol::{
     LocalConversationResourceBinding, LocalConversationResourceKind,
 };
-use rusqlite::Connection;
 use serde_json::json;
 use std::fs;
 
@@ -266,13 +266,13 @@ fn write_registry(
     workspace: &str,
     relative_root: &str,
 ) {
-    let connection = Connection::open(connector.join("Projects.sqlite3")).unwrap();
+    let connection = Connection::open(connector.join("Projects.pgstore")).unwrap();
     connection.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
     connection
         .execute(
-            "INSERT INTO local_project_records VALUES (?1, ?2, 'Project', '', ?3, ?4, \
+            "INSERT INTO local_project_records VALUES ($1, $2, 'Project', '', $3, $4, \
          1, 'active', 1, 1)",
-            rusqlite::params![owner, project, workspace, relative_root],
+            crate::postgres::params![owner, project, workspace, relative_root],
         )
         .unwrap();
 }

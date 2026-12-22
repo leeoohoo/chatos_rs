@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn terminal_runs_reconcile_turns_and_assistant_messages() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-success").await;
@@ -161,7 +161,7 @@ async fn terminal_runs_reconcile_turns_and_assistant_messages() {
 
 #[tokio::test]
 async fn expired_main_chat_model_claim_keeps_turn_running_and_requeues() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-interrupted").await;
@@ -212,7 +212,7 @@ async fn expired_main_chat_model_claim_keeps_turn_running_and_requeues() {
 
 #[tokio::test]
 async fn startup_recovery_repairs_stranded_main_chat_turn() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-stranded").await;
@@ -221,8 +221,8 @@ async fn startup_recovery_repairs_stranded_main_chat_turn() {
         .await
         .expect("start stranded Turn");
     sqlx::query(
-        "UPDATE local_agent_runs SET status = 'needs_review', terminal_outcome_json = ?, \
-         version = version + 1, updated_at_unix_ms = ? WHERE run_id = ?",
+        "UPDATE local_agent_runs SET status = 'needs_review', terminal_outcome_json = $1, \
+         version = version + 1, updated_at_unix_ms = $2 WHERE run_id = $3",
     )
     .bind(
         json!({

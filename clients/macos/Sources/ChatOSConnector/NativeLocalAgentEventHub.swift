@@ -4,7 +4,7 @@ import Foundation
 /// Shares one Local Agent event cursor and long-poll loop across all UI consumers.
 ///
 /// The Host can multiplex stdio requests, but independent event waiters still
-/// duplicate SQLite reads without improving delivery latency. This hub keeps
+/// duplicate Postgres reads without improving delivery latency. This hub keeps
 /// one owner-scoped cursor and fans event pages out in process.
 public actor NativeLocalAgentEventHub {
     public struct Update: Sendable {
@@ -57,7 +57,7 @@ public actor NativeLocalAgentEventHub {
 
     public func updates() -> AsyncStream<Update> {
         let subscriberID = UUID()
-        // Host events are durable and every consumer reconciles from SQLite.
+        // Host events are durable and every consumer reconciles from Postgres.
         // Bound wake-ups so a suspended window cannot accumulate an unlimited
         // process-local replay queue while the Host continues making progress.
         let pair = AsyncStream<Update>.makeStream(bufferingPolicy: .bufferingNewest(64))

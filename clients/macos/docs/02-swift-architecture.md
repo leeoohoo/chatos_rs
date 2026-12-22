@@ -7,7 +7,7 @@
 - UI：SwiftUI + Observation；AppKit 仅用于系统没有等价 SwiftUI 控件的底层承载。
 - 并发：async/await、AsyncSequence、actor；禁止把全局状态塞进单例。
 - 网络：URLSession、URLSessionWebSocketTask；OpenAPI 生成 DTO，手写 domain adapter。
-- 存储：SQLite 保存聊天历史与可恢复 UI 状态；Keychain 保存 Token 和 Secret；若 App Sandbox 需要访问本机路径，security-scoped bookmark 只作为 Connector Core 内部实现细节，不新增“工作区授权”产品页面。
+- 存储：PostgreSQL 保存聊天历史与可恢复 UI 状态；Keychain 保存 Token 和 Secret；若 App Sandbox 需要访问本机路径，security-scoped bookmark 只作为 Connector Core 内部实现细节，不新增“工作区授权”产品页面。
 - 测试：Swift Testing、XCTest UI、SnapshotTesting、协议 fixture、端到端 smoke test。
 
 ## 应用形态
@@ -65,7 +65,7 @@ Inspector 仅在 Task Graph、Run、Git 比较等明确的主从详情场景按�
 | `PluginRuntimeKit` | 插件安装、校验、MCP、OAuth、Secret、Artifact |
 | `ApprovalKit` | 风险识别、规则、人工审批、历史、白名单 |
 | `APIClient` | HTTP、WebSocket、DTO、认证重试、错误映射 |
-| `PersistenceKit` | Keychain、SQLite/SwiftData、迁移、缓存 |
+| `PersistenceKit` | Keychain、PostgreSQL、迁移、缓存 |
 | `ProtocolFixtures` | Rust/Swift 共用 JSON fixture 和回放工具 |
 
 ## 状态与依赖注入
@@ -138,7 +138,7 @@ Swift 标准库没有完整 PTY API。建议增加极小的 C target：
 ### 凭据
 
 - Access Token、OAuth Refresh Token、插件 Secret：Keychain access group。
-- 非敏感状态：SQLite/SwiftData。
+- 非敏感状态：PostgreSQL。
 - 不在日志、崩溃报告、通知或 UI 快照中展示 Secret。
 
 ## 客户端主工作区网络层

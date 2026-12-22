@@ -32,6 +32,15 @@ esac
 # artifacts. A later Debug build must never overwrite the app selected for upload
 # or installation by a release workflow.
 APP_DIR="$PROJECT_DIR/.build/$BUILD_CONFIGURATION/ChatOS.app"
+# A diagnostic build can use a fresh output directory without replacing a local build.
+if [[ -n "${CHATOS_DIAGNOSTIC_OUTPUT:-}" && "$BUILD_CONFIGURATION" == "debug" ]]; then
+  mkdir -p "$CHATOS_DIAGNOSTIC_OUTPUT"
+  APP_DIR="$CHATOS_DIAGNOSTIC_OUTPUT/ChatOS.app"
+  if [[ -e "$APP_DIR" || -L "$APP_DIR" ]]; then
+    echo "Diagnostic output must be new: $APP_DIR" >&2
+    exit 2
+  fi
+fi
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -172,16 +181,18 @@ if [[ "$BUILD_CONFIGURATION" == "release" ]]; then
 fi
 record_command cargo build --locked \
   --manifest-path "$REPOSITORY_DIR/Cargo.toml" \
-  -p chatos_local_agent_host "${CARGO_PROFILE_ARGUMENTS[@]}"
+  -p chatos_local_agent_host -p chatos_desktop_postgres --bins "${CARGO_PROFILE_ARGUMENTS[@]}"
 cargo build --locked \
   --manifest-path "$REPOSITORY_DIR/Cargo.toml" \
-  -p chatos_local_agent_host \
+  -p chatos_local_agent_host -p chatos_desktop_postgres --bins \
   "${CARGO_PROFILE_ARGUMENTS[@]}"
 CARGO_TARGET_ROOT=${CARGO_TARGET_DIR:-"$REPOSITORY_DIR/target-shared"}
 if [[ "$CARGO_TARGET_ROOT" != /* ]]; then
   CARGO_TARGET_ROOT="$REPOSITORY_DIR/$CARGO_TARGET_ROOT"
 fi
 LOCAL_AGENT_HOST="$CARGO_TARGET_ROOT/$RUST_PROFILE/chatos_local_agent_host"
+POSTGRES_HELPER="$CARGO_TARGET_ROOT/$RUST_PROFILE/chatos_desktop_postgres"
+[[ -x "$POSTGRES_HELPER" ]] || { echo "Missing PostgreSQL helper" >&2; exit 1; }
 VOICE_BIN="$CARGO_TARGET_ROOT/voice/release"
 if [[ ! -x "$LOCAL_AGENT_HOST" ]]; then
   echo "Local Agent Host executable not found at $LOCAL_AGENT_HOST" >&2
@@ -189,7 +200,7 @@ if [[ ! -x "$LOCAL_AGENT_HOST" ]]; then
 fi
 
 if [[ "$BUILD_CONFIGURATION" == "release" ]]; then
-  for SYMBOL_BINARY in "$EXECUTABLE" "$LOCAL_AGENT_HOST" "$PLUGIN_PROCESS_LIST" "$MEDIA_WORKER" "$CODE_READ_WORKER" "$AGENT_WORKER" "$VOICE_BIN/chatos_voice_worker"; do
+  for SYMBOL_BINARY in "$EXECUTABLE" "$LOCAL_AGENT_HOST" "$POSTGRES_HELPER" "$PLUGIN_PROCESS_LIST" "$MEDIA_WORKER" "$CODE_READ_WORKER" "$AGENT_WORKER" "$VOICE_BIN/chatos_voice_worker"; do
     SYMBOL_PATH="$EVIDENCE_DIR/${SYMBOL_BINARY:t}.dSYM"
     record_command dsymutil "$SYMBOL_BINARY" -o "$SYMBOL_PATH"
     dsymutil "$SYMBOL_BINARY" -o "$SYMBOL_PATH"
@@ -213,6 +224,10 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$TOOLS_DIR" "$RIPGREP_NOTICE_DIR" "$SWIFTTERM_NOTICE_DIR" "$PET_DIR" "$EN_LOCALIZATION_DIR" "$ZH_HANS_LOCALIZATION_DIR"
 cp "$EXECUTABLE" "$MACOS_DIR/ChatOSSwift"
 cp "$LOCAL_AGENT_HOST" "$MACOS_DIR/chatos_local_agent_host"
+cp "$POSTGRES_HELPER" "$MACOS_DIR/chatos_desktop_postgres"
+PG_PREPARE="$REPOSITORY_DIR/scripts/prepare-desktop-postgres.py"
+record_command /usr/bin/python3 "$PG_PREPARE" --output "$TOOLS_DIR/postgresql"
+native_python "$PG_PREPARE" --output "$TOOLS_DIR/postgresql"
 cp "$MEDIA_WORKER" "$MACOS_DIR/ChatOSMediaWorker"
 cp "$CODE_READ_WORKER" "$MACOS_DIR/ChatOSCodeReadWorker"
 cp "$AGENT_WORKER" "$MACOS_DIR/ChatOSAgentWorker"
@@ -277,6 +292,9 @@ if [[ -n "$SIGNING_IDENTITY" ]]; then
     # A Release build for local use can keep the existing local signing identity.
     CODESIGN_ARGUMENTS+=(--timestamp=none)
   fi
+  for pg_binary in "$TOOLS_DIR"/postgresql/lib/**/*.dylib "$TOOLS_DIR"/postgresql/bin/* "$MACOS_DIR/chatos_desktop_postgres"; do
+    codesign "${CODESIGN_ARGUMENTS[@]}" "$pg_binary"
+  done
   codesign "${CODESIGN_ARGUMENTS[@]}" "$TOOLS_DIR/rg"
   codesign "${CODESIGN_ARGUMENTS[@]}" "$TOOLS_DIR/ps"
   codesign "${CODESIGN_ARGUMENTS[@]}" "$MACOS_DIR/chatos_local_agent_host"
@@ -292,6 +310,7 @@ else
   # Keep a stable designated requirement across local debug rebuilds. A plain
   # ad-hoc signature falls back to its changing cdhash and makes Keychain treat
   # every build as a different application.
+  codesign --force --sign - "$MACOS_DIR/chatos_desktop_postgres"
   codesign --force --sign - "$TOOLS_DIR/rg"
   codesign --force --sign - "$TOOLS_DIR/ps"
   codesign --force --sign - "$MACOS_DIR/chatos_local_agent_host"

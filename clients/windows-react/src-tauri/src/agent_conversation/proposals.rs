@@ -6,7 +6,7 @@ use queries::*;
 
 use super::team_todo::{resolve_agent_reference, todo_planning_reference};
 use super::*;
-use rusqlite::Transaction;
+use crate::postgres::Transaction;
 use serde_json::Value;
 
 const STAFF_HIRE: &str = "agent.staff.hire";
@@ -123,7 +123,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| proposal_store_error())?;
         let binding = load_proposal_run_binding(&transaction, owner_user_id, run_id)?;
         require_staff_permission(&binding.default_skill_ids)?;
@@ -166,7 +166,7 @@ impl AgentConversationStore {
                     owner_user_id, id, room_id, proposer_agent_id, source_delivery_id,
                     request_key, draft_json, status, created_agent_id,
                     created_at_unix_ms, resolved_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, ?8, NULL)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, $8, NULL)
                 "#,
                 params![
                     owner_user_id,
@@ -207,7 +207,7 @@ fn load_proposal_run_binding(
              AND profile.id = delivery.target_agent_id
             JOIN project_agent_rooms room
               ON room.owner_user_id = delivery.owner_user_id AND room.id = delivery.room_id
-            WHERE run.owner_user_id = ?1 AND run.run_id = ?2
+            WHERE run.owner_user_id = $1 AND run.run_id = $2
               AND delivery.trigger_kind != 'todo' AND profile.status = 'active'
               AND (
                 (run.status IN ('ready', 'running') AND delivery.status = 'running')
@@ -217,7 +217,7 @@ fn load_proposal_run_binding(
                   AND room.conversation_kind = 'human_agent_direct'
                 )
               )
-              AND delivery.room_id = ?3 AND delivery.target_agent_id = ?4
+              AND delivery.room_id = $3 AND delivery.target_agent_id = $4
             "#,
             params![
                 owner_user_id,
@@ -260,7 +260,7 @@ fn resolve_staffing_team_reference(
 ) -> Result<String, String> {
     let mut statement = connection
         .prepare(
-            "SELECT id FROM project_agent_rooms WHERE owner_user_id = ?1 AND status = 'active' \
+            "SELECT id FROM project_agent_rooms WHERE owner_user_id = $1 AND status = 'active' \
              AND conversation_kind = 'project_team' ORDER BY id LIMIT 1000",
         )
         .map_err(|_| proposal_store_error())?;
@@ -290,8 +290,8 @@ fn enqueue_resolution_notification(
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM project_agent_room_members member \
              JOIN project_agent_rooms room ON room.owner_user_id = member.owner_user_id \
-               AND room.id = member.room_id WHERE member.owner_user_id = ?1 \
-               AND member.room_id = ?2 AND member.agent_id = ?3 AND member.status = 'active' \
+               AND room.id = member.room_id WHERE member.owner_user_id = $1 \
+               AND member.room_id = $2 AND member.agent_id = $3 AND member.status = 'active' \
                AND room.status = 'active')",
             params![owner_user_id, source_room_id, proposer_agent_id],
             |row| row.get(0),
@@ -316,7 +316,7 @@ fn enqueue_resolution_notification(
                 owner_user_id, id, room_id, sender_kind, sender_id, content,
                 reply_to_message_id, source_run_id, causation_id, root_message_id,
                 hop_count, created_at_unix_ms
-            ) VALUES (?1, ?2, ?3, 'system', 'system', ?4, NULL, NULL, ?5, ?2, 0, ?6)
+            ) VALUES ($1, $2, $3, 'system', 'system', $4, NULL, NULL, $5, $2, 0, $6)
             "#,
             params![
                 owner_user_id,
@@ -331,7 +331,7 @@ fn enqueue_resolution_notification(
     transaction
         .execute(
             "INSERT INTO project_agent_message_mentions (owner_user_id, message_id, agent_id, position) \
-             VALUES (?1, ?2, ?3, 0)",
+             VALUES ($1, $2, $3, 0)",
             params![owner_user_id, message_id, proposer_agent_id],
         )
         .map_err(|_| proposal_store_error())?;
@@ -343,8 +343,8 @@ fn enqueue_resolution_notification(
                 target_agent_id, trigger_kind, status, attempt, hop_count,
                 deduplication_key, response_message_id, last_error,
                 claimed_at_unix_ms, completed_at_unix_ms, created_at_unix_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?4, ?5, 'mention', 'pending', 0, 0,
-                      ?6, NULL, NULL, NULL, NULL, ?7)
+            ) VALUES ($1, $2, $3, $4, $4, $5, 'mention', 'pending', 0, 0,
+                      $6, NULL, NULL, NULL, NULL, $7)
             "#,
             params![
                 owner_user_id,

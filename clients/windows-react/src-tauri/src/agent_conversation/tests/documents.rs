@@ -431,7 +431,7 @@ fn direct_message_documents_issue_refs_page_text_and_reject_mismatches() {
         .query_row(
             "SELECT status FROM windows_agent_document_drafts \
                  WHERE owner_user_id = 'alice' AND run_id = 'run-sender-doc' \
-                   AND document_ref = ?1",
+                   AND document_ref = $1",
             params![unsent_document_reference],
             |row| row.get(0),
         )
@@ -448,7 +448,7 @@ fn direct_message_documents_issue_refs_page_text_and_reject_mismatches() {
                   AND reference.attachment_id = attachment.id \
                  WHERE reference.owner_user_id = 'alice' \
                    AND reference.run_id = 'run-target-doc' \
-                   AND reference.attachment_ref = ?1",
+                   AND reference.attachment_ref = $1",
             params![first_attachment_reference],
             |row| row.get(0),
         )

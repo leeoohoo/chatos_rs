@@ -1,6 +1,6 @@
 #[tokio::test]
 async fn outbox_is_immutable_claimed_and_completed_with_cas() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let payload = json!({"message_id": "message-1", "content": "hello"});
@@ -73,7 +73,7 @@ async fn outbox_is_immutable_claimed_and_completed_with_cas() {
 
 #[tokio::test]
 async fn synced_tool_result_replay_keeps_original_created_at() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let original = json!({
@@ -150,7 +150,7 @@ async fn synced_tool_result_replay_keeps_original_created_at() {
 
 #[tokio::test]
 async fn completing_conversation_record_publishes_exact_memory_transcript_event() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     sqlx::query(
@@ -222,7 +222,7 @@ async fn completing_conversation_record_publishes_exact_memory_transcript_event(
 
 #[tokio::test]
 async fn synced_legacy_record_accepts_additive_memory_routing_metadata_on_upgrade_replay() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let legacy = json!({
@@ -359,7 +359,7 @@ async fn synced_legacy_record_accepts_additive_memory_routing_metadata_on_upgrad
 
 #[tokio::test]
 async fn pending_legacy_record_is_enriched_before_first_sync() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let legacy = json!({

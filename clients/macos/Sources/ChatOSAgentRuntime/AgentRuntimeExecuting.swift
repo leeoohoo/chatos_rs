@@ -2,7 +2,7 @@ import Foundation
 
 /// Execution boundary used by long-lived Agent tasks. The in-process runtime and the dedicated
 /// worker client implement the same contract, so application wiring can require a process boundary
-/// without moving SQLite ownership or tool authority into the worker.
+/// without moving Postgres ownership or tool authority into the worker.
 public protocol AgentRuntimeExecuting: Sendable {
     /// Checks whether a new durable delivery may be claimed for this runtime. Implementations
     /// with a shared process boundary use this hook to reject work while that boundary is in

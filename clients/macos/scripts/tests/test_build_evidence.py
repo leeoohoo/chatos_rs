@@ -92,7 +92,12 @@ class RepositoryTests(unittest.TestCase):
 
     def make_app(self, configuration="release", commit=None):
         app = self.root / "ChatOS.app"
-        for binary in ("MacOS/ChatOSSwift", "MacOS/chatos_local_agent_host", "MacOS/ChatOSMediaWorker",
+        for binary in ("MacOS/ChatOSSwift", "MacOS/chatos_local_agent_host",
+                     "MacOS/chatos_desktop_postgres",
+                     "Resources/Tools/darwin-arm64/postgresql/bin/postgres",
+                     "Resources/Tools/darwin-arm64/postgresql/bin/initdb",
+                     "Resources/Tools/darwin-arm64/postgresql/bin/pg_ctl",
+                     "Resources/Tools/darwin-arm64/postgresql/lib/libpq.5.dylib", "MacOS/ChatOSMediaWorker",
                        "MacOS/ChatOSCodeReadWorker",
                        "MacOS/ChatOSAgentWorker",
                        "MacOS/chatos_voice_worker",

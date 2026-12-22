@@ -1,9 +1,9 @@
 async fn graph_is_active(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
 ) -> Result<bool, ClientStorageError> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM local_tasks WHERE graph_id = ? \
+        "SELECT EXISTS(SELECT 1 FROM local_tasks WHERE graph_id = $1 \
          AND status IN ('pending','ready','running'))",
     )
     .bind(graph_id)
@@ -15,19 +15,23 @@ async fn graph_is_active(
 // A failed prerequisite may block several descendants in one transaction.
 // They have no Run of their own, so publish each missing card explicitly.
 async fn write_missing_blocked_callbacks(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     source: &CallbackSource,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT task_id FROM local_tasks t WHERE graph_id = ? AND status = 'blocked' \
+        "SELECT task_id FROM local_tasks t WHERE graph_id = $1 AND status = 'blocked' \
          AND terminal_run_id IS NULL AND NOT EXISTS (SELECT 1 FROM local_conversation_messages \
-           WHERE message_id = ? || t.task_id || '::blocked') ORDER BY task_id",
+           WHERE message_id = $2 || t.task_id || '::blocked') ORDER BY task_id",
     )
     .bind(&source.graph_id)
-    .bind(format!("task_runner_callback::{}::", source.source_user_message_id))
+    .bind(format!(
+        "task_runner_callback::{}::",
+        source.source_user_message_id
+    ))
     .fetch_all(&mut *connection)
-    .await.db()?;
+    .await
+    .db()?;
     let mut changed = false;
     for id in ids {
         if let Some(blocked) = callback_source(connection, &id).await? {
@@ -38,13 +42,13 @@ async fn write_missing_blocked_callbacks(
 }
 
 async fn write_back_terminal_task_callbacks(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
     let rows = sqlx::query(
         "SELECT t.task_id, t.terminal_run_id \
-         FROM local_tasks t WHERE t.graph_id = ? \
+         FROM local_tasks t WHERE t.graph_id = $1 \
          AND t.status IN ('succeeded', 'failed', 'cancelled', 'blocked') \
          ORDER BY t.task_id",
     )
@@ -57,7 +61,7 @@ async fn write_back_terminal_task_callbacks(
         let task_id: String = row.try_get("task_id").db()?;
         let run_id: Option<String> = row.try_get("terminal_run_id").db()?;
         let run = if let Some(run_id) = run_id {
-            SqliteClientStorage::fetch_run_on(connection, &run_id).await?
+            PostgresClientStorage::fetch_run_on(connection, &run_id).await?
         } else {
             None
         };
@@ -70,7 +74,7 @@ async fn write_back_terminal_task_callbacks(
 }
 
 async fn write_terminal_callback(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     source: &CallbackSource,
     run: Option<&LocalAgentRunRecord>,
     now_unix_ms: i64,
@@ -82,7 +86,9 @@ async fn write_terminal_callback(
             LocalAgentRunStatus::Succeeded => {
                 fallback = super::task_lifecycle::reported_task_outcome(connection, &run.run_id)
                     .await?
-                    .map(|report| json!({"content": report.final_response, "reason": report.reason}));
+                    .map(
+                        |report| json!({"content": report.final_response, "reason": report.reason}),
+                    );
             }
             LocalAgentRunStatus::NeedsReview if run.terminal_outcome.is_none() => {
                 fallback = needs_review_tool_detail(connection, &run.run_id).await?;
@@ -95,37 +101,50 @@ async fn write_terminal_callback(
         .filter(|value| full_delivery_detail(value, source.prefers_english).is_some())
         .or(fallback.as_ref())
         .or(outcome);
-    if terminal_outcome.and_then(|value| full_delivery_detail(value, source.prefers_english)).is_none()
+    if terminal_outcome
+        .and_then(|value| full_delivery_detail(value, source.prefers_english))
+        .is_none()
         && !should_write_task_callback(connection, source, event).await?
     {
         return Ok(false);
     }
-    write_callback(connection, source, run, event, status, terminal_outcome, now_unix_ms).await
+    write_callback(
+        connection,
+        source,
+        run,
+        event,
+        status,
+        terminal_outcome,
+        now_unix_ms,
+    )
+    .await
 }
 
 async fn should_write_task_callback(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     source: &CallbackSource,
     event: &str,
 ) -> Result<bool, ClientStorageError> {
     use chatos_local_agent_domain::{notification, Notification};
-    match notification(source.notification_policy, source.notification_milestone, event) {
+    match notification(
+        source.notification_policy,
+        source.notification_milestone,
+        event,
+    ) {
         Notification::Publish => Ok(true),
         Notification::Suppress => Ok(false),
-        Notification::WhileGraphActive => {
-            graph_is_active(connection, &source.graph_id).await
-        }
+        Notification::WhileGraphActive => graph_is_active(connection, &source.graph_id).await,
     }
 }
 
 pub(super) async fn needs_review_tool_detail(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
 ) -> Result<Option<Value>, ClientStorageError> {
     let row = sqlx::query(
         "SELECT tool_name, error_text FROM local_agent_tool_invocations \
-         WHERE run_id = ? AND status = 'needs_review' \
-         ORDER BY updated_at_unix_ms DESC, created_at_unix_ms DESC, rowid DESC LIMIT 1",
+         WHERE run_id = $1 AND status = 'needs_review' \
+         ORDER BY updated_at_unix_ms DESC, created_at_unix_ms DESC, insertion_order DESC LIMIT 1",
     )
     .bind(run_id)
     .fetch_optional(&mut *connection)
@@ -145,7 +164,7 @@ pub(super) async fn needs_review_tool_detail(
 
 #[allow(clippy::too_many_arguments)]
 async fn write_callback(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     source: &CallbackSource,
     run: Option<&LocalAgentRunRecord>,
     event: &str,
@@ -253,7 +272,7 @@ async fn write_callback(
     });
     let existing = sqlx::query(
         "SELECT content_json, metadata_json, created_at_unix_ms FROM local_conversation_messages \
-         WHERE message_id = ?",
+         WHERE message_id = $1",
     )
     .bind(&message_id)
     .fetch_optional(&mut *connection)
@@ -310,8 +329,8 @@ async fn write_callback(
             false
         } else {
             sqlx::query(
-                "UPDATE local_conversation_messages SET content_json = ?, metadata_json = ? \
-                 WHERE message_id = ?",
+                "UPDATE local_conversation_messages SET content_json = $1, metadata_json = $2 \
+                 WHERE message_id = $3",
             )
             .bind(&content_json)
             .bind(&metadata_json)
@@ -326,7 +345,7 @@ async fn write_callback(
         sqlx::query(
             "INSERT INTO local_conversation_messages(\
              message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, \
-             created_at_unix_ms) VALUES(?, ?, ?, ?, 'assistant', ?, ?, ?)",
+             created_at_unix_ms) VALUES($1, $2, $3, $4, 'assistant', $5, $6, $7)",
         )
         .bind(&message_id)
         .bind(&source.conversation_id)
@@ -357,8 +376,8 @@ async fn write_callback(
     )
     .await?;
     sqlx::query(
-        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-         WHERE conversation_id = ?",
+        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+         WHERE conversation_id = $2",
     )
     .bind(now_unix_ms)
     .bind(&source.conversation_id)
@@ -372,7 +391,7 @@ async fn write_callback(
     // content seen before. Idempotency comes from the comparison above, inside the
     // caller's write transaction; neither Run version nor content identifies a mutation.
     let revision = Uuid::new_v4();
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         &format!(
             "task-callback:{}:{}:{event}:{callback_version}:{revision}",

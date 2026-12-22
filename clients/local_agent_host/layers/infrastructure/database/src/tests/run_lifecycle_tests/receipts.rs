@@ -6,8 +6,8 @@ use super::*;
 #[tokio::test]
 async fn large_create_replays_original_run_after_business_state_changes_and_restart() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("client.sqlite");
-    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let path = directory.path().join("client.pgstore");
+    let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
     let create = command("large-create", "input");
     let mut original = run(1000);
     original.input = serde_json::json!({"message": "你".repeat(200_000)});
@@ -27,7 +27,7 @@ async fn large_create_replays_original_run_after_business_state_changes_and_rest
         .await
         .unwrap();
     storage.pool.close().await;
-    let reopened = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let reopened = PostgresClientStorage::connect_local(&path).await.unwrap();
     assert_eq!(
         reopened
             .create_run(&create, &original, "repeated-event")
@@ -50,10 +50,12 @@ async fn large_create_replays_original_run_after_business_state_changes_and_rest
         .unwrap();
     assert_eq!(events, 1);
     // A damaged retained body must not be treated as cache expiry or a new write.
-    sqlx::query("DROP TRIGGER local_agent_receipt_results_immutable")
-        .execute(&reopened.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "DROP TRIGGER local_agent_receipt_results_immutable ON local_agent_receipt_results",
+    )
+    .execute(&reopened.pool)
+    .await
+    .unwrap();
     sqlx::query(
         "UPDATE local_agent_receipt_results SET response_json = replace(response_json, '你', '他')",
     )
@@ -76,8 +78,8 @@ async fn large_create_replays_original_run_after_business_state_changes_and_rest
 
 #[tokio::test]
 async fn large_result_accounting_failure_rolls_back_business_and_blob_without_orphans() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
-    sqlx::query("CREATE TRIGGER injected_result_accounting_failure AFTER INSERT ON local_agent_receipt_sizes BEGIN SELECT RAISE(ABORT, 'injected result accounting failure'); END")
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION injected_result_accounting_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected result accounting failure'; END; $$; CREATE TRIGGER injected_result_accounting_failure AFTER INSERT ON local_agent_receipt_sizes FOR EACH ROW  EXECUTE FUNCTION injected_result_accounting_failure()")
         .execute(&storage.pool).await.unwrap();
     let create = command("large-create", "input");
     let mut original = run(1000);
@@ -105,7 +107,7 @@ async fn large_result_accounting_failure_rolls_back_business_and_blob_without_or
         storage.receipt_cache_usage().await.unwrap().response_bytes,
         0
     );
-    sqlx::query("DROP TRIGGER injected_result_accounting_failure")
+    sqlx::query("DROP TRIGGER injected_result_accounting_failure ON local_agent_receipt_sizes")
         .execute(&storage.pool)
         .await
         .unwrap();
@@ -121,9 +123,9 @@ async fn large_result_accounting_failure_rolls_back_business_and_blob_without_or
 #[tokio::test]
 async fn concurrent_large_create_with_same_key_commits_one_run_event_and_result() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("client.sqlite");
-    let first = SqliteClientStorage::connect_file(&path).await.unwrap();
-    let second = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let path = directory.path().join("client.pgstore");
+    let first = PostgresClientStorage::connect_local(&path).await.unwrap();
+    let second = PostgresClientStorage::connect_local(&path).await.unwrap();
     let create = command("large-create", "input");
     let mut original = run(1000);
     original.input = serde_json::json!({"message": "x".repeat(600_000)});
@@ -152,7 +154,7 @@ async fn concurrent_large_create_with_same_key_commits_one_run_event_and_result(
 
 #[tokio::test]
 async fn response_larger_than_cache_budget_keeps_business_success_and_prevents_repeat() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     sqlx::query("UPDATE local_agent_receipt_cache_usage SET budget_bytes = 16 WHERE singleton = 1")
         .execute(&storage.pool)
         .await
@@ -189,8 +191,8 @@ async fn response_larger_than_cache_budget_keeps_business_success_and_prevents_r
 
 #[tokio::test]
 async fn cache_accounting_failure_rolls_back_run_event_identity_and_usage() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
-    sqlx::query("CREATE TRIGGER injected_accounting_failure AFTER INSERT ON local_agent_receipt_sizes BEGIN SELECT RAISE(ABORT, 'injected accounting failure'); END")
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION injected_accounting_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected accounting failure'; END; $$; CREATE TRIGGER injected_accounting_failure AFTER INSERT ON local_agent_receipt_sizes FOR EACH ROW  EXECUTE FUNCTION injected_accounting_failure()")
         .execute(&storage.pool).await.unwrap();
     let create = command("accounted-create", "input");
     let original = run(1000);
@@ -220,7 +222,7 @@ async fn cache_accounting_failure_rolls_back_run_event_identity_and_usage() {
         storage.receipt_cache_usage().await.unwrap().response_count,
         0
     );
-    sqlx::query("DROP TRIGGER injected_accounting_failure")
+    sqlx::query("DROP TRIGGER injected_accounting_failure ON local_agent_receipt_sizes")
         .execute(&storage.pool)
         .await
         .unwrap();
@@ -236,14 +238,14 @@ async fn cache_accounting_failure_rolls_back_run_event_identity_and_usage() {
 
 #[tokio::test]
 async fn expired_create_cannot_recreate_a_deleted_run_or_repeat_its_event() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let original = run(1000);
     let original_command = command("original-create", "original-input");
     storage
         .create_run(&original_command, &original, "original-event")
         .await
         .unwrap();
-    sqlx::query("DELETE FROM local_agent_runs WHERE run_id = ?")
+    sqlx::query("DELETE FROM local_agent_runs WHERE run_id = $1")
         .bind(&original.run_id)
         .execute(&storage.pool)
         .await
@@ -273,8 +275,8 @@ async fn expired_create_cannot_recreate_a_deleted_run_or_repeat_its_event() {
 
 #[tokio::test]
 async fn receipt_failure_rolls_back_business_write_event_and_identity() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
-    sqlx::query("CREATE TRIGGER injected_receipt_failure BEFORE INSERT ON local_agent_command_tombstones BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END")
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION injected_receipt_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected receipt failure'; END; $$; CREATE TRIGGER injected_receipt_failure BEFORE INSERT ON local_agent_command_tombstones FOR EACH ROW  EXECUTE FUNCTION injected_receipt_failure()")
         .execute(&storage.pool).await.unwrap();
     let create = command("retryable-create", "input");
     let original = run(1000);
@@ -295,7 +297,7 @@ async fn receipt_failure_rolls_back_business_write_event_and_identity() {
                 .unwrap();
         assert_eq!(count, 0, "{table} must roll back");
     }
-    sqlx::query("DROP TRIGGER injected_receipt_failure")
+    sqlx::query("DROP TRIGGER injected_receipt_failure ON local_agent_command_tombstones")
         .execute(&storage.pool)
         .await
         .unwrap();
@@ -308,9 +310,9 @@ async fn receipt_failure_rolls_back_business_write_event_and_identity() {
 #[tokio::test]
 async fn concurrent_same_key_writes_share_one_response_and_one_side_effect() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("client.sqlite");
-    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
-    let second_connection = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let path = directory.path().join("client.pgstore");
+    let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
+    let second_connection = PostgresClientStorage::connect_local(&path).await.unwrap();
     let create = command("concurrent-create", "identical-input");
     let original = run(1000);
     let (first, second) = tokio::join!(
@@ -336,7 +338,7 @@ async fn concurrent_same_key_writes_share_one_response_and_one_side_effect() {
 async fn compact_fingerprint_replays_legacy_receipt_and_rejects_changed_request() {
     use sha2::{Digest, Sha256};
 
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let legacy = r#"{"type":"create_run","owner_user_id":"user-1","input":"original"}"#;

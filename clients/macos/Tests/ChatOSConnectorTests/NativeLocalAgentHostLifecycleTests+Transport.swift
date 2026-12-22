@@ -3,7 +3,6 @@ import ChatOSCore
 import ChatOSWorkerRuntime
 import Darwin
 import Foundation
-import SQLite3
 import XCTest
 
 extension NativeLocalAgentHostLifecycleTests {
@@ -59,7 +58,7 @@ extension NativeLocalAgentHostLifecycleTests {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("chatos-large-ipc-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        let databaseURL = root.appendingPathComponent("local-agent.sqlite3")
+        let databaseURL = root.appendingPathComponent("local-agent.pgstore")
         let lifecycle = NativeLocalAgentHostLifecycle(configuration: .init(
             executableURL: executable,
             databaseURL: databaseURL
@@ -87,15 +86,7 @@ extension NativeLocalAgentHostLifecycleTests {
             XCTAssertEqual(followup["type"] as? String, "health")
             await lifecycle.stop()
 
-            var database: OpaquePointer?
-            XCTAssertEqual(sqlite3_open_v2(
-                databaseURL.path,
-                &database,
-                SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-                nil
-            ), SQLITE_OK)
-            let openedDatabase = try XCTUnwrap(database)
-            var statement: OpaquePointer?
+            let db = try DesktopPostgres(at: databaseURL, component: "test", schema: "SELECT 1")
             let sql = """
                 INSERT INTO local_agent_runs(
                   run_id, owner_user_id, owner_entity_type, owner_entity_id, profile_key,
@@ -108,11 +99,6 @@ extension NativeLocalAgentHostLifecycleTests {
                   1, 4, 1, ?, 1, 1
                 )
                 """
-            XCTAssertEqual(
-                sqlite3_prepare_v2(openedDatabase, sql, -1, &statement, nil),
-                SQLITE_OK
-            )
-            let prepared = try XCTUnwrap(statement)
             let largeContent = String(
                 repeating: "y",
                 count: LocalAgentHostFrameCodec.maximumFrameBytes + 1_024
@@ -121,13 +107,7 @@ extension NativeLocalAgentHostLifecycleTests {
                 "content": largeContent,
             ])
             let terminalOutcomeText = String(decoding: terminalOutcome, as: UTF8.self)
-            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            XCTAssertEqual(terminalOutcomeText.withCString {
-                sqlite3_bind_text(prepared, 1, $0, -1, transient)
-            }, SQLITE_OK)
-            XCTAssertEqual(sqlite3_step(prepared), SQLITE_DONE)
-            sqlite3_finalize(prepared)
-            sqlite3_close(openedDatabase)
+            try db.run(sql, [.text(terminalOutcomeText)])
 
             try await lifecycle.startForBootstrap(ownerUserID: "user-1")
             let run = try await NativeLocalAgentRuntimeClient(host: lifecycle).run(
@@ -192,7 +172,7 @@ extension NativeLocalAgentHostLifecycleTests {
     }
 
     func testDefaultHostLaunchClassifiesEveryInstallerTool() {
-        let database = URL(fileURLWithPath: "/tmp/chatos-installer-safety-test.sqlite3")
+        let database = URL(fileURLWithPath: "/tmp/chatos-installer-safety-test.pgstore")
         let configuration = NativeLocalAgentHostConfiguration(
             executableURL: URL(fileURLWithPath: "/tmp/chatos_local_agent_host"),
             databaseURL: database
@@ -239,7 +219,7 @@ extension NativeLocalAgentHostLifecycleTests {
     }
 
     func testLaunchArgumentsAndEnvironmentKeepMemoryTokenOffCommandLine() throws {
-        let database = URL(fileURLWithPath: "/tmp/chatos-local-agent-test.sqlite3")
+        let database = URL(fileURLWithPath: "/tmp/chatos-local-agent-test.pgstore")
         let configuration = NativeLocalAgentHostConfiguration(
             executableURL: URL(fileURLWithPath: "/tmp/chatos_local_agent_host"),
             databaseURL: database,

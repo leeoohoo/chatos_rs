@@ -397,7 +397,7 @@ async fn dispatch_error_after_committed_graph_remains_unknown_not_preparation_fa
     let remaining = Arc::new(AtomicUsize::new(usize::MAX));
     let clock_budget = remaining.clone();
     let runtime = Arc::new(LocalAgentRuntime::with_clock(
-        Arc::new(SqliteClientStorage::connect_memory().await.unwrap()),
+        Arc::new(PostgresClientStorage::connect_isolated().await.unwrap()),
         Arc::new(move || {
             if clock_budget.fetch_sub(1, Ordering::SeqCst) == 1 {
                 Err(chatos_local_agent_runtime::LocalAgentRuntimeError::Clock(

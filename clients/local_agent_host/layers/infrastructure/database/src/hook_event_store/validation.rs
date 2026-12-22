@@ -1,19 +1,19 @@
-impl SqliteClientStorage {
+impl PostgresClientStorage {
     pub(super) async fn prune_hook_output_blobs(
         &self,
         now_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             let expired: Vec<String> = sqlx::query_scalar(
-                "SELECT storage_ref FROM local_hook_output_blobs WHERE expires_at_unix_ms <= ?",
+                "SELECT storage_ref FROM local_hook_output_blobs WHERE expires_at_unix_ms <= $1",
             )
             .bind(now_unix_ms)
             .fetch_all(&mut *connection)
             .await
             .db()?;
-            sqlx::query("DELETE FROM local_hook_output_blobs WHERE expires_at_unix_ms <= ?")
+            sqlx::query("DELETE FROM local_hook_output_blobs WHERE expires_at_unix_ms <= $1")
                 .bind(now_unix_ms)
                 .execute(&mut *connection)
                 .await

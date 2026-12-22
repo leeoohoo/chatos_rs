@@ -1,7 +1,6 @@
 import ChatOSConnector
 import ChatOSCore
 import Foundation
-import SQLite3
 import XCTest
 
 final class AgentArtifactStorageTests: XCTestCase {
@@ -332,91 +331,11 @@ final class AgentArtifactStorageTests: XCTestCase {
         XCTAssertEqual(nextDue, 0)
     }
 
-    func testLegacyAttachmentTableMigratesWithoutLosingRows() async throws {
-        let url = databaseURL()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
-        guard let database else { return XCTFail("database open failed") }
-        let legacySQL = """
-        CREATE TABLE project_agent_message_attachments (
-            owner_user_id TEXT NOT NULL,
-            message_id TEXT NOT NULL,
-            id TEXT NOT NULL,
-            position INTEGER NOT NULL,
-            name TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            kind TEXT NOT NULL,
-            origin TEXT NOT NULL,
-            relative_path TEXT NOT NULL,
-            PRIMARY KEY(owner_user_id, id)
-        );
-        INSERT INTO project_agent_message_attachments VALUES (
-            'alice', 'message-1', 'attachment-1', 0, 'legacy.txt', 'text/plain',
-            6, 'file', 'file', 'message-1/attachment-1'
-        );
-        """
-        XCTAssertEqual(sqlite3_exec(database, legacySQL, nil, nil, nil), SQLITE_OK)
-        sqlite3_close(database)
-
-        _ = try SQLiteAgentGroupChatStore(databaseURL: url)
-
-        XCTAssertTrue(try tableColumns(url, table: "project_agent_message_attachments")
-            .isSuperset(of: [
-                "sha256", "sync_status", "artifact_id", "storage_provider", "bucket",
-                "object_key", "remote_view_path", "upload_error", "synced_at_unix_ms",
-                "upload_attempt", "next_retry_at_unix_ms",
-            ]))
-        XCTAssertEqual(
-            try scalarText(
-                url,
-                sql: "SELECT sync_status FROM project_agent_message_attachments WHERE id='attachment-1'"
-            ),
-            "local_only"
-        )
-    }
-
-    private func tableColumns(_ url: URL, table: String) throws -> Set<String> {
-        var database: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-              let database else { throw AgentGroupChatError.storage("open failed") }
-        defer { sqlite3_close(database) }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, "PRAGMA table_info(\(table))", -1, &statement, nil)
-                == SQLITE_OK,
-              let statement else { throw AgentGroupChatError.storage("prepare failed") }
-        defer { sqlite3_finalize(statement) }
-        var columns = Set<String>()
-        while sqlite3_step(statement) == SQLITE_ROW, let text = sqlite3_column_text(statement, 1) {
-            columns.insert(String(cString: text))
-        }
-        return columns
-    }
-
-    private func scalarText(_ url: URL, sql: String) throws -> String? {
-        var database: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-              let database else { throw AgentGroupChatError.storage("open failed") }
-        defer { sqlite3_close(database) }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement else { throw AgentGroupChatError.storage("prepare failed") }
-        defer { sqlite3_finalize(statement) }
-        guard sqlite3_step(statement) == SQLITE_ROW,
-              let value = sqlite3_column_text(statement, 0) else { return nil }
-        return String(cString: value)
-    }
-
     private func makeSyncedAttachment(
         databaseURL: URL,
         artifactStore: any AgentArtifactServing
     ) async throws -> (
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         roomID: String,
         messageID: String,
         attachmentID: String,

@@ -17,7 +17,7 @@ impl AgentConversationStore {
                           AND member.room_id = room.id AND member.status = 'active'),
                        room.created_at_unix_ms, room.updated_at_unix_ms
                 FROM project_agent_rooms room
-                WHERE room.owner_user_id = ?1 AND room.status = 'active'
+                WHERE room.owner_user_id = $1 AND room.status = 'active'
                   AND room.conversation_kind = 'project_team'
                 ORDER BY room.updated_at_unix_ms DESC, room.id DESC
                 LIMIT 1000
@@ -60,13 +60,11 @@ impl AgentConversationStore {
         validate_text(goal, 8_000, true).map_err(|_| invalid_team_input())?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let exists: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_agent_rooms \
-                 WHERE owner_user_id = ?1 AND project_id = ?2 \
+                 WHERE owner_user_id = $1 AND project_id = $2 \
                    AND status = 'active' AND conversation_kind = 'project_team')",
                 params![owner_user_id, project_id],
                 |row| row.get(0),
@@ -84,7 +82,7 @@ impl AgentConversationStore {
                     owner_user_id, id, project_id, name, goal, default_agent_id, status,
                     created_at_unix_ms, updated_at_unix_ms, conversation_kind, direct_key,
                     project_manager_agent_id
-                ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'active', ?6, ?6,
+                ) VALUES ($1, $2, $3, $4, $5, NULL, 'active', $6, $6,
                           'project_team', NULL, NULL)
                 "#,
                 params![owner_user_id, id, project_id, name, goal, now],
@@ -124,7 +122,7 @@ impl AgentConversationStore {
                           AND member.room_id = room.id AND member.status = 'active'),
                        room.created_at_unix_ms, room.updated_at_unix_ms
                 FROM project_agent_rooms room
-                WHERE room.owner_user_id = ?1 AND room.id = ?2
+                WHERE room.owner_user_id = $1 AND room.id = $2
                   AND room.status = 'active' AND room.conversation_kind = 'project_team'
                 "#,
                 params![owner_user_id, team_id],
@@ -152,7 +150,7 @@ impl AgentConversationStore {
                 SELECT member.agent_id, member.role, member.responsibility,
                        member.joined_at_unix_ms
                 FROM project_agent_room_members member
-                WHERE member.owner_user_id = ?1 AND member.room_id = ?2
+                WHERE member.owner_user_id = $1 AND member.room_id = $2
                   AND member.status = 'active'
                 ORDER BY member.joined_at_unix_ms, member.agent_id
                 LIMIT 1000
@@ -191,13 +189,11 @@ impl AgentConversationStore {
         validate_agent_identifier(agent_id).map_err(|_| invalid_team_input())?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let team_exists: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_agent_rooms \
-                 WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active' \
+                 WHERE owner_user_id = $1 AND id = $2 AND status = 'active' \
                    AND conversation_kind = 'project_team')",
                 params![owner_user_id, team_id],
                 |row| row.get(0),
@@ -209,7 +205,7 @@ impl AgentConversationStore {
         let profile = transaction
             .query_row(
                 "SELECT name, description FROM local_agent_profiles \
-                 WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
+                 WHERE owner_user_id = $1 AND id = $2 AND status = 'active'",
                 params![owner_user_id, agent_id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
@@ -221,7 +217,7 @@ impl AgentConversationStore {
         let existing_status = transaction
             .query_row(
                 "SELECT status FROM project_agent_room_members \
-                 WHERE owner_user_id = ?1 AND room_id = ?2 AND agent_id = ?3",
+                 WHERE owner_user_id = $1 AND room_id = $2 AND agent_id = $3",
                 params![owner_user_id, team_id, agent_id],
                 |row| row.get::<_, String>(0),
             )
@@ -233,7 +229,7 @@ impl AgentConversationStore {
         let member_count: i64 = transaction
             .query_row(
                 "SELECT count(*) FROM project_agent_room_members \
-                 WHERE owner_user_id = ?1 AND room_id = ?2 AND status = 'active'",
+                 WHERE owner_user_id = $1 AND room_id = $2 AND status = 'active'",
                 params![owner_user_id, team_id],
                 |row| row.get(0),
             )
@@ -243,9 +239,9 @@ impl AgentConversationStore {
             transaction
                 .execute(
                     "UPDATE project_agent_room_members \
-                     SET role = ?1, responsibility = ?2, plugin_allowlist_json = '[]', \
-                         status = 'active', joined_at_unix_ms = ?3 \
-                     WHERE owner_user_id = ?4 AND room_id = ?5 AND agent_id = ?6 \
+                     SET role = $1, responsibility = $2, plugin_allowlist_json = '[]', \
+                         status = 'active', joined_at_unix_ms = $3 \
+                     WHERE owner_user_id = $4 AND room_id = $5 AND agent_id = $6 \
                        AND status = 'removed'",
                     params![profile.0, profile.1, now, owner_user_id, team_id, agent_id],
                 )
@@ -257,7 +253,7 @@ impl AgentConversationStore {
                     INSERT INTO project_agent_room_members (
                         owner_user_id, room_id, agent_id, role, responsibility,
                         plugin_allowlist_json, status, joined_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'active', ?6)
+                    ) VALUES ($1, $2, $3, $4, $5, '[]', 'active', $6)
                     "#,
                     params![owner_user_id, team_id, agent_id, profile.0, profile.1, now],
                 )
@@ -268,9 +264,9 @@ impl AgentConversationStore {
         transaction
             .execute(
                 "UPDATE project_agent_rooms \
-                 SET default_agent_id = CASE WHEN ?1 = 0 THEN ?2 ELSE default_agent_id END, \
-                     updated_at_unix_ms = ?3 \
-                 WHERE owner_user_id = ?4 AND id = ?5 AND status = 'active'",
+                 SET default_agent_id = CASE WHEN $1 = 0 THEN $2 ELSE default_agent_id END, \
+                     updated_at_unix_ms = $3 \
+                 WHERE owner_user_id = $4 AND id = $5 AND status = 'active'",
                 params![member_count, agent_id, now, owner_user_id, team_id],
             )
             .map_err(|_| team_store_error())?;
@@ -296,12 +292,12 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE project_agent_room_members
-                SET role = ?1, responsibility = ?2
-                WHERE owner_user_id = ?3 AND room_id = ?4 AND agent_id = ?5
+                SET role = $1, responsibility = $2
+                WHERE owner_user_id = $3 AND room_id = $4 AND agent_id = $5
                   AND status = 'active'
                   AND EXISTS (
                     SELECT 1 FROM project_agent_rooms room
-                    WHERE room.owner_user_id = ?3 AND room.id = ?4
+                    WHERE room.owner_user_id = $3 AND room.id = $4
                       AND room.status = 'active' AND room.conversation_kind = 'project_team'
                   )
                 "#,
@@ -343,9 +339,7 @@ impl AgentConversationStore {
         validate_agent_identifier(agent_id).map_err(|_| invalid_team_input())?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let member_exists: bool = transaction
             .query_row(
                 r#"
@@ -356,8 +350,8 @@ impl AgentConversationStore {
                     JOIN local_agent_profiles profile
                       ON profile.owner_user_id = member.owner_user_id AND profile.id = member.agent_id
                      AND profile.status = 'active'
-                    WHERE member.owner_user_id = ?1 AND member.room_id = ?2
-                      AND member.agent_id = ?3 AND member.status = 'active'
+                    WHERE member.owner_user_id = $1 AND member.room_id = $2
+                      AND member.agent_id = $3 AND member.status = 'active'
                       AND room.status = 'active' AND room.conversation_kind = 'project_team'
                 )
                 "#,
@@ -377,8 +371,8 @@ impl AgentConversationStore {
         let changed = transaction
             .execute(
                 &format!(
-                    "UPDATE project_agent_rooms SET {column} = ?1, updated_at_unix_ms = \
-                     max(updated_at_unix_ms, ?2) WHERE owner_user_id = ?3 AND id = ?4 \
+                    "UPDATE project_agent_rooms SET {column} = $1, updated_at_unix_ms = \
+                     greatest(updated_at_unix_ms, $2) WHERE owner_user_id = $3 AND id = $4 \
                      AND status = 'active' AND conversation_kind = 'project_team'"
                 ),
                 params![agent_id, now, owner_user_id, team_id],
@@ -401,13 +395,11 @@ impl AgentConversationStore {
         validate_agent_identifier(agent_id).map_err(|_| invalid_team_input())?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let room = transaction
             .query_row(
                 "SELECT default_agent_id, project_manager_agent_id, updated_at_unix_ms \
-                 FROM project_agent_rooms WHERE owner_user_id = ?1 AND id = ?2 \
+                 FROM project_agent_rooms WHERE owner_user_id = $1 AND id = $2 \
                  AND status = 'active' AND conversation_kind = 'project_team'",
                 params![owner_user_id, team_id],
                 |row| {
@@ -429,8 +421,8 @@ impl AgentConversationStore {
             .execute(
                 "UPDATE project_agent_deliveries \
                  SET status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE 'failed' END, \
-                     last_error = '成员已由 Human 移出当前团队。', completed_at_unix_ms = ?1 \
-                 WHERE owner_user_id = ?2 AND room_id = ?3 AND target_agent_id = ?4 \
+                     last_error = '成员已由 Human 移出当前团队。', completed_at_unix_ms = $1 \
+                 WHERE owner_user_id = $2 AND room_id = $3 AND target_agent_id = $4 \
                    AND status IN ('pending', 'running')",
                 params![now, owner_user_id, team_id, agent_id],
             )
@@ -438,7 +430,7 @@ impl AgentConversationStore {
         let changed = transaction
             .execute(
                 "UPDATE project_agent_room_members SET status = 'removed' \
-                 WHERE owner_user_id = ?1 AND room_id = ?2 AND agent_id = ?3 \
+                 WHERE owner_user_id = $1 AND room_id = $2 AND agent_id = $3 \
                    AND status = 'active'",
                 params![owner_user_id, team_id, agent_id],
             )
@@ -450,7 +442,7 @@ impl AgentConversationStore {
             let replacement = transaction
                 .query_row(
                     "SELECT agent_id FROM project_agent_room_members \
-                     WHERE owner_user_id = ?1 AND room_id = ?2 AND status = 'active' \
+                     WHERE owner_user_id = $1 AND room_id = $2 AND status = 'active' \
                      ORDER BY joined_at_unix_ms, agent_id LIMIT 1",
                     params![owner_user_id, team_id],
                     |row| row.get::<_, String>(0),
@@ -459,8 +451,8 @@ impl AgentConversationStore {
                 .map_err(|_| team_store_error())?;
             transaction
                 .execute(
-                    "UPDATE project_agent_rooms SET default_agent_id = ?1, \
-                     updated_at_unix_ms = ?2 WHERE owner_user_id = ?3 AND id = ?4 \
+                    "UPDATE project_agent_rooms SET default_agent_id = $1, \
+                     updated_at_unix_ms = $2 WHERE owner_user_id = $3 AND id = $4 \
                      AND status = 'active'",
                     params![replacement, now, owner_user_id, team_id],
                 )

@@ -252,19 +252,13 @@ pub(super) fn load_projects(
 ) -> Result<Vec<(String, String)>, String> {
     let database = data_directory
         .join("NativeConnector")
-        .join("Projects.sqlite3");
-    if !database.exists() {
-        return Ok(Vec::new());
-    }
-    let connection = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| search_error())?;
+        .join("Projects.pgstore");
+    let connection =
+        crate::workspace_index::open_project_registry(&database).map_err(|_| search_error())?;
     let mut statement = connection
         .prepare(
             "SELECT id, name FROM local_project_records \
-             WHERE owner_user_id = ?1 AND status = 'active' ORDER BY name, id",
+             WHERE owner_user_id = $1 AND status = 'active' ORDER BY name, id",
         )
         .map_err(|_| search_error())?;
     let rows = statement

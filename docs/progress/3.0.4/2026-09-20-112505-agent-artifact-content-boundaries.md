@@ -38,7 +38,7 @@
 
 ## 并行改动与剩余风险
 
-两个 Agent Group Chat ViewModel、两个 Story Workbench 布局文件及 `SQLiteAgentGroupChatStoreTests.swift` 的并行修改均保持未提交。artifact staged TTL、删除 outbox、跨设备发现、连续拆分消息观测和完整四发送工具附件矩阵仍需后续有界单元补齐。
+两个 Agent Group Chat ViewModel、两个 Story Workbench 布局文件及群聊存储测试文件的并行修改均保持未提交。artifact staged TTL、删除 outbox、跨设备发现、连续拆分消息观测和完整四发送工具附件矩阵仍需后续有界单元补齐。
 
 ## 下一步
 

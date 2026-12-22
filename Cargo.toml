@@ -19,6 +19,8 @@ members = [
   "crates/chatos_config_sdk",
   "crates/chatos_plugin_management_sdk",
   "crates/chatos_postgres",
+  "crates/chatos_sqlx",
+  "crates/chatos_desktop_postgres",
   "clients/local_agent_host/layers/interface",
   "clients/local_agent_host/layers/domain",
   "clients/local_agent_host/layers/ports",
@@ -38,15 +40,7 @@ exclude = [
 resolver = "2"
 
 [workspace.dependencies]
-sqlx = { version = "0.9.0", default-features = false, features = [
-  "runtime-tokio",
-  "tls-rustls-ring",
-  "postgres",
-  "chrono",
-  "json",
-  "migrate",
-  "macros",
-] }
+sqlx = { package = "chatos_sqlx", path = "crates/chatos_sqlx" }
 
 [profile.release]
 opt-level = 3

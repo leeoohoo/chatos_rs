@@ -6,12 +6,12 @@ use super::{
     task_graph_store::fetch_graph,
     task_lifecycle::{propagate_blocked, reconcile_task_after_run, unlock_satisfied},
     task_replacement_validation::validate_replacement_tasks,
-    ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, IdempotentCommand, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{
     task_input_without_terminal, LocalTaskGraph, LocalTaskStatus, StartTaskWithoutTerminalCommand,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 use std::{
     collections::{HashSet, VecDeque},
     str::FromStr,
@@ -21,7 +21,7 @@ const MAX_CASCADE_CANCEL_TASKS: usize = 500;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn cancel_task(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     command: &IdempotentCommand,
     owner_user_id: &str,
     task_id: &str,
@@ -31,13 +31,13 @@ pub(super) async fn cancel_task(
     run_event_id: &str,
     now_unix_ms: i64,
 ) -> Result<LocalTaskGraph, ClientStorageError> {
-    if let Some(replay) = SqliteClientStorage::replay(connection, command).await? {
+    if let Some(replay) = PostgresClientStorage::replay(connection, command).await? {
         return Ok(replay);
     }
     let row = sqlx::query(
         "SELECT t.graph_id, t.status, t.active_run_id, t.version FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-         WHERE t.task_id = ? AND g.owner_user_id = ?",
+         WHERE t.task_id = $1 AND g.owner_user_id = $2",
     )
     .bind(task_id)
     .bind(owner_user_id)
@@ -96,13 +96,13 @@ pub(super) async fn cancel_task(
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(graph_id.clone()))?;
     reconcile_graph_writeback(connection, &graph, now_unix_ms).await?;
-    SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
+    PostgresClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
     Ok(graph)
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn cancel_one_task(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     task_id: &str,
     version: u64,
     status: LocalTaskStatus,
@@ -119,7 +119,7 @@ async fn cancel_one_task(
     let cancelled_run_id = if active_run_id.is_none() && status == LocalTaskStatus::Blocked {
         sqlx::query_scalar(
             "SELECT run_id FROM local_agent_runs WHERE owner_entity_type = 'task' \
-             AND owner_entity_id = ? ORDER BY created_at_unix_ms DESC, rowid DESC LIMIT 1",
+             AND owner_entity_id = $1 ORDER BY created_at_unix_ms DESC, insertion_order DESC LIMIT 1",
         )
         .bind(task_id)
         .fetch_optional(&mut *connection)
@@ -142,10 +142,10 @@ async fn cancel_one_task(
     }
     let replacement_task_ids_json = serde_json::to_string(replacement_task_ids)?;
     let updated = sqlx::query(
-        "UPDATE local_tasks SET status = 'cancelled', terminal_run_id = ?, active_run_id = NULL, \
-         cancel_reason = ?, replacement_task_ids_json = ?, cancelled_because_task_id = ?, \
-         cascade_root_task_id = ?, version = version + 1, updated_at_unix_ms = ? \
-         WHERE task_id = ? AND version = ? AND status IN ('pending','ready','running','blocked')",
+        "UPDATE local_tasks SET status = 'cancelled', terminal_run_id = $1, active_run_id = NULL, \
+         cancel_reason = $2, replacement_task_ids_json = $3, cancelled_because_task_id = $4, \
+         cascade_root_task_id = $5, version = version + 1, updated_at_unix_ms = $6 \
+         WHERE task_id = $7 AND version = $8 AND status IN ('pending','ready','running','blocked')",
     )
     .bind(&active_run_id)
     .bind(reason)
@@ -175,8 +175,8 @@ async fn cancel_one_task(
     // Reconcile any review candidate or hold for the Task being cancelled.
     sqlx::query(
         "UPDATE local_task_followup_reviews SET state = 'cancelled', \
-         reason = ?, updated_at_unix_ms = ? \
-         WHERE task_id = ? AND state IN ('pending','held')",
+         reason = $1, updated_at_unix_ms = $2 \
+         WHERE task_id = $3 AND state IN ('pending','held')",
     )
     .bind(reason)
     .bind(now_unix_ms)
@@ -185,7 +185,7 @@ async fn cancel_one_task(
     .await
     .db()?;
     if let Some(run_id) = cancelled_run_id {
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &format!("{run_event_id}:task-reconciled"),
             &run_id,
@@ -203,7 +203,7 @@ async fn cancel_one_task(
 }
 
 async fn cascade_cancel_dependents(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     _graph_id: &str,
     root_task_id: &str,
     root_reason: &str,
@@ -216,10 +216,10 @@ async fn cascade_cancel_dependents(
     while let Some(prerequisite_task_id) = pending.pop_front() {
         let rows = sqlx::query(
             "WITH dependents(task_id) AS (\
-               SELECT task_id FROM local_task_dependencies WHERE prerequisite_task_id = ? \
+               SELECT task_id FROM local_task_dependencies WHERE prerequisite_task_id = $1 \
                UNION \
                SELECT task_id FROM local_task_external_dependencies \
-               WHERE prerequisite_task_id = ?\
+               WHERE prerequisite_task_id = $2\
              ) SELECT task.task_id, task.status, task.active_run_id, task.version \
              FROM dependents dependency \
              JOIN local_tasks task ON task.task_id = dependency.task_id \
@@ -277,7 +277,7 @@ async fn cascade_cancel_dependents(
 }
 
 async fn cancel_active_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     task_id: &str,
     run_id: Option<String>,
     reason: &str,
@@ -288,7 +288,7 @@ async fn cancel_active_run(
     let run_id = run_id.ok_or_else(|| {
         ClientStorageError::InvalidState(format!("running task has no active Run: {task_id}"))
     })?;
-    let current = SqliteClientStorage::fetch_run_on(connection, &run_id)
+    let current = PostgresClientStorage::fetch_run_on(connection, &run_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
     if current.status.is_terminal() {
@@ -300,7 +300,7 @@ async fn cancel_active_run(
         "UPDATE local_agent_runs SET status = 'cancelled', version = version + 1, \
          claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, \
          pending_tool_batch_json = NULL, continuation_input_json = NULL, \
-         terminal_outcome_json = ?, updated_at_unix_ms = ? WHERE run_id = ? AND version = ?",
+         terminal_outcome_json = $1, updated_at_unix_ms = $2 WHERE run_id = $3 AND version = $4",
     )
     .bind(serde_json::to_string(
         &serde_json::json!({"reason": reason}),
@@ -332,7 +332,7 @@ async fn cancel_active_run(
         now_unix_ms,
     )
     .await?;
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         run_event_id,
         &run_id,
@@ -342,7 +342,7 @@ async fn cancel_active_run(
     )
     .await?;
     if reconcile_task {
-        let cancelled = SqliteClientStorage::fetch_run_on(connection, &run_id)
+        let cancelled = PostgresClientStorage::fetch_run_on(connection, &run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         reconcile_task_after_run(connection, &cancelled, now_unix_ms).await?;
@@ -352,7 +352,7 @@ async fn cancel_active_run(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn retry_task(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     command: &IdempotentCommand,
     owner_user_id: &str,
     task_id: &str,
@@ -361,13 +361,13 @@ pub(super) async fn retry_task(
     coordinator_run_id: Option<&str>,
     now_unix_ms: i64,
 ) -> Result<LocalTaskGraph, ClientStorageError> {
-    if let Some(replay) = SqliteClientStorage::replay(connection, command).await? {
+    if let Some(replay) = PostgresClientStorage::replay(connection, command).await? {
         return Ok(replay);
     }
     let row = sqlx::query(
         "SELECT t.graph_id, t.status, t.version, t.input_json FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-         WHERE t.task_id = ? AND g.owner_user_id = ?",
+         WHERE t.task_id = $1 AND g.owner_user_id = $2",
     )
     .bind(task_id)
     .bind(owner_user_id)
@@ -405,8 +405,8 @@ pub(super) async fn retry_task(
     )?;
     let updated = sqlx::query(
         "UPDATE local_tasks SET status = 'ready', terminal_run_id = NULL, active_run_id = NULL, \
-         input_json = ?, version = version + 1, updated_at_unix_ms = ? \
-         WHERE task_id = ? AND version = ?",
+         input_json = $1, version = version + 1, updated_at_unix_ms = $2 \
+         WHERE task_id = $3 AND version = $4",
     )
     .bind(input_json)
     .bind(now_unix_ms)
@@ -429,14 +429,14 @@ pub(super) async fn retry_task(
         .await
         .db()?
         .ok_or_else(|| ClientStorageError::NotFound(graph_id.clone()))?;
-    SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms)
+    PostgresClientStorage::record_receipt(connection, command, &graph, now_unix_ms)
         .await
         .db()?;
     Ok(graph)
 }
 
 async fn validate_retry_coordinator(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     task_id: &str,
     coordinator_run_id: &str,
@@ -444,8 +444,8 @@ async fn validate_retry_coordinator(
     let conversation_id: String = sqlx::query_scalar(
         "SELECT turn.conversation_id FROM local_conversation_turns turn \
          JOIN local_agent_runs run ON run.run_id = turn.run_id \
-         WHERE turn.run_id = ? AND turn.status = 'running' \
-           AND run.owner_user_id = ? AND run.profile_key = 'main_chat'",
+         WHERE turn.run_id = $1 AND turn.status = 'running' \
+           AND run.owner_user_id = $2 AND run.profile_key = 'main_chat'",
     )
     .bind(coordinator_run_id)
     .bind(owner_user_id)
@@ -456,7 +456,7 @@ async fn validate_retry_coordinator(
         ClientStorageError::Conflict("retry coordinator is not an active Main Chat".into())
     })?;
     let query = format!(
-        "SELECT EXISTS(SELECT 1 FROM ({} AND t.task_id = ?))",
+        "SELECT EXISTS(SELECT 1 FROM ({} AND t.task_id = $5))",
         super::task_store::SCOPED_TASK_SELECT
     );
     let scoped: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
@@ -477,26 +477,26 @@ async fn validate_retry_coordinator(
 }
 
 pub(super) async fn remove_task_terminal(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     command: &IdempotentCommand,
     start: &StartTaskWithoutTerminalCommand,
     now_unix_ms: i64,
 ) -> Result<LocalTaskGraph, ClientStorageError> {
-    if let Some(replay) = SqliteClientStorage::replay(connection, command).await? {
+    if let Some(replay) = PostgresClientStorage::replay(connection, command).await? {
         return Ok(replay);
     }
     let candidate = sqlx::query(
         "SELECT t.graph_id, t.input_json FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-         WHERE t.task_id = ? AND g.owner_user_id = ? AND t.version = ? \
+         WHERE t.task_id = $1 AND g.owner_user_id = $2 AND t.version = $3 \
            AND t.status = 'ready' AND t.active_run_id IS NULL \
            AND NOT EXISTS (SELECT 1 FROM local_agent_runs r \
              WHERE r.owner_user_id = g.owner_user_id AND r.owner_entity_type = 'task' \
                AND r.owner_entity_id = t.task_id) \
            AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
              WHERE f.task_id = t.task_id AND f.state IN ('pending', 'held')) \
-           AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
-             OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?)",
+           AND (payload_field(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
+             OR payload_field(t.input_json, '$.schedule.run_at_unix_ms')::bigint <= $4)",
     )
     .bind(&start.task_id)
     .bind(&start.owner_user_id)
@@ -526,8 +526,8 @@ pub(super) async fn remove_task_terminal(
         .await
         .db()?;
     sqlx::query(
-        "UPDATE local_tasks SET input_json = ?, version = version + 1, updated_at_unix_ms = ? \
-         WHERE task_id = ? AND graph_id = ?",
+        "UPDATE local_tasks SET input_json = $1, version = version + 1, updated_at_unix_ms = $2 \
+         WHERE task_id = $3 AND graph_id = $4",
     )
     .bind(serde_json::to_string(&input)?)
     .bind(now_unix_ms)
@@ -540,13 +540,13 @@ pub(super) async fn remove_task_terminal(
         .await
         .db()?
         .ok_or(ClientStorageError::NotFound(graph_id))?;
-    SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
+    PostgresClientStorage::record_receipt(connection, command, &graph, now_unix_ms).await?;
     Ok(graph)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn restart_task(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     command: &IdempotentCommand,
     owner_user_id: &str,
     task_id: &str,
@@ -555,7 +555,7 @@ pub(super) async fn restart_task(
     run_event_prefix: &str,
     now_unix_ms: i64,
 ) -> Result<LocalTaskGraph, ClientStorageError> {
-    if let Some(replay) = SqliteClientStorage::replay(connection, command)
+    if let Some(replay) = PostgresClientStorage::replay(connection, command)
         .await
         .db()?
     {
@@ -564,7 +564,7 @@ pub(super) async fn restart_task(
     let row = sqlx::query(
         "SELECT t.graph_id, t.status, t.active_run_id, t.version FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-         WHERE t.task_id = ? AND g.owner_user_id = ?",
+         WHERE t.task_id = $1 AND g.owner_user_id = $2",
     )
     .bind(task_id)
     .bind(owner_user_id)
@@ -623,7 +623,7 @@ pub(super) async fn restart_task(
            UNION \
            SELECT task_id, prerequisite_task_id FROM local_task_external_dependencies\
          ), descendants(task_id) AS (\
-           SELECT task_id FROM edges WHERE prerequisite_task_id = ? \
+           SELECT task_id FROM edges WHERE prerequisite_task_id = $1 \
            UNION \
            SELECT d.task_id FROM edges d \
            JOIN descendants parent ON parent.task_id = d.prerequisite_task_id \
@@ -656,8 +656,8 @@ pub(super) async fn restart_task(
         .db()?;
     let updated = sqlx::query(
         "UPDATE local_tasks SET status = 'ready', terminal_run_id = NULL, active_run_id = NULL, \
-         version = version + 1, updated_at_unix_ms = ? \
-         WHERE task_id = ? AND graph_id = ? AND version = ?",
+         version = version + 1, updated_at_unix_ms = $1 \
+         WHERE task_id = $2 AND graph_id = $3 AND version = $4",
     )
     .bind(now_unix_ms)
     .bind(task_id)
@@ -684,24 +684,24 @@ pub(super) async fn restart_task(
         .await
         .db()?
         .ok_or_else(|| ClientStorageError::NotFound(graph_id.clone()))?;
-    SqliteClientStorage::record_receipt(connection, command, &graph, now_unix_ms)
+    PostgresClientStorage::record_receipt(connection, command, &graph, now_unix_ms)
         .await
         .db()?;
     Ok(graph)
 }
 
 async fn require_satisfied_prerequisites(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     task_id: &str,
 ) -> Result<(), ClientStorageError> {
     let unsatisfied: i64 = sqlx::query_scalar(
         "WITH dependencies(prerequisite_task_id) AS (\
            SELECT prerequisite_task_id FROM local_task_dependencies \
-           WHERE graph_id = ? AND task_id = ? \
+           WHERE graph_id = $1 AND task_id = $2 \
            UNION \
            SELECT prerequisite_task_id FROM local_task_external_dependencies \
-           WHERE task_id = ?\
+           WHERE task_id = $3\
          ) SELECT COUNT(*) FROM dependencies d \
          JOIN local_tasks prerequisite ON prerequisite.task_id = d.prerequisite_task_id \
          WHERE prerequisite.status <> 'succeeded'",
@@ -721,7 +721,7 @@ async fn require_satisfied_prerequisites(
 }
 
 async fn reset_blocked_descendants(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     _graph_id: &str,
     task_id: &str,
     now_unix_ms: i64,
@@ -732,12 +732,12 @@ async fn reset_blocked_descendants(
            UNION \
            SELECT task_id, prerequisite_task_id FROM local_task_external_dependencies\
          ), descendants(task_id) AS (\
-           SELECT task_id FROM edges WHERE prerequisite_task_id = ? \
+           SELECT task_id FROM edges WHERE prerequisite_task_id = $1 \
            UNION \
            SELECT d.task_id FROM edges d \
            JOIN descendants parent ON parent.task_id = d.prerequisite_task_id \
          ) UPDATE local_tasks SET status = 'pending', terminal_run_id = NULL, version = version + 1, \
-         updated_at_unix_ms = ? WHERE status = 'blocked' \
+         updated_at_unix_ms = $2 WHERE status = 'blocked' \
          AND task_id IN (SELECT task_id FROM descendants)",
     )
     .bind(task_id)
@@ -749,7 +749,7 @@ async fn reset_blocked_descendants(
 }
 
 async fn reset_descendants(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     _graph_id: &str,
     task_id: &str,
     now_unix_ms: i64,
@@ -760,12 +760,12 @@ async fn reset_descendants(
            UNION \
            SELECT task_id, prerequisite_task_id FROM local_task_external_dependencies\
          ), descendants(task_id) AS (\
-           SELECT task_id FROM edges WHERE prerequisite_task_id = ? \
+           SELECT task_id FROM edges WHERE prerequisite_task_id = $1 \
            UNION \
            SELECT d.task_id FROM edges d \
            JOIN descendants parent ON parent.task_id = d.prerequisite_task_id \
          ) UPDATE local_tasks SET status = 'pending', terminal_run_id = NULL, active_run_id = NULL, \
-         version = version + 1, updated_at_unix_ms = ? \
+         version = version + 1, updated_at_unix_ms = $2 \
          WHERE task_id IN (SELECT task_id FROM descendants)",
     )
     .bind(task_id)

@@ -1,3 +1,4 @@
+use crate::postgres::params;
 use crate::{
     app_data_transaction::{ensure_owned_directory, replace_owned_file},
     authentication::AuthenticationManager,
@@ -5,7 +6,6 @@ use crate::{
     project_creation::{recover_project_creations, ProjectCreationManager},
     workspace_index::open_project_registry,
 };
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -168,7 +168,7 @@ pub(crate) async fn load_project_favorites(
         let active = active_project_ids(
             &data_directory
                 .join("NativeConnector")
-                .join("Projects.sqlite3"),
+                .join("Projects.pgstore"),
             &owner_user_id,
         )?;
         favorites.snapshot(&active)
@@ -201,7 +201,7 @@ pub(crate) async fn set_project_favorite(
         let active = active_project_ids(
             &data_directory
                 .join("NativeConnector")
-                .join("Projects.sqlite3"),
+                .join("Projects.pgstore"),
             &owner_user_id,
         )?;
         favorites.set(&project_id, is_favorite, &active)
@@ -218,7 +218,7 @@ fn active_project_ids(
     let mut statement = connection
         .prepare(
             "SELECT id FROM local_project_records \
-             WHERE owner_user_id = ?1 AND status = 'active' ORDER BY id",
+             WHERE owner_user_id = $1 AND status = 'active' ORDER BY id",
         )
         .map_err(|_| favorite_error())?;
     let values = statement
@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn favorites_are_device_wide_but_projected_through_the_current_owner_projects() {
         let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("Projects.sqlite3");
-        let connection = rusqlite::Connection::open(&database).unwrap();
+        let database = directory.path().join("Projects.pgstore");
+        let connection = crate::postgres::Connection::open(&database).unwrap();
         connection.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
         for (owner, id, status) in [
             ("alice", "alice-active", "active"),
@@ -277,8 +277,8 @@ mod tests {
             connection
                 .execute(
                     "INSERT INTO local_project_records VALUES \
-                     (?1, ?2, 'Project', '', 'workspace', '', \
-                      1, ?3, 1, 1)",
+                     ($1, $2, 'Project', '', 'workspace', '', \
+                      1, $3, 1, 1)",
                     params![owner, id, status],
                 )
                 .unwrap();

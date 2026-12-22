@@ -386,7 +386,7 @@ async fn exact_abandonment_prevents_the_old_draft_from_becoming_authority() {
     );
     let lifecycle: String = sqlx::query_scalar(
         "SELECT lifecycle_status FROM local_requirement_plans \
-         WHERE owner_user_id='user-1' AND plan_id=? AND revision=1",
+         WHERE owner_user_id='user-1' AND plan_id=$1 AND revision=1",
     )
     .bind(&plan.plan_id)
     .fetch_one(&storage.pool)

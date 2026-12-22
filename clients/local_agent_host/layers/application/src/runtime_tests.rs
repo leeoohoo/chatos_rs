@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore};
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
@@ -37,7 +37,7 @@ fn create_command() -> HostCommand {
 #[tokio::test]
 async fn runtime_replays_pre_upgrade_json_fingerprint_without_repeating_the_write() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -82,7 +82,7 @@ async fn runtime_replays_pre_upgrade_json_fingerprint_without_repeating_the_writ
 #[tokio::test]
 async fn runtime_drives_one_durable_step_and_replays_command() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -149,7 +149,7 @@ async fn runtime_drives_one_durable_step_and_replays_command() {
 #[tokio::test]
 async fn iteration_limit_becomes_review_instead_of_success() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -201,7 +201,7 @@ async fn iteration_limit_becomes_review_instead_of_success() {
 #[tokio::test]
 async fn task_execution_finishes_without_reporting_an_outcome() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -258,7 +258,7 @@ async fn task_execution_finishes_without_reporting_an_outcome() {
 #[tokio::test]
 async fn task_report_finishes_without_a_relay_model_step() {
     for result_status in ["succeeded", "failed", "blocked"] {
-        let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+        let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
         let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
         runtime.initialize("user-1").await.unwrap();
         runtime.try_handle(envelope("create", HostCommand::CreateTaskGraph(CreateTaskGraphCommand {

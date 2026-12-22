@@ -8,7 +8,7 @@
 
 ## 一、结论
 
-当前卡顿主要来自 macOS 客户端自身，不是 Rust 后端、SQLite 或网络请求成为主线程瓶颈。问题由三层叠加：
+当前卡顿主要来自 macOS 客户端自身，不是 Rust 后端、本地数据库或网络请求成为主线程瓶颈。问题由三层叠加：
 
 1. `/Applications/ChatOS.app` 当前是未优化的 Debug 构建，放大了所有 SwiftUI、文本和布局开销。
 2. 聊天、Agent 任务板和 Markdown 的状态观察与渲染边界过大，局部变化会让不相关的大视图重新求值、测量和布局。
@@ -38,7 +38,7 @@
 - Stack layout / child placement
 - Text 与 Accessibility attributed text resolution
 
-同一次采样没有发现 JSON 解析、SQLite 查询或 Rust 调用成为主线程热点。
+同一次采样没有发现 JSON 解析、本地数据库查询或 Rust 调用成为主线程热点。
 
 当前真实项目有 35 个 Todo，默认每页 20 个。单页辅助功能树约 187–214 个元素；收起卡片虽然视觉上限制为两行，但仍保留完整长文本和 `.textSelection(.enabled)`。卡片同时包含头像、状态、长阻塞原因、多个 badge、overlay 和 shadow，导致滚动、展开和收起持续触发昂贵测量。
 
@@ -331,7 +331,7 @@ Markdown 解析与块级 RenderModel
 - Host 调度器不再固定“模型优先”：持久 worker 的初始偏好在模型/工具间分片，并在每次提交后轮转；一条 lane 失败时仍尝试另一条。两个慢模型占用共享预算时，已经 ready 的工具调用仍可立即取得独立槽位。
 - IPC v51 将消息任务图与每个节点最新 Run 的**有界展示摘要**合并为一个一致快照。数据库只对 Run ID/Task ID 排序，最终投影不读取或返回 Run input、checkpoint、continuation、Tool batch 与 claim；终态展示文本单字段最多 4,096 字符，内联验收数据最多 16 KiB。正式路径从最多 200 次逐节点 IPC/SQL 收敛为 1 次任务图 IPC + 1 次批量窄查询，同时避免把 N+1 延迟替换成几十 MiB 的单响应队头阻塞。旧夹具缺少新字段时才使用有界兼容路径。
 - Swift 侧对一张活跃任务图只做一次 Plugin Runtime actor 调用和一次会话扫描，不再对每个 Run 跨 actor 串行查询并反复扫描全部插件会话。
-- Host 传输失败恢复不再把“从 Swift 生命周期解绑”误当成“操作系统进程已退出”。失败 Host 的 `SIGTERM`/`SIGKILL` 与 `waitUntilExit()` 被纳入同一个 lifecycle transition；只有旧 PID 被回收、SQLite advisory lock 释放后才发布退出通知或允许替代 Host 越过清理阶段启动。暂停 Host 的真实回归连续五轮通过。
+- Host 传输失败恢复不再把“从 Swift 生命周期解绑”误当成“操作系统进程已退出”。失败 Host 的 `SIGTERM`/`SIGKILL` 与 `waitUntilExit()` 被纳入同一个 lifecycle transition；只有旧 PID 被回收、Host 进程锁 释放后才发布退出通知或允许替代 Host 越过清理阶段启动。暂停 Host 的真实回归连续五轮通过。
 
 本轮阶段退出条件：Rust/Swift 完整回归、格式与差异检查全部通过，提交并推送后才算代码阶段完成。替换 `/Applications/ChatOS.app`、真实账户 Instruments 录制、30 次应用切换、进程退出检查和 8 小时 soak 仍属于最终实机验收；按照当前约定，本阶段不停止或重装正在运行的客户端。
 

@@ -1,9 +1,8 @@
 import ChatOSCore
-import SQLite3
 
 enum AgentProposalRepository {
     static func listCreationProposals(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         status: LocalAgentCreationProposalStatus?,
@@ -26,7 +25,7 @@ enum AgentProposalRepository {
     }
 
     static func creationProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposalID: String,
@@ -45,7 +44,7 @@ enum AgentProposalRepository {
     }
 
     static func creationProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposerAgentID: String,
@@ -70,7 +69,7 @@ enum AgentProposalRepository {
     }
 
     static func listRemovalProposals(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         status: LocalAgentRemovalProposalStatus?,
@@ -93,7 +92,7 @@ enum AgentProposalRepository {
     }
 
     static func removalProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposalID: String,
@@ -112,7 +111,7 @@ enum AgentProposalRepository {
     }
 
     static func removalProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposerAgentID: String,
@@ -137,7 +136,7 @@ enum AgentProposalRepository {
     }
 
     static func listMembershipProposals(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         sourceRoomID: String,
         status: LocalAgentMembershipProposalStatus?,
@@ -160,7 +159,7 @@ enum AgentProposalRepository {
     }
 
     static func membershipProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         sourceRoomID: String,
         proposalID: String,
@@ -179,7 +178,7 @@ enum AgentProposalRepository {
     }
 
     static func membershipProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         sourceRoomID: String,
         proposerAgentID: String,
@@ -204,7 +203,7 @@ enum AgentProposalRepository {
     }
 
     static func listTeamProposals(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         sourceRoomID: String,
         status: LocalAgentTeamCreationProposalStatus?,
@@ -227,7 +226,7 @@ enum AgentProposalRepository {
     }
 
     static func teamProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         sourceRoomID: String,
         proposalID: String,
@@ -246,7 +245,7 @@ enum AgentProposalRepository {
     }
 
     static func teamProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         sourceRoomID: String,
         proposerAgentID: String,
@@ -271,7 +270,7 @@ enum AgentProposalRepository {
     }
 
     static func listProjectProposals(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         status: LocalProjectCreationProposalStatus?,
@@ -294,7 +293,7 @@ enum AgentProposalRepository {
     }
 
     static func projectProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposalID: String,
@@ -313,7 +312,7 @@ enum AgentProposalRepository {
     }
 
     static func projectProposal(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposerAgentID: String,

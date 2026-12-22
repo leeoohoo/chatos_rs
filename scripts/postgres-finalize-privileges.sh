@@ -70,4 +70,4 @@ SELECT format('GRANT SELECT ON TABLE public._sqlx_migrations TO %I', :'app_role'
 SQL
 done
 
-echo "Finalized PostgreSQL runtime privileges for 6 application roles."
+echo "Finalized PostgreSQL runtime privileges for ${#database_specs[@]} SQLx application roles."

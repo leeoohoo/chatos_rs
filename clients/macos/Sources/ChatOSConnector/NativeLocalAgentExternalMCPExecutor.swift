@@ -27,7 +27,7 @@ public struct NativeLocalAgentExternalMCPTool: Sendable, Equatable {
 
 /// A transient external MCP runtime resolved from Plugin Management. Headers
 /// deliberately remain in the native process and are never published to the
-/// Rust Host capability or persisted in its SQLite database.
+/// Rust Host capability or persisted in its Postgres database.
 public struct NativeLocalAgentExternalMCPConfig: Sendable, Equatable {
   static let skillName = "chatos-external-mcp"
   var skillProviderID: String { "chatos.external-mcp:\(resourceID)" }

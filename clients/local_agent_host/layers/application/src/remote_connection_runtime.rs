@@ -188,7 +188,7 @@ fn clean(value: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         CreateRemoteConnectionCommand, DeleteRemoteConnectionCommand, GetRemoteConnectionCommand,
         HostRequestEnvelope, ListRemoteConnectionsCommand, LocalRemoteAuthenticationType,
@@ -250,7 +250,7 @@ mod tests {
     #[tokio::test]
     async fn remote_connections_are_owner_scoped_versioned_and_jump_safe() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

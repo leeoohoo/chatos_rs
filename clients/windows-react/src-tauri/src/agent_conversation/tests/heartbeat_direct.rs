@@ -214,7 +214,7 @@ fn agent_direct_messages_create_two_member_rooms_and_routable_deliveries() {
     let member_count: i64 = connection
         .query_row(
             "SELECT count(*) FROM project_agent_room_members \
-                 WHERE owner_user_id = 'alice' AND room_id = ?1 AND status = 'active'",
+                 WHERE owner_user_id = 'alice' AND room_id = $1 AND status = 'active'",
             params![direct_room_id],
             |row| row.get(0),
         )

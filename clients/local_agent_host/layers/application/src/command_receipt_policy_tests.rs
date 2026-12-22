@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::LocalAgentRunStore;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, CommitStepCommand, CreateRunCommand, GetRunCommand,
@@ -51,7 +51,7 @@ fn get(run_id: &str) -> HostCommand {
 async fn expired_claim_returns_nonretryable_error_without_claiming_or_recovering_other_work() {
     use std::sync::atomic::AtomicI64;
 
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let now = Arc::new(AtomicI64::new(10_000));
     let clock = now.clone();
     let runtime = LocalAgentRuntime::with_clock(
@@ -118,7 +118,7 @@ async fn expired_claim_returns_nonretryable_error_without_claiming_or_recovering
 
 #[tokio::test]
 async fn reads_return_fresh_state_and_do_not_reserve_receipt_command_ids() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
     runtime
         .try_handle(envelope("create-1", create("run-1")))
@@ -161,7 +161,7 @@ async fn reads_return_fresh_state_and_do_not_reserve_receipt_command_ids() {
 
 #[tokio::test]
 async fn trusted_entry_rejects_other_writes_before_any_state_change() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
     let error = runtime
         .try_handle_ephemeral(envelope("create-1", create("run-1")))
@@ -178,7 +178,7 @@ async fn trusted_entry_rejects_other_writes_before_any_state_change() {
 
 #[tokio::test]
 async fn wire_fields_cannot_disable_write_idempotency() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
     let mut wire = serde_json::to_value(envelope("create-1", create("run-1"))).unwrap();
     wire["persist_receipt"] = json!(false);
@@ -201,7 +201,7 @@ async fn wire_fields_cannot_disable_write_idempotency() {
 
 #[tokio::test]
 async fn ipc_claim_retry_replays_original_claim_after_the_run_has_advanced() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
     for id in ["run-1", "run-2"] {
         runtime
@@ -267,7 +267,7 @@ async fn ipc_claim_retry_replays_original_claim_after_the_run_has_advanced() {
 
 #[tokio::test]
 async fn trusted_scheduler_claim_commit_and_reconciliation_remain_available() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
     runtime
         .try_handle(envelope("create-1", create("run-1")))

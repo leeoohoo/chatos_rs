@@ -12,7 +12,7 @@
 3. `LocalAgentRunReferenceVault` 增加文档权威记录、预留/释放/消费状态、完整性复核、Run 总量限制和发送结果幂等回放。
 4. `chat_inbox_send`、`chat_direct_send`、`chat_team_send`、`chat_send_message` 全部支持最多 5 个唯一 `document_refs`。
 5. 四个发送工具在 JSON Schema 和运行时统一使用 `AgentCommunicationPolicy.standard.maximumMessageCharacters = 2_000`，超限返回 `message_too_long` 和 `chat_document_create` 修复指引，不截断正文。
-6. 发送前重新读取草稿并校验大小与 SHA-256；现有 `postMessage` 在同一个 SQLite 事务内持久化消息与附件，失败释放引用，成功消费引用并删除草稿。
+6. 发送前重新读取草稿并校验大小与 SHA-256；现有 `postMessage` 在同一个数据库事务内持久化消息与附件，失败释放引用，成功消费引用并删除草稿。
 7. Agent 生成的 Markdown 复用现有附件模型、卡片和 `chat_read_attachment` 分段读取路径，不引入第二套读取协议。
 8. 共享沟通 Skill 升级到 v2；manager 新 Run 使用已经可用的强制文档规则，旧 Run 保留 checkpoint 中的既有指令文本和版本。
 9. 产品策略增加单 Run 最多 20 个文档，继续受 8 MiB 总量上限约束。

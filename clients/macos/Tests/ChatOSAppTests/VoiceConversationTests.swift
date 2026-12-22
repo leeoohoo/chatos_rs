@@ -16,7 +16,7 @@ final class VoiceConversationTests: XCTestCase {
         let folder: URL
         let room: ProjectAgentRoom
         let agent: LocalAgentProfile
-        let store: SQLiteAgentGroupChatStore
+        let store: PostgresAgentGroupChatStore
         let service: NativeAgentGroupChatService
         let model: VoiceModel
         let session: LocalAgentVoiceSession

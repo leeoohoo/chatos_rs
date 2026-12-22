@@ -2,22 +2,21 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    receipt_fingerprint, ClientStorageError, IdempotentCommand, SqliteClientStorage,
-    SqliteResultExt,
+    receipt_fingerprint, ClientStorageError, IdempotentCommand, PgResultExt, PostgresClientStorage,
 };
 use serde::{de::DeserializeOwned, Serialize};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
-impl SqliteClientStorage {
+impl PostgresClientStorage {
     pub(crate) async fn replay<T: DeserializeOwned>(
-        connection: &mut SqliteConnection,
+        connection: &mut PgConnection,
         command: &IdempotentCommand,
     ) -> Result<Option<T>, ClientStorageError> {
         if !command.persist_receipt {
             return Ok(None);
         }
         let fingerprint: Option<String> = sqlx::query_scalar(
-            "SELECT request_fingerprint FROM local_agent_command_tombstones WHERE command_id = ?",
+            "SELECT request_fingerprint FROM local_agent_command_tombstones WHERE command_id = $1",
         )
         .bind(&command.command_id)
         .fetch_optional(&mut *connection)
@@ -34,9 +33,9 @@ impl SqliteClientStorage {
             ));
         }
         // Only load a potentially large historical response after identity
-        // verification. Normal write callers already hold BEGIN IMMEDIATE.
+        // verification. Normal write callers already hold the transaction advisory lock.
         let receipt = sqlx::query(
-            "SELECT response_json, result_digest FROM local_agent_command_receipts WHERE command_id = ?",
+            "SELECT response_json, result_digest FROM local_agent_command_receipts WHERE command_id = $1",
         )
         .bind(&command.command_id)
         .fetch_optional(&mut *connection)
@@ -54,7 +53,7 @@ impl SqliteClientStorage {
     }
 
     pub(crate) async fn record_receipt<T: Serialize>(
-        connection: &mut SqliteConnection,
+        connection: &mut PgConnection,
         command: &IdempotentCommand,
         response: &T,
         now_unix_ms: i64,
@@ -76,7 +75,7 @@ impl SqliteClientStorage {
             // identity; do not write a huge body/WAL just to immediately evict it.
             sqlx::query(
                 "INSERT INTO local_agent_command_tombstones(\
-                 command_id, request_fingerprint, completed_at_unix_ms) VALUES(?, ?, ?)",
+                 command_id, request_fingerprint, completed_at_unix_ms) VALUES($1, $2, $3)",
             )
             .bind(&command.command_id)
             .bind(&fingerprint)
@@ -98,7 +97,7 @@ impl SqliteClientStorage {
         sqlx::query(
             "INSERT INTO local_agent_command_receipts(\
              command_id, request_fingerprint, response_json, created_at_unix_ms, result_digest) \
-             VALUES(?, ?, ?, ?, ?)",
+             VALUES($1, $2, $3, $4, $5)",
         )
         .bind(&command.command_id)
         .bind(&fingerprint)
@@ -110,61 +109,4 @@ impl SqliteClientStorage {
         .db()?;
         Ok(())
     }
-}
-
-/// Executed inside the v35 migration transaction. Read one identity at a time,
-/// never materialize historical response bodies or duplicate a legacy request
-/// JSON in the tombstone. A crash rolls back the schema and entire backfill.
-pub(super) async fn backfill_tombstones(
-    connection: &mut SqliteConnection,
-) -> Result<(), ClientStorageError> {
-    let mut after: Option<String> = None;
-    loop {
-        let row = if let Some(after) = &after {
-            sqlx::query(
-                "SELECT command_id, request_fingerprint, created_at_unix_ms \
-                 FROM local_agent_command_receipts WHERE command_id > ? \
-                 ORDER BY command_id LIMIT 1",
-            )
-            .bind(after)
-            .fetch_optional(&mut *connection)
-            .await
-            .db()?
-        } else {
-            sqlx::query(
-                "SELECT command_id, request_fingerprint, created_at_unix_ms \
-                 FROM local_agent_command_receipts ORDER BY command_id LIMIT 1",
-            )
-            .fetch_optional(&mut *connection)
-            .await
-            .db()?
-        };
-        let Some(row) = row else { break };
-        let command_id: String = row.try_get("command_id").db()?;
-        let legacy: String = row.try_get("request_fingerprint").db()?;
-        let fingerprint = receipt_fingerprint::compact_legacy(&legacy);
-        let completed_at: i64 = row.try_get("created_at_unix_ms").db()?;
-        sqlx::query(
-            "INSERT INTO local_agent_command_tombstones(\
-             command_id, request_fingerprint, completed_at_unix_ms) VALUES(?, ?, ?)",
-        )
-        .bind(&command_id)
-        .bind(&fingerprint)
-        .bind(completed_at)
-        .execute(&mut *connection)
-        .await
-        .db()?;
-        if fingerprint != legacy {
-            sqlx::query("UPDATE local_agent_command_receipts SET request_fingerprint = ? WHERE command_id = ?")
-                .bind(&fingerprint)
-                .bind(&command_id)
-                .execute(&mut *connection)
-                .await
-                .db()?;
-        }
-        after = Some(command_id);
-        #[cfg(all(test, unix))]
-        super::migration_crash_tests::checkpoint("identity_row_backfilled").await;
-    }
-    Ok(())
 }

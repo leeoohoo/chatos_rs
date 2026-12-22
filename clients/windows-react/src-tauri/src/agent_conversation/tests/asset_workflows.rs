@@ -117,9 +117,6 @@ fn team_asset_suggestions_require_durable_manager_review_before_cycle_completion
 
     let connection = Connection::open(store.database()).unwrap();
     connection
-        .execute_batch("PRAGMA foreign_keys = ON")
-        .unwrap();
-    connection
         .execute(
             r#"
                 INSERT INTO local_agent_todos (
@@ -127,7 +124,7 @@ fn team_asset_suggestions_require_durable_manager_review_before_cycle_completion
                     title, detail, priority, sort_order, status, blocked_reason, result,
                     created_at_unix_ms, updated_at_unix_ms,
                     execution_plan_json, execution_contract_json
-                ) VALUES ('alice', 'todo-review', 'member', ?1, 'request-review',
+                ) VALUES ('alice', 'todo-review', 'member', $1, 'request-review',
                           '完成架构验证', '', 80, 0, 'completed', '', '已完成',
                           100, 100, '{}', '{}')
                 "#,

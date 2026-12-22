@@ -9,13 +9,13 @@
 
 - 新增 `AgentAttachmentRepository` 与内部 `AgentArtifactUploadCandidate` 值对象。
 - 将下一个附件上传候选的 message JOIN、状态/重试时间筛选、排序、限制和行映射迁入 repository。
-- facade 继续在原事务内读取候选并执行 uploading 状态 UPDATE，以 `sqlite3_changes == 1` 决定是否成功 claim。
+- facade 继续在原事务内读取候选并执行 uploading 状态 UPDATE，仅在更新恰好一行时认定领取成功。
 - 本地文件读取、大小/SHA-256 校验、失败回写和上传请求构造均保持在 facade。
 
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentAttachmentRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -46,7 +46,7 @@
 - 上传状态 UPDATE、重试退避和文件完整性校验是业务编排行为，本轮未移动。
 - macOS 阶段 1 尚未满足退出条件，不得进入阶段 2。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

@@ -1,9 +1,8 @@
 import ChatOSCore
 import Foundation
-import SQLite3
 
 enum AgentGroupChatRowMapper {
-    static func agent(_ statement: OpaquePointer) throws -> LocalAgentProfile {
+    static func agent(_ statement: PGRow) throws -> LocalAgentProfile {
         guard let status = LocalAgentProfileStatus(rawValue: string(statement, 14)) else {
             throw AgentGroupChatError.storage("invalid agent status")
         }
@@ -19,13 +18,13 @@ enum AgentGroupChatRowMapper {
                 thinkingLevel: optionalString(statement, 6),
                 defaultPluginIDs: try decodeStrings(string(statement, 7)),
                 defaultSkillIDs: try decodeStrings(string(statement, 8)),
-                heartbeatEnabled: sqlite3_column_int64(statement, 9) != 0,
-                heartbeatIntervalSeconds: Int(sqlite3_column_int64(statement, 10)),
+                heartbeatEnabled: statement.integer(9) != 0,
+                heartbeatIntervalSeconds: Int(statement.integer(10)),
                 heartbeatPrompt: string(statement, 11)
             ),
             status: status,
-            createdAtUnixMs: sqlite3_column_int64(statement, 15),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 16),
+            createdAtUnixMs: statement.integer(15),
+            updatedAtUnixMs: statement.integer(16),
             lastHeartbeatAtUnixMs: optionalInt64(statement, 12),
             nextHeartbeatAtUnixMs: optionalInt64(statement, 13)
         )
@@ -33,7 +32,7 @@ enum AgentGroupChatRowMapper {
         return profile
     }
 
-    static func room(_ statement: OpaquePointer) throws -> ProjectAgentRoom {
+    static func room(_ statement: PGRow) throws -> ProjectAgentRoom {
         guard let status = ProjectAgentRoomStatus(rawValue: string(statement, 6)),
               let conversationKind = LocalAgentConversationKind(
                 rawValue: string(statement, 9)
@@ -50,14 +49,14 @@ enum AgentGroupChatRowMapper {
             conversationKind: conversationKind,
             directKey: optionalString(statement, 10),
             status: status,
-            createdAtUnixMs: sqlite3_column_int64(statement, 7),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 8)
+            createdAtUnixMs: statement.integer(7),
+            updatedAtUnixMs: statement.integer(8)
         )
         try room.validate()
         return room
     }
 
-    static func member(_ statement: OpaquePointer) throws -> ProjectAgentRoomMember {
+    static func member(_ statement: PGRow) throws -> ProjectAgentRoomMember {
         guard let status = ProjectAgentRoomMemberStatus(rawValue: string(statement, 6)) else {
             throw AgentGroupChatError.storage("invalid member status")
         }
@@ -71,13 +70,13 @@ enum AgentGroupChatRowMapper {
                 pluginAllowlist: try decodeStrings(string(statement, 5))
             ),
             status: status,
-            joinedAtUnixMs: sqlite3_column_int64(statement, 7)
+            joinedAtUnixMs: statement.integer(7)
         )
         try member.validate()
         return member
     }
 
-    static func todo(_ statement: OpaquePointer) throws -> LocalAgentTodo {
+    static func todo(_ statement: PGRow) throws -> LocalAgentTodo {
         guard let status = LocalAgentTodoStatus(rawValue: string(statement, 11)) else {
             throw AgentGroupChatError.storage("invalid Agent todo status")
         }
@@ -123,7 +122,7 @@ enum AgentGroupChatRowMapper {
                     criterion: $0.element,
                     status: status == .completed ? .passed : .pending,
                     evidence: status == .completed ? "旧版本任务已完成，沿用原完成记录。" : "",
-                    updatedAtUnixMs: sqlite3_column_int64(statement, 15)
+                    updatedAtUnixMs: statement.integer(15)
                 )
             }
         }
@@ -136,22 +135,22 @@ enum AgentGroupChatRowMapper {
             sourceMessageID: optionalString(statement, 5),
             title: string(statement, 6),
             detail: string(statement, 7),
-            priority: Int(sqlite3_column_int64(statement, 8)),
-            sortOrder: sqlite3_column_int64(statement, 9),
+            priority: Int(statement.integer(8)),
+            sortOrder: statement.integer(9),
             status: status,
             blockedReason: string(statement, 12),
             result: string(statement, 13),
             executionContract: executionContract,
             executionPlan: executionPlan,
             acceptanceChecks: acceptanceChecks,
-            createdAtUnixMs: sqlite3_column_int64(statement, 14),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 15)
+            createdAtUnixMs: statement.integer(14),
+            updatedAtUnixMs: statement.integer(15)
         )
         try todo.validate()
         return todo
     }
 
-    static func teamAsset(_ statement: OpaquePointer) throws -> LocalAgentTeamAsset {
+    static func teamAsset(_ statement: PGRow) throws -> LocalAgentTeamAsset {
         guard let category = LocalAgentTeamAssetCategory(rawValue: string(statement, 3)),
               let status = LocalAgentTeamAssetStatus(rawValue: string(statement, 7)) else {
             throw AgentGroupChatError.storage("invalid team asset")
@@ -163,32 +162,32 @@ enum AgentGroupChatRowMapper {
             category: category,
             title: string(statement, 4),
             markdown: string(statement, 5),
-            revision: Int(sqlite3_column_int64(statement, 6)),
+            revision: Int(statement.integer(6)),
             status: status,
             createdByAgentID: optionalString(statement, 8),
             updatedByAgentID: optionalString(statement, 9),
-            createdAtUnixMs: sqlite3_column_int64(statement, 10),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 11)
+            createdAtUnixMs: statement.integer(10),
+            updatedAtUnixMs: statement.integer(11)
         )
         try asset.validate()
         return asset
     }
 
     static func teamAssetRevision(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) -> LocalAgentTeamAssetRevision {
         .init(
             assetID: string(statement, 0),
-            revision: Int(sqlite3_column_int64(statement, 1)),
+            revision: Int(statement.integer(1)),
             title: string(statement, 2),
             markdown: string(statement, 3),
             editorAgentID: optionalString(statement, 4),
-            createdAtUnixMs: sqlite3_column_int64(statement, 5)
+            createdAtUnixMs: statement.integer(5)
         )
     }
 
     static func todoTeamAssetSnapshot(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> LocalAgentTodoTeamAssetSnapshot {
         guard let category = LocalAgentTeamAssetCategory(rawValue: string(statement, 3)) else {
             throw AgentGroupChatError.storage("invalid Todo team asset snapshot")
@@ -200,12 +199,12 @@ enum AgentGroupChatRowMapper {
             category: category,
             title: string(statement, 4),
             markdown: string(statement, 5),
-            revision: Int(sqlite3_column_int64(statement, 6)),
-            capturedAtUnixMs: sqlite3_column_int64(statement, 7)
+            revision: Int(statement.integer(6)),
+            capturedAtUnixMs: statement.integer(7)
         )
     }
 
-    static func agentProposal(_ statement: OpaquePointer) throws -> LocalAgentCreationProposal {
+    static func agentProposal(_ statement: PGRow) throws -> LocalAgentCreationProposal {
         let draft: LocalAgentDraft
         do {
             draft = try JSONDecoder().decode(
@@ -228,7 +227,7 @@ enum AgentGroupChatRowMapper {
             draft: draft,
             status: status,
             createdAgentID: optionalString(statement, 8),
-            createdAtUnixMs: sqlite3_column_int64(statement, 9),
+            createdAtUnixMs: statement.integer(9),
             resolvedAtUnixMs: optionalInt64(statement, 10)
         )
         try proposal.validate()
@@ -236,7 +235,7 @@ enum AgentGroupChatRowMapper {
     }
 
     static func projectProposal(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> LocalProjectCreationProposal {
         let draft: LocalProjectCreationProposalDraft
         do {
@@ -260,7 +259,7 @@ enum AgentGroupChatRowMapper {
             draft: draft,
             status: status,
             createdProjectID: optionalString(statement, 8),
-            createdAtUnixMs: sqlite3_column_int64(statement, 9),
+            createdAtUnixMs: statement.integer(9),
             resolvedAtUnixMs: optionalInt64(statement, 10)
         )
         try proposal.validate()
@@ -268,7 +267,7 @@ enum AgentGroupChatRowMapper {
     }
 
     static func removalProposal(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> LocalAgentRemovalProposal {
         let draft: LocalAgentRemovalProposalDraft
         do {
@@ -291,7 +290,7 @@ enum AgentGroupChatRowMapper {
             requestKey: string(statement, 5),
             draft: draft,
             status: status,
-            createdAtUnixMs: sqlite3_column_int64(statement, 8),
+            createdAtUnixMs: statement.integer(8),
             resolvedAtUnixMs: optionalInt64(statement, 9)
         )
         try proposal.validate()
@@ -299,7 +298,7 @@ enum AgentGroupChatRowMapper {
     }
 
     static func teamProposal(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> LocalAgentTeamCreationProposal {
         let draft: LocalAgentTeamCreationProposalDraft
         do {
@@ -323,7 +322,7 @@ enum AgentGroupChatRowMapper {
             draft: draft,
             status: status,
             createdRoomID: optionalString(statement, 8),
-            createdAtUnixMs: sqlite3_column_int64(statement, 9),
+            createdAtUnixMs: statement.integer(9),
             resolvedAtUnixMs: optionalInt64(statement, 10)
         )
         try proposal.validate()
@@ -331,7 +330,7 @@ enum AgentGroupChatRowMapper {
     }
 
     static func membershipProposal(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> LocalAgentMembershipProposal {
         let draft: LocalAgentMembershipProposalDraft
         do {
@@ -356,14 +355,14 @@ enum AgentGroupChatRowMapper {
             requestKey: string(statement, 5),
             draft: draft,
             status: status,
-            createdAtUnixMs: sqlite3_column_int64(statement, 8),
+            createdAtUnixMs: statement.integer(8),
             resolvedAtUnixMs: optionalInt64(statement, 9)
         )
         try proposal.validate()
         return proposal
     }
 
-    static func delivery(_ statement: OpaquePointer) throws -> ProjectAgentDelivery {
+    static func delivery(_ statement: PGRow) throws -> ProjectAgentDelivery {
         guard let triggerKind = ProjectAgentDeliveryTriggerKind(rawValue: string(statement, 6)),
               let status = ProjectAgentDeliveryStatus(rawValue: string(statement, 7)) else {
             throw AgentGroupChatError.storage("invalid delivery state")
@@ -377,14 +376,14 @@ enum AgentGroupChatRowMapper {
             targetAgentID: string(statement, 5),
             triggerKind: triggerKind,
             status: status,
-            attempt: Int(sqlite3_column_int64(statement, 8)),
-            hopCount: Int(sqlite3_column_int64(statement, 9)),
+            attempt: Int(statement.integer(8)),
+            hopCount: Int(statement.integer(9)),
             deduplicationKey: string(statement, 10),
             responseMessageID: optionalString(statement, 11),
             lastError: optionalString(statement, 12),
             claimedAtUnixMs: optionalInt64(statement, 13),
             completedAtUnixMs: optionalInt64(statement, 14),
-            createdAtUnixMs: sqlite3_column_int64(statement, 15)
+            createdAtUnixMs: statement.integer(15)
         )
     }
 
@@ -400,19 +399,19 @@ enum AgentGroupChatRowMapper {
         }
     }
 
-    static func readCursor(_ statement: OpaquePointer) -> ProjectAgentReadCursor {
+    static func readCursor(_ statement: PGRow) -> ProjectAgentReadCursor {
         .init(
             ownerUserID: string(statement, 0),
             roomID: string(statement, 1),
             agentID: string(statement, 2),
             messageID: string(statement, 3),
-            messageCreatedAtUnixMs: sqlite3_column_int64(statement, 4),
-            updatedAtUnixMs: sqlite3_column_int64(statement, 5)
+            messageCreatedAtUnixMs: statement.integer(4),
+            updatedAtUnixMs: statement.integer(5)
         )
     }
 
     static func messageAttachment(
-        _ statement: OpaquePointer
+        _ statement: PGRow
     ) throws -> ProjectAgentMessageAttachment {
         guard let kind = ConversationAttachmentKind(rawValue: string(statement, 4)),
               let origin = ConversationAttachmentOrigin(rawValue: string(statement, 5)) else {
@@ -422,7 +421,7 @@ enum AgentGroupChatRowMapper {
             id: string(statement, 0),
             name: string(statement, 1),
             mimeType: string(statement, 2),
-            size: Int(sqlite3_column_int64(statement, 3)),
+            size: Int(statement.integer(3)),
             kind: kind,
             origin: origin,
             sha256: optionalString(statement, 6),
@@ -447,26 +446,21 @@ enum AgentGroupChatRowMapper {
         }
     }
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
-    private static func optionalString(_ statement: OpaquePointer, _ index: Int32) -> String? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
-              let value = sqlite3_column_text(statement, index) else { return nil }
-        return String(cString: value)
+    private static func optionalString(_ statement: PGRow, _ index: Int32) -> String? {
+        statement.text(index)
     }
 
-    private static func optionalData(_ statement: OpaquePointer, _ index: Int32) -> Data? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
-              let bytes = sqlite3_column_blob(statement, index) else { return nil }
-        return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
+    private static func optionalData(_ statement: PGRow, _ index: Int32) -> Data? {
+        statement.blob(index)
     }
 
-    private static func optionalInt64(_ statement: OpaquePointer, _ index: Int32) -> Int64? {
-        sqlite3_column_type(statement, index) == SQLITE_NULL
+    private static func optionalInt64(_ statement: PGRow, _ index: Int32) -> Int64? {
+        statement.text(index) == nil
             ? nil
-            : sqlite3_column_int64(statement, index)
+            : statement.integer(index)
     }
 }

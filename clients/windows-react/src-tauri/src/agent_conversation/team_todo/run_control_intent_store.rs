@@ -17,13 +17,13 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         let todo_status: Option<String> = transaction
             .query_row(
-                "SELECT status FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3 AND updated_at_unix_ms = ?4",
+                "SELECT status FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3 AND updated_at_unix_ms = $4",
                 params![owner_user_id, team_id, todo_id, expected_updated_at_unix_ms],
                 |row| row.get(0),
             )
@@ -40,10 +40,10 @@ impl AgentConversationStore {
                 JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                   AND delivery.trigger_kind = 'todo'
-                  AND (delivery.deduplication_key = ?3
-                       OR delivery.deduplication_key LIKE ?4)
+                  AND (delivery.deduplication_key = $3
+                       OR delivery.deduplication_key LIKE $4)
                   AND (delivery.status = 'running' OR run.status IN ('ready', 'running'))
                 ORDER BY run.updated_at_unix_ms DESC, delivery.id
                 LIMIT 1
@@ -80,12 +80,13 @@ impl AgentConversationStore {
         transaction
             .execute(
                 r#"
-                INSERT OR IGNORE INTO windows_agent_run_control_journal (
+                INSERT INTO windows_agent_run_control_journal (
                     owner_user_id, id, action, team_room_id, todo_id, delivery_id,
                     conversation_id, turn_id, run_id, status, host_status,
                     created_at_unix_ms, completed_at_unix_ms
-                ) VALUES (?1, ?2, 'cancel', ?3, ?4, ?5, ?6, ?7, ?8,
-                          'pending', NULL, ?9, NULL)
+                ) VALUES ($1, $2, 'cancel', $3, $4, $5, $6, $7, $8,
+                          'pending', NULL, $9, NULL)
+                ON CONFLICT DO NOTHING
                 "#,
                 params![
                     owner_user_id,
@@ -118,7 +119,7 @@ impl AgentConversationStore {
                 SELECT id, action, team_room_id, todo_id, delivery_id,
                        conversation_id, turn_id, run_id
                 FROM windows_agent_run_control_journal
-                WHERE owner_user_id = ?1 AND status = 'pending'
+                WHERE owner_user_id = $1 AND status = 'pending'
                 ORDER BY created_at_unix_ms, id
                 LIMIT 500
                 "#,
@@ -158,7 +159,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         let binding = transaction
@@ -176,7 +177,7 @@ impl AgentConversationStore {
                  AND (delivery.deduplication_key = 'todo:' || todo.id
                       OR delivery.deduplication_key LIKE
                          'todo:' || todo.id || ':attempt:%')
-                WHERE run.owner_user_id = ?1 AND delivery.room_id = ?2 AND run.run_id = ?3
+                WHERE run.owner_user_id = $1 AND delivery.room_id = $2 AND run.run_id = $3
                   AND delivery.trigger_kind = 'todo' AND delivery.status = 'running'
                   AND run.status IN ('ready', 'running')
                   AND todo.status IN ('in_progress', 'blocked')
@@ -197,7 +198,7 @@ impl AgentConversationStore {
         let has_cancel_intent: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM windows_agent_run_control_journal \
-                 WHERE owner_user_id = ?1 AND todo_id = ?2 AND action = 'cancel' \
+                 WHERE owner_user_id = $1 AND todo_id = $2 AND action = 'cancel' \
                    AND status = 'pending')",
                 params![owner_user_id, todo_id],
                 |row| row.get(0),
@@ -210,12 +211,13 @@ impl AgentConversationStore {
         transaction
             .execute(
                 r#"
-                INSERT OR IGNORE INTO windows_agent_run_control_journal (
+                INSERT INTO windows_agent_run_control_journal (
                     owner_user_id, id, action, team_room_id, todo_id, delivery_id,
                     conversation_id, turn_id, run_id, status, host_status,
                     created_at_unix_ms, completed_at_unix_ms
-                ) VALUES (?1, ?2, 'retry', ?3, ?4, ?5, ?6, ?7, ?8,
-                          'pending', NULL, ?9, NULL)
+                ) VALUES ($1, $2, 'retry', $3, $4, $5, $6, $7, $8,
+                          'pending', NULL, $9, NULL)
+                ON CONFLICT DO NOTHING
                 "#,
                 params![
                     owner_user_id,

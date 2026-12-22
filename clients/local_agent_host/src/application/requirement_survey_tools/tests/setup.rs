@@ -1,5 +1,5 @@
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CreateConversationCommand,
     CreateRunCommand, LocalAgentStepOutcome, LocalAgentToolCall, LocalAgentToolClaim,
@@ -20,7 +20,7 @@ pub(super) async fn prepare_survey_flow(
     wait_for_answers: Option<bool>,
 ) -> Result<SurveyFlowSetup, String> {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

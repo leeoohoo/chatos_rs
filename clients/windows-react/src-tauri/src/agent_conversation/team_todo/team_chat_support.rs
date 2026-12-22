@@ -16,7 +16,7 @@ pub(super) fn team_chat_routing_stop_reason(
     let existing_run_count: i64 = connection
         .query_row(
             "SELECT count(*) FROM project_agent_deliveries \
-             WHERE owner_user_id = ?1 AND root_message_id = ?2",
+             WHERE owner_user_id = $1 AND root_message_id = $2",
             params![owner_user_id, root_message_id],
             |row| row.get(0),
         )
@@ -39,10 +39,11 @@ pub(super) fn persist_team_chat_message_reference(
     connection
         .execute(
             r#"
-            INSERT OR IGNORE INTO windows_agent_chat_message_references (
+            INSERT INTO windows_agent_chat_message_references (
                 owner_user_id, run_id, message_ref, room_id, message_id,
                 created_at_unix_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ) VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT DO NOTHING
             "#,
             params![
                 owner_user_id,
@@ -57,7 +58,7 @@ pub(super) fn persist_team_chat_message_reference(
     let recorded: (String, String) = connection
         .query_row(
             "SELECT room_id, message_id FROM windows_agent_chat_message_references \
-             WHERE owner_user_id = ?1 AND run_id = ?2 AND message_ref = ?3",
+             WHERE owner_user_id = $1 AND run_id = $2 AND message_ref = $3",
             params![owner_user_id, run_id, reference],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -90,12 +91,12 @@ pub(super) fn resolve_team_message_reference(
              AND room.id = message.room_id
             JOIN project_agent_room_members member
               ON member.owner_user_id = message.owner_user_id
-             AND member.room_id = message.room_id AND member.agent_id = ?4
+             AND member.room_id = message.room_id AND member.agent_id = $4
             JOIN local_agent_profiles profile
               ON profile.owner_user_id = member.owner_user_id
              AND profile.id = member.agent_id
-            WHERE reference.owner_user_id = ?1 AND reference.run_id = ?2
-              AND reference.message_ref = ?3 AND room.status = 'active'
+            WHERE reference.owner_user_id = $1 AND reference.run_id = $2
+              AND reference.message_ref = $3 AND room.status = 'active'
               AND room.conversation_kind IN ('project_team', 'agent_agent_direct')
               AND member.status = 'active' AND profile.status = 'active'
             "#,
@@ -121,11 +122,11 @@ pub(in crate::agent_conversation) fn resolve_team_reference(
             FROM project_agent_rooms room
             JOIN project_agent_room_members member
               ON member.owner_user_id = room.owner_user_id
-             AND member.room_id = room.id AND member.agent_id = ?2
+             AND member.room_id = room.id AND member.agent_id = $2
             JOIN local_agent_profiles profile
               ON profile.owner_user_id = member.owner_user_id
              AND profile.id = member.agent_id
-            WHERE room.owner_user_id = ?1 AND room.status = 'active'
+            WHERE room.owner_user_id = $1 AND room.status = 'active'
               AND room.conversation_kind = 'project_team'
               AND member.status = 'active' AND profile.status = 'active'
             ORDER BY room.id
@@ -154,7 +155,7 @@ pub(in crate::agent_conversation) fn resolve_agent_reference(
 ) -> Result<String, String> {
     let mut statement = connection
         .prepare(
-            "SELECT id FROM local_agent_profiles WHERE owner_user_id = ?1 \
+            "SELECT id FROM local_agent_profiles WHERE owner_user_id = $1 \
              AND status = 'active' ORDER BY id",
         )
         .map_err(|_| team_todo_store_error())?;
@@ -183,7 +184,7 @@ pub(super) fn active_room_member_ids(
             JOIN local_agent_profiles profile
               ON profile.owner_user_id = member.owner_user_id
              AND profile.id = member.agent_id
-            WHERE member.owner_user_id = ?1 AND member.room_id = ?2
+            WHERE member.owner_user_id = $1 AND member.room_id = $2
               AND member.status = 'active' AND profile.status = 'active'
             ORDER BY member.joined_at_unix_ms, member.agent_id
             "#,
@@ -215,7 +216,7 @@ pub(super) fn open_agent_direct(
     validate_identifier(&direct_key).map_err(|_| invalid_team_todo_input())?;
     let existing = connection
         .query_row(
-            "SELECT id FROM project_agent_rooms WHERE owner_user_id = ?1 AND direct_key = ?2 \
+            "SELECT id FROM project_agent_rooms WHERE owner_user_id = $1 AND direct_key = $2 \
              AND status = 'active' AND conversation_kind = 'agent_agent_direct'",
             params![owner_user_id, direct_key],
             |row| row.get::<_, String>(0),
@@ -238,7 +239,7 @@ pub(super) fn open_agent_direct(
         let mut statement = connection
             .prepare(
                 "SELECT id, name, description FROM local_agent_profiles \
-                 WHERE owner_user_id = ?1 AND id IN (?2, ?3) AND status = 'active' ORDER BY id",
+                 WHERE owner_user_id = $1 AND id IN ($2, $3) AND status = 'active' ORDER BY id",
             )
             .map_err(|_| team_todo_store_error())?;
         let profiles = statement
@@ -270,8 +271,8 @@ pub(super) fn open_agent_direct(
                 owner_user_id, id, project_id, name, goal, default_agent_id, status,
                 created_at_unix_ms, updated_at_unix_ms, conversation_kind, direct_key,
                 project_manager_agent_id
-            ) VALUES (?1, ?2, ?3, ?4, '', NULL, 'active', ?5, ?5,
-                      'agent_agent_direct', ?6, NULL)
+            ) VALUES ($1, $2, $3, $4, '', NULL, 'active', $5, $5,
+                      'agent_agent_direct', $6, NULL)
             "#,
             params![
                 owner_user_id,
@@ -290,7 +291,7 @@ pub(super) fn open_agent_direct(
                 INSERT INTO project_agent_room_members (
                     owner_user_id, room_id, agent_id, role, responsibility,
                     plugin_allowlist_json, status, joined_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'active', ?6)
+                ) VALUES ($1, $2, $3, $4, $5, '[]', 'active', $6)
                 "#,
                 params![
                     owner_user_id,

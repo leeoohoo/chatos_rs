@@ -7,7 +7,7 @@ public enum VoiceTaskStatus: String, Sendable {
     case pending, running, completed, failed, needsReview, cancelled
 }
 
-extension SQLiteAgentGroupChatStore {
+extension PostgresAgentGroupChatStore {
     func voiceReference(context: LocalAgentChatRunContext, trigger: ProjectAgentMessage) throws -> String? {
         guard trigger.causationID?.hasPrefix("voice-task-") == true,
               context.triggerMessageID == trigger.id, context.rootMessageID == trigger.id,
@@ -37,8 +37,8 @@ extension SQLiteAgentGroupChatStore {
         let requests = try query("""
             SELECT request_json FROM local_agent_direct_task_dispatches
             WHERE owner_user_id = ? AND finished = 0
-              AND json_extract(request_json, '$.source.triggerMessageID') = ?
-              AND json_extract(request_json, '$.source.deliveryID') = ?
+              AND (request_json::json #>> '{source,triggerMessageID}') = ?
+              AND (request_json::json #>> '{source,deliveryID}') = ?
             """, [.text(route.owner), .text(delivery.messageID), .text(delivery.id)]) { statement in
             try JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8))
         }

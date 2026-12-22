@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn cross_graph_write_locks_skip_conflicts_and_release_after_cancellation() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(&storage, "conversation-locks", "turn-locks", None, 100).await;
@@ -107,7 +107,7 @@ async fn cross_graph_write_locks_skip_conflicts_and_release_after_cancellation()
 
 #[tokio::test]
 async fn isolated_terminal_diagnostic_starts_automatically_while_same_project_writer_is_held() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let conversation = "conversation-project-diagnosis";
@@ -142,7 +142,7 @@ async fn isolated_terminal_diagnostic_starts_automatically_while_same_project_wr
     sqlx::query(
         "INSERT INTO local_task_followup_reviews \
          (task_id, conversation_id, main_chat_run_id, review_message_id, state, updated_at_unix_ms) \
-         VALUES ('paused-writer', ?, 'main-run-turn-project-diagnosis', 'message-turn-project-diagnosis', 'held', 1150)",
+         VALUES ('paused-writer', $1, 'main-run-turn-project-diagnosis', 'message-turn-project-diagnosis', 'held', 1150)",
     )
     .bind(conversation)
     .execute(&storage.pool)
@@ -219,7 +219,7 @@ async fn isolated_terminal_diagnostic_starts_automatically_while_same_project_wr
 
 #[tokio::test]
 async fn terminal_runtime_lock_blocks_writers_but_not_readers_and_releases() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(

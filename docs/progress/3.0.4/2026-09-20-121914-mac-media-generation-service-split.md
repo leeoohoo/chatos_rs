@@ -10,7 +10,7 @@
 - 将图片生成请求构建、multipart 编码、错误正文解析和模型排序移动到独立的 `ChatOSImageGenerationWire.swift`。
 - 将媒体 runtime/wire DTO、视频任务传输模型和客户端错误模型移动到独立的 `ChatOSMediaGenerationWireModels.swift`。
 - `ChatOSMediaGenerationService.swift` 从 1,062 行降到 773 行；本轮仅调整同一模块内的代码边界与访问级别，没有修改公开接口或请求语义。
-- 避开并未提交本轮发现的 Agent 群聊、Story 视图和 SQLite 测试并发修改。
+- 避开并未提交本轮发现的 Agent 群聊、Story 视图和数据库测试并发修改。
 
 ## 涉及文件
 

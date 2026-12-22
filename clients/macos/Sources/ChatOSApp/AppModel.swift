@@ -186,11 +186,11 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
         let localProjectsService = NativeLocalProjectsService(
             connector: localConnectorService,
             databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-                .appendingPathComponent("Projects.sqlite3")
+                .appendingPathComponent("Projects.pgstore")
         )
         let agentGroupChatService = NativeAgentGroupChatService(
             databaseURL: RuntimeConfiguration.nativeConnectorStateURL.deletingLastPathComponent()
-                .appendingPathComponent("AgentGroupChat.sqlite3"),
+                .appendingPathComponent("AgentGroupChat.pgstore"),
             agentArtifactStore: localAgentHost.flatMap { host in
                 localAgentHostConfiguration.map { configuration in
                     NativeLocalAgentArtifactClient(

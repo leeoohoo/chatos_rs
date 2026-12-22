@@ -136,11 +136,16 @@ run_native_platform() {
       native_runtime_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/chatos-native-platform.XXXXXX")"
       trap 'rm -rf -- "$native_runtime_dir"' EXIT
       export CHATOS_LOCAL_AGENT_HOST_PATH="$native_runtime_dir/chatos_local_agent_host"
-      (cd "$ROOT_DIR" && "${CARGO[@]}" build --locked -p chatos_local_agent_host)
+      export CHATOS_POSTGRES_HOME="$native_runtime_dir/postgresql"
+      export CHATOS_POSTGRES_ROOT="$native_runtime_dir/Application Support"
+      export CHATOS_POSTGRES_HELPER="$native_runtime_dir/chatos_desktop_postgres"
+      python3 "$ROOT_DIR/scripts/prepare-desktop-postgres.py" --output "$CHATOS_POSTGRES_HOME"
+      (cd "$ROOT_DIR" && "${CARGO[@]}" build --locked -p chatos_local_agent_host -p chatos_desktop_postgres --bins)
+      cp "$ROOT_DIR/target-shared/debug/chatos_desktop_postgres" "$CHATOS_POSTGRES_HELPER"
       cp "$ROOT_DIR/target-shared/debug/chatos_local_agent_host" "$CHATOS_LOCAL_AGENT_HOST_PATH"
       test -x "$CHATOS_LOCAL_AGENT_HOST_PATH"
       export CHATOS_REQUIRE_NATIVE_HOST_TESTS=1
-      (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_client_storage --lib)
+      (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_client_storage -p chatos_memory_core -p chatos_desktop_postgres)
       (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_local_agent_host -p chatos_local_agent_domain -p chatos_local_agent_protocol --lib -- --test-threads=4)
       # Capability discovery must survive both text budgets and durable per-tool gates.
       (cd "$ROOT_DIR" && "${CARGO[@]}" test -p chatos_agent_profiles -p chatos_local_agent_runtime -p chatos_ai_runtime -p chatos_mcp_runtime --lib)

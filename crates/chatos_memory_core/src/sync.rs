@@ -103,11 +103,15 @@ impl LocalMemory {
     /// Retry until the relay has acknowledged every op ID, then call confirm_upload.
     /// The op ID survives retries even though each encryption uses a fresh nonce.
     pub async fn prepare_upload(&self, key: &SyncKey, limit: usize) -> Result<Option<Upload>> {
-        let mut tx = self.read.begin().await?;
-        let after = sqlx::query_scalar::<_, i64>("SELECT push_cursor FROM mem_accounts WHERE ns=?")
-            .bind(&self.ns)
-            .fetch_one(&mut *tx)
+        let mut tx = self
+            .read
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
+        let after =
+            sqlx::query_scalar::<_, i64>("SELECT push_cursor FROM mem_accounts WHERE ns=$1")
+                .bind(&self.ns)
+                .fetch_one(&mut *tx)
+                .await?;
         let rows=sqlx::query_as::<_,(i64,String,String,String,String,String,Option<String>)>(
             "SELECT l.seq,l.op,s.thread,s.agent,s.project,l.kind,
                 CASE l.kind WHEN 'message' THEN r.payload WHEN 'summary' THEN m.payload WHEN 'edit' THEN e.payload ELSE l.target END
@@ -115,7 +119,7 @@ impl LocalMemory {
              LEFT JOIN mem_edits e ON l.kind='edit' AND (e.ns,e.op)=(l.ns,l.target)
              LEFT JOIN mem_records r ON l.kind='message' AND (r.ns,r.scope,r.id)=(l.ns,l.scope,l.target)
              LEFT JOIN mem_summaries m ON l.kind='summary' AND (m.ns,m.scope,m.id)=(l.ns,l.scope,l.target)
-             WHERE l.ns=? AND l.seq>? ORDER BY l.seq LIMIT ?")
+             WHERE l.ns=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3")
             .bind(&self.ns).bind(after).bind(limit.clamp(1,MAX_PAGE) as i64).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         if rows.is_empty() {
@@ -168,7 +172,7 @@ impl LocalMemory {
             return Err(Error::Conflict);
         }
         let changed =
-            sqlx::query("UPDATE mem_accounts SET push_cursor=? WHERE ns=? AND push_cursor=?")
+            sqlx::query("UPDATE mem_accounts SET push_cursor=$1 WHERE ns=$2 AND push_cursor=$3")
                 .bind(page.through)
                 .bind(&self.ns)
                 .bind(page.after)
@@ -181,7 +185,7 @@ impl LocalMemory {
     }
     pub async fn pull_cursor(&self) -> Result<i64> {
         Ok(
-            sqlx::query_scalar("SELECT pull_cursor FROM mem_accounts WHERE ns=?")
+            sqlx::query_scalar("SELECT pull_cursor FROM mem_accounts WHERE ns=$1")
                 .bind(&self.ns)
                 .fetch_one(&self.read)
                 .await?,
@@ -208,9 +212,9 @@ impl LocalMemory {
             decoded.push((&env.op, key.open(&self.ns, env)?));
             cursor = *seq;
         }
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let changed =
-            sqlx::query("UPDATE mem_accounts SET pull_cursor=? WHERE ns=? AND pull_cursor=?")
+            sqlx::query("UPDATE mem_accounts SET pull_cursor=$1 WHERE ns=$2 AND pull_cursor=$3")
                 .bind(cursor)
                 .bind(&self.ns)
                 .bind(after)
@@ -220,7 +224,7 @@ impl LocalMemory {
             return Err(Error::Stale);
         }
         for (op, event) in decoded {
-            if sqlx::query("INSERT OR IGNORE INTO mem_seen(ns,op) VALUES(?,?)")
+            if sqlx::query("INSERT INTO mem_seen(ns,op) VALUES($1,$2) ON CONFLICT DO NOTHING")
                 .bind(&self.ns)
                 .bind(op)
                 .execute(&mut *tx)

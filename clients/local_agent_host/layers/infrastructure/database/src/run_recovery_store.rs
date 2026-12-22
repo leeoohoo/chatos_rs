@@ -3,10 +3,10 @@
 
 use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle, ClientStorageError,
-    SqliteClientStorage, SqliteResultExt,
+    PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_domain::recovery::{MISSING_TOOL_OUTPUT, MISSING_TOOL_OUTPUT_MARKER};
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
 
 fn interrupted_outcome() -> serde_json::Value {
     serde_json::json!({
@@ -29,15 +29,15 @@ fn iteration_exhausted_outcome() -> serde_json::Value {
 // All paths that reopen a failed Turn must agree on which Turn is current.
 // Use insertion order so a clock change cannot reopen a superseded request.
 // Also exclude an existing running Turn before editing any message or Run.
-fn reopen_candidates(owner_user_id: &str, only_run: Option<&str>) -> QueryBuilder<Sqlite> {
-    let mut query = QueryBuilder::<Sqlite>::new(
+fn reopen_candidates(owner_user_id: &str, only_run: Option<&str>) -> QueryBuilder<Postgres> {
+    let mut query = QueryBuilder::<Postgres>::new(
         "SELECT run.run_id, turn.turn_id, turn.conversation_id, run.version \
          FROM local_agent_runs run JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
          WHERE run.owner_entity_type = 'conversation_turn' AND turn.status = 'failed' \
            AND run.iteration < run.max_iterations \
            AND NOT EXISTS (SELECT 1 FROM local_conversation_turns newer \
              WHERE newer.conversation_id = turn.conversation_id \
-               AND (newer.rowid > turn.rowid OR newer.status = 'running')) \
+               AND (newer.insertion_order > turn.insertion_order OR newer.status = 'running')) \
            AND run.owner_user_id = ",
     );
     query.push_bind(owner_user_id);
@@ -48,7 +48,7 @@ fn reopen_candidates(owner_user_id: &str, only_run: Option<&str>) -> QueryBuilde
 }
 
 async fn recover_interrupted_memory_replays(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
     only_run: Option<&str>,
@@ -56,8 +56,8 @@ async fn recover_interrupted_memory_replays(
     let mut query = reopen_candidates(owner_user_id, only_run);
     query.push(
         " AND run.status = 'needs_review' AND run.pending_tool_batch_json IS NULL \
-           AND json_extract(run.continuation_input_json, '$.recovered_from_durable_invocations') = 1 \
-           AND json_extract(run.terminal_outcome_json, '$.reason_code') = 'step_requires_review' \
+           AND payload_field(run.continuation_input_json, '$.recovered_from_durable_invocations') IN ('true','1') \
+           AND payload_field(run.terminal_outcome_json, '$.reason_code') = 'step_requires_review' \
            AND NOT EXISTS (SELECT 1 FROM local_agent_events e WHERE e.run_id = run.run_id \
                            AND e.event_type = 'memory_tool_replay_recovered') \
          ORDER BY run.run_id",
@@ -69,7 +69,7 @@ async fn recover_interrupted_memory_replays(
         .db()?;
     let mut recovered = 0;
     for (run_id, turn_id, conversation_id) in candidates {
-        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, &run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         let Some(continuation) =
@@ -79,9 +79,9 @@ async fn recover_interrupted_memory_replays(
         };
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \
-             continuation_input_json = ?, terminal_outcome_json = NULL, claim_token = NULL, \
-             claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND status = 'needs_review' AND version = ?",
+             continuation_input_json = $1, terminal_outcome_json = NULL, claim_token = NULL, \
+             claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND status = 'needs_review' AND version = $4",
         )
         .bind(serde_json::to_string(&continuation)?)
         .bind(now_unix_ms)
@@ -96,8 +96,8 @@ async fn recover_interrupted_memory_replays(
             )));
         }
         sqlx::query(
-            "DELETE FROM local_conversation_messages WHERE message_id = ? AND conversation_id = ? \
-             AND turn_id = ? AND json_extract(metadata_json, '$.terminal_status') = 'needs_review'",
+            "DELETE FROM local_conversation_messages WHERE message_id = $1 AND conversation_id = $2 \
+             AND turn_id = $3 AND payload_field(metadata_json, '$.terminal_status') = 'needs_review'",
         )
         .bind(format!("assistant:{run_id}"))
         .bind(&conversation_id)
@@ -105,19 +105,19 @@ async fn recover_interrupted_memory_replays(
         .execute(&mut *connection)
         .await
         .db()?;
-        sqlx::query("UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? WHERE turn_id = ?")
+        sqlx::query("UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = $1 WHERE turn_id = $2")
             .bind(now_unix_ms)
             .bind(&turn_id)
             .execute(&mut *connection)
             .await
             .db()?;
-        sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? WHERE conversation_id = ?")
+        sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 WHERE conversation_id = $2")
             .bind(now_unix_ms)
             .bind(&conversation_id)
             .execute(&mut *connection)
             .await
             .db()?;
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &format!("memory-tool-replay-recovered:{run_id}"),
             &run_id,
@@ -131,7 +131,7 @@ async fn recover_interrupted_memory_replays(
     Ok(recovered)
 }
 
-impl SqliteClientStorage {
+impl PostgresClientStorage {
     /// Only at worker startup after acquiring exclusive ownership of the database.
     /// Leave open tool batches alone. Normal recovery restores saved responses and
     /// checks dispatch retry limits before a new model attempt can be scheduled.
@@ -142,9 +142,9 @@ impl SqliteClientStorage {
     ) -> Result<u64, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
         let result = sqlx::query(
-            "UPDATE local_agent_runs SET claim_until_unix_ms = ? \
-             WHERE owner_user_id = ? AND status = 'model_running' \
-               AND claim_until_unix_ms > ? AND pending_tool_batch_json IS NULL \
+            "UPDATE local_agent_runs SET claim_until_unix_ms = $1 \
+             WHERE owner_user_id = $2 AND status = 'model_running' \
+               AND claim_until_unix_ms > $3 AND pending_tool_batch_json IS NULL \
                AND NOT EXISTS (SELECT 1 FROM local_agent_tool_invocations inv \
                  WHERE inv.run_id = local_agent_runs.run_id \
                    AND inv.status IN ('pending', 'running', 'needs_review'))",
@@ -160,7 +160,7 @@ impl SqliteClientStorage {
 }
 
 pub(super) async fn recover_expired_claims(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
@@ -173,7 +173,7 @@ pub(super) async fn recover_expired_claims(
     // them visibly running forever.
     let exhausted_rows = sqlx::query(
         "SELECT run_id, version FROM local_agent_runs \
-         WHERE owner_user_id = ? AND iteration >= max_iterations \
+         WHERE owner_user_id = $1 AND iteration >= max_iterations \
            AND status IN ('queued','model_ready','continuation_ready',\
              'waiting_user','retry_scheduled','paused') \
          ORDER BY run_id",
@@ -190,9 +190,9 @@ pub(super) async fn recover_expired_claims(
             "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
              claim_token = NULL, claim_until_unix_ms = NULL, \
              next_attempt_at_unix_ms = NULL, pending_tool_batch_json = NULL, \
-             terminal_outcome_json = COALESCE(terminal_outcome_json, ?), \
-             updated_at_unix_ms = ? \
-             WHERE run_id = ? AND owner_user_id = ? AND version = ? \
+             terminal_outcome_json = COALESCE(terminal_outcome_json, $1), \
+             updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND owner_user_id = $4 AND version = $5 \
                AND iteration >= max_iterations \
                AND status IN ('queued','model_ready','continuation_ready',\
                  'waiting_user','retry_scheduled','paused')",
@@ -210,7 +210,7 @@ pub(super) async fn recover_expired_claims(
                 "iteration-exhausted Run changed during recovery: {run_id}"
             )));
         }
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &format!("iteration-exhausted-recovered:{run_id}:{}", version + 1),
             &run_id,
@@ -220,7 +220,7 @@ pub(super) async fn recover_expired_claims(
         )
         .await
         .db()?;
-        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, &run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
@@ -241,8 +241,8 @@ pub(super) async fn recover_expired_claims(
            AND EXISTS (SELECT 1 FROM local_agent_events event \
              WHERE event.run_id = run.run_id \
                AND event.event_type = 'task_followup_review_required' \
-               AND (json_extract(event.payload_json, '$.attempted_status') = 'succeeded' \
-                 OR (json_extract(event.payload_json, '$.attempted_status') IS NULL \
+               AND (payload_field(event.payload_json, '$.attempted_status') = 'succeeded' \
+                 OR (payload_field(event.payload_json, '$.attempted_status') IS NULL \
                    AND run.iteration = 1))) \
            AND EXISTS (SELECT 1 FROM local_task_followup_reviews review \
              WHERE review.main_chat_run_id = run.run_id AND review.state = 'pending') \
@@ -259,9 +259,9 @@ pub(super) async fn recover_expired_claims(
         let conversation_id: String = row.try_get("conversation_id").db()?;
         sqlx::query(
             "DELETE FROM local_conversation_messages \
-             WHERE message_id = ? AND conversation_id = ? AND turn_id = ? \
+             WHERE message_id = $1 AND conversation_id = $2 AND turn_id = $3 \
                AND role = 'assistant' \
-               AND json_extract(metadata_json, '$.terminal_status') = 'failed'",
+               AND payload_field(metadata_json, '$.terminal_status') = 'failed'",
         )
         .bind(format!("assistant:{run_id}"))
         .bind(&conversation_id)
@@ -270,8 +270,8 @@ pub(super) async fn recover_expired_claims(
         .await
         .db()?;
         sqlx::query(
-            "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? \
-             WHERE turn_id = ? AND run_id = ? AND status = 'failed'",
+            "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = $1 \
+             WHERE turn_id = $2 AND run_id = $3 AND status = 'failed'",
         )
         .bind(now_unix_ms)
         .bind(&turn_id)
@@ -284,8 +284,8 @@ pub(super) async fn recover_expired_claims(
              version = version + 1, terminal_outcome_json = NULL, \
              claim_token = NULL, claim_until_unix_ms = NULL, \
              next_attempt_at_unix_ms = NULL, pending_tool_batch_json = NULL, \
-             updated_at_unix_ms = ? \
-             WHERE run_id = ? AND owner_user_id = ? AND version = ? AND status = 'failed'",
+             updated_at_unix_ms = $1 \
+             WHERE run_id = $2 AND owner_user_id = $3 AND version = $4 AND status = 'failed'",
         )
         .bind(now_unix_ms)
         .bind(&run_id)
@@ -300,15 +300,15 @@ pub(super) async fn recover_expired_claims(
             )));
         }
         sqlx::query(
-            "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-             WHERE conversation_id = ?",
+            "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+             WHERE conversation_id = $2",
         )
         .bind(now_unix_ms)
         .bind(&conversation_id)
         .execute(&mut *connection)
         .await
         .db()?;
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &format!("followup-review-requeued:{run_id}:{}", version + 1),
             &run_id,
@@ -335,7 +335,7 @@ pub(super) async fn recover_expired_claims(
 }
 
 async fn recover_missing_tool_outputs(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
     only_run: Option<&str>,
@@ -348,14 +348,14 @@ async fn recover_missing_tool_outputs(
     let missing_tool_output_rows = reopen_candidates(owner_user_id, only_run)
         .push(
             " AND run.status = 'failed' \
-           AND json_extract(run.terminal_outcome_json, '$.detail.phase') = 'model_step' \
-           AND (json_extract(run.terminal_outcome_json, '$.reason_code') = ",
+           AND payload_field(run.terminal_outcome_json, '$.detail.phase') = 'model_step' \
+           AND (payload_field(run.terminal_outcome_json, '$.reason_code') = ",
         )
         .push_bind(MISSING_TOOL_OUTPUT)
         .push(
-            " OR (json_extract(run.terminal_outcome_json, '$.reason_code') IS NULL \
-              AND json_extract(run.terminal_outcome_json, '$.detail.reason_code') IS NULL \
-              AND json_extract(run.terminal_outcome_json, '$.error') LIKE ",
+            " OR (payload_field(run.terminal_outcome_json, '$.reason_code') IS NULL \
+              AND payload_field(run.terminal_outcome_json, '$.detail.reason_code') IS NULL \
+              AND payload_field(run.terminal_outcome_json, '$.error') LIKE ",
         )
         .push_bind(format!("%{MISSING_TOOL_OUTPUT_MARKER}%"))
         .push(")) ORDER BY run.run_id")
@@ -369,7 +369,7 @@ async fn recover_missing_tool_outputs(
         let version: i64 = row.try_get("version").db()?;
         let turn_id: String = row.try_get("turn_id").db()?;
         let conversation_id: String = row.try_get("conversation_id").db()?;
-        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, &run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         // Reconstruction is read-only. If saved records disagree, leave the
@@ -391,10 +391,10 @@ async fn recover_missing_tool_outputs(
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'continuation_ready', \
              version = version + 1, terminal_outcome_json = NULL, \
-             continuation_input_json = ?, claim_token = NULL, claim_until_unix_ms = NULL, \
+             continuation_input_json = $1, claim_token = NULL, claim_until_unix_ms = NULL, \
              next_attempt_at_unix_ms = NULL, pending_tool_batch_json = NULL, \
-             updated_at_unix_ms = ? \
-             WHERE run_id = ? AND owner_user_id = ? AND version = ? AND status = 'failed'",
+             updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND owner_user_id = $4 AND version = $5 AND status = 'failed'",
         )
         .bind(serde_json::to_string(&continuation)?)
         .bind(now_unix_ms)
@@ -411,9 +411,9 @@ async fn recover_missing_tool_outputs(
         }
         sqlx::query(
             "DELETE FROM local_conversation_messages \
-             WHERE message_id = ? AND conversation_id = ? AND turn_id = ? \
+             WHERE message_id = $1 AND conversation_id = $2 AND turn_id = $3 \
                AND role = 'assistant' \
-               AND json_extract(metadata_json, '$.terminal_status') = 'failed'",
+               AND payload_field(metadata_json, '$.terminal_status') = 'failed'",
         )
         .bind(format!("assistant:{run_id}"))
         .bind(&conversation_id)
@@ -422,8 +422,8 @@ async fn recover_missing_tool_outputs(
         .await
         .db()?;
         sqlx::query(
-            "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? \
-             WHERE turn_id = ? AND run_id = ? AND status = 'failed'",
+            "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = $1 \
+             WHERE turn_id = $2 AND run_id = $3 AND status = 'failed'",
         )
         .bind(now_unix_ms)
         .bind(&turn_id)
@@ -432,15 +432,15 @@ async fn recover_missing_tool_outputs(
         .await
         .db()?;
         sqlx::query(
-            "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-             WHERE conversation_id = ?",
+            "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+             WHERE conversation_id = $2",
         )
         .bind(now_unix_ms)
         .bind(&conversation_id)
         .execute(&mut *connection)
         .await
         .db()?;
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &format!("missing-tool-output-requeued:{run_id}:{}", version + 1),
             &run_id,
@@ -461,7 +461,7 @@ async fn recover_missing_tool_outputs(
 /// Normal scheduling only handles expired model leases. Legacy data repairs
 /// run during owner initialization, outside the claim transaction.
 pub(super) async fn recover_model_leases(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
@@ -474,13 +474,13 @@ pub(super) async fn recover_model_leases(
     // the important case where a side-effecting invocation has an unknown result.
     let replayable_rows = sqlx::query(
         "SELECT run.run_id, run.version, claim_until_unix_ms, run.model_attempt, \
-                COALESCE(step.dispatched, 0) AS dispatched, step.attempt_limit, \
+                COALESCE(step.dispatched, false) AS dispatched, step.attempt_limit, \
                 step.step_json IS NOT NULL AS has_response \
          FROM local_agent_runs run LEFT JOIN local_agent_model_steps step \
            ON step.run_id = run.run_id AND step.run_version = run.version \
-         WHERE owner_user_id = ? AND status = 'model_running' \
+         WHERE owner_user_id = $1 AND status = 'model_running' \
          AND claim_until_unix_ms IS NOT NULL \
-         AND claim_until_unix_ms <= ? \
+         AND claim_until_unix_ms <= $2 \
          AND NOT EXISTS (SELECT 1 FROM local_agent_tool_invocations invocation \
            WHERE invocation.run_id = run.run_id \
            AND invocation.status IN ('pending','running','needs_review')) \
@@ -508,8 +508,8 @@ pub(super) async fn recover_model_leases(
             sqlx::query(
                 "UPDATE local_agent_runs SET status = 'failed', version = version + 1, \
                  claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = NULL, \
-                 terminal_outcome_json = ?, updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND version = ? AND status = 'model_running'",
+                 terminal_outcome_json = $1, updated_at_unix_ms = $2 \
+                 WHERE run_id = $3 AND version = $4 AND status = 'model_running'",
             )
             .bind(failure.to_string())
             .bind(now_unix_ms)
@@ -518,7 +518,7 @@ pub(super) async fn recover_model_leases(
             .execute(&mut *connection)
             .await
             .db()?;
-            SqliteClientStorage::insert_event(
+            PostgresClientStorage::insert_event(
                 connection,
                 &format!("recovery-exhausted:{run_id}:{}", version + 1),
                 &run_id,
@@ -527,7 +527,7 @@ pub(super) async fn recover_model_leases(
                 now_unix_ms,
             )
             .await?;
-            let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+            let run = PostgresClientStorage::fetch_run_on(connection, &run_id)
                 .await?
                 .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
             task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
@@ -546,13 +546,13 @@ pub(super) async fn recover_model_leases(
             "UPDATE local_agent_runs SET \
              status = CASE WHEN continuation_input_json IS NULL \
                THEN 'model_ready' ELSE 'continuation_ready' END, \
-             iteration = MAX(iteration - 1, 0), model_attempt = model_attempt + ?, \
+             iteration = GREATEST(iteration - 1, 0), model_attempt = model_attempt + $1, \
              version = version + 1, \
-             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND owner_user_id = ? AND version = ? \
+             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND owner_user_id = $4 AND version = $5 \
              AND status = 'model_running'",
         )
-        .bind(needs_new_attempt)
+        .bind(i64::from(needs_new_attempt))
         .bind(now_unix_ms)
         .bind(&run_id)
         .bind(owner_user_id)
@@ -564,9 +564,9 @@ pub(super) async fn recover_model_leases(
             None
         } else {
             sqlx::query_scalar::<_, Option<i64>>(
-                "SELECT CASE WHEN json_extract(payload_json, '$.run_version') = ? \
-                     THEN json_extract(payload_json, '$.memory_context_deadline_unix_ms') END \
-                 FROM local_agent_events WHERE run_id = ? AND event_type = 'run_claimed' \
+                "SELECT CASE WHEN payload_field(payload_json, '$.run_version')::bigint = $1 \
+                     THEN payload_field(payload_json, '$.memory_context_deadline_unix_ms')::bigint END \
+                 FROM local_agent_events WHERE run_id = $2 AND event_type = 'run_claimed' \
                  ORDER BY cursor DESC LIMIT 1",
             )
             .bind(version)
@@ -577,7 +577,7 @@ pub(super) async fn recover_model_leases(
             .flatten()
         };
         let event_id = format!("recovery-requeued:{run_id}:{}", version + 1);
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &event_id,
             &run_id,
@@ -599,9 +599,9 @@ pub(super) async fn recover_model_leases(
 
     let rows = sqlx::query(
         "SELECT run_id, version FROM local_agent_runs \
-         WHERE owner_user_id = ? AND status = 'model_running' \
+         WHERE owner_user_id = $1 AND status = 'model_running' \
          AND claim_until_unix_ms IS NOT NULL \
-         AND claim_until_unix_ms <= ? ORDER BY run_id",
+         AND claim_until_unix_ms <= $2 ORDER BY run_id",
     )
     .bind(owner_user_id)
     .bind(now_unix_ms)
@@ -614,8 +614,8 @@ pub(super) async fn recover_model_leases(
         let version: i64 = row.try_get("version").db()?;
         sqlx::query(
             "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-             claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = COALESCE(terminal_outcome_json, ?), updated_at_unix_ms = ? \
-             WHERE run_id = ? AND owner_user_id = ? AND version = ? \
+             claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = COALESCE(terminal_outcome_json, $1), updated_at_unix_ms = $2 \
+             WHERE run_id = $3 AND owner_user_id = $4 AND version = $5 \
              AND status = 'model_running'",
         )
         .bind(&outcome_json)
@@ -627,7 +627,7 @@ pub(super) async fn recover_model_leases(
         .await
         .db()?;
         let event_id = format!("recovery:{run_id}:{}", version + 1);
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &event_id,
             &run_id,
@@ -639,7 +639,7 @@ pub(super) async fn recover_model_leases(
         )
         .await
         .db()?;
-        let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, &run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
@@ -653,7 +653,7 @@ pub(super) async fn recover_model_leases(
 }
 
 async fn repair_stranded_owners(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
@@ -663,7 +663,7 @@ async fn repair_stranded_owners(
     let stranded_task_runs: Vec<String> = sqlx::query_scalar(
         "SELECT run.run_id FROM local_agent_runs run \
          JOIN local_tasks task ON task.task_id = run.owner_entity_id \
-         WHERE run.owner_user_id = ? AND run.owner_entity_type = 'task' \
+         WHERE run.owner_user_id = $1 AND run.owner_entity_type = 'task' \
          AND run.status = 'needs_review' AND task.status = 'running' \
          AND task.active_run_id = run.run_id ORDER BY run.run_id",
     )
@@ -672,7 +672,7 @@ async fn repair_stranded_owners(
     .await
     .db()?;
     for run_id in &stranded_task_runs {
-        let run = SqliteClientStorage::fetch_run_on(connection, run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
@@ -684,7 +684,7 @@ async fn repair_stranded_owners(
     // Preserve the original interruption time and task status; never enqueue a retry.
     let missing_reasons: Vec<String> = sqlx::query_scalar(
         "SELECT run.run_id FROM local_agent_runs run \
-         WHERE run.owner_user_id = ? AND run.status = 'needs_review' \
+         WHERE run.owner_user_id = $1 AND run.status = 'needs_review' \
          AND run.terminal_outcome_json IS NULL \
          AND EXISTS (SELECT 1 FROM local_agent_events event \
            WHERE event.run_id = run.run_id AND event.event_type = 'claim_expired_needs_review') \
@@ -696,8 +696,8 @@ async fn repair_stranded_owners(
     .db()?;
     for run_id in &missing_reasons {
         sqlx::query(
-            "UPDATE local_agent_runs SET terminal_outcome_json = ?, version = version + 1 \
-             WHERE run_id = ? AND owner_user_id = ? AND status = 'needs_review' \
+            "UPDATE local_agent_runs SET terminal_outcome_json = $1, version = version + 1 \
+             WHERE run_id = $2 AND owner_user_id = $3 AND status = 'needs_review' \
              AND terminal_outcome_json IS NULL",
         )
         .bind(&outcome_json)
@@ -706,15 +706,15 @@ async fn repair_stranded_owners(
         .execute(&mut *connection)
         .await
         .db()?;
-        let run = SqliteClientStorage::fetch_run_on(connection, run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         // A historical failed attempt may already have a successful retry. Persist its
         // diagnostic, but never rewrite that Task's current successful/active callback.
         let is_current_blocked: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM local_tasks task \
-             WHERE task.task_id = ? AND task.status = 'blocked' AND task.active_run_id IS NULL \
-             AND task.terminal_run_id = ?)",
+            "SELECT EXISTS(SELECT 1::bigint FROM local_tasks task \
+             WHERE task.task_id = $1 AND task.status = 'blocked' AND task.active_run_id IS NULL \
+             AND task.terminal_run_id = $2)",
         )
         .bind(&run.owner_entity_id)
         .bind(&run.run_id)
@@ -736,7 +736,7 @@ async fn repair_stranded_owners(
     let stranded_conversation_runs: Vec<String> = sqlx::query_scalar(
         "SELECT run.run_id FROM local_agent_runs run \
          JOIN local_conversation_turns turn ON turn.run_id = run.run_id \
-         WHERE run.owner_user_id = ? AND run.owner_entity_type = 'conversation_turn' \
+         WHERE run.owner_user_id = $1 AND run.owner_entity_type = 'conversation_turn' \
          AND run.status = 'needs_review' AND turn.status = 'running' \
          ORDER BY run.run_id",
     )
@@ -745,7 +745,7 @@ async fn repair_stranded_owners(
     .await
     .db()?;
     for run_id in &stranded_conversation_runs {
-        let run = SqliteClientStorage::fetch_run_on(connection, run_id)
+        let run = PostgresClientStorage::fetch_run_on(connection, run_id)
             .await?
             .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
         conversation_lifecycle::reconcile_conversation_after_run(connection, &run, now_unix_ms)
@@ -760,7 +760,7 @@ async fn repair_stranded_owners(
 /// Handle newly failed turns at the transition that produced them. Only inspect
 /// this Run, so unrelated history cannot delay a claim or change its outcome.
 pub(super) async fn recover_transition(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: super::LocalAgentRunRecord,
     now: i64,
 ) -> Result<super::LocalAgentRunRecord, ClientStorageError> {
@@ -787,7 +787,7 @@ pub(super) async fn recover_transition(
     if repaired == 0 {
         return Ok(run);
     }
-    SqliteClientStorage::fetch_run_on(connection, &run.run_id)
+    PostgresClientStorage::fetch_run_on(connection, &run.run_id)
         .await?
         .ok_or(ClientStorageError::NotFound(run.run_id))
 }

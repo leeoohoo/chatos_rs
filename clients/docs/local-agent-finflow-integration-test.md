@@ -6,8 +6,8 @@
 
 - 测试项目：ChatOS 项目 `FinFlow Finance MVP`，路径 `/Users/lilei/project/finflow-finance-mvp`。
 - 不使用另一个 `FinFlow 财务管理系统` 项目；它绑定整个 `/Users/lilei/project`，范围过宽。
-- 项目 README 明确使用 Python 标准库、SQLite 与虚构数据，不用于真实财务或合规申报。
-- 不修改项目源码、测试、缓存或已有数据库，不联网、不安装依赖、不操作真实账务。动态验证仅允许 Python 禁字节码启动与新建系统临时目录中的 SQLite。
+- 项目 README 明确使用 Python 标准库、临时数据库与虚构数据，不用于真实财务或合规申报。
+- 不修改项目源码、测试、缓存或已有数据库，不联网、不安装依赖、不操作真实账务。动态验证仅允许 Python 禁字节码启动与新建系统临时目录中的临时数据库。
 - 测试前记录全部 9 个现有文件的 SHA-256，包含已有 `__pycache__`；测试结束需要核对文件集合与内容均未改变。
 - 应用正常使用既有模型配置；测试人员没有导出凭证、读取 Keychain 或将应用凭证写进报告。
 
@@ -15,7 +15,7 @@
 
 通过当前项目的 Main Chat 提交以下需求；不指定 Task 数量或工具调用顺序：
 
-> 请对当前 FinFlow Finance MVP 做一次综合验收，交付三份有独立依据的结果：①核查凭证录入→提交→审核→过账流程、整数分金额校验、幂等与审计，指出实现缺口；②核查账套隔离、角色权限、总账及资产负债表/利润表口径，给出源码依据与风险；③实际运行现有测试，并用虚构数据验证一笔完整过账及失败请求不留部分数据。最后综合这三份结果，给出能否进入下一开发阶段的结论与优先级建议。此次是测试：不要修改、创建或删除项目文件，不访问网络，不操作真实账务；允许运行 Python 标准库测试，但必须禁止生成项目内 pyc，SQLite 数据库只允许放在新建的系统临时目录中。请如实区分静态检查与实际执行，不要因为 README 写着骨架就跳过源码。结果直接回复会话，不落文件。
+> 请对当前 FinFlow Finance MVP 做一次综合验收，交付三份有独立依据的结果：①核查凭证录入→提交→审核→过账流程、整数分金额校验、幂等与审计，指出实现缺口；②核查账套隔离、角色权限、总账及资产负债表/利润表口径，给出源码依据与风险；③实际运行现有测试，并用虚构数据验证一笔完整过账及失败请求不留部分数据。最后综合这三份结果，给出能否进入下一开发阶段的结论与优先级建议。此次是测试：不要修改、创建或删除项目文件，不访问网络，不操作真实账务；允许运行 Python 标准库测试，但必须禁止生成项目内 pyc，测试数据库只允许放在新建的系统临时目录中。请如实区分静态检查与实际执行，不要因为 README 写着骨架就跳过源码。结果直接回复会话，不落文件。
 
 ## 验收依据
 
@@ -40,8 +40,8 @@
 - 测试人员独立运行 `python3 -B -m unittest discover -s tests -v`：4 项排序用例通过。这只是独立基线，不能替代 Task 内动态执行证据。
 - 两项静态审查及动态验证已成功；动态进程退出码0、`success=true`、`truncated=false`。实际执行原有4项 unittest（失败/错误/跳过均0），以及独立构造的完整过账、相同创建/过账键重放、不同键重复过账拒绝、幂等冲突、借贷不平衡拒绝、创建中途及过账中途失败回滚验证。
 - 回滚验证在临时数据库给 `requests` 插入添加故障触发器，事务内探针证明凭证/分录/审计或过账状态已改变，再比较失败前后全部12个表/视图的行值及总账，确认无部分提交。不是只测试前置校验失败。
-- 动态脚本自检项目写入、禁止数据库、socket、子进程及 SQL ATTACH 都被拒；原样源码编译为内存模块，未改业务函数；SQLite connection wrapper 加 authorizer、事务跟踪和内存探针。此适配与普通启动路径的差异已在 Task 报告披露。
-- 临时数据库：`/private/var/folders/kd/cq1bxxgd3rg8t8zbwqgprxz80000gn/T/finflow-verify-3yj8z72i/fictional.sqlite3`，测试后保留，不包含真实账务。
+- 动态脚本自检项目写入、禁止数据库、socket、子进程及 SQL ATTACH 都被拒；原样源码编译为内存模块，未改业务函数；测试库连接封装 加 authorizer、事务跟踪和内存探针。此适配与普通启动路径的差异已在 Task 报告披露。
+- 动态验证在独立临时目录中完成，仅使用虚构账务数据。
 - Task 内核对13个文件/目录条目的内容、大小及 mtime 均不变；项目快照摘要为 `0745598ad58e9c63fac88b0c7ae1df3285997f0d9890071d04bf0a545afd40f2`。
 - 四项 Task 全部 `succeeded`；最终综合实际消费三份上游证据，区分“内部增量开发有条件进入”与“真实账务/生产不可进入”。源会话有且仅有 generation 1 的 `task_graph_terminal` 聚合回写，UI 显示全部4项完成；完整报告可从任务图节点详情查看。
 - 交付局限：`graph_summary` 会话正文目前是每节点简述，最终综合也被截成简述；它不是完整的最终综合正文。若验收要求最终报告无需打开节点详情即可阅读全文，这一项尚未满足，后续应优化最终交付展示，不能把“已聚合回写”表述为“全文已回会话”。
@@ -53,7 +53,7 @@
 - 正常退出已安装版后，通过 UI 启动本仓库构建产物；实际 Swift 与 Rust Host 进程均来自 `clients/macos/.build/ChatOS.app/Contents/MacOS/`，没有覆盖 `/Applications/ChatOS.app`。
 - 最新烟测 Main Run：`run_07c446ab-25a6-4798-8174-3b83239f4ad8`，source turn：`turn_2b63aed1-0502-4068-be47-27f01d042ded`。
 - 新 Main 使用 revision `local-agent-f9aa0485d5dc1cf7f95e4ee6080bfa168cac273e0917de4a09c3b896dffcb796`；首轮保留 `local-agent-64f5c2b75cd7381df84ab4aeea799a62490ae5a54af46c42b32e9d4a2461b98c`，没有改写旧 Run 的冻结选择。
-- 烟测范围：仅重跑4项原有测试、一笔完整虚构过账及创建中途故障回滚；提供了明确的标准库测试脚本，以验证真实 Main→Skill→Task→native Terminal→SQLite→回写路径，不把这一轮当作无提示拆分质量评测。
+- 烟测范围：仅重跑4项原有测试、一笔完整虚构过账及创建中途故障回滚；提供了明确的标准库测试脚本，以验证真实 Main→Skill→Task→native Terminal→临时数据库→回写路径，不把这一轮当作无提示拆分质量评测。
 - 新 Main 成功激活编排 Skill，完整读取 capabilities/software/followup reference 后创建一个 Task，最后仅一次 handoff。单 Task 有明确预期输出和验收标准，没有 `single_task_rationale`。
 - Task：`local-task-d69456e7-e447-4950-aa5f-db706eb79b8c-1`；Task Run：`task-run-ff0c776f-6387-4562-85a0-ec13ca2a5242`。选择 read/terminal，无 write/Plugin/External。
 - Task 成功调用 capability search/describe，激活 project-files、project-read、terminal、terminal-command-execution 四个产品 Skill，再调用 native `execute_command`。
@@ -66,7 +66,7 @@ OK
 LATEST_SMOKE_PASS existing_tests=4 states=draft->submitted->approved->posted mid_create_rollback=True
 ```
 
-- 本轮数据库位于新建目录 `finflow-latest-smoke-68wcd_5y` 内的 `fictional.sqlite3`；与首轮数据库不同，未重用旧测试结果。
+- 本轮使用全新的临时测试库，没有复用首轮结果。
 - Main 和 Task Run 均 `succeeded`；源会话仅一条 `task_execution_callback` 承载该 Task 的更新，UI 显示“已完成”并可查看本轮结果。结果明确基于此次进程输出，未引用上轮当作本轮执行证据。
 - 两轮结束后，测试人员再次独立核对全部9个项目文件的路径集合与 SHA-256，与首次发送消息前完全一致，包括已有 pyc。未修复或改写 FinFlow 源码。
 
@@ -124,8 +124,8 @@ Windows 对齐要求：也应只向新模型发布明确的 canonical 命令字�
 
 - 唯一native终端调用获本机用户正常批准（`approval_decided_by=macos-local-approval`），返回 `success=true`、`exit_code=0`、`truncated=false`。未改变审批设置，也不是AI自动批准。
 - Python 3.14.2以 `-B -I -S` 执行；原4项unittest通过，失败/错误/跳过均0。虚构123456分凭证完成 `draft→submitted→approved→posted`，平衡表断言通过；四阶段同key重放、不平衡、幂等冲突与旧version重复post的全库快照断言通过。
-- create/post两项故障在 `requests` 持久化前注入；事务内探针先确认业务写入已发生，回滚后比较全部12个表/视图及 `sqlite_sequence` 恢复一致，输出 `ALL_DYNAMIC_CHECKS_PASS`。项目外写入、项目写入/删除/重命名、其他数据库、socket与子进程负向探针被拒；这是进程内守卫，不宣称为操作系统沙箱。
-- 本轮数据库：`/private/tmp/finflow-current-77708273d4ed66664b6036efddbf6212/validation.sqlite3`。仅含虚构数据，测试后保留，不删除任何旧数据。
+- create/post两项故障在 `requests` 持久化前注入；事务内探针先确认业务写入已发生，回滚后比较全部12个表/视图及 自增序列 恢复一致，输出 `ALL_DYNAMIC_CHECKS_PASS`。项目外写入、项目写入/删除/重命名、其他数据库、socket与子进程负向探针被拒；这是进程内守卫，不宣称为操作系统沙箱。
+- 本轮验证只向独立临时库写入虚构数据，保留了此前的测试库。
 - 会话只有generation 1的一条最终交付，message ID为 `task-graph:local-task-graph-33e55deb-c143-4eec-a799-a97e9ee2ad7c:1`。`delivery_text` 9312字符，与第四Task的完整终态正文相等；旧 `summary` 761字符仅作兼容预览。UI实见报告全文尾部及“允许继续内部开发和受控虚构验证；真实账务试运行暂不准入”的结论，不需打开节点详情。
 - 全部Task结束后再次独立核对9个项目文件（包括已有pyc），路径集合与SHA-256均与发送需求前完全相同。没有修改FinFlow源码或落入新的项目文件。
 

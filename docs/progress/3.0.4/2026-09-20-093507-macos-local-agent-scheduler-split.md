@@ -29,4 +29,4 @@
 ## 剩余风险与下一步
 
 - 阶段 2 的 Provider 与 Scheduler 职责拆分完成；下一步进入阶段 3，先审计 UI/组合根热点及并行改动，再选择不覆盖用户修改的拆分单元。
-- 未纳入并行修改：Agent Group Chat 两个 UI 文件、`SQLiteAgentGroupChatStoreTests.swift`、`StoryWorkbenchView.swift`。
+- 未纳入并行修改：Agent Group Chat 两个 UI 文件、群聊存储测试文件、`StoryWorkbenchView.swift`。

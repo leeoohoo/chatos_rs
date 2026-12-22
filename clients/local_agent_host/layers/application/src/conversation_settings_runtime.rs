@@ -96,7 +96,7 @@ fn validate_thinking_level(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         GetConversationRuntimeSettingsCommand, HostRequestEnvelope, LocalModelConfigSnapshot,
         PutConversationRuntimeSettingsCommand, PutModelConfigSnapshotCommand,
@@ -197,7 +197,7 @@ mod tests {
 
     #[tokio::test]
     async fn automatic_reasoning_survives_creation_and_switching_back_from_an_explicit_level() {
-        let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+        let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
         let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
         runtime.initialize("user-1").await.unwrap();
         let mut snapshot = model("user-1");
@@ -246,7 +246,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_settings_require_an_owned_model_revision_and_version_updates() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

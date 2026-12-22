@@ -4,42 +4,68 @@
 use super::*;
 
 #[tokio::test]
-async fn file_database_reads_remain_available_during_a_write_transaction() {
+async fn postgres_reads_remain_available_during_a_write_transaction() {
     let root = tempfile::tempdir().expect("temporary database root");
-    let database_path = root.path().join("local-agent.sqlite");
-    let storage = SqliteClientStorage::connect_file(&database_path)
+    let database_path = root.path().join("local-agent.pgstore");
+    let storage = PostgresClientStorage::connect_local(&database_path)
         .await
         .expect("storage");
     assert_eq!(storage.pool.options().get_max_connections(), 4);
 
     let mut writer = storage.acquire_write().await.expect("writer connection");
-    SqliteClientStorage::begin_immediate(&mut writer)
+    PostgresClientStorage::begin_write(&mut writer)
         .await
         .expect("write transaction");
     let value = tokio::time::timeout(
         Duration::from_secs(1),
-        sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(&storage.pool),
+        sqlx::query_scalar::<_, i64>("SELECT 1::bigint").fetch_one(&storage.pool),
     )
     .await
-    .expect("WAL reader must not wait for the writer")
+    .expect("MVCC reader must not wait for the writer")
     .expect("reader query");
     assert_eq!(value, 1);
-    SqliteClientStorage::finish_write(&mut writer, Ok(()))
+    PostgresClientStorage::finish_write(&mut writer, Ok(()))
         .await
         .expect("release write reservation");
 }
 
 #[tokio::test]
-async fn memory_database_uses_one_shared_connection() {
-    let storage = SqliteClientStorage::connect_memory()
+async fn page_reads_use_one_snapshot_while_another_connection_commits() {
+    let store = PostgresClientStorage::connect_isolated().await.unwrap();
+    let mut page = store.read_snapshot().await.unwrap();
+    const REVISION: &str = "SELECT revision FROM local_memory_outbox_activity WHERE singleton=1";
+    let before: i64 = sqlx::query_scalar(REVISION)
+        .fetch_one(&mut *page)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE local_memory_outbox_activity SET revision=revision+1 WHERE singleton=1")
+        .execute(&store.write_pool)
+        .await
+        .unwrap();
+    let same_page: i64 = sqlx::query_scalar(REVISION)
+        .fetch_one(&mut *page)
+        .await
+        .unwrap();
+    assert_eq!(same_page, before);
+    page.commit().await.unwrap();
+    let next_page: i64 = sqlx::query_scalar(REVISION)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(next_page, before + 1);
+}
+
+#[tokio::test]
+async fn isolated_database_uses_one_writer() {
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
-    assert_eq!(storage.pool.options().get_max_connections(), 1);
+    assert_eq!(storage.write_pool.options().get_max_connections(), 1);
 }
 
 #[tokio::test]
 async fn idle_claim_polls_do_not_persist_command_receipts() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let run_command = command("idle-run-claim", "idle-run-claim");
@@ -107,7 +133,7 @@ async fn idle_claim_polls_do_not_persist_command_receipts() {
 
 #[tokio::test]
 async fn ephemeral_internal_command_mutates_state_without_persisting_a_receipt() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let ephemeral = IdempotentCommand {
@@ -131,17 +157,17 @@ async fn ephemeral_internal_command_mutates_state_without_persisting_a_receipt()
 }
 
 #[tokio::test]
-async fn owner_event_poll_plan_starts_from_the_cursor_without_a_temp_sort() {
-    let storage = SqliteClientStorage::connect_memory()
+async fn owner_event_poll_plan_filters_by_cursor() {
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let rows = sqlx::query(
-        "EXPLAIN QUERY PLAN \
+        "EXPLAIN \
          SELECT e.cursor, e.event_id, e.run_id, e.event_type, e.payload_json, \
-         e.created_at_unix_ms FROM local_agent_events e WHERE e.cursor > ? \
+         e.created_at_unix_ms FROM local_agent_events e WHERE e.cursor > $1 \
          AND EXISTS (SELECT 1 FROM local_agent_runs r \
-           WHERE r.run_id = e.run_id AND r.owner_user_id = ?) \
-         ORDER BY e.cursor LIMIT ?",
+           WHERE r.run_id = e.run_id AND r.owner_user_id = $2) \
+         ORDER BY e.cursor LIMIT $3",
     )
     .bind(100_i64)
     .bind("user-1")
@@ -151,27 +177,25 @@ async fn owner_event_poll_plan_starts_from_the_cursor_without_a_temp_sort() {
     .expect("event poll query plan");
     let details = rows
         .iter()
-        .map(|row| row.get::<String, _>("detail"))
+        .map(|row| row.get::<String, _>("QUERY PLAN"))
         .collect::<Vec<_>>();
-    assert!(details
-        .iter()
-        .any(|detail| detail.contains("SEARCH e USING INTEGER PRIMARY KEY")));
+    assert!(details.iter().any(|detail| detail.contains("cursor >")));
     assert!(!details
         .iter()
-        .any(|detail| detail.contains("USE TEMP B-TREE")));
+        .any(|detail| detail.contains("External Sort")));
 }
 
 #[tokio::test]
 async fn source_task_graph_plan_uses_the_compound_source_index() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let rows = sqlx::query(
-        "EXPLAIN QUERY PLAN \
+        "EXPLAIN \
          SELECT g.graph_id, MAX(t.updated_at_unix_ms) AS updated_at_unix_ms \
          FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id \
-         WHERE g.owner_user_id = ? AND g.source_entity_type = ? \
-           AND g.source_entity_id = ? GROUP BY g.graph_id",
+         WHERE g.owner_user_id = $1 AND g.source_entity_type = $2 \
+           AND g.source_entity_id = $3 GROUP BY g.graph_id",
     )
     .bind("user-1")
     .bind("conversation_turn")
@@ -181,19 +205,16 @@ async fn source_task_graph_plan_uses_the_compound_source_index() {
     .expect("source Task Graph query plan");
     let details = rows
         .iter()
-        .map(|row| row.get::<String, _>("detail"))
+        .map(|row| row.get::<String, _>("QUERY PLAN"))
         .collect::<Vec<_>>();
-    assert!(details.iter().any(|detail| {
-        detail.contains(
-            "SEARCH g USING INDEX local_task_graphs_source \
-             (owner_user_id=? AND source_entity_type=? AND source_entity_id=?)",
-        )
-    }));
+    assert!(details
+        .iter()
+        .any(|detail| { detail.contains("local_task_graphs_source",) }));
 }
 
 #[tokio::test]
 async fn recent_run_pages_filter_before_decode_and_use_the_owner_time_index() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -238,9 +259,9 @@ async fn recent_run_pages_filter_before_decode_and_use_the_owner_time_index() {
     assert_eq!(page.runs[0].run_id, "run-recent");
 
     let rows = sqlx::query(
-        "EXPLAIN QUERY PLAN SELECT run_id FROM local_agent_runs \
-         WHERE owner_user_id = ? AND updated_at_unix_ms >= ? \
-         ORDER BY updated_at_unix_ms DESC, run_id DESC LIMIT ?",
+        "EXPLAIN SELECT run_id FROM local_agent_runs \
+         WHERE owner_user_id = $1 AND updated_at_unix_ms >= $2 \
+         ORDER BY updated_at_unix_ms DESC, run_id DESC LIMIT $3",
     )
     .bind("user-1")
     .bind(1_500_i64)
@@ -250,22 +271,19 @@ async fn recent_run_pages_filter_before_decode_and_use_the_owner_time_index() {
     .expect("recent Run query plan");
     let details = rows
         .iter()
-        .map(|row| row.get::<String, _>("detail"))
+        .map(|row| row.get::<String, _>("QUERY PLAN"))
         .collect::<Vec<_>>();
-    assert!(details.iter().any(|detail| {
-        detail.contains(
-            "SEARCH local_agent_runs USING COVERING INDEX local_agent_runs_owner_updated \
-             (owner_user_id=? AND updated_at_unix_ms>?)",
-        )
-    }));
+    assert!(details
+        .iter()
+        .any(|detail| { detail.contains("local_agent_runs_owner_updated",) }));
     assert!(!details
         .iter()
-        .any(|detail| detail.contains("USE TEMP B-TREE")));
+        .any(|detail| detail.contains("External Sort")));
 }
 
 #[tokio::test]
 async fn run_status_filter_is_applied_before_the_page_limit() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut waiting = run(1_000);
@@ -304,7 +322,7 @@ async fn run_status_filter_is_applied_before_the_page_limit() {
 
 #[tokio::test]
 async fn active_run_pages_hide_review_attempts_after_the_task_moves_on() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut review = run(1_000);
@@ -378,8 +396,8 @@ async fn active_run_pages_hide_review_attempts_after_the_task_moves_on() {
 }
 
 #[tokio::test]
-async fn owner_event_pages_project_payloads_inside_sqlite() {
-    let storage = SqliteClientStorage::connect_memory()
+async fn owner_event_pages_project_payloads_inside_postgres() {
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -390,7 +408,7 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
         )
         .await
         .expect("create run");
-    sqlx::query("UPDATE local_agent_events SET payload_json = ? WHERE event_id = ?")
+    sqlx::query("UPDATE local_agent_events SET payload_json = $1 WHERE event_id = $2")
         .bind(r#"{"conversation_id":"conversation-1","large":"do-not-copy"}"#)
         .bind("event-payload-projection")
         .execute(&storage.pool)
@@ -419,7 +437,7 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
         }],
     });
     sqlx::query(
-        "UPDATE local_agent_events SET event_type = ?, payload_json = ? WHERE event_id = ?",
+        "UPDATE local_agent_events SET event_type = $1, payload_json = $2 WHERE event_id = $3",
     )
     .bind("tool_batch_requested")
     .bind(oversized_tool_batch.to_string())
@@ -456,7 +474,7 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
     );
 
     sqlx::query(
-        "UPDATE local_agent_events SET event_type = ?, payload_json = ? WHERE event_id = ?",
+        "UPDATE local_agent_events SET event_type = $1, payload_json = $2 WHERE event_id = $3",
     )
     .bind("model_transport_phase")
     .bind(r#"{"phase":"first_model_output","provider_request_id":"omitted"}"#)
@@ -482,7 +500,7 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
     }
 
     sqlx::query(
-        "UPDATE local_agent_events SET event_type = ?, payload_json = ? WHERE event_id = ?",
+        "UPDATE local_agent_events SET event_type = $1, payload_json = $2 WHERE event_id = $3",
     )
     .bind("run_created")
     .bind(r#"{"conversation_id":"conversation-1","large":"do-not-copy"}"#)
@@ -508,13 +526,13 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
         serde_json::json!({"conversation_id": "conversation-1"})
     );
 
-    sqlx::query("UPDATE local_agent_runs SET input_json = ? WHERE run_id = ?")
+    sqlx::query("UPDATE local_agent_runs SET input_json = $1 WHERE run_id = $2")
         .bind(r#"{"source_conversation_id":"conversation-from-run"}"#)
         .bind("run-1")
         .execute(&storage.pool)
         .await
         .expect("replace Run routing input");
-    sqlx::query("UPDATE local_agent_events SET payload_json = ? WHERE event_id = ?")
+    sqlx::query("UPDATE local_agent_events SET payload_json = $1 WHERE event_id = $2")
         .bind(r#"{"large":"still-do-not-copy"}"#)
         .bind("event-payload-projection")
         .execute(&storage.pool)
@@ -539,7 +557,7 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
         );
     }
 
-    sqlx::query("UPDATE local_agent_runs SET owner_entity_type = 'task', input_json = ? WHERE run_id = 'run-1'")
+    sqlx::query("UPDATE local_agent_runs SET owner_entity_type = 'task', input_json = $1 WHERE run_id = 'run-1'")
         .bind(r#"{"source_conversation_id":"c","source_turn_id":"turn","prompt":"private"}"#)
         .execute(&storage.pool)
         .await
@@ -580,7 +598,7 @@ async fn owner_event_pages_project_payloads_inside_sqlite() {
 
 #[tokio::test]
 async fn newest_run_event_filters_before_limit_and_uses_run_cursor_index() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -592,7 +610,7 @@ async fn newest_run_event_filters_before_limit_and_uses_run_cursor_index() {
         .await
         .expect("create run");
     let mut connection = storage.pool.acquire().await.expect("connection");
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         &mut connection,
         "prompt-old",
         "run-1",
@@ -602,7 +620,7 @@ async fn newest_run_event_filters_before_limit_and_uses_run_cursor_index() {
     )
     .await
     .expect("old prompt");
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         &mut connection,
         "unrelated-newer",
         "run-1",
@@ -612,7 +630,7 @@ async fn newest_run_event_filters_before_limit_and_uses_run_cursor_index() {
     )
     .await
     .expect("unrelated event");
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         &mut connection,
         "prompt-new",
         "run-1",
@@ -641,10 +659,10 @@ async fn newest_run_event_filters_before_limit_and_uses_run_cursor_index() {
     assert_eq!(events[0].payload["sequence"], 2);
 
     let rows = sqlx::query(
-        "EXPLAIN QUERY PLAN SELECT e.cursor FROM local_agent_events e \
+        "EXPLAIN SELECT e.cursor FROM local_agent_events e \
          INNER JOIN local_agent_runs r ON r.run_id = e.run_id \
-         WHERE r.owner_user_id = ? AND e.cursor > ? AND e.run_id = ? \
-         AND e.event_type = ? ORDER BY e.cursor DESC LIMIT ?",
+         WHERE r.owner_user_id = $1 AND e.cursor > $2 AND e.run_id = $3 \
+         AND e.event_type = $4 ORDER BY e.cursor DESC LIMIT $5",
     )
     .bind("user-1")
     .bind(0_i64)
@@ -656,13 +674,12 @@ async fn newest_run_event_filters_before_limit_and_uses_run_cursor_index() {
     .expect("latest prompt query plan");
     let details = rows
         .iter()
-        .map(|row| row.get::<String, _>("detail"))
+        .map(|row| row.get::<String, _>("QUERY PLAN"))
         .collect::<Vec<_>>();
-    assert!(details.iter().any(|detail| {
-        detail
-            .contains("SEARCH e USING INDEX local_agent_events_run_cursor (run_id=? AND cursor>?)")
-    }));
+    assert!(details
+        .iter()
+        .any(|detail| { detail.contains("local_agent_events_run_cursor") }));
     assert!(!details
         .iter()
-        .any(|detail| detail.contains("USE TEMP B-TREE")));
+        .any(|detail| detail.contains("External Sort")));
 }

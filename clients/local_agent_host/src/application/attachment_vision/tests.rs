@@ -3,7 +3,7 @@ use crate::{LocalMemoryRuntimeConfig, LocalToolExecutor};
 use async_trait::async_trait;
 use chatos_agent_profiles::TransientLocalModelRuntime;
 use chatos_ai_runtime::{AiRuntime, ContextualTurnRunner, ModelRuntimeConfig};
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::LocalMemoryOutboxStore;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
@@ -144,7 +144,7 @@ async fn image_tools_use_the_frozen_model_without_conversation_history() {
         (true, Lookup::UnsearchedId),
         (true, Lookup::ForeignProjectId),
     ] {
-        let store = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+        let store = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
         store
             .configure_memory_projection(OWNER, "test-source", 0)
             .await

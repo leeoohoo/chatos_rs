@@ -130,17 +130,12 @@ pub(super) fn invalid_input() -> String {
 }
 
 pub(super) fn open_database(path: &Path, read_only: bool) -> Result<Connection, String> {
-    let flags = if read_only {
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    let connection = if read_only {
+        Connection::read_only(path)
     } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    };
-    let connection = Connection::open_with_flags(path, flags).map_err(|_| store_error())?;
-    connection
-        .busy_timeout(std::time::Duration::from_secs(2))
-        .map_err(|_| store_error())?;
+        Connection::open(path)
+    }
+    .map_err(|_| store_error())?;
     Ok(connection)
 }
 
@@ -152,8 +147,8 @@ pub(super) fn reject_link_or_non_file(path: &Path) -> Result<(), String> {
     connector_storage::reject_link_or_non_file(path).map_err(|_| store_error())
 }
 
-pub(super) fn invalid_row() -> rusqlite::Error {
-    rusqlite::Error::InvalidQuery
+pub(super) fn invalid_row() -> crate::postgres::Error {
+    crate::postgres::Error::InvalidQuery
 }
 
 pub(super) fn store_error() -> String {

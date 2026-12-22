@@ -269,7 +269,7 @@ fn model_tool(name: &str, description: &str, parameters: Value) -> Value {
 mod tests {
     use super::*;
     use crate::{LocalToolScheduler, ToolSchedulerTick};
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{
         ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CreateRunCommand,
         GetRunCommand, HostCommand, HostRequestEnvelope, HostResult, LocalAgentStepOutcome,
@@ -346,7 +346,7 @@ mod tests {
     #[tokio::test]
     async fn task_execution_uses_its_profile_specific_skill_bundle() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -445,7 +445,7 @@ mod tests {
     #[tokio::test]
     async fn external_tool_claim_carries_shared_skill_gate_denial() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -572,7 +572,7 @@ mod tests {
     #[tokio::test]
     async fn activation_is_durable_and_resources_are_character_paged() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -718,7 +718,7 @@ mod tests {
     #[tokio::test]
     async fn run_without_a_skill_bundle_has_no_skill_gate() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

@@ -10,7 +10,7 @@ mod hook_runner;
 mod memory;
 mod model_credentials;
 
-pub use chatos_client_storage::SqliteClientStorage;
+pub use chatos_client_storage::PostgresClientStorage;
 pub use chatos_local_agent_ports::{
     ClientStorageError, LocalAgentStore, LocalCapabilityPolicySnapshot,
     LocalCapabilitySnapshotStore, LocalJsonSchemaOutputFormat, LocalModelConfigSnapshot,

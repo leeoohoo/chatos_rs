@@ -22,7 +22,7 @@ async fn offline_preview_skips_memory_and_reconnect_merges_the_same_turn_once() 
     }
 
     let source = Arc::new(Reconnecting(AtomicUsize::new(0)));
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)))
         .with_conversation_transcript_source(source.clone());
     runtime.initialize("user-1").await.unwrap();
@@ -100,7 +100,7 @@ async fn turn_started_during_memory_read_keeps_its_run_and_the_earlier_watermark
         }
     }
 
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let writer = LocalAgentRuntime::with_clock(storage.clone(), Arc::new(|| Ok(10_000)));
     let reader = LocalAgentRuntime::new(storage)
         .with_conversation_transcript_source(Arc::new(StartingTurn(writer)));
@@ -132,7 +132,7 @@ async fn turn_started_during_memory_read_keeps_its_run_and_the_earlier_watermark
 
 #[tokio::test]
 async fn malformed_turns_do_not_hide_healthy_history_or_restore_partial_local_copies() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let user = |id: &str| AuthoritativeConversationRecord {
         record_id: format!("user-{id}"),
         role: "user".into(),
@@ -192,7 +192,7 @@ async fn committed_replies_are_visible_before_sync_and_remote_takes_over_without
     use chatos_ai_runtime::SaveRecordInput;
 
     for sync_during_read in [false, true] {
-        let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+        let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
         storage
             .configure_memory_projection("user-1", "chatos", 9_000)
             .await
@@ -448,7 +448,7 @@ fn projection_history_keeps_latest_snapshot_regardless_of_record_order() {
 #[tokio::test]
 async fn recent_attachment_catalog_uses_local_index_without_memory_transcript() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -485,7 +485,7 @@ async fn recent_attachment_catalog_uses_local_index_without_memory_transcript() 
 #[tokio::test]
 async fn configured_history_uses_memory_transcript_instead_of_local_messages() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -533,7 +533,7 @@ async fn configured_history_uses_memory_transcript_instead_of_local_messages() {
 
 #[tokio::test]
 async fn older_compact_turn_restores_only_its_guidance_and_attachments() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     storage
         .configure_memory_projection("user-1", "chatos", 9_000)
         .await
@@ -651,7 +651,7 @@ async fn older_compact_turn_restores_only_its_guidance_and_attachments() {
 
 #[tokio::test]
 async fn cloud_only_older_turn_keeps_followups_in_order_and_attachments_on_their_messages() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let message = |id: &str, second: u8, hidden: bool| AuthoritativeConversationRecord {
         record_id: id.into(),
         role: "user".into(),

@@ -23,8 +23,11 @@ impl LocalMemory {
         if policy.max_memory_tokens == 0 {
             return Err(Error::Invalid("budget"));
         }
-        let mut tx = self.read.begin().await?;
-        let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM mem_accounts WHERE ns=?")
+        let mut tx = self
+            .read
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM mem_accounts WHERE ns=$1")
             .bind(&self.ns)
             .fetch_one(&mut *tx)
             .await?;
@@ -51,10 +54,10 @@ impl LocalMemory {
         };
         let units = sqlx::query_scalar::<_, String>(
             "SELECT r.unit FROM mem_records r LEFT JOIN mem_coverage c USING(ns,scope,unit)
-             WHERE r.ns=? AND r.scope=? AND c.unit IS NULL
+             WHERE r.ns=$1 AND r.scope=$2 AND c.unit IS NULL
              AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
-             AND (? IS NULL OR r.turn<>?)
-             GROUP BY r.unit ORDER BY max(r.at_us) DESC,r.unit DESC LIMIT ?",
+             AND ($3 IS NULL OR r.turn<>$4)
+             GROUP BY r.unit ORDER BY max(r.at_us) DESC,r.unit DESC LIMIT $5",
         )
         .bind(&self.ns)
         .bind(&key)
@@ -70,7 +73,7 @@ impl LocalMemory {
             .insert("raw_tail".into(), units.len());
         for unit in units {
             let records=sqlx::query_scalar::<_,String>(
-                "SELECT payload FROM mem_records WHERE ns=? AND scope=? AND unit=? ORDER BY at_us DESC,id DESC")
+                "SELECT payload FROM mem_records WHERE ns=$1 AND scope=$2 AND unit=$3 ORDER BY at_us DESC,id DESC")
                 .bind(&self.ns).bind(&key).bind(unit).fetch_all(&mut *tx).await?;
             let records = records
                 .iter()
@@ -168,12 +171,12 @@ impl LocalMemory {
         let fact_count = blocks.len();
         let summaries=sqlx::query_as::<_,(String,String)>(
             "SELECT s.id,s.payload FROM mem_summaries s JOIN mem_coverage c ON
-              (c.ns,c.scope,c.summary_id)=(s.ns,s.scope,s.id) JOIN mem_records r USING(ns,scope,unit)
-             WHERE s.ns=? AND s.scope=?
+              (c.ns,c.scope,c.summary_id)=(s.ns,s.scope,s.id) JOIN mem_records r ON (r.ns,r.scope,r.unit)=(c.ns,c.scope,c.unit)
+             WHERE s.ns=$1 AND s.scope=$2
              AND NOT EXISTS (SELECT 1 FROM mem_muted m JOIN mem_inputs i USING(ns,scope,unit)
                 WHERE (i.ns,i.scope,i.summary_id)=(s.ns,s.scope,s.id))
-             GROUP BY s.id HAVING (? IS NULL OR max(r.turn=?)=0)
-             ORDER BY max(r.at_us) DESC,s.id LIMIT ?")
+             GROUP BY s.ns,s.scope,s.id HAVING ($3 IS NULL OR NOT bool_or(r.turn=$4))
+             ORDER BY max(r.at_us) DESC,s.id LIMIT $5")
             .bind(&self.ns).bind(&key).bind(current).bind(current)
             .bind(i64::try_from(requested.thread_continuity.min(requested.total)/12+1).unwrap_or(i64::MAX))
             .fetch_all(&mut *tx).await?;

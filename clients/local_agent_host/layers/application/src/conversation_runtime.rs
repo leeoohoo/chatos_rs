@@ -21,7 +21,7 @@ mod tests {
     };
     use crate::LocalAgentRuntime;
     use async_trait::async_trait;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_ports::AuthoritativeConversationRecord;
     use chatos_local_agent_ports::{
         AuthoritativeConversationPage, LocalConversationTranscriptSource, LocalMemoryOutboxStore,

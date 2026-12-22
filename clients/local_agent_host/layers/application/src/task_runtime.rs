@@ -388,7 +388,7 @@ impl LocalAgentRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_ports::LocalAgentTaskStore;
     use chatos_local_agent_protocol::{
         CancelTaskCommand, GetTaskGraphCommand, GetTaskGraphForTaskCommand, GetTaskRunsCommand,
@@ -433,7 +433,7 @@ mod tests {
     #[tokio::test]
     async fn host_routes_create_and_get_task_graph() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -511,7 +511,7 @@ mod tests {
     #[tokio::test]
     async fn host_routes_idempotent_task_cancel_and_retry() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

@@ -72,8 +72,8 @@ def contract_versions(repository):
     for name, relative, pattern in (
         ("host_protocol", "clients/local_agent_host/layers/interface/src/lib.rs",
          r"pub const LOCAL_AGENT_PROTOCOL_VERSION: u32 = (\d+);"),
-        ("storage_schema", "clients/local_agent_host/layers/infrastructure/database/src/migration.rs",
-         r"pub\(super\) const SCHEMA_VERSION: i64 = (\d+);"),
+        ("storage_schema", "clients/local_agent_host/layers/infrastructure/database/src/schema.sql",
+         r"INSERT INTO client_schema VALUES \((\d+)\);"),
     ):
         path = Path(repository) / relative
         matches = re.findall(pattern, path.read_text())
@@ -201,6 +201,11 @@ def finish(repository, app, captured, commands, symbols):
     artifacts = inventory(app)
     binaries = {}
     for relative in ("Contents/MacOS/ChatOSSwift", "Contents/MacOS/chatos_local_agent_host",
+                     "Contents/MacOS/chatos_desktop_postgres",
+                     "Contents/Resources/Tools/darwin-arm64/postgresql/bin/postgres",
+                     "Contents/Resources/Tools/darwin-arm64/postgresql/bin/initdb",
+                     "Contents/Resources/Tools/darwin-arm64/postgresql/bin/pg_ctl",
+                     "Contents/Resources/Tools/darwin-arm64/postgresql/lib/libpq.5.dylib",
                      "Contents/MacOS/ChatOSMediaWorker",
                      "Contents/MacOS/ChatOSCodeReadWorker",
                      "Contents/MacOS/ChatOSAgentWorker",

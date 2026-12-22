@@ -27,7 +27,7 @@ pub enum ClientStorageError {
 
 impl ClientStorageError {
     /// Erases an infrastructure-specific database error at the storage port
-    /// boundary. Application packages must not depend on SQLx or SQLite types.
+    /// boundary. Application packages must not depend on SQLx or PostgreSQL types.
     pub fn database(error: impl std::fmt::Display) -> Self {
         Self::Database(error.to_string())
     }

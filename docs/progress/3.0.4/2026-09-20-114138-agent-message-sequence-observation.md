@@ -7,7 +7,7 @@
 
 ## 实际改动
 
-- 新增 SQLite migration 25 与 `local_agent_message_sequence_events`，保存账户范围的 Run 指纹、序号、字符数、附件数和时间。
+- 新增数据库 migration 25 与 `local_agent_message_sequence_events`，保存账户范围的 Run 指纹、序号、字符数、附件数和时间。
 - 四个消息发送入口仅在持久化成功后记录一次观测事件；已有 replay 快速路径不重复计数。
 - 在 5 分钟窗口中，同一 Run 的多条无附件消息累计首次超过 2,000 字时，聚合记录 `message_sequence / possible_limit_bypass`。
 - 事件保留 24 小时；窗口统计过期后清零，但保留期内序号持续递增，避免主键冲突。
@@ -16,8 +16,8 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatMigrations.swift`
-- `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/SQLiteAgentGroupChatStore+CommunicationSequence.swift`
-- `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/SQLiteAgentGroupChatStore+MessageWrite.swift`
+- `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/PostgresAgentGroupChatStore+CommunicationSequence.swift`
+- `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/PostgresAgentGroupChatStore+MessageWrite.swift`
 - `clients/macos/Sources/ChatOSConnector/LocalAgentChatMessageCompletionTools.swift`
 - `clients/macos/Sources/ChatOSConnector/LocalAgentChatSendTools.swift`
 - `clients/macos/Sources/ChatOSConnector/LocalAgentChatDirectMessageTools.swift`

@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, CommitStepCommand, CreateConversationCommand,
     CreateRequirementSurveyCommand, CreateRunCommand, GetRequirementSurveyCommand, HostCommand,
@@ -27,7 +27,7 @@ fn request(command_id: &str, command: HostCommand) -> HostRequestEnvelope {
 #[tokio::test]
 async fn resolves_project_survey_and_atomically_resumes_waiting_task_run() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -334,7 +334,7 @@ async fn resolves_project_survey_and_atomically_resumes_waiting_task_run() {
 #[tokio::test]
 async fn cancelling_a_run_removes_its_unanswerable_open_survey() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

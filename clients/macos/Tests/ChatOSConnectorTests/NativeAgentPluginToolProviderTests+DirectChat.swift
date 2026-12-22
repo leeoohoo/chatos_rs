@@ -8,7 +8,7 @@ extension NativeAgentPluginToolProviderTests {
     func checkDirectChatPlugins(
         service: NativeLocalConnectorService, root: URL, plugin: NativeInstalledAgentPlugin
     ) async throws {
-        let chat = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("direct.sqlite3"))
+        let chat = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("direct.pgstore"))
         let store = try await chat.store()
         let profile = try await store.createAgent(ownerUserID: "alice", draft: .init(
             name: "Agent", rolePrompt: "Read", modelConfigID: "model"

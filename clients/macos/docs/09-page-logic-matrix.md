@@ -90,7 +90,7 @@
 | 用户可见状态 | 加载更早消息、inline retry、离线/重连、发送失败、任务状态、离开底部后的新消息按钮 |
 | 禁止展示 | TurnID、cursor、revision、generation、缓存数量、加载范围、锚点与偏移、Realtime/HTTP merge 等内部诊断字段 |
 | 当前实现风险 | 首屏页小、HTTP 与 realtime 竞态、历史页被刷新覆盖、会话切换清空、滚动依赖多组 RAF 和估算行高 |
-| SwiftUI 权威模型 | 以 `ConversationHistoryStore` actor 管理 per-session Turn、message fragment、callback、cursor、generation 和 in-flight 请求；SQLite 先显示缓存，网络只 merge 不 replace |
+| SwiftUI 权威模型 | 以 `ConversationHistoryStore` actor 管理 per-session Turn、message fragment、callback、cursor、generation 和 in-flight 请求；PostgreSQL 先显示缓存，网络只 merge 不 replace |
 | 滚动约束 | 旧页 prepend 保持可见锚点；用户离开底部后不得抢滚动；新消息用提示按钮；切换会话恢复独立锚点 |
 
 详细状态机和验收矩阵见 [聊天历史专项架构](./06-chat-history-architecture.md)。

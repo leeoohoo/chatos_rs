@@ -1,20 +1,20 @@
 # 3.0.4 进度：拆分 Profile 与 Conversation 行映射
 
 - 时间：2026-09-19 09:42:49（Asia/Shanghai）
-- 本轮目标：保持列顺序、解码、校验和错误文本不变，从 SQLite Store facade 抽出 Profile、Room 与 Member 行映射。
+- 本轮目标：保持列顺序、解码、校验和错误文本不变，从数据库 Store facade 抽出 Profile、Room 与 Member 行映射。
 - 起始提交：`cf500d426`
 - 代码提交：`d473b2e87`
 
 ## 实际改动
 
-- 新增 `AgentGroupChatRowMapper`，集中承载 Agent Profile、Conversation Room 与 Room Member 的 SQLite 行解码。
-- 将字符串数组 JSON 解码和这些模型所需的 SQLite 可空值读取封装在 mapper 内部。
+- 新增 `AgentGroupChatRowMapper`，集中承载 Agent Profile、Conversation Room 与 Room Member 的数据库行解码。
+- 将字符串数组 JSON 解码和这些模型所需的数据库可空值读取封装在 mapper 内部。
 - facade 查询直接引用 mapper，不再保留对应的行映射实现或薄转发方法。
 
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatRowMapper.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -41,7 +41,7 @@
 - Message 依赖附件与 mention 查询，尚不能作为纯行映射直接搬移。
 - Todo、Asset、Proposal、Delivery 等纯映射仍位于 facade，后续需分批迁移。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

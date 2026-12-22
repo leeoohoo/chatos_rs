@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn main_chat_handoff_reply_is_persisted_before_task_started_callback() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -152,7 +152,7 @@ async fn main_chat_handoff_reply_is_persisted_before_task_started_callback() {
 
 #[tokio::test]
 async fn task_runs_write_back_original_task_callback_protocol() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage

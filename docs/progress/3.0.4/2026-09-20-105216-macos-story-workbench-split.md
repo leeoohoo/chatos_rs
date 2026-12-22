@@ -37,7 +37,7 @@
 
 ## 并行改动与剩余风险
 
-`StoryWorkbenchView.swift` 的 ScrollView 布局修复以及两个 Agent Group Chat ViewModel、`SQLiteAgentGroupChatStoreTests.swift` 的并行修改均继续保持未提交。登录后真实账号关键路径仍需要运行时 Secret，并需避免与用户正在运行的 App 实例争抢本地资源。
+`StoryWorkbenchView.swift` 的 ScrollView 布局修复以及两个 Agent Group Chat ViewModel、群聊存储测试文件的并行修改均继续保持未提交。登录后真实账号关键路径仍需要运行时 Secret，并需避免与用户正在运行的 App 实例争抢本地资源。
 
 ## 下一步
 

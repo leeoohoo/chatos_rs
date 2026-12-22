@@ -2,7 +2,6 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import CryptoKit
 import Foundation
-import SQLite3
 
 public enum DirectMemoryPartition {
     /// A selection of multiple projects must not share the plain chat partition.
@@ -14,7 +13,7 @@ public enum DirectMemoryPartition {
 }
 
 struct DirectChatMemory: Sendable {
-    let store: SQLiteAgentGroupChatStore
+    let store: PostgresAgentGroupChatStore
     let service: any AgentMemoryServicing
     let scope: AgentMemoryScope
     let room: String
@@ -54,7 +53,7 @@ struct DirectChatMemory: Sendable {
     }
 }
 
-extension SQLiteAgentGroupChatStore {
+extension PostgresAgentGroupChatStore {
     struct DirectMemoryBatchItem: Sendable {
         let sequence: Int64
         let entries: [AgentMemoryEntry]
@@ -75,23 +74,23 @@ extension SQLiteAgentGroupChatStore {
               ON m.owner_user_id = q.owner_user_id AND m.id = q.message_id
             WHERE q.owner_user_id = ?1 AND m.room_id = ?2 AND m.voice_call_id IS NULL
               AND ((m.sender_kind = 'human' AND m.sender_id = ?1) OR (m.sender_kind = 'agent' AND m.sender_id = ?3))
-              AND (?5 IS NULL OR m.rowid < (
-                SELECT rowid FROM project_agent_messages WHERE owner_user_id = ?1 AND id = ?5 AND room_id = ?2
+              AND (?5::text IS NULL OR m.insertion_order < (
+                SELECT insertion_order FROM project_agent_messages WHERE owner_user_id = ?1 AND id = ?5 AND room_id = ?2
               ))
-              AND (?6 IS NULL OR m.root_message_id = ?6)
-              AND CASE WHEN json_valid(m.project_selection_json) THEN
-                json_type(m.project_selection_json) = 'array'
-                AND json_array_length(m.project_selection_json) = json_array_length(?4)
+              AND (?6::text IS NULL OR m.root_message_id = ?6)
+              AND CASE WHEN m.project_selection_json IS JSON THEN
+                json_typeof(m.project_selection_json::json) = 'array'
+                AND json_array_length(m.project_selection_json::json) = json_array_length(?4::json)
                 AND NOT EXISTS (
-                    SELECT value FROM json_each(?4)
+                    SELECT value FROM json_array_elements_text(?4::json)
                     EXCEPT
-                    SELECT CASE WHEN type = 'object' THEN json_extract(value, '$.id') END
-                    FROM json_each(m.project_selection_json)
+                    SELECT value->>'id'
+                    FROM json_array_elements(m.project_selection_json::json)
                 )
               END
             ORDER BY q.sequence LIMIT 16
             """, [.text(owner), .text(room), .text(agent), .text(ids), .optionalText(trigger), .optionalText(rootMessageID)]) { row in
-            let sequence = sqlite3_column_int64(row, 0)
+            let sequence = row.integer(0)
             let human = Self.string(row, 3) == "human"
             let summary = !human && Self.string(row, 4).hasPrefix("voice-summary-")
             let content = Self.string(row, 5).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,7 +100,7 @@ extension SQLiteAgentGroupChatStore {
             }
             let scope = try AgentMemoryScope(tenantID: owner, agentID: agent, projectID: partition,
                                              runID: id, runtimeScope: "direct-message")
-            let ms = sqlite3_column_int64(row, 6)
+            let ms = row.integer(6)
             func entry(_ role: AgentMessage.Role, _ text: String, _ index: Int, offset: Int64 = 0) -> AgentMemoryEntry {
                 .init(id: scope.recordID(at: index), index: index, message: .init(role: role, content: text),
                       createdAt: Date(timeIntervalSince1970: Double(ms + offset) / 1000),

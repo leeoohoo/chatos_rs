@@ -1,5 +1,4 @@
 import ChatOSCore
-import SQLite3
 
 enum AgentProfileRepository {
     struct DueHeartbeatAgent {
@@ -14,7 +13,7 @@ enum AgentProfileRepository {
     }
 
     static func updateHeartbeatSchedule(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         schedules: [(agentID: String, nextAtUnixMs: Int64)],
         nowUnixMs: Int64,
@@ -50,7 +49,7 @@ enum AgentProfileRepository {
     }
 
     static func dueHeartbeatAgents(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         nowUnixMs: Int64,
         limit: Int,
@@ -92,17 +91,17 @@ enum AgentProfileRepository {
                 id: string(statement, 0),
                 name: string(statement, 1),
                 description: string(statement, 2),
-                intervalSeconds: sqlite3_column_int64(statement, 3),
+                intervalSeconds: statement.integer(3),
                 prompt: string(statement, 4),
-                scheduledAtUnixMs: sqlite3_column_int64(statement, 5),
+                scheduledAtUnixMs: statement.integer(5),
                 directRoomID: optionalString(statement, 6),
-                hasOutstandingHeartbeat: sqlite3_column_int64(statement, 7) == 1
+                hasOutstandingHeartbeat: statement.integer(7) == 1
             )
         }
     }
 
     static func nextHeartbeatDue(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         preparedStatement: () -> Void
     ) throws -> Int64? {
@@ -118,11 +117,11 @@ enum AgentProfileRepository {
             LIMIT 1
             """,
             [.text(ownerUserID)]
-        ) { sqlite3_column_int64($0, 0) }.first
+        ) { $0.integer(0) }.first
     }
 
     static func list(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         includeArchived: Bool,
         preparedStatement: () -> Void
@@ -139,7 +138,7 @@ enum AgentProfileRepository {
     }
 
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
         preparedStatement: () -> Void
@@ -154,7 +153,7 @@ enum AgentProfileRepository {
     }
 
     static func findMany(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         agentIDs: [String],
         preparedStatement: () -> Void
@@ -174,14 +173,11 @@ enum AgentProfileRepository {
 
     private static let columns = "owner_user_id, id, name, description, role_prompt, model_config_id, thinking_level, default_plugin_ids_json, default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt, last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, status, created_at_unix_ms, updated_at_unix_ms, avatar_data"
 
-    private static func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let value = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: value)
+    private static func string(_ statement: PGRow, _ index: Int32) -> String {
+        statement.text(index) ?? ""
     }
 
-    private static func optionalString(_ statement: OpaquePointer, _ index: Int32) -> String? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL,
-              let value = sqlite3_column_text(statement, index) else { return nil }
-        return String(cString: value)
+    private static func optionalString(_ statement: PGRow, _ index: Int32) -> String? {
+        statement.text(index)
     }
 }

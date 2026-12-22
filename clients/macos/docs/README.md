@@ -47,4 +47,4 @@
 
 ## 建议的第一个工程提交
 
-建立 Xcode workspace 和最小可运行骨架，只实现：登录、真实资源侧栏、项目四 Tab 壳、Local Connector 状态窗口、统一网络层、Keychain Token、聊天历史 SQLite 骨架、Mock 数据与快照测试。先冻结协议、Turn 模型和页面逻辑矩阵，再迁移复杂运行时。
+建立 Xcode workspace 和最小可运行骨架，只实现：登录、真实资源侧栏、项目四 Tab 壳、Local Connector 状态窗口、统一网络层、Keychain Token、聊天历史 PostgreSQL 骨架、Mock 数据与快照测试。先冻结协议、Turn 模型和页面逻辑矩阵，再迁移复杂运行时。

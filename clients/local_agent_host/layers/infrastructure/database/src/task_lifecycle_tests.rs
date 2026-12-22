@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     IdempotentCommand, LocalAgentRunStore, LocalAgentTaskStore, LocalConversationStore,
-    RunTransition, SqliteClientStorage,
+    PostgresClientStorage, RunTransition,
 };
 use chatos_local_agent_protocol::{
     CreateConversationCommand, CreateTaskGraphCommand, LocalConversationResourceBinding,
@@ -150,7 +150,7 @@ fn builtin_graph(
 
 #[tokio::test]
 async fn task_run_prompt_discloses_frozen_owned_paths_before_any_write() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(
@@ -231,7 +231,7 @@ fn dynamic_platform_graph(
 }
 
 async fn create_source_turn(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     conversation_id: &str,
     turn_id: &str,
     resource: Option<LocalConversationResourceBinding>,
@@ -315,7 +315,7 @@ async fn create_source_turn(
 }
 
 async fn finish_next(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     run_id: &str,
     status: LocalAgentRunStatus,
     now: i64,
@@ -332,7 +332,7 @@ async fn finish_next(
 }
 
 async fn finish_next_with_outcome(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     run_id: &str,
     status: LocalAgentRunStatus,
     terminal_outcome: Value,
@@ -362,8 +362,7 @@ async fn finish_next_with_outcome(
             "INSERT INTO local_agent_tool_invocations(\
              invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
              side_effecting, requires_approval, approval_status, status, result_json, error_text, \
-             version, created_at_unix_ms, updated_at_unix_ms) \
-             VALUES(?, ?, ?, ?, ?, ?, 0, 0, 'not_required', 'succeeded', ?, NULL, 2, ?, ?)",
+             version, created_at_unix_ms, updated_at_unix_ms) VALUES($1, $2, $3, $4, $5, $6, FALSE, FALSE, 'not_required', 'succeeded', $7, NULL, 2, $8, $9)",
         )
         .bind(format!("outcome-{run_id}"))
         .bind(&claim.run.run_id)

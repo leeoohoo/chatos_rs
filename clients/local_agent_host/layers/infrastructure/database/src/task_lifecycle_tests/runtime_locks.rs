@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn plugin_and_external_mcp_runtime_locks_serialize_native_writers() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(
@@ -120,7 +120,7 @@ async fn plugin_and_external_mcp_runtime_locks_serialize_native_writers() {
 
 #[tokio::test]
 async fn different_plugin_runtime_locks_run_concurrently_while_same_plugin_waits() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(
@@ -215,7 +215,7 @@ async fn different_plugin_runtime_locks_run_concurrently_while_same_plugin_waits
 
 #[tokio::test]
 async fn write_locks_are_isolated_by_conversation_and_use_project_scope_keys() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(&storage, "conversation-a", "turn-a", None, 100).await;
@@ -333,7 +333,7 @@ async fn write_locks_are_isolated_by_conversation_and_use_project_scope_keys() {
 
 #[tokio::test]
 async fn expired_writer_model_claim_requeues_and_keeps_its_cross_graph_lock() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(

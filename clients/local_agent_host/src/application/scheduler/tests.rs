@@ -4,7 +4,7 @@
 use super::*;
 use async_trait::async_trait;
 use chatos_ai_runtime::{MemoryRecordWriter, SaveRecordInput};
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::{LocalAgentRunStore, LocalMemoryOutboxStore};
 use chatos_local_agent_protocol::{
     CreateConversationCommand, CreateRunCommand, CreateTaskGraphCommand, GetTaskGraphCommand,
@@ -120,7 +120,7 @@ impl LocalAgentProfile for GuidanceProfile {
 #[tokio::test]
 async fn scheduler_executes_one_registered_profile_step() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -166,7 +166,7 @@ async fn scheduler_executes_one_registered_profile_step() {
 #[tokio::test]
 async fn scheduler_renews_claim_during_long_model_step() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -221,7 +221,7 @@ async fn scheduler_renews_claim_during_long_model_step() {
 #[tokio::test]
 async fn scheduler_times_out_and_stops_after_two_retries() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -283,7 +283,7 @@ async fn scheduler_times_out_and_stops_after_two_retries() {
 #[tokio::test]
 async fn scheduler_reconciles_a_model_claim_superseded_by_guidance() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -376,7 +376,7 @@ async fn scheduler_reconciles_a_model_claim_superseded_by_guidance() {
 #[tokio::test]
 async fn scheduler_materializes_and_completes_a_ready_task() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

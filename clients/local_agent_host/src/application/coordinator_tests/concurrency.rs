@@ -6,7 +6,7 @@ use super::*;
 #[tokio::test]
 async fn coordinator_executes_independent_model_runs_concurrently() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -76,7 +76,7 @@ async fn coordinator_executes_independent_model_runs_concurrently() {
 #[tokio::test]
 async fn coordinator_refills_an_idle_slot_when_a_run_arrives_mid_execution() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -194,7 +194,7 @@ async fn coordinator_refills_an_idle_slot_when_a_run_arrives_mid_execution() {
 #[tokio::test]
 async fn coordinator_executes_independent_tool_calls_concurrently() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -316,7 +316,7 @@ impl LocalAgentProfile for FanoutProbeProfile {
 async fn ready_siblings_start_without_external_wakeup() {
     use chatos_local_agent_protocol::{CreateTaskGraphCommand, LocalTaskDependency, LocalTaskSpec};
     let runtime = Arc::new(LocalAgentRuntime::new(Arc::new(
-        SqliteClientStorage::connect_memory().await.unwrap(),
+        PostgresClientStorage::connect_isolated().await.unwrap(),
     )));
     runtime.initialize("user-1").await.unwrap();
     let request = |id: &str, command| HostRequestEnvelope {

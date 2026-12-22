@@ -145,7 +145,7 @@ cacheLoaded
 
 ## 缓存
 
-- SQLite 保存最近会话的 Turn、page boundary、snapshot revision 和 scroll anchor。
+- PostgreSQL 保存最近会话的 Turn、page boundary、snapshot revision 和 scroll anchor。
 - 默认保留最近 50 个会话、每会话最近 200 个 Turn；按磁盘预算 LRU 清理。
 - 缓存只存可显示业务数据，不存 Access Token、插件 Secret 或未经脱敏的诊断内容。
 - schema migration 独立测试，损坏缓存可重建但不能影响云端历史。
@@ -168,7 +168,7 @@ cacheLoaded
 - `TurnID`、message ID、cursor、revision、generation、event sequence；
 - 缓存 Turn 数、已加载 sequence 范围、snapshot revision；
 - anchor Turn、像素偏移、bottom-pinned 判定阈值；
-- HTTP、Realtime、SQLite 的 merge 来源、去重结果和连接连续性。
+- HTTP、Realtime、PostgreSQL 的 merge 来源、去重结果和连接连续性。
 
 这些内部字段可以支撑诊断导出或开发者日志，但不能以 chip、状态卡片或“会话级恢复状态”出现在普通用户会话中。
 

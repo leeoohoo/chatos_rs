@@ -33,6 +33,7 @@ export function resolveBuildConfiguration(environment = process.env, platform = 
 export function buildCargoArguments(configuration) {
   const argumentsList = [
     "build",
+    "--locked",
     "--manifest-path",
     hostManifest,
     "--bin",
@@ -56,6 +57,18 @@ export function resolveBuiltExecutable(targetDirectory, configuration) {
 
 function run() {
   const configuration = resolveBuildConfiguration();
+  if (configuration.executableName.endsWith(".exe")) {
+    if (!(configuration.targetTriple ? configuration.targetTriple.startsWith("x86_64-") : process.arch === "x64")) {
+      throw new Error("The bundled PostgreSQL runtime requires Windows x64");
+    }
+    const prepare = spawnSync(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"), [
+      join(repositoryRoot, "scripts/prepare-desktop-postgres.py"),
+      "--platform", "windows-amd64",
+      "--output", join(projectRoot, "src-tauri/resources/postgresql"),
+    ], { cwd: repositoryRoot, stdio: "inherit" });
+    if (prepare.error) throw prepare.error;
+    if (prepare.status !== 0) process.exit(prepare.status ?? 1);
+  }
   const build = spawnSync("cargo", buildCargoArguments(configuration), {
     cwd: repositoryRoot,
     stdio: "inherit",

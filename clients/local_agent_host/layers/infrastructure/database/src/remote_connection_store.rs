@@ -2,14 +2,14 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    ClientStorageError, IdempotentCommand, LocalRemoteConnectionStore, SqliteClientStorage,
-    SqliteResultExt,
+    ClientStorageError, IdempotentCommand, LocalRemoteConnectionStore, PgResultExt,
+    PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
     LocalRemoteAuthenticationType, LocalRemoteConnection, LocalRemoteHostKeyPolicy,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 const REMOTE_CONNECTION_SELECT: &str =
     "SELECT connection_id, owner_user_id, name, host, port, username, authentication_type, \
@@ -19,13 +19,13 @@ const REMOTE_CONNECTION_SELECT: &str =
      FROM local_remote_connections";
 
 #[async_trait]
-impl LocalRemoteConnectionStore for SqliteClientStorage {
+impl LocalRemoteConnectionStore for PostgresClientStorage {
     async fn list_remote_connections(
         &self,
         owner_user_id: &str,
     ) -> Result<Vec<LocalRemoteConnection>, ClientStorageError> {
         let query = format!(
-            "{REMOTE_CONNECTION_SELECT} WHERE owner_user_id = ? \
+            "{REMOTE_CONNECTION_SELECT} WHERE owner_user_id = $1 \
              ORDER BY updated_at_unix_ms DESC, connection_id"
         );
         sqlx::query(sqlx::AssertSqlSafe(query))
@@ -44,7 +44,7 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
         connection_id: &str,
     ) -> Result<Option<LocalRemoteConnection>, ClientStorageError> {
         let query =
-            format!("{REMOTE_CONNECTION_SELECT} WHERE owner_user_id = ? AND connection_id = ?");
+            format!("{REMOTE_CONNECTION_SELECT} WHERE owner_user_id = $1 AND connection_id = $2");
         sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(owner_user_id)
             .bind(connection_id)
@@ -62,7 +62,7 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
         connection: &LocalRemoteConnection,
     ) -> Result<LocalRemoteConnection, ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut database, command).await? {
                 return Ok(replay);
@@ -75,7 +75,7 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
                    local_connector_device_id, local_connector_workspace_id, jump_enabled, \
                    jump_connection_id, jump_host, jump_port, jump_username, \
                    last_active_at_unix_ms, version, created_at_unix_ms, updated_at_unix_ms\
-                 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)",
             )
             .bind(&connection.owner_user_id)
             .bind(&connection.connection_id)
@@ -120,20 +120,20 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
         expected_version: u64,
     ) -> Result<LocalRemoteConnection, ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut database, command).await? {
                 return Ok(replay);
             }
             ensure_jump_exists(&mut database, connection).await?;
             let updated = sqlx::query(
-                "UPDATE local_remote_connections SET name = ?, host = ?, port = ?, \
-                   username = ?, authentication_type = ?, default_remote_path = ?, \
-                   host_key_policy = ?, local_connector_device_id = ?, \
-                   local_connector_workspace_id = ?, jump_enabled = ?, jump_connection_id = ?, \
-                   jump_host = ?, jump_port = ?, jump_username = ?, version = ?, \
-                   updated_at_unix_ms = ? \
-                 WHERE owner_user_id = ? AND connection_id = ? AND version = ?",
+                "UPDATE local_remote_connections SET name = $1, host = $2, port = $3, \
+                   username = $4, authentication_type = $5, default_remote_path = $6, \
+                   host_key_policy = $7, local_connector_device_id = $8, \
+                   local_connector_workspace_id = $9, jump_enabled = $10, jump_connection_id = $11, \
+                   jump_host = $12, jump_port = $13, jump_username = $14, version = $15, \
+                   updated_at_unix_ms = $16 \
+                 WHERE owner_user_id = $17 AND connection_id = $18 AND version = $19",
             )
             .bind(&connection.name)
             .bind(&connection.host)
@@ -190,14 +190,14 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut database, command).await? {
                 return Ok(replay);
             }
             let deleted = sqlx::query(
                 "DELETE FROM local_remote_connections \
-                 WHERE owner_user_id = ? AND connection_id = ? AND version = ?",
+                 WHERE owner_user_id = $1 AND connection_id = $2 AND version = $3",
             )
             .bind(owner_user_id)
             .bind(connection_id)
@@ -218,8 +218,8 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
             }
             sqlx::query(
                 "UPDATE local_remote_connections SET jump_connection_id = NULL, \
-                 version = version + 1, updated_at_unix_ms = ? \
-                 WHERE owner_user_id = ? AND jump_connection_id = ?",
+                 version = version + 1, updated_at_unix_ms = $1 \
+                 WHERE owner_user_id = $2 AND jump_connection_id = $3",
             )
             .bind(now_unix_ms)
             .bind(owner_user_id)
@@ -236,7 +236,7 @@ impl LocalRemoteConnectionStore for SqliteClientStorage {
 }
 
 async fn ensure_jump_exists(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     connection: &LocalRemoteConnection,
 ) -> Result<(), ClientStorageError> {
     let Some(jump_id) = connection.jump_connection_id.as_deref() else {
@@ -249,7 +249,7 @@ async fn ensure_jump_exists(
     }
     let exists: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_remote_connections \
-         WHERE owner_user_id = ? AND connection_id = ?",
+         WHERE owner_user_id = $1 AND connection_id = $2",
     )
     .bind(&connection.owner_user_id)
     .bind(jump_id)
@@ -263,13 +263,13 @@ async fn ensure_jump_exists(
 }
 
 async fn remote_connection_write_conflict(
-    database: &mut SqliteConnection,
+    database: &mut PgConnection,
     owner_user_id: &str,
     connection_id: &str,
 ) -> Result<ClientStorageError, ClientStorageError> {
     let exists: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_remote_connections \
-         WHERE owner_user_id = ? AND connection_id = ?",
+         WHERE owner_user_id = $1 AND connection_id = $2",
     )
     .bind(owner_user_id)
     .bind(connection_id)
@@ -286,7 +286,7 @@ async fn remote_connection_write_conflict(
 }
 
 fn decode_connection(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &sqlx::postgres::PgRow,
 ) -> Result<LocalRemoteConnection, ClientStorageError> {
     let authentication_type: String = row.try_get("authentication_type").db()?;
     let host_key_policy: String = row.try_get("host_key_policy").db()?;

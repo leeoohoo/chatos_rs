@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn guidance_interrupts_an_active_claim_and_is_delivered_once() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create(&storage, "conversation-guidance").await;
@@ -129,11 +129,11 @@ async fn legacy_open_survey_with_finished_source_is_read_as_expired() {
     use chatos_local_agent_ports::LocalRequirementSurveyStore;
     use chatos_local_agent_protocol::LocalRequirementSurveyStatus;
 
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-expired-survey").await;
     let initial = turn("conversation-expired-survey", 1, "expired-survey");
     start(&storage, &initial, 2_000).await.unwrap();
-    sqlx::query("UPDATE local_agent_runs SET status = 'succeeded' WHERE run_id = ?")
+    sqlx::query("UPDATE local_agent_runs SET status = 'succeeded' WHERE run_id = $1")
         .bind(&initial.run_id)
         .execute(&storage.pool)
         .await
@@ -142,7 +142,7 @@ async fn legacy_open_survey_with_finished_source_is_read_as_expired() {
         "INSERT INTO local_requirement_surveys(\
          owner_user_id, survey_id, project_resource_id, source_conversation_id, source_run_id, \
          title, questions_json, status, version, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES('user-1', 'survey-expired', 'project-1', ?, ?, 'Legacy form', '[]', 'open', 1, 2000, 2000)",
+         VALUES('user-1', 'survey-expired', 'project-1', $1, $2, 'Legacy form', '[]', 'open', 1, 2000, 2000)",
     )
     .bind(&initial.conversation_id)
     .bind(&initial.run_id)
@@ -187,13 +187,13 @@ async fn legacy_open_survey_with_finished_source_is_read_as_expired() {
 
 #[tokio::test]
 async fn guidance_rejects_an_iteration_exhausted_run_without_appending_the_message() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-exhausted-guidance").await;
     let initial = turn("conversation-exhausted-guidance", 1, "exhausted-guidance");
     start(&storage, &initial, 2_000).await.unwrap();
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'continuation_ready', \
-         iteration = max_iterations WHERE run_id = ?",
+         iteration = max_iterations WHERE run_id = $1",
     )
     .bind(&initial.run_id)
     .execute(&storage.pool)
@@ -231,13 +231,13 @@ async fn guidance_rejects_an_iteration_exhausted_run_without_appending_the_messa
 
 #[tokio::test]
 async fn recovery_closes_legacy_iteration_exhausted_conversation_runs() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-exhausted-recovery").await;
     let initial = turn("conversation-exhausted-recovery", 1, "exhausted-recovery");
     start(&storage, &initial, 2_000).await.unwrap();
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'continuation_ready', \
-         iteration = max_iterations, continuation_input_json = ? WHERE run_id = ?",
+         iteration = max_iterations, continuation_input_json = $1 WHERE run_id = $2",
     )
     .bind(serde_json::to_string(&json!({"type":"tool_results"})).unwrap())
     .bind(&initial.run_id)
@@ -268,7 +268,7 @@ async fn recovery_closes_legacy_iteration_exhausted_conversation_runs() {
 
 #[tokio::test]
 async fn large_tool_result_continuation_does_not_block_guidance() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-large-tool-guidance").await;
     let initial = turn("conversation-large-tool-guidance", 1, "large-tool-guidance");
     start(&storage, &initial, 2_000).await.unwrap();
@@ -289,7 +289,7 @@ async fn large_tool_result_continuation_does_not_block_guidance() {
         "type":"tool_results",
         "invocations":[{"result_json":{"image":"x".repeat(700_000)}}]
     });
-    sqlx::query("UPDATE local_agent_runs SET continuation_input_json = ? WHERE run_id = ?")
+    sqlx::query("UPDATE local_agent_runs SET continuation_input_json = $1 WHERE run_id = $2")
         .bind(serde_json::to_string(&continuation).unwrap())
         .bind(&initial.run_id)
         .execute(&storage.pool)
@@ -320,7 +320,7 @@ async fn large_tool_result_continuation_does_not_block_guidance() {
 
 #[tokio::test]
 async fn reviewed_turn_resumes_and_can_fail_again_then_finish_without_stale_terminal_state() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     create(&storage, "conversation-recover").await;
     storage
         .configure_memory_projection("user-1", "chatos", 1_500)

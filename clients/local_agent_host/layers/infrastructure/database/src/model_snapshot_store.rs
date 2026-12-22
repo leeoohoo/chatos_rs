@@ -3,7 +3,7 @@
 
 use super::{
     ClientStorageError, IdempotentCommand, LocalModelConfigSnapshot, LocalModelConfigSnapshotStore,
-    SqliteClientStorage, SqliteResultExt,
+    PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use sqlx::Row;
@@ -15,7 +15,7 @@ const SNAPSHOT_SELECT: &str =
      max_transient_retries, responses_compaction_threshold, output_format_json, \
      model_capability_revision, context_window_tokens, output_reserve_tokens, \
      protocol_overhead_estimator_id, tokenizer_id FROM local_model_config_snapshots \
-     WHERE owner_user_id = ? AND model_config_ref = ? AND model_config_revision = ?";
+     WHERE owner_user_id = $1 AND model_config_ref = $2 AND model_config_revision = $3";
 
 const LATEST_SNAPSHOT_SELECT: &str =
     "SELECT owner_user_id, model_config_ref, model_config_revision, credential_ref, base_url, model, provider, \
@@ -24,11 +24,11 @@ const LATEST_SNAPSHOT_SELECT: &str =
      max_transient_retries, responses_compaction_threshold, output_format_json, \
      model_capability_revision, context_window_tokens, output_reserve_tokens, \
      protocol_overhead_estimator_id, tokenizer_id FROM local_model_config_snapshots \
-     WHERE owner_user_id = ? AND model_config_ref = ? \
-     ORDER BY created_at_unix_ms DESC, rowid DESC LIMIT 1";
+     WHERE owner_user_id = $1 AND model_config_ref = $2 \
+     ORDER BY created_at_unix_ms DESC, insertion_order DESC LIMIT 1";
 
 #[async_trait]
-impl LocalModelConfigSnapshotStore for SqliteClientStorage {
+impl LocalModelConfigSnapshotStore for PostgresClientStorage {
     async fn put_model_config_snapshot(
         &self,
         command: &IdempotentCommand,
@@ -63,7 +63,7 @@ impl LocalModelConfigSnapshotStore for SqliteClientStorage {
                 snapshot.model_config_ref, snapshot.model_config_revision
             )));
         }
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -137,13 +137,13 @@ impl LocalModelConfigSnapshotStore for SqliteClientStorage {
              s.model_capability_revision, s.context_window_tokens, s.output_reserve_tokens, \
              s.protocol_overhead_estimator_id, s.tokenizer_id \
              FROM local_model_config_snapshots s \
-             WHERE s.owner_user_id = ? AND NOT EXISTS ( \
+             WHERE s.owner_user_id = $1 AND NOT EXISTS ( \
                SELECT 1 FROM local_model_config_snapshots newer \
                WHERE newer.owner_user_id = s.owner_user_id \
                  AND newer.model_config_ref = s.model_config_ref \
                  AND (newer.created_at_unix_ms > s.created_at_unix_ms \
                    OR (newer.created_at_unix_ms = s.created_at_unix_ms \
-                     AND newer.rowid > s.rowid)) \
+                     AND newer.insertion_order > s.insertion_order)) \
              ) ORDER BY s.model_config_ref ASC",
         )
         .bind(owner_user_id)
@@ -155,7 +155,7 @@ impl LocalModelConfigSnapshotStore for SqliteClientStorage {
 }
 
 async fn insert_snapshot(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     snapshot: &LocalModelConfigSnapshot,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -167,7 +167,7 @@ async fn insert_snapshot(
          max_transient_retries, responses_compaction_threshold, output_format_json, created_at_unix_ms, \
          model_capability_revision, context_window_tokens, output_reserve_tokens, \
          protocol_overhead_estimator_id, tokenizer_id) \
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)",
     )
     .bind(&snapshot.owner_user_id)
     .bind(&snapshot.model_config_ref)
@@ -206,7 +206,7 @@ async fn insert_snapshot(
 }
 
 async fn fetch_snapshot(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     owner_user_id: &str,
     model_config_ref: &str,
     model_config_revision: &str,
@@ -222,7 +222,7 @@ async fn fetch_snapshot(
 }
 
 fn decode_snapshot(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &sqlx::postgres::PgRow,
 ) -> Result<LocalModelConfigSnapshot, ClientStorageError> {
     let supports_responses: i64 = row.try_get("supports_responses").db()?;
     let supports_images: Option<i64> = row.try_get("supports_images").db()?;
@@ -291,7 +291,7 @@ fn decode_snapshot(
 }
 
 fn decode_positive_u64(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &sqlx::postgres::PgRow,
     column: &str,
 ) -> Result<u64, ClientStorageError> {
     let value: i64 = row.try_get(column).db()?;
@@ -305,7 +305,7 @@ fn decode_bool(name: &str, value: i64) -> Result<bool, ClientStorageError> {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(ClientStorageError::InvalidState(format!(
-            "{name} is not a SQLite boolean"
+            "{name} is not a PostgreSQL boolean"
         ))),
     }
 }
@@ -313,7 +313,6 @@ fn decode_bool(name: &str, value: i64) -> Result<bool, ClientStorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uuid::Uuid;
 
     fn command(id: &str, fingerprint: &str) -> IdempotentCommand {
         IdempotentCommand {
@@ -353,7 +352,7 @@ mod tests {
 
     #[tokio::test]
     async fn identical_model_revisions_are_isolated_by_owner() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         storage
@@ -394,7 +393,7 @@ mod tests {
 
     #[tokio::test]
     async fn latest_model_snapshot_uses_creation_order_within_one_model() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         let mut first = snapshot("user-1", "model-a");
@@ -424,7 +423,7 @@ mod tests {
 
     #[tokio::test]
     async fn latest_model_snapshot_list_returns_one_revision_per_model_and_owner() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         let mut first = snapshot("user-1", "model-a-v1");
@@ -471,11 +470,9 @@ mod tests {
 
     #[tokio::test]
     async fn immutable_model_snapshot_survives_reopen_without_an_api_key_column() {
-        let database_path = std::env::temp_dir().join(format!(
-            "chatos-local-model-config-{}.sqlite",
-            Uuid::new_v4()
-        ));
-        let storage = SqliteClientStorage::connect_file(&database_path)
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("client.pgstore");
+        let storage = PostgresClientStorage::connect_local(&database_path)
             .await
             .expect("storage");
         storage
@@ -500,7 +497,7 @@ mod tests {
                 .await
                 .expect("receipt count");
         assert_eq!(receipt_count, 1);
-        let columns: Vec<String> = sqlx::query("PRAGMA table_info(local_model_config_snapshots)")
+        let columns: Vec<String> = sqlx::query("SELECT column_name AS name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='local_model_config_snapshots'")
             .fetch_all(&storage.pool)
             .await
             .expect("table info")
@@ -511,7 +508,7 @@ mod tests {
         storage.pool.close().await;
         drop(storage);
 
-        let reopened = SqliteClientStorage::connect_file(&database_path)
+        let reopened = PostgresClientStorage::connect_local(&database_path)
             .await
             .expect("reopen storage");
         assert_eq!(
@@ -532,14 +529,6 @@ mod tests {
         assert!(matches!(error, ClientStorageError::Conflict(_)));
         reopened.pool.close().await;
         drop(reopened);
-        for path in [
-            database_path.clone(),
-            database_path.with_extension("sqlite-wal"),
-            database_path.with_extension("sqlite-shm"),
-        ] {
-            if let Err(error) = std::fs::remove_file(path) {
-                assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-            }
-        }
+        assert!(!database_path.exists());
     }
 }

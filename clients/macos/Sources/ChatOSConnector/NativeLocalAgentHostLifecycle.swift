@@ -210,7 +210,7 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
     /// Applies credential changes without exposing Host lifecycle management to the user.
     ///
     /// The running Host first closes scheduler admission. Work that already passed the gate is
-    /// allowed to finish, while newly queued durable work remains in SQLite for the replacement
+    /// allowed to finish, while newly queued durable work remains in Postgres for the replacement
     /// Host. Repeated refreshes are coalesced to the latest credential set.
     public func refreshCredentials(
         ownerUserID: String,
@@ -672,7 +672,7 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
 
         // Transport failure and operating-system process exit are different states. Keep the
         // teardown in the lifecycle transition chain so a concurrent recovery cannot launch a
-        // replacement while the failed Host still owns its SQLite advisory lock.
+        // replacement while the failed Host still owns its Postgres advisory lock.
         let operation = HostTransition(
             id: UUID(),
             target: nil,

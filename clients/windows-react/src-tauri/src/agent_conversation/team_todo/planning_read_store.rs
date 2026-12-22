@@ -19,7 +19,7 @@ impl AgentConversationStore {
         let belongs_to_team: bool = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_agent_todos \
-                 WHERE owner_user_id = ?1 AND team_room_id = ?2 AND id = ?3)",
+                 WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3)",
                 params![owner_user_id, team_id, todo_id],
                 |row| row.get(0),
             )
@@ -48,7 +48,7 @@ impl AgentConversationStore {
         }
         let (team_name, team_goal): (String, String) = connection
             .query_row(
-                "SELECT name, goal FROM project_agent_rooms WHERE owner_user_id = ?1 AND id = ?2 \
+                "SELECT name, goal FROM project_agent_rooms WHERE owner_user_id = $1 AND id = $2 \
                  AND status = 'active' AND conversation_kind = 'project_team'",
                 params![owner_user_id, binding.team_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),

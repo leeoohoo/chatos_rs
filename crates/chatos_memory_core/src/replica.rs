@@ -139,7 +139,7 @@ impl Replica {
         if c.owner != db.owner() || c.source != db.source() {
             return Err(Error::Conflict);
         }
-        let bound: Option<String> = sqlx::query_scalar("SELECT vault FROM mem_replica WHERE ns=?")
+        let bound: Option<String> = sqlx::query_scalar("SELECT vault FROM mem_replica WHERE ns=$1")
             .bind(&db.ns)
             .fetch_optional(&db.read)
             .await?;
@@ -243,7 +243,7 @@ impl Pending {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        let result=sqlx::query("INSERT INTO mem_replica(ns,vault) VALUES(?,?) ON CONFLICT(ns) DO UPDATE SET vault=excluded.vault WHERE mem_replica.vault=excluded.vault")
+        let result=sqlx::query("INSERT INTO mem_replica(ns,vault) VALUES($1,$2) ON CONFLICT(ns) DO UPDATE SET vault=excluded.vault WHERE mem_replica.vault=excluded.vault")
             .bind(&db.ns).bind(&self.vault).execute(&db.write).await?;
         if result.rows_affected() != 1 {
             return Err(Error::Conflict);

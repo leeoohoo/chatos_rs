@@ -11,7 +11,7 @@ use chatos_ai_runtime::{
     AiRuntime, AiRuntimeOptions, ContextualTurnRequest, ContextualTurnRunner, ModelRuntimeConfig,
     RuntimeRecordOptions,
 };
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::{IdempotentCommand, LocalAgentRunStore, LocalMemoryOutboxStore};
 use chatos_local_agent_protocol::{
     CreateRunCommand, HostCommand, HostRequestEnvelope, LocalAgentRunClaim, LocalAgentRunStatus,
@@ -112,10 +112,10 @@ async fn stream_one_response(listener: TcpListener) {
 }
 
 #[tokio::test]
-async fn streamed_response_commits_once_with_telemetry_and_file_sqlite() {
+async fn streamed_response_commits_once_with_telemetry_and_file_postgres() {
     let root = tempfile::tempdir().unwrap();
     let storage = Arc::new(
-        SqliteClientStorage::connect_file(&root.path().join("client.sqlite"))
+        PostgresClientStorage::connect_local(&root.path().join("client.pgstore"))
             .await
             .unwrap(),
     );
@@ -235,10 +235,10 @@ impl LocalAgentProfile for MustNotExecute {
 #[tokio::test]
 async fn restarted_scheduler_commits_saved_result_without_contacting_model() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("client.sqlite");
+    let path = directory.path().join("client.pgstore");
     let now = chrono::Utc::now().timestamp_millis();
     {
-        let storage = Arc::new(SqliteClientStorage::connect_file(&path).await.unwrap());
+        let storage = Arc::new(PostgresClientStorage::connect_local(&path).await.unwrap());
         let runtime = LocalAgentRuntime::new(storage.clone());
         create_test_run(&runtime).await;
         let claim = storage
@@ -274,7 +274,7 @@ async fn restarted_scheduler_commits_saved_result_without_contacting_model() {
             .unwrap();
     }
 
-    let storage = Arc::new(SqliteClientStorage::connect_file(&path).await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_local(&path).await.unwrap());
     let runtime = Arc::new(LocalAgentRuntime::new(storage.clone()));
     let mut profiles = LocalAgentProfileRegistry::new();
     profiles.register("test_stream", MustNotExecute).unwrap();

@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) fn map_team_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentTeamAsset> {
+pub(super) fn map_team_asset(
+    row: &crate::postgres::Row<'_>,
+) -> crate::postgres::Result<AgentTeamAsset> {
     Ok(AgentTeamAsset {
         id: row.get(0)?,
         team_id: row.get(1)?,
@@ -17,8 +19,8 @@ pub(super) fn map_team_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentT
 }
 
 pub(super) fn map_team_asset_review(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<AgentTeamAssetReview> {
+    row: &crate::postgres::Row<'_>,
+) -> crate::postgres::Result<AgentTeamAssetReview> {
     Ok(AgentTeamAssetReview {
         id: row.get(0)?,
         team_id: row.get(1)?,
@@ -72,7 +74,7 @@ pub(super) fn load_agent_asset_tool_binding(
              AND delivery.trigger_kind = 'todo'
              AND (delivery.deduplication_key = 'todo:' || todo.id
                   OR delivery.deduplication_key LIKE 'todo:' || todo.id || ':attempt:%')
-            WHERE run.owner_user_id = ?1 AND run.run_id = ?2
+            WHERE run.owner_user_id = $1 AND run.run_id = $2
               AND run.status IN ('ready', 'running')
               AND delivery.status = 'running'
               AND room.status = 'active' AND room.conversation_kind = 'project_team'
@@ -126,7 +128,7 @@ pub(super) fn load_agent_communication_tool_binding(
               ON member.owner_user_id = delivery.owner_user_id
              AND member.room_id = delivery.room_id
              AND member.agent_id = delivery.target_agent_id
-            WHERE run.owner_user_id = ?1 AND run.run_id = ?2
+            WHERE run.owner_user_id = $1 AND run.run_id = $2
               AND delivery.trigger_kind != 'todo'
               AND (
                 (run.status IN ('ready', 'running') AND delivery.status = 'running')
@@ -165,8 +167,8 @@ pub(super) fn require_active_project_team(
 ) -> Result<(), String> {
     let exists = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = ?1 \
-             AND id = ?2 AND status = 'active' AND conversation_kind = 'project_team')",
+            "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = $1 \
+             AND id = $2 AND status = 'active' AND conversation_kind = 'project_team')",
             params![owner_user_id, team_id],
             |row| row.get::<_, bool>(0),
         )
@@ -193,8 +195,8 @@ pub(super) fn require_project_team_manager(
                   ON member.owner_user_id = room.owner_user_id
                  AND member.room_id = room.id
                  AND member.agent_id = room.project_manager_agent_id
-                WHERE room.owner_user_id = ?1 AND room.id = ?2
-                  AND room.project_manager_agent_id = ?3
+                WHERE room.owner_user_id = $1 AND room.id = $2
+                  AND room.project_manager_agent_id = $3
                   AND room.status = 'active' AND room.conversation_kind = 'project_team'
                   AND member.status = 'active'
             )
@@ -361,7 +363,7 @@ pub(super) fn require_active_project(
     let project = connection
         .query_row(
             "SELECT name, revision FROM local_project_records \
-             WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
+             WHERE owner_user_id = $1 AND id = $2 AND status = 'active'",
             params![owner_user_id, project_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
         )

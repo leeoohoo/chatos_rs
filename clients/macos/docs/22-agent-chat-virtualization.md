@@ -42,7 +42,7 @@ swift test --package-path clients/macos \
   --filter AgentChatNativeTimelineTests
 ```
 
-`-DDEBUG` 仅让仓库已有 SQLite 测试计数接口参与编译，否则 SwiftPM 即使按名称
+`-DDEBUG` 仅让仓库已有 PostgreSQL 测试计数接口参与编译，否则 SwiftPM 即使按名称
 筛选也会编译失败；优化级别仍为 Release。正式安装包不启用此测试标志。
 上述构建数量衡量的是按需渲染，不是 FPS，也不是整机性能承诺。
 

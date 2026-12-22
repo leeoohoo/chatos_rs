@@ -36,9 +36,7 @@ yarn-error.log*
 __pycache__/
 *.tsbuildinfo
 
-*.sqlite3
-*.sqlite3-shm
-*.sqlite3-wal
+*.pgstore.owner.lock
 *.db
 *.db-shm
 *.db-wal

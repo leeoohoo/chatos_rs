@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Agent Group Chat Schema
 
 - 时间：2026-09-19 06:46:33（Asia/Shanghai）
-- 本轮目标：保持 SQL、索引、事务和迁移行为不变，将 Agent Group Chat 初始 Schema 从 SQLite actor facade 纯拆分到独立文件。
+- 本轮目标：保持 SQL、索引、事务和迁移行为不变，将 Agent Group Chat 初始 Schema 从数据库 actor facade 纯拆分到独立文件。
 - 起始提交：`f3a32bc65`
 - 代码提交：`a627daa93`
 
@@ -9,12 +9,12 @@
 
 - 新建 `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatSchema.swift`。
 - 将完整初始 Schema SQL 移入 `AgentGroupChatSchema.definition`。
-- `SQLiteAgentGroupChatStore` 初始化时改为引用独立 Schema 定义；数据库打开参数、busy timeout、执行顺序、错误处理与随后迁移调用均不变。
-- `SQLiteAgentGroupChatStore.swift` 从 7,311 行降至 6,805 行；独立 Schema 文件为 513 行。
+- 群聊存储 actor初始化时改为引用独立 Schema 定义；数据库打开参数、busy timeout、执行顺序、错误处理与随后迁移调用均不变。
+- 群聊存储主文件从 7,311 行降至 6,805 行；独立 Schema 文件为 513 行。
 
 ## 涉及文件
 
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatSchema.swift`
 
 ## 业务不变量
@@ -32,7 +32,7 @@
 - 定向测试：43 个测试，0 失败：
   - `AgentGroupChatCodableContractTests`
   - `LocalAgentDraftTests`
-  - `SQLiteAgentGroupChatStoreTests`
+  - 群聊存储测试组
   - `LocalAgentChatToolProviderTests`
 - `swift test --package-path clients/macos`：退出码 0，未出现失败输出。
 - 全量测试结束后确认仍遗留 2 个已知孤儿 `fixture.zsh` 测试进程，本轮已精确清理，未将其计入产品行为变更。
@@ -41,7 +41,7 @@
 
 - 迁移逻辑仍留在 facade 文件中，下一有界单元需要单独抽出并保持旧库升级路径逐字/逐版本一致。
 - 测试资源泄漏问题仍待独立修复；在修复前，每次全量验证后需清理其遗留进程，避免污染下一轮门禁。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

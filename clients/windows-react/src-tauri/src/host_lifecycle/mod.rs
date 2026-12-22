@@ -357,7 +357,7 @@ pub async fn start_local_agent_host(
     })
     .await
     .map_err(|_| "本地工作区状态准备任务异常退出。".to_owned())??;
-    let database = local_agent_database(&data_dir).map_err(|error| error.to_string())?;
+    let database = local_agent_database(&data_dir);
     if let Some(parent) = database.parent() {
         ensure_owned_directory(parent).map_err(|error| error.to_string())?;
     }
@@ -627,16 +627,9 @@ pub async fn stop_local_agent_host(
     ))
 }
 
-// Reuse the existing conversation store in place, including its WAL and artifacts.
-// The location never changes the Host's device-only memory configuration.
-fn local_agent_database(data_dir: &std::path::Path) -> std::io::Result<PathBuf> {
-    let device = data_dir.join("device-agent").join("agent.sqlite3");
-    let existing = data_dir.join("local-agent").join("agent.sqlite3");
-    if device.try_exists()? || !existing.try_exists()? {
-        Ok(device)
-    } else {
-        Ok(existing)
-    }
+// Logical schema identifier and attachment root. There is no database file to probe.
+fn local_agent_database(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("device-agent").join("agent.pgstore")
 }
 
 pub(crate) fn validate_owner(owner: &str) -> Result<(), String> {
@@ -683,18 +676,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upgrades_keep_conversations_and_never_replace_a_device_store() {
+    fn device_schema_does_not_require_a_file() {
         let root = tempfile::tempdir().unwrap();
-        let device = root.path().join("device-agent").join("agent.sqlite3");
-        let existing = root.path().join("local-agent").join("agent.sqlite3");
-        assert_eq!(local_agent_database(root.path()).unwrap(), device);
-        std::fs::create_dir(device.parent().unwrap()).unwrap();
-        std::fs::create_dir(existing.parent().unwrap()).unwrap();
-        std::fs::write(&existing, b"original").unwrap();
-        assert_eq!(local_agent_database(root.path()).unwrap(), existing);
-        std::fs::write(&device, b"device").unwrap();
-        assert_eq!(local_agent_database(root.path()).unwrap(), device);
-        assert_eq!(std::fs::read(existing).unwrap(), b"original");
+        let device = root.path().join("device-agent").join("agent.pgstore");
+        assert_eq!(local_agent_database(root.path()), device);
+        assert!(!device.exists());
     }
 
     #[test]

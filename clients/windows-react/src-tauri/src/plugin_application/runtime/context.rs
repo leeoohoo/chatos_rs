@@ -5,7 +5,7 @@ use super::{
     PluginApplicationContextSelection, PresentedPluginApplication, ResolvedPluginApplication,
 };
 use crate::platform_execution_context::resolve_project_root;
-use rusqlite::{params, Connection, OpenFlags};
+use crate::postgres::{params, Connection};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -86,7 +86,7 @@ pub(super) fn resolve_host_context(
         PluginApplicationContextSelection::Project { project_id } => {
             let resolved = resolve_project_root(connector, owner_user_id, project_id)?;
             let project_name = load_project_name(
-                &connector.join("Projects.sqlite3"),
+                &connector.join("Projects.pgstore"),
                 owner_user_id,
                 project_id,
             )?;
@@ -121,15 +121,11 @@ fn load_project_name(
     owner_user_id: &str,
     project_id: &str,
 ) -> Result<String, String> {
-    let connection = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
-    )
-    .map_err(|_| plugin_unavailable())?;
+    let connection = Connection::read_only(database).map_err(|_| plugin_unavailable())?;
     let name = connection
         .query_row(
             "SELECT name FROM local_project_records \
-             WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'",
+             WHERE owner_user_id = $1 AND id = $2 AND status = 'active'",
             params![owner_user_id, project_id],
             |row| row.get::<_, String>(0),
         )

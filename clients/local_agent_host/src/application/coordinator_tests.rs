@@ -6,7 +6,7 @@ use crate::{
     decode_response, read_frame, serve_stream, write_frame, LocalToolExecutor, LocalToolRegistry,
 };
 use async_trait::async_trait;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand, CommitToolCommand,
     CreateRequirementSurveyCommand, CreateRunCommand, GetEventCursorCommand, GetRunCommand,
@@ -125,7 +125,7 @@ impl LocalAgentProfile for BlockingMixedProfile {
 
 #[tokio::test]
 async fn events_wake_on_committed_claim_while_model_is_still_running() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = Arc::new(LocalAgentRuntime::new(storage));
     runtime.initialize("user-1").await.unwrap();
     runtime
@@ -273,7 +273,7 @@ impl LocalToolExecutor for ReadFile {
 #[tokio::test]
 async fn coordinator_rejects_requests_for_a_different_active_account() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -358,7 +358,7 @@ async fn coordinator_rejects_requests_for_a_different_active_account() {
 #[tokio::test]
 async fn coordinator_rejects_external_commits_for_host_owned_tools() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -493,7 +493,7 @@ async fn coordinator_rejects_external_commits_for_host_owned_tools() {
 #[tokio::test]
 async fn coordinator_drains_model_tool_model_without_polling() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

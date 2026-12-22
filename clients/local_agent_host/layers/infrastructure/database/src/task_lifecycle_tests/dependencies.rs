@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn terminal_runs_unlock_or_block_the_remaining_dag() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -43,7 +43,7 @@ async fn terminal_runs_unlock_or_block_the_remaining_dag() {
 
 #[tokio::test]
 async fn generic_run_cancellation_reconciles_its_task_graph() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -81,7 +81,7 @@ async fn generic_run_cancellation_reconciles_its_task_graph() {
 
 #[tokio::test]
 async fn dependent_task_receives_only_user_visible_prerequisite_results() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut context_graph = graph();
@@ -171,7 +171,7 @@ async fn dependent_task_receives_only_user_visible_prerequisite_results() {
 
 #[tokio::test]
 async fn existing_task_ids_preserve_cross_graph_dependency_execution_and_context() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let task = |task_id: &str, prerequisites: Value| LocalTaskSpec {
@@ -252,7 +252,7 @@ async fn existing_task_ids_preserve_cross_graph_dependency_execution_and_context
 
 #[tokio::test]
 async fn root_task_receives_graph_context_without_rewriting_its_prompt() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -283,7 +283,7 @@ async fn root_task_receives_graph_context_without_rewriting_its_prompt() {
 
 #[tokio::test]
 async fn completed_external_dependencies_are_ready_on_creation_and_old_pending_is_owner_scoped() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     for owner in ["user-1", "user-2"] {
         let mut source = graph();
         source.graph_id = format!("source-{owner}");
@@ -296,7 +296,7 @@ async fn completed_external_dependencies_are_ready_on_creation_and_old_pending_i
             .await
             .unwrap();
         // Isolated fixture terminal state; never used on the real database.
-        sqlx::query("UPDATE local_tasks SET status='succeeded' WHERE task_id=?")
+        sqlx::query("UPDATE local_tasks SET status='succeeded' WHERE task_id=$1")
             .bind(&source.tasks[0].task_id)
             .execute(&storage.pool)
             .await
@@ -314,7 +314,7 @@ async fn completed_external_dependencies_are_ready_on_creation_and_old_pending_i
             .await
             .unwrap();
         assert_eq!(created.tasks[0].status, LocalTaskStatus::Ready);
-        sqlx::query("UPDATE local_tasks SET status='pending' WHERE task_id=?")
+        sqlx::query("UPDATE local_tasks SET status='pending' WHERE task_id=$1")
             .bind(&dependent.tasks[0].task_id)
             .execute(&storage.pool)
             .await

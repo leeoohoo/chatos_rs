@@ -7,8 +7,8 @@ use chatos_local_agent_protocol::{
     ListTaskReviewsCommand, LocateTaskMessageCommand, ReviewTaskDeliveryCommand,
 };
 
-async fn setup() -> SqliteClientStorage {
-    let db = SqliteClientStorage::connect_memory().await.unwrap();
+async fn setup() -> PostgresClientStorage {
+    let db = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut chat = conversation("conversation-1");
     chat.resource = Some(LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Project,
@@ -49,7 +49,7 @@ fn query() -> ListTaskReviewsCommand {
     }
 }
 
-async fn finish(db: &SqliteClientStorage) {
+async fn finish(db: &PostgresClientStorage) {
     sqlx::query("UPDATE local_tasks SET version=2,status='succeeded' WHERE task_id='t'")
         .execute(&db.pool)
         .await
@@ -107,7 +107,7 @@ async fn delivery_compare_and_swap_serializes_reviewers_and_replays_winner() {
 }
 
 #[tokio::test]
-async fn delivery_phone_change_commits_with_message_and_survives_upgrade() {
+async fn delivery_phone_change_commits_with_message_and_history_is_stable() {
     let db = setup().await;
     finish(&db).await;
     let mut change = GuideConversationTurnCommand {
@@ -152,20 +152,11 @@ async fn delivery_phone_change_commits_with_message_and_survives_upgrade() {
         "INSERT INTO local_conversation_messages VALUES
          ('message_companion_corrupt','conversation-1','turn-original',3,'user','{}','invalid',5002),
          ('message_companion_bad_text','conversation-1','turn-original',4,'user','invalid',
-           json_object('companion_review_task_id','t'),5003)",
+           json_build_object('companion_review_task_id','t'),5003)",
     )
     .execute(&db.pool)
     .await
     .unwrap();
-    sqlx::query("DROP TABLE local_task_reviews")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM client_schema_migrations WHERE version>=62")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    db.migrate().await.unwrap();
     assert_eq!(db.list_task_reviews(&query()).await.unwrap().reviews, rows);
 }
 

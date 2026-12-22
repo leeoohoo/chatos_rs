@@ -44,7 +44,7 @@ impl HostRequestFailure {
 
 pub(crate) struct ManagedHost {
     pub(super) child: Child,
-    pub(super) input: ChildStdin,
+    input: Option<ChildStdin>,
     output: ChildStdout,
     pub(super) owner_user_id: String,
     pub(super) scheduler: Option<LocalAgentHostSchedulerSnapshot>,
@@ -61,7 +61,7 @@ impl ManagedHost {
     ) -> Self {
         Self {
             child,
-            input,
+            input: Some(input),
             output,
             owner_user_id,
             scheduler: None,
@@ -139,7 +139,11 @@ async fn request_with_timeout(
     timeout(duration, async {
         let body = serde_json::to_vec(&request)
             .map_err(|error| HostRequestFailure::rejected(None, error.to_string()))?;
-        write_message(&mut host.input, &body)
+        let input = host
+            .input
+            .as_mut()
+            .ok_or_else(|| HostRequestFailure::fatal("Host input closed"))?;
+        write_message(input, &body)
             .await
             .map_err(HostRequestFailure::fatal)?;
         let response_body = read_message(&mut host.output)
@@ -172,7 +176,9 @@ async fn request_with_timeout(
 }
 
 pub(super) async fn terminate(host: &mut ManagedHost) {
-    let _ = host.input.shutdown().await;
+    // ChildStdin::shutdown can finish without closing the OS pipe. EOF lets
+    // the Host release its PostgreSQL lease before the termination deadline.
+    drop(host.input.take());
     if timeout(TERMINATION_TIMEOUT, host.child.wait())
         .await
         .is_err()

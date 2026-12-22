@@ -1,5 +1,5 @@
 async fn increment_conversation_version(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     expected_version: u64,
     now_unix_ms: i64,
@@ -8,8 +8,8 @@ async fn increment_conversation_version(
         ClientStorageError::InvalidState("conversation version exceeds i64".to_string())
     })?;
     let updated = sqlx::query(
-        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-         WHERE conversation_id = ? AND version = ?",
+        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+         WHERE conversation_id = $2 AND version = $3",
     )
     .bind(now_unix_ms)
     .bind(conversation_id)
@@ -26,7 +26,7 @@ async fn increment_conversation_version(
 }
 
 pub(super) async fn build_update(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     turn_id: &str,
     message_id: Option<&str>,
@@ -40,7 +40,7 @@ pub(super) async fn build_update(
     let turn = sqlx::query(
         "SELECT turn_id, conversation_id, user_message_id, run_id, status, \
          created_at_unix_ms, updated_at_unix_ms FROM local_conversation_turns \
-         WHERE turn_id = ? AND conversation_id = ?",
+         WHERE turn_id = $1 AND conversation_id = $2",
     )
     .bind(turn_id)
     .bind(conversation_id)
@@ -54,7 +54,7 @@ pub(super) async fn build_update(
         let message = sqlx::query(
             "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json, \
              metadata_json, created_at_unix_ms FROM local_conversation_messages \
-             WHERE message_id = ? AND turn_id = ? AND conversation_id = ?",
+             WHERE message_id = $1 AND turn_id = $2 AND conversation_id = $3",
         )
         .bind(id)
         .bind(turn_id)
@@ -68,8 +68,8 @@ pub(super) async fn build_update(
         let attachments = sqlx::query(
             "SELECT attachment_id, conversation_id, turn_id, message_id, ordinal, display_name, \
              media_type, byte_size, sha256, authorized_local_ref, metadata_json, created_at_unix_ms \
-             FROM local_conversation_message_attachments WHERE message_id = ? \
-             AND turn_id = ? AND conversation_id = ? ORDER BY ordinal",
+             FROM local_conversation_message_attachments WHERE message_id = $1 \
+             AND turn_id = $2 AND conversation_id = $3 ORDER BY ordinal",
         )
         .bind(id)
         .bind(turn_id)

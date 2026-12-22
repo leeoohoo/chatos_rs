@@ -3,7 +3,7 @@
 
 use chatos_ai_runtime::device_models::DeviceModel;
 use chatos_local_agent_host::{
-    infrastructure::SqliteClientStorage, LocalModelConfigSnapshot, LocalModelConfigSnapshotStore,
+    infrastructure::PostgresClientStorage, LocalModelConfigSnapshot, LocalModelConfigSnapshotStore,
 };
 use chatos_local_agent_ports::IdempotentCommand;
 use chatos_memory_core::Scope;
@@ -149,7 +149,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
     let base = catalog["baseURL"].as_str().unwrap();
     assert!(base.ends_with("/v1"));
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("agent.sqlite");
+    let file = dir.path().join("agent.pgstore");
     let scope = Scope {
         thread: "client-agent:agent:a".into(),
         agent: "a".into(),
@@ -158,7 +158,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
     let model_id = format!("device-{}.{}", "a".repeat(64), "b".repeat(64));
     let variable = format!("CHATOS_LOCAL_AGENT_MODEL_DEVICE_{}", "A".repeat(64));
     {
-        let store = SqliteClientStorage::connect_file(&file).await.unwrap();
+        let store = PostgresClientStorage::connect_local(&file).await.unwrap();
         let mut snapshot:LocalModelConfigSnapshot=serde_json::from_value(json!({
             "owner_user_id":"account","model_config_ref":model_id,"model_config_revision":"pinned",
             "model_capability_revision":"device-v2-0","credential_ref":format!("env:{variable}"),
@@ -255,7 +255,7 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         .unwrap()
         .unwrap();
     assert!(status.success());
-    let store = SqliteClientStorage::connect_file(&file).await.unwrap();
+    let store = PostgresClientStorage::connect_local(&file).await.unwrap();
     let db = store.device_memory("account", "chatos").await.unwrap();
     let result = db
         .compose(
@@ -273,8 +273,26 @@ async fn real_host_discovers_id_only_model_then_summarizes_with_pinned_revision(
         .await
         .unwrap();
     assert_eq!(result.blocks[0].text, "device summary");
-    assert!(!std::fs::read(file)
-        .unwrap()
-        .windows(KEY.len())
-        .any(|w| w == KEY.as_bytes()));
+    // Scan all persisted rows in the isolated Host schema for the synthetic key.
+    let lease = chatos_desktop_postgres::DatabaseLease::acquire().unwrap();
+    let pool = sqlx::PgPool::connect(&lease.url().unwrap()).await.unwrap();
+    let schema = chatos_desktop_postgres::schema_name(&file).unwrap();
+    let tables = sqlx::query_scalar::<_, String>(
+        "SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname = $1",
+    )
+    .bind(&schema)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(!tables.is_empty());
+    for table in tables {
+        let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS(SELECT FROM {schema}.{table} t WHERE strpos(to_jsonb(t)::text, $1) > 0)"
+        )))
+        .bind(KEY)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!found, "model key persisted in {table}");
+    }
 }

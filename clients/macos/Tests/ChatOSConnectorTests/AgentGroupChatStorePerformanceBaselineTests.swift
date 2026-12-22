@@ -65,7 +65,7 @@ final class AgentGroupChatStorePerformanceBaselineTests: XCTestCase {
 
     private func makeFixture() async throws -> Fixture {
         let url = databaseURL()
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let agents = try await (0..<20).asyncMap { index in
             try await store.createAgent(
                 ownerUserID: Self.ownerUserID,
@@ -234,7 +234,7 @@ final class AgentGroupChatStorePerformanceBaselineTests: XCTestCase {
 
         for _ in 0..<repetitions {
             let (store, openDuration) = try await elapsedMilliseconds {
-                try SQLiteAgentGroupChatStore(databaseURL: fixture.databaseURL)
+                try PostgresAgentGroupChatStore(databaseURL: fixture.databaseURL)
             }
             openStoreMilliseconds.append(openDuration)
 

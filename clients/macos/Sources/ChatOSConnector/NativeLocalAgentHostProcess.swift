@@ -71,7 +71,7 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
         let database = configuration.databaseURL.standardizedFileURL
         guard database.isFileURL else {
             throw NativeLocalAgentHostError.invalidConfiguration(
-                "Local Agent Host database must be a local file."
+                "Local Agent Host storage requires a local path."
             )
         }
         try FileManager.default.createDirectory(
@@ -177,14 +177,24 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
 
     /// Stops the child and waits for the operating system to release process-owned resources.
     ///
-    /// In particular, the Local Agent Host owns an advisory lock beside its SQLite database.
+    /// In particular, the Local Agent Host owns a lock in its local attachment directory.
     /// Starting its replacement immediately after `Process.terminate()` can race that lock and
     /// make the replacement fail with `WouldBlock`. This method runs only from a detached
     /// lifecycle transition, so the short bounded wait never blocks the main actor.
     func terminateAndWait() {
         let processIdentifier = process.processIdentifier
-        terminate()
-        let gracefulDeadline = ContinuousClock.now.advanced(by: .milliseconds(100))
+        process.terminationHandler = nil
+        closeResources()
+        // Let EOF end the process and release the database lease on a normal stop.
+        // Share one bounded window between EOF and SIGTERM so a suspended
+        // Host cannot block an account switch for a full shutdown timeout.
+        let started = ContinuousClock.now
+        let eofDeadline = started.advanced(by: .milliseconds(125))
+        while process.isRunning, ContinuousClock.now < eofDeadline {
+            usleep(10_000)
+        }
+        if process.isRunning { process.terminate() }
+        let gracefulDeadline = started.advanced(by: .milliseconds(170))
         while process.isRunning, ContinuousClock.now < gracefulDeadline {
             usleep(10_000)
         }
@@ -669,7 +679,10 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
     static func safeEnvironment(
         credentialEnvironment: [String: String]
     ) -> [String: String] {
-        let allowed = ["HOME", "LANG", "LC_ALL", "PATH", "SHELL", "TMPDIR", "USER"]
+        var allowed = ["HOME", "LANG", "LC_ALL", "PATH", "SHELL", "TMPDIR", "USER"]
+        #if DEBUG
+        allowed += ["CHATOS_POSTGRES_HOME", "CHATOS_POSTGRES_ROOT"]
+        #endif
         let source = ProcessInfo.processInfo.environment
         var environment = Dictionary(uniqueKeysWithValues: allowed.compactMap { key in
             source[key].map { (key, $0) }

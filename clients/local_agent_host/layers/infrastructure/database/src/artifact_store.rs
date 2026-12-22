@@ -3,7 +3,7 @@
 
 use super::{
     ClientStorageError, IdempotentCommand, LocalAgentArtifactStore, LocalAgentArtifactWrite,
-    SqliteClientStorage, SqliteResultExt,
+    PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
@@ -22,7 +22,7 @@ const ARTIFACT_SELECT: &str = "SELECT artifact_id, owner_user_id, name, mime_typ
      created_at_unix_ms, updated_at_unix_ms FROM local_agent_artifacts";
 
 #[async_trait]
-impl LocalAgentArtifactStore for SqliteClientStorage {
+impl LocalAgentArtifactStore for PostgresClientStorage {
     async fn create_artifact(
         &self,
         command: &IdempotentCommand,
@@ -57,7 +57,7 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
                 return Err(error);
             }
         };
-        if let Err(error) = Self::begin_immediate(&mut database).await {
+        if let Err(error) = Self::begin_write(&mut database).await {
             if let Some(path) = prepared_path.take() {
                 let _ = tokio::fs::remove_file(path).await;
             }
@@ -69,9 +69,9 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
                 return Ok(replay);
             }
             if let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{ARTIFACT_SELECT} WHERE owner_user_id = ? AND artifact_id = (\
+                "{ARTIFACT_SELECT} WHERE owner_user_id = $1 AND artifact_id = (\
                  SELECT artifact_id FROM local_agent_artifacts \
-                 WHERE owner_user_id = ? AND idempotency_key = ?)"
+                 WHERE owner_user_id = $2 AND idempotency_key = $3)"
             )))
             .bind(&write.artifact.owner_user_id)
             .bind(&write.artifact.owner_user_id)
@@ -111,7 +111,7 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
                 "INSERT INTO local_agent_artifacts(\
                    owner_user_id, artifact_id, idempotency_key, name, mime_type, size, sha256, \
                    relative_path, created_at_unix_ms, updated_at_unix_ms\
-                 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(&write.artifact.owner_user_id)
             .bind(&write.artifact.artifact_id)
@@ -160,9 +160,9 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
             (before_updated_at_unix_ms, before_artifact_id)
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{ARTIFACT_SELECT} WHERE owner_user_id = ? AND \
-                 (updated_at_unix_ms < ? OR (updated_at_unix_ms = ? AND artifact_id < ?)) \
-                 ORDER BY updated_at_unix_ms DESC, artifact_id DESC LIMIT ?"
+                "{ARTIFACT_SELECT} WHERE owner_user_id = $1 AND \
+                 (updated_at_unix_ms < $2 OR (updated_at_unix_ms = $3 AND artifact_id < $4)) \
+                 ORDER BY updated_at_unix_ms DESC, artifact_id DESC LIMIT $5"
             )))
             .bind(owner_user_id)
             .bind(updated_at)
@@ -174,8 +174,8 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
             .db()?
         } else {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{ARTIFACT_SELECT} WHERE owner_user_id = ? \
-                 ORDER BY updated_at_unix_ms DESC, artifact_id DESC LIMIT ?"
+                "{ARTIFACT_SELECT} WHERE owner_user_id = $1 \
+                 ORDER BY updated_at_unix_ms DESC, artifact_id DESC LIMIT $2"
             )))
             .bind(owner_user_id)
             .bind(fetch_limit)
@@ -204,7 +204,7 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
     ) -> Result<Option<Vec<u8>>, ClientStorageError> {
         let row = sqlx::query(
             "SELECT relative_path, size, sha256 FROM local_agent_artifacts \
-             WHERE owner_user_id = ? AND artifact_id = ?",
+             WHERE owner_user_id = $1 AND artifact_id = $2",
         )
         .bind(owner_user_id)
         .bind(artifact_id)
@@ -234,7 +234,7 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
     ) -> Result<Option<LocalAgentArtifactFile>, ClientStorageError> {
         let row = sqlx::query(
             "SELECT relative_path, size, sha256 FROM local_agent_artifacts \
-             WHERE owner_user_id = ? AND artifact_id = ?",
+             WHERE owner_user_id = $1 AND artifact_id = $2",
         )
         .bind(owner_user_id)
         .bind(artifact_id)
@@ -278,14 +278,14 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<(), ClientStorageError> {
         let mut database = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut database).await?;
+        Self::begin_write(&mut database).await?;
         let result = async {
             if Self::replay::<()>(&mut database, command).await?.is_some() {
                 return Ok(None);
             }
             let relative_path: Option<String> = sqlx::query_scalar(
                 "SELECT relative_path FROM local_agent_artifacts \
-                 WHERE owner_user_id = ? AND artifact_id = ?",
+                 WHERE owner_user_id = $1 AND artifact_id = $2",
             )
             .bind(owner_user_id)
             .bind(artifact_id)
@@ -295,7 +295,7 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
             let relative_path = relative_path
                 .ok_or_else(|| ClientStorageError::NotFound(artifact_id.to_string()))?;
             sqlx::query(
-                "DELETE FROM local_agent_artifacts WHERE owner_user_id = ? AND artifact_id = ?",
+                "DELETE FROM local_agent_artifacts WHERE owner_user_id = $1 AND artifact_id = $2",
             )
             .bind(owner_user_id)
             .bind(artifact_id)
@@ -318,9 +318,7 @@ impl LocalAgentArtifactStore for SqliteClientStorage {
     }
 }
 
-fn decode_artifact(
-    row: &sqlx::sqlite::SqliteRow,
-) -> Result<LocalAgentArtifact, ClientStorageError> {
+fn decode_artifact(row: &sqlx::postgres::PgRow) -> Result<LocalAgentArtifact, ClientStorageError> {
     let size: i64 = row.try_get("size").db()?;
     Ok(LocalAgentArtifact {
         artifact_id: row.try_get("artifact_id").db()?,
@@ -351,13 +349,13 @@ fn safe_artifact_path(root: &Path, relative_path: &str) -> Result<PathBuf, Clien
 }
 
 async fn existing_artifact(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     write: &LocalAgentArtifactWrite,
 ) -> Result<Option<LocalAgentArtifact>, ClientStorageError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{ARTIFACT_SELECT} WHERE owner_user_id = ? AND artifact_id = (\
+        "{ARTIFACT_SELECT} WHERE owner_user_id = $1 AND artifact_id = (\
          SELECT artifact_id FROM local_agent_artifacts \
-         WHERE owner_user_id = ? AND idempotency_key = ?)"
+         WHERE owner_user_id = $2 AND idempotency_key = $3)"
     )))
     .bind(&write.artifact.owner_user_id)
     .bind(&write.artifact.owner_user_id)
@@ -615,5 +613,5 @@ fn has_private_permissions(_metadata: &Metadata) -> bool {
 
 fn to_i64(value: u64, field: &str) -> Result<i64, ClientStorageError> {
     i64::try_from(value)
-        .map_err(|_| ClientStorageError::InvalidState(format!("{field} exceeds SQLite range")))
+        .map_err(|_| ClientStorageError::InvalidState(format!("{field} exceeds PostgreSQL range")))
 }

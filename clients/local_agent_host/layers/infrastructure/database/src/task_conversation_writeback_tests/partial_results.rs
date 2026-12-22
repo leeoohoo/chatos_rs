@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn failed_branch_reports_partial_success_and_blocked_dependents_then_retry_generation() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let turn = create_callback_conversation(
@@ -135,7 +135,7 @@ async fn failed_branch_reports_partial_success_and_blocked_dependents_then_retry
 
 #[tokio::test]
 async fn graph_summary_surfaces_active_blocker_then_writes_one_terminal_summary() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let turn = create_callback_conversation(
@@ -210,7 +210,7 @@ async fn graph_summary_surfaces_active_blocker_then_writes_one_terminal_summary(
 
 #[tokio::test]
 async fn cancelling_multi_task_graph_writes_only_one_cancelled_summary() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let turn = create_callback_conversation(

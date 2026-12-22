@@ -1,3 +1,4 @@
+use crate::postgres::{params, OptionalExtension};
 use crate::{
     authentication::AuthenticationManager,
     host_lifecycle::validate_owner,
@@ -5,7 +6,6 @@ use crate::{
     project_run::{ProjectRunManager, ProjectRunPreferencesStore},
     workspace_index::open_project_registry,
 };
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use std::{
     path::Path,
@@ -48,7 +48,7 @@ pub(crate) async fn remove_local_project(
         recover_project_creations(&data_directory, &owner)?;
         let database = data_directory
             .join("NativeConnector")
-            .join("Projects.sqlite3");
+            .join("Projects.pgstore");
         remove_registry_record(&database, &owner, &project)
     })
     .await
@@ -80,13 +80,11 @@ fn remove_registry_record(
     project_id: &str,
 ) -> Result<(i64, i64), String> {
     let mut connection = open_project_registry(database_path)?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| removal_error())?;
+    let transaction = connection.transaction().map_err(|_| removal_error())?;
     let record = transaction
         .query_row(
             "SELECT revision, status, updated_at_unix_ms FROM local_project_records \
-             WHERE owner_user_id = ?1 AND id = ?2",
+             WHERE owner_user_id = $1 AND id = $2",
             params![owner_user_id, project_id],
             |row| {
                 Ok((
@@ -104,9 +102,9 @@ fn remove_registry_record(
     let updated_at = now_unix_ms().max(record.2.saturating_add(1));
     let updated = transaction
         .execute(
-            "UPDATE local_project_records SET status = 'removed', revision = ?1, \
-             updated_at_unix_ms = ?2 WHERE owner_user_id = ?3 AND id = ?4 \
-             AND revision = ?5 AND status != 'removed'",
+            "UPDATE local_project_records SET status = 'removed', revision = $1, \
+             updated_at_unix_ms = $2 WHERE owner_user_id = $3 AND id = $4 \
+             AND revision = $5 AND status != 'removed'",
             params![
                 registry_revision,
                 updated_at,
@@ -160,11 +158,11 @@ mod tests {
     #[test]
     fn removal_is_owner_revision_scoped_and_never_deletes_the_directory() {
         let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("Projects.sqlite3");
+        let database = directory.path().join("Projects.pgstore");
         let project_root = directory.path().join("project-root");
         fs::create_dir(&project_root).unwrap();
         fs::write(project_root.join("keep.txt"), "keep").unwrap();
-        let connection = rusqlite::Connection::open(&database).unwrap();
+        let connection = crate::postgres::Connection::open(&database).unwrap();
         connection.execute_batch(PROJECT_REGISTRY_SCHEMA).unwrap();
         connection
             .execute(
@@ -182,7 +180,7 @@ mod tests {
             (7, 8)
         );
 
-        let connection = rusqlite::Connection::open(&database).unwrap();
+        let connection = crate::postgres::Connection::open(&database).unwrap();
         let record = connection
             .query_row(
                 "SELECT revision, status FROM local_project_records \

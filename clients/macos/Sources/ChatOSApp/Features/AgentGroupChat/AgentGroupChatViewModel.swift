@@ -129,7 +129,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     let scheduler: LocalAgentGroupChatScheduler
     let builderService: LocalAgentBuilderService
     let projectsService: NativeLocalProjectsService
-    var openedStore: SQLiteAgentGroupChatStore?
+    var openedStore: PostgresAgentGroupChatStore?
     var schedulerTask: Task<Void, Never>?
     var schedulerNeedsAnotherPass = false
     var communicationSchedulerTask: Task<Void, Never>?
@@ -312,7 +312,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     private func reconcilePersistedSchedulerIssue(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         roomID: String?
     ) async throws {
         guard let issue = schedulerIssue else { return }
@@ -331,7 +331,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     private func startSupplementaryLoad(
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         room: ProjectAgentRoom?,
         agents: [LocalAgentProfile],
         messages: [ProjectAgentMessage],

@@ -2,7 +2,7 @@
 
 ## 本轮目标
 
-迁移 SQLite facade 中最后两段直接 `SELECT`：成员移除后的默认 Agent 替换读取，以及 direct room 的活跃成员路由读取。
+迁移存储层入口中最后两段直接 `SELECT`：成员移除后的默认 Agent 替换读取，以及 direct room 的活跃成员路由读取。
 
 ## 起始提交
 
@@ -18,7 +18,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentConversationRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 

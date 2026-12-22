@@ -35,7 +35,7 @@ fn restoration_promotes_existing_record_and_clear_keeps_pins() {
 #[test]
 fn store_rejects_a_non_file_database_destination() {
     let directory = tempfile::tempdir().unwrap();
-    fs::create_dir(directory.path().join("clipboard.sqlite3")).unwrap();
+    fs::create_dir(directory.path().join("clipboard.pgstore")).unwrap();
     assert!(ClipboardHistoryStore::open(directory.path().into()).is_err());
 }
 
@@ -43,9 +43,9 @@ fn store_rejects_a_non_file_database_destination() {
 #[test]
 fn store_rejects_a_database_symlink() {
     let directory = tempfile::tempdir().unwrap();
-    let target = directory.path().join("target.sqlite3");
+    let target = directory.path().join("target.pgstore");
     fs::write(&target, b"not a database").unwrap();
-    std::os::unix::fs::symlink(&target, directory.path().join("clipboard.sqlite3")).unwrap();
+    std::os::unix::fs::symlink(&target, directory.path().join("clipboard.pgstore")).unwrap();
     assert!(ClipboardHistoryStore::open(directory.path().into()).is_err());
 }
 

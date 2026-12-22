@@ -49,7 +49,7 @@ FinFlow 四节点图执行成功，但旧默认 `graph_summary` 主动过滤全�
 - 重放开始/终态不产生重复或状态降级；用户重试保留旧Run状态并生成新Run消息/新终态generation。
 - queued取消不得伪造started_at；依赖阻塞节点尚未执行，不可发开始。
 - 原 `graph_summary/milestones/all_tasks` 与旧payload兼容测试继续通过。
-- macOS 最新打包构建在 FinFlow Finance MVP进行实测，项目文件前后校验不变，SQLite只在新临时目录、虚构数据；记录真实Task图、开始事件、UI可见状态和最终完整交付，不能用旧构建或单Task烟测代替。
+- macOS 最新打包构建在 FinFlow Finance MVP进行实测，项目文件前后校验不变，只在新的临时目录使用虚构数据验证数据库；记录真实Task图、开始事件、UI可见状态和最终完整交付，不能用旧构建或单Task烟测代替。
 
 ## 实机发现：无依赖节点仍排队（尚未优化）
 

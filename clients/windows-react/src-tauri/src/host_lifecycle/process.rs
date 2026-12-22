@@ -170,6 +170,10 @@ fn configure_concurrency(command: &mut Command, concurrency: HostConcurrencyConf
 
 fn safe_environment(credential_environment: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     const ALLOWED: &[&str] = &[
+        #[cfg(debug_assertions)]
+        "CHATOS_POSTGRES_HOME",
+        #[cfg(debug_assertions)]
+        "CHATOS_POSTGRES_ROOT",
         "APPDATA",
         "ComSpec",
         "HOME",
@@ -258,7 +262,7 @@ mod tests {
             .map(std::path::PathBuf::from)
             .expect("CHATOS_LOCAL_AGENT_HOST_TEST_PATH");
         let directory = tempfile::tempdir().expect("temporary database directory");
-        let database = directory.path().join("agent.sqlite3");
+        let database = directory.path().join("agent.pgstore");
         let mut host = spawn_with_memory(
             &executable,
             &database,
@@ -310,7 +314,7 @@ mod tests {
             .map(std::path::PathBuf::from)
             .expect("CHATOS_LOCAL_AGENT_HOST_TEST_PATH");
         let directory = tempfile::tempdir().expect("temporary database directory");
-        let database = directory.path().join("agent.sqlite3");
+        let database = directory.path().join("agent.pgstore");
         let mut host = spawn_with_memory(
             &executable,
             &database,
@@ -374,7 +378,7 @@ mod tests {
             .map(std::path::PathBuf::from)
             .expect("CHATOS_LOCAL_AGENT_HOST_TEST_PATH");
         let directory = tempfile::tempdir().expect("temporary database directory");
-        let database = directory.path().join("agent.sqlite3");
+        let database = directory.path().join("agent.pgstore");
         let owner = "windows-integration-owner";
         let mut host = spawn_with_memory(
             &executable,

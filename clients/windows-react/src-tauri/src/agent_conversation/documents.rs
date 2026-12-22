@@ -55,14 +55,14 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| document_store_error())?;
         let binding = load_agent_communication_tool_binding(&transaction, owner_user_id, run_id)?;
         let existing = transaction
             .query_row(
                 "SELECT document_ref, name, title, size_bytes, sha256 \
                  FROM windows_agent_document_drafts \
-                 WHERE owner_user_id = ?1 AND run_id = ?2 AND request_key = ?3",
+                 WHERE owner_user_id = $1 AND run_id = $2 AND request_key = $3",
                 params![owner_user_id, run_id, request_key],
                 |row| {
                     Ok((
@@ -95,8 +95,8 @@ impl AgentConversationStore {
         }
         let (count, total_bytes): (i64, i64) = transaction
             .query_row(
-                "SELECT count(*), COALESCE(sum(size_bytes), 0) \
-                 FROM windows_agent_document_drafts WHERE owner_user_id = ?1 AND run_id = ?2",
+                "SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint \
+                 FROM windows_agent_document_drafts WHERE owner_user_id = $1 AND run_id = $2",
                 params![owner_user_id, run_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -117,7 +117,7 @@ impl AgentConversationStore {
                 owner_user_id, run_id, request_key, document_ref, name, title,
                 size_bytes, sha256, relative_path, status, created_at_unix_ms,
                 consumed_at_unix_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'available', ?10, NULL)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'available', $10, NULL)
             "#,
             params![
                 owner_user_id,
@@ -167,7 +167,7 @@ impl AgentConversationStore {
                          JOIN project_agent_deliveries delivery
                            ON delivery.owner_user_id = run.owner_user_id
                           AND delivery.id = run.delivery_id
-                         WHERE run.owner_user_id = ?1 AND run.run_id = ?2
+                         WHERE run.owner_user_id = $1 AND run.run_id = $2
                            AND delivery.message_id = attachment_ref.message_id
                        )
                 FROM windows_agent_chat_message_references message_ref
@@ -182,10 +182,10 @@ impl AgentConversationStore {
                  AND attachment.id = attachment_ref.attachment_id
                 JOIN project_agent_room_members member
                   ON member.owner_user_id = attachment_ref.owner_user_id
-                 AND member.room_id = attachment_ref.room_id AND member.agent_id = ?5
-                WHERE message_ref.owner_user_id = ?1 AND message_ref.run_id = ?2
-                  AND message_ref.message_ref = ?3
-                  AND attachment_ref.attachment_ref = ?4 AND member.status = 'active'
+                 AND member.room_id = attachment_ref.room_id AND member.agent_id = $5
+                WHERE message_ref.owner_user_id = $1 AND message_ref.run_id = $2
+                  AND message_ref.message_ref = $3
+                  AND attachment_ref.attachment_ref = $4 AND member.status = 'active'
                 "#,
                 params![
                     owner_user_id,
@@ -318,7 +318,7 @@ pub(super) fn persist_external_attachments(
                     owner_user_id, message_id, id, position, name, mime_type,
                     size_bytes, kind, origin, relative_path, sha256, sync_status,
                     source_document_ref
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
                           'local_only', NULL)
                 "#,
                 params![
@@ -353,7 +353,7 @@ pub(super) fn load_message_attachment_payloads(
     let mut statement = connection
         .prepare(
             "SELECT name, mime_type, size_bytes, kind, origin, relative_path, sha256 \
-             FROM project_agent_message_attachments WHERE owner_user_id = ?1 AND message_id = ?2 \
+             FROM project_agent_message_attachments WHERE owner_user_id = $1 AND message_id = $2 \
              ORDER BY position LIMIT 21",
         )
         .map_err(|_| document_store_error())?;
@@ -420,8 +420,8 @@ pub(super) fn load_document_drafts(
         let draft = connection
             .query_row(
                 "SELECT name, size_bytes, sha256, relative_path \
-                 FROM windows_agent_document_drafts WHERE owner_user_id = ?1 AND run_id = ?2 \
-                 AND document_ref = ?3 AND status = 'available'",
+                 FROM windows_agent_document_drafts WHERE owner_user_id = $1 AND run_id = $2 \
+                 AND document_ref = $3 AND status = 'available'",
                 params![owner_user_id, run_id, reference],
                 |row| {
                     Ok((
@@ -479,8 +479,8 @@ pub(super) fn persist_document_attachments(
                     owner_user_id, message_id, id, position, name, mime_type,
                     size_bytes, kind, origin, relative_path, sha256, sync_status,
                     source_document_ref
-                ) VALUES (?1, ?2, ?3, ?4, ?5, 'text/markdown; charset=utf-8',
-                          ?6, 'file', 'file', ?7, ?8, 'local_only', ?9)
+                ) VALUES ($1, $2, $3, $4, $5, 'text/markdown; charset=utf-8',
+                          $6, 'file', 'file', $7, $8, 'local_only', $9)
                 "#,
                 params![
                     owner_user_id,
@@ -501,8 +501,8 @@ pub(super) fn persist_document_attachments(
         }
         let changed = match connection.execute(
             "UPDATE windows_agent_document_drafts SET status = 'consumed', \
-                 consumed_at_unix_ms = ?1 WHERE owner_user_id = ?2 AND run_id = ?3 \
-                 AND document_ref = ?4 AND status = 'available'",
+                 consumed_at_unix_ms = $1 WHERE owner_user_id = $2 AND run_id = $3 \
+                 AND document_ref = $4 AND status = 'available'",
             params![now_unix_ms, owner_user_id, run_id, draft.reference],
         ) {
             Ok(changed) => changed,
@@ -541,7 +541,7 @@ pub(super) fn existing_document_references(
     let mut statement = connection
         .prepare(
             "SELECT source_document_ref FROM project_agent_message_attachments \
-             WHERE owner_user_id = ?1 AND message_id = ?2 ORDER BY position",
+             WHERE owner_user_id = $1 AND message_id = $2 ORDER BY position",
         )
         .map_err(|_| document_store_error())?;
     let rows = statement
@@ -561,13 +561,14 @@ pub(super) fn attachment_summaries_for_messages(
     if messages.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
-    let placeholders = std::iter::repeat_n("?", messages.len())
+    let placeholders = (2..=messages.len() + 1)
+        .map(|index| format!("${index}"))
         .collect::<Vec<_>>()
         .join(", ");
     let mut statement = connection
         .prepare(&format!(
             "SELECT message_id, id, name, mime_type, size_bytes, kind \
-             FROM project_agent_message_attachments WHERE owner_user_id = ? \
+             FROM project_agent_message_attachments WHERE owner_user_id = $1 \
              AND message_id IN ({placeholders}) ORDER BY message_id, position"
         ))
         .map_err(|_| document_store_error())?;
@@ -575,7 +576,7 @@ pub(super) fn attachment_summaries_for_messages(
         .chain(messages.iter().map(|(_, message_id)| message_id.clone()))
         .collect::<Vec<_>>();
     let rows = statement
-        .query_map(rusqlite::params_from_iter(parameters), |row| {
+        .query_map(crate::postgres::params_from_iter(parameters), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -602,10 +603,11 @@ pub(super) fn attachment_summaries_for_messages(
         connection
             .execute(
                 r#"
-                INSERT OR IGNORE INTO windows_agent_chat_attachment_references (
+                INSERT INTO windows_agent_chat_attachment_references (
                     owner_user_id, run_id, attachment_ref, room_id, message_id,
                     attachment_id, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT DO NOTHING
                 "#,
                 params![
                     owner_user_id,
@@ -622,7 +624,7 @@ pub(super) fn attachment_summaries_for_messages(
             .query_row(
                 "SELECT room_id, message_id, attachment_id \
                  FROM windows_agent_chat_attachment_references \
-                 WHERE owner_user_id = ?1 AND run_id = ?2 AND attachment_ref = ?3",
+                 WHERE owner_user_id = $1 AND run_id = $2 AND attachment_ref = $3",
                 params![owner_user_id, run_id, reference],
                 |row| {
                     Ok((

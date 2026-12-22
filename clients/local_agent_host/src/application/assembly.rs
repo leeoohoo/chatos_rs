@@ -436,7 +436,7 @@ mod tests {
     use super::*;
     use crate::LocalToolExecutor;
     use async_trait::async_trait;
-    use chatos_client_storage::SqliteClientStorage;
+    use chatos_client_storage::PostgresClientStorage;
     use chatos_local_agent_protocol::{LocalAgentToolInvocationRecord, LocalAgentToolOutcome};
 
     #[test]
@@ -506,7 +506,7 @@ mod tests {
     #[tokio::test]
     async fn assembles_both_profiles_and_tool_scheduler() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );
@@ -531,7 +531,7 @@ mod tests {
     #[tokio::test]
     async fn external_tool_worker_does_not_require_a_rust_tool_registry() {
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .expect("storage"),
         );

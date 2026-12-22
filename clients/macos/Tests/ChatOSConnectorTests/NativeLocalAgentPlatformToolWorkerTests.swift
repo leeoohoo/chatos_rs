@@ -213,14 +213,14 @@ final class NativeLocalAgentPlatformToolWorkerTests: XCTestCase {
         // An old model may mistake the legacy `common` field for a human summary.
         XCTAssertEqual(
             NativeLocalAgentTerminalCommandResolver.resolve([
-                "common": LocalAgentJSONValue.string("只读项目、系统临时 SQLite"),
+                "common": LocalAgentJSONValue.string("只读项目、系统临时 Postgres"),
                 "command": .string("python3 -B -m unittest discover -s tests"),
             ]),
             "python3 -B -m unittest discover -s tests"
         )
         XCTAssertEqual(
             NativeLocalAgentTerminalCommandResolver.resolve([
-                "common": NativeJSONValue.string("只读项目、系统临时 SQLite"),
+                "common": NativeJSONValue.string("只读项目、系统临时 Postgres"),
                 "command": .string("python3 -B -m unittest discover -s tests"),
             ]),
             "python3 -B -m unittest discover -s tests"

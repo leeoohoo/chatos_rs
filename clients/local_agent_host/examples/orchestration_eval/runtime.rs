@@ -4,7 +4,7 @@ use chatos_ai_runtime::{
 };
 use chatos_local_agent_host::{
     application::{skill_model_tools, task_model_tools, LocalAgentRuntime},
-    infrastructure::SqliteClientStorage,
+    infrastructure::PostgresClientStorage,
     ChatosAiRuntimeStepExecutor, ControlPlaneLocalAiStepPlanner, DurableAiProfile,
     ExecutedLocalAiStep, LocalAiStepExecutor, LocalAiStepPlanner, LocalControlPlaneSnapshot,
     LocalSkillToolExecutor, LocalTaskToolExecutor, LocalToolRegistry, LocalToolScheduler,
@@ -226,7 +226,7 @@ impl Session {
             return Err("invalid_eval_snapshot_profiles".into());
         }
         let storage = Arc::new(
-            SqliteClientStorage::connect_memory()
+            PostgresClientStorage::connect_isolated()
                 .await
                 .map_err(|e| e.to_string())?,
         );

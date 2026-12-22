@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{task_store::SCOPED_TASK_SELECT, ClientStorageError, SqliteResultExt};
+use super::{task_store::SCOPED_TASK_SELECT, ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::CreateTaskGraphCommand;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 use std::collections::HashSet;
 
 /// Recheck stop-before-replace under the graph creation write transaction.
 /// The earlier application check alone can race a user retry of the old task.
 pub(super) async fn validate_stopped_sources(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph: &CreateTaskGraphCommand,
 ) -> Result<(), ClientStorageError> {
-    let query = format!("{SCOPED_TASK_SELECT} AND t.task_id = ?");
+    let query = format!("{SCOPED_TASK_SELECT} AND t.task_id = $5");
     for task in &graph.tasks {
         let Some(value) = task.input.get("supersedes_task_ids") else {
             continue;
@@ -66,7 +66,7 @@ pub(super) async fn validate_stopped_sources(
 /// Task Graph. `supersedes_task_ids` remains the forward, immutable intent;
 /// `replacement_task_ids_json` is the query index on each historical Task.
 pub(super) async fn link_replacements(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph: &CreateTaskGraphCommand,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -81,14 +81,14 @@ pub(super) async fn link_replacements(
         for old_task_id in superseded.iter().filter_map(serde_json::Value::as_str) {
             let row = sqlx::query(
                 "SELECT t.replacement_task_ids_json, \
-                        COALESCE(json_extract(t.input_json, '$.source_conversation_id'), \
+                        COALESCE(payload_field(t.input_json, '$.source_conversation_id'), \
                                  source_turn.conversation_id) AS source_conversation_id \
                  FROM local_tasks t \
                  JOIN local_task_graphs g ON g.graph_id = t.graph_id \
                  LEFT JOIN local_conversation_turns source_turn \
                    ON g.source_entity_type = 'conversation_turn' \
                   AND source_turn.turn_id = g.source_entity_id \
-                 WHERE t.task_id = ? AND g.owner_user_id = ?",
+                 WHERE t.task_id = $1 AND g.owner_user_id = $2",
             )
             .bind(old_task_id)
             .bind(&graph.owner_user_id)
@@ -103,8 +103,8 @@ pub(super) async fn link_replacements(
                 ids.push(replacement.task_id.clone());
                 ids.sort();
                 sqlx::query(
-                    "UPDATE local_tasks SET replacement_task_ids_json = ?, \
-                     version = version + 1, updated_at_unix_ms = ? WHERE task_id = ?",
+                    "UPDATE local_tasks SET replacement_task_ids_json = $1, \
+                     version = version + 1, updated_at_unix_ms = $2 WHERE task_id = $3",
                 )
                 .bind(serde_json::to_string(&ids)?)
                 .bind(now_unix_ms)
@@ -119,10 +119,10 @@ pub(super) async fn link_replacements(
             {
                 let deleted = sqlx::query(
                     "DELETE FROM local_conversation_messages \
-                     WHERE conversation_id = ? \
-                       AND json_extract(metadata_json, '$.kind') = 'task_execution_callback' \
-                       AND json_extract(metadata_json, '$.task_runner_async.event') = 'task.cancelled' \
-                       AND json_extract(metadata_json, '$.task_runner_async.task_id') = ?",
+                     WHERE conversation_id = $1 \
+                       AND payload_field(metadata_json, '$.kind') = 'task_execution_callback' \
+                       AND payload_field(metadata_json, '$.task_runner_async.event') = 'task.cancelled' \
+                       AND payload_field(metadata_json, '$.task_runner_async.task_id') = $2",
                 )
                 .bind(&conversation_id)
                 .bind(old_task_id)
@@ -132,7 +132,7 @@ pub(super) async fn link_replacements(
                 if deleted.rows_affected() > 0 {
                     sqlx::query(
                         "UPDATE local_conversations SET version = version + 1, \
-                         updated_at_unix_ms = ? WHERE conversation_id = ?",
+                         updated_at_unix_ms = $1 WHERE conversation_id = $2",
                     )
                     .bind(now_unix_ms)
                     .bind(conversation_id)
@@ -147,7 +147,7 @@ pub(super) async fn link_replacements(
 }
 
 pub(super) async fn validate_replacement_tasks(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     task_id: &str,
     replacement_task_ids: &[String],
@@ -161,7 +161,7 @@ pub(super) async fn validate_replacement_tasks(
         let exists: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM local_tasks task \
              JOIN local_task_graphs graph ON graph.graph_id = task.graph_id \
-             WHERE task.task_id = ? AND graph.owner_user_id = ?",
+             WHERE task.task_id = $1 AND graph.owner_user_id = $2",
         )
         .bind(replacement_task_id)
         .bind(owner_user_id)

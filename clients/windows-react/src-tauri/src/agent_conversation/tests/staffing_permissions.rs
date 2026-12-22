@@ -97,7 +97,7 @@ fn direct_staffing_creation_is_permission_bound_idempotent_and_profile_only() {
     let created: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM local_agent_profiles WHERE owner_user_id = 'alice' \
-                 AND id = ?1 AND status = 'active')",
+                 AND id = $1 AND status = 'active')",
             params![created_agent_id],
             |row| row.get(0),
         )
@@ -105,7 +105,7 @@ fn direct_staffing_creation_is_permission_bound_idempotent_and_profile_only() {
     let direct_member_count: i64 = connection
         .query_row(
             "SELECT count(*) FROM project_agent_room_members WHERE owner_user_id = 'alice' \
-                 AND room_id = ?1 AND status = 'active'",
+                 AND room_id = $1 AND status = 'active'",
             params![room.id],
             |row| row.get(0),
         )

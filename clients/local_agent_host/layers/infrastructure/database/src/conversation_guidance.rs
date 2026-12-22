@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, SqliteResultExt};
+use super::{ClientStorageError, PgResultExt};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 pub(crate) async fn attach_pending_guidance_to_claim(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
     run_version: u64,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
     let rows = sqlx::query(
         "SELECT message_id, payload_json FROM local_conversation_guidance \
-         WHERE run_id = ? AND delivered_run_version IS NULL \
+         WHERE run_id = $1 AND delivered_run_version IS NULL \
          ORDER BY created_at_unix_ms, message_id",
     )
     .bind(run_id)
@@ -32,7 +32,7 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     }
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT continuation_input_json FROM local_agent_runs \
-         WHERE run_id = ? AND status = 'model_running' AND version = ?",
+         WHERE run_id = $1 AND status = 'model_running' AND version = $2",
     )
     .bind(run_id)
     .bind(run_version as i64)
@@ -42,8 +42,8 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     .flatten();
     let continuation = merge_guidance(existing.as_deref(), guidance)?;
     let updated = sqlx::query(
-        "UPDATE local_agent_runs SET continuation_input_json = ? \
-         WHERE run_id = ? AND status = 'model_running' AND version = ?",
+        "UPDATE local_agent_runs SET continuation_input_json = $1 \
+         WHERE run_id = $2 AND status = 'model_running' AND version = $3",
     )
     .bind(serde_json::to_string(&continuation)?)
     .bind(run_id)
@@ -58,8 +58,8 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     }
     for message_id in message_ids {
         let delivered = sqlx::query(
-            "UPDATE local_conversation_guidance SET delivered_run_version = ?, \
-             delivered_at_unix_ms = ? WHERE message_id = ? AND delivered_run_version IS NULL",
+            "UPDATE local_conversation_guidance SET delivered_run_version = $1, \
+             delivered_at_unix_ms = $2 WHERE message_id = $3 AND delivered_run_version IS NULL",
         )
         .bind(run_version as i64)
         .bind(now_unix_ms)

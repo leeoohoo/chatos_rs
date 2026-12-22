@@ -1,5 +1,5 @@
 pub(super) async fn reconcile_task_after_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -22,9 +22,9 @@ pub(super) async fn reconcile_task_after_run(
         return Ok(());
     };
     let updated = sqlx::query(
-        "UPDATE local_tasks SET status = ?, terminal_run_id = ?, active_run_id = NULL, version = version + 1, \
-         updated_at_unix_ms = ? WHERE task_id = ? AND status IN ('ready','running') \
-         AND active_run_id = ?",
+        "UPDATE local_tasks SET status = $1, terminal_run_id = $2, active_run_id = NULL, version = version + 1, \
+         updated_at_unix_ms = $3 WHERE task_id = $4 AND status IN ('ready','running') \
+         AND active_run_id = $5",
     )
     .bind(task_status.as_str())
     .bind(&run.run_id)
@@ -48,18 +48,19 @@ pub(super) async fn reconcile_task_after_run(
         )
         .await?;
     }
-    let graph_id: String = sqlx::query_scalar("SELECT graph_id FROM local_tasks WHERE task_id = ?")
-        .bind(&run.owner_entity_id)
-        .fetch_one(&mut *connection)
-        .await
-        .db()?;
+    let graph_id: String =
+        sqlx::query_scalar("SELECT graph_id FROM local_tasks WHERE task_id = $1")
+            .bind(&run.owner_entity_id)
+            .fetch_one(&mut *connection)
+            .await
+            .db()?;
     if task_status == chatos_local_agent_protocol::LocalTaskStatus::Succeeded {
         // Only direct dependents can become eligible on a success. Recheck all
         // their internal and external prerequisites with the normal unlock rule.
         let sql = format!(
             "{UNLOCK_SATISFIED_SQL} AND task_id IN (\
-               SELECT task_id FROM local_task_dependencies WHERE graph_id = ? AND prerequisite_task_id = ? \
-               UNION SELECT task_id FROM local_task_external_dependencies WHERE prerequisite_task_id = ?)"
+               SELECT task_id FROM local_task_dependencies WHERE graph_id = $3 AND prerequisite_task_id = $4 \
+               UNION SELECT task_id FROM local_task_external_dependencies WHERE prerequisite_task_id = $5)"
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(now_unix_ms)
@@ -73,7 +74,7 @@ pub(super) async fn reconcile_task_after_run(
     } else {
         propagate_blocked(connection, &graph_id, now_unix_ms).await?;
     }
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         &format!("task-reconciled:{}:{}", run.run_id, run.version),
         &run.run_id,
@@ -92,18 +93,18 @@ pub(super) async fn reconcile_task_after_run(
 }
 
 pub(super) async fn reported_task_outcome(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
 ) -> Result<Option<ReportedTaskOutcome>, ClientStorageError> {
     let stored: Option<String> = sqlx::query_scalar(
         "SELECT CASE
-           WHEN COALESCE(json_extract(result_json, '$.result_status'),
-                         json_extract(result_json, '$.status')) IS NOT NULL THEN result_json
+           WHEN COALESCE(payload_field(result_json, '$.result_status'),
+                         payload_field(result_json, '$.status')) IS NOT NULL THEN result_json
            ELSE arguments_json END
          FROM local_agent_tool_invocations
-         WHERE run_id = ? AND tool_name = ? AND status = 'succeeded'
-           AND json_extract(result_json, '$.reported') = 1
-         ORDER BY rowid DESC LIMIT 1",
+         WHERE run_id = $1 AND tool_name = $2 AND status = 'succeeded'
+           AND payload_field(result_json, '$.reported') IN ('true','1')
+         ORDER BY insertion_order DESC LIMIT 1",
     )
     .bind(run_id)
     .bind(TASK_OUTCOME_REPORT_TOOL)
@@ -144,7 +145,7 @@ pub(super) async fn reported_task_outcome(
 }
 
 pub(super) async fn propagate_blocked(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -162,7 +163,7 @@ pub(super) async fn propagate_blocked(
 }
 
 pub(super) async fn unlock_satisfied(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph_id: &str,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {

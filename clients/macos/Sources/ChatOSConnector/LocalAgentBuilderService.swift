@@ -267,7 +267,7 @@ public struct LocalAgentBuilderService: Sendable {
 
     private func resolvedProposalDraft(
         _ proposal: LocalAgentCreationProposal,
-        store: SQLiteAgentGroupChatStore
+        store: PostgresAgentGroupChatStore
     ) async throws -> LocalAgentDraft {
         let requestedModelConfigID = proposal.draft.modelConfigID
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn active_graph_projects_blocked_descendants_without_replaying_siblings() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn = create_callback_conversation(&storage, "branches", "Check all branches").await;
     let mut tasks: Vec<_> = ["a", "b", "c", "d", "e"]
         .into_iter()
@@ -40,7 +40,7 @@ async fn active_graph_projects_blocked_descendants_without_replaying_siblings() 
         .unwrap();
     finish_task_run(&storage, "first", LocalAgentRunStatus::Succeeded, 5000).await;
     // A previous card needing repair must be left alone until final reconciliation.
-    sqlx::query("UPDATE local_conversation_messages SET content_json = ? WHERE json_extract(metadata_json, '$.task_runner_async.task_id') = 'a'")
+    sqlx::query("UPDATE local_conversation_messages SET content_json = $1 WHERE payload_field(metadata_json, '$.task_runner_async.task_id') = 'a'")
         .bind(json!("legacy").to_string()).execute(&storage.pool).await.unwrap();
     finish_task_run(&storage, "second", LocalAgentRunStatus::Failed, 6000).await;
     let active = storage

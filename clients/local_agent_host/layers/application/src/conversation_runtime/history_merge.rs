@@ -100,7 +100,7 @@ impl Transcript {
         let mut attachments =
             authoritative_attachments(conversation_id, &messages, &mut unavailable);
         // A partially decoded Turn must not be treated as complete or resurrected
-        // from an older SQLite copy during the recent-page overlay.
+        // from an older PostgreSQL copy during the recent-page overlay.
         if !unavailable.is_empty() {
             messages.retain(|message| !unavailable.contains(&message.turn_id));
             attachments.retain(|attachment| !unavailable.contains(&attachment.turn_id));
@@ -234,7 +234,7 @@ pub(super) fn merge_local_durable_messages(
         local.ordinal = authoritative_ordinal(local.created_at_unix_ms, &local.message_id);
         if let Some(index) = positions.get(&local.message_id).copied() {
             let existing = &mut messages[index];
-            // Callback cards are mutable in SQLite and can still be stale in Memory.
+            // Callback cards are mutable in PostgreSQL and can still be stale in Memory.
             if local.metadata.get("task_runner_async").is_some() {
                 *existing = local;
             }

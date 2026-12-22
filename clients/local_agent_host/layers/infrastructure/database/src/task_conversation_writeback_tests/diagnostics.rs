@@ -6,7 +6,7 @@ use super::*;
 #[tokio::test]
 async fn expired_claim_reason_is_visible_and_legacy_backfill_is_owner_scoped_and_idempotent() {
     for policy in ["all_tasks", "progress_summary", "graph_summary"] {
-        let storage = SqliteClientStorage::connect_memory().await.unwrap();
+        let storage = PostgresClientStorage::connect_isolated().await.unwrap();
         let turn = create_callback_conversation(&storage, policy, "复核虚构财务文字").await;
         let mut task = summary_task("interrupted-task", "财务复核");
         task.input["graph_notification_policy"] = json!(policy);
@@ -45,7 +45,7 @@ async fn expired_claim_reason_is_visible_and_legacy_backfill_is_owner_scoped_and
             .unwrap();
         sqlx::query(
             "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-             claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = ?, \
+             claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = $1, \
              updated_at_unix_ms = 6_001 WHERE run_id = 'interrupted-run'",
         )
         .bind(
@@ -60,7 +60,7 @@ async fn expired_claim_reason_is_visible_and_legacy_backfill_is_owner_scoped_and
         .await
         .unwrap();
         let mut connection = storage.pool.acquire().await.unwrap();
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             &mut connection,
             "legacy-expired-interrupted-run",
             "interrupted-run",
@@ -219,7 +219,7 @@ async fn expired_claim_reason_is_visible_and_legacy_backfill_is_owner_scoped_and
 
 #[tokio::test]
 async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_callback_ids() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn = create_callback_conversation(&storage, "legacy-callback", "复核虚构财务文字").await;
     storage
         .create_task_graph(
@@ -261,7 +261,7 @@ async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_ca
         .unwrap();
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-         claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = ?, \
+         claim_token = NULL, claim_until_unix_ms = NULL, terminal_outcome_json = $1, \
          updated_at_unix_ms = 6_001 WHERE run_id = 'legacy-interrupted'",
     )
     .bind(
@@ -276,7 +276,7 @@ async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_ca
     .await
     .unwrap();
     let mut connection = storage.pool.acquire().await.unwrap();
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         &mut connection,
         "legacy-expired-callback-run",
         "legacy-interrupted",
@@ -317,7 +317,7 @@ async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_ca
     .await;
     let run = storage.get_run("successful-retry").await.unwrap().unwrap();
     let mut connection = storage.pool.acquire().await.unwrap();
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         &mut connection,
         &format!(
             "task-callback:legacy-callback-task:successful-retry:task.completed:{}",
@@ -337,7 +337,7 @@ async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_ca
     .await
     .unwrap();
     // Simulate an older message display and its version-only event ID, with no Run change.
-    sqlx::query("UPDATE local_conversation_messages SET content_json = ? WHERE json_extract(metadata_json, '$.task_runner_async.run_id') = 'successful-retry'")
+    sqlx::query("UPDATE local_conversation_messages SET content_json = $1 WHERE payload_field(metadata_json, '$.task_runner_async.run_id') = 'successful-retry'")
         .bind(json!("旧的完成提示").to_string()).execute(&mut *connection).await.unwrap();
     assert!(
         super::super::write_back_terminal_task_run(&mut connection, &run, 8_003)
@@ -351,7 +351,7 @@ async fn historical_diagnostic_repair_preserves_successful_retry_and_existing_ca
     );
     // Restoring the same content a second time must emit a new mutation event,
     // while replaying an unchanged message must not emit anything.
-    sqlx::query("UPDATE local_conversation_messages SET content_json = ? WHERE json_extract(metadata_json, '$.task_runner_async.run_id') = 'successful-retry'")
+    sqlx::query("UPDATE local_conversation_messages SET content_json = $1 WHERE payload_field(metadata_json, '$.task_runner_async.run_id') = 'successful-retry'")
         .bind(json!("旧的完成提示").to_string()).execute(&mut *connection).await.unwrap();
     assert!(
         super::super::write_back_terminal_task_run(&mut connection, &run, 8_005)

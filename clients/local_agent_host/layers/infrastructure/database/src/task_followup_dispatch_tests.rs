@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn resume_message_surfaces_candidates_and_preserves_explicit_holds() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     let main = storage.get_run("run-original").await.unwrap().unwrap();
     let main = LocalAgentRunClaim {
@@ -86,7 +86,7 @@ async fn resume_message_surfaces_candidates_and_preserves_explicit_holds() {
 
 #[tokio::test]
 async fn dispatched_tool_result_is_preserved_during_an_explicit_hold() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let task = fixture(&storage).await;
     let batch = LocalAgentToolBatch {
         batch_id: "batch".into(),
@@ -236,13 +236,13 @@ async fn dispatched_tool_result_is_preserved_during_an_explicit_hold() {
 #[tokio::test]
 async fn review_gate_survives_database_reopen() {
     let path =
-        std::env::temp_dir().join(format!("chatos-followup-{}.sqlite", uuid::Uuid::new_v4()));
-    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+        std::env::temp_dir().join(format!("chatos-followup-{}.pgstore", uuid::Uuid::new_v4()));
+    let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
     fixture(&storage).await;
     guide(&storage, "restart-review").await;
     hold_all(&storage, "restart-review", 10_100).await;
     storage.pool.close().await;
-    let reopened = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let reopened = PostgresClientStorage::connect_local(&path).await.unwrap();
     blocked(&reopened).await;
     guide(&reopened, "restart-release-review").await;
     reopened
@@ -270,5 +270,4 @@ async fn review_gate_survives_database_reopen() {
         "run-task"
     );
     reopened.pool.close().await;
-    std::fs::remove_file(path).unwrap();
 }

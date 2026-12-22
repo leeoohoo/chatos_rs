@@ -324,7 +324,7 @@ actor LaneSchedulerTestModel: MemoryCapableTestModel {
 }
 
 struct CancellationSchedulerTestServices: AgentServiceProviding {
-    let store: SQLiteAgentGroupChatStore
+    let store: PostgresAgentGroupChatStore
     let agentID: String
     let todoID: String
     private let memoryRegistry = SchedulerTestMemoryRegistry()
@@ -343,11 +343,11 @@ struct CancellationSchedulerTestServices: AgentServiceProviding {
 }
 
 actor CancellationSchedulerTestModel: MemoryCapableTestModel {
-    let store: SQLiteAgentGroupChatStore
+    let store: PostgresAgentGroupChatStore
     let agentID: String
     let todoID: String
 
-    init(store: SQLiteAgentGroupChatStore, agentID: String, todoID: String) {
+    init(store: PostgresAgentGroupChatStore, agentID: String, todoID: String) {
         self.store = store
         self.agentID = agentID
         self.todoID = todoID

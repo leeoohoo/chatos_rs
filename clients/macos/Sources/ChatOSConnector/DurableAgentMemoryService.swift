@@ -1,17 +1,17 @@
+import ChatOSCore
 import ChatOSAgentRuntime
 import Foundation
-import SQLite3
 
 /// Adds a client-owned cache and durable upload queue in front of Memory Engine.
 /// An Agent can keep working while the service is unreachable; immutable
 /// records are uploaded with their program-generated ids when connectivity returns.
 public struct OfflineCapableAgentServiceProvider: AgentServiceProviding {
     private let upstream: any AgentServiceProviding
-    private let store: SQLiteAgentMemoryCacheStore
+    private let store: PostgresAgentMemoryCacheStore
 
     public init(upstream: any AgentServiceProviding, databaseURL: URL) throws {
         self.upstream = upstream
-        self.store = try SQLiteAgentMemoryCacheStore(databaseURL: databaseURL)
+        self.store = try PostgresAgentMemoryCacheStore(databaseURL: databaseURL)
     }
 
     public func makeAgentModel(
@@ -46,13 +46,13 @@ actor DurableAgentMemoryService: AgentMemoryServicing {
     typealias RemoteFactory = @Sendable () async throws -> any AgentMemoryServicing
 
     private let scope: AgentMemoryScope
-    private let store: SQLiteAgentMemoryCacheStore
+    private let store: PostgresAgentMemoryCacheStore
     private let remoteFactory: RemoteFactory
     private var remote: (any AgentMemoryServicing)?
 
     init(
         scope: AgentMemoryScope,
-        store: SQLiteAgentMemoryCacheStore,
+        store: PostgresAgentMemoryCacheStore,
         remoteFactory: @escaping RemoteFactory
     ) {
         self.scope = scope
@@ -162,7 +162,7 @@ actor DurableAgentMemoryService: AgentMemoryServicing {
     }
 }
 
-actor SQLiteAgentMemoryCacheStore {
+actor PostgresAgentMemoryCacheStore {
     struct PendingEntry: Sendable {
         let entry: AgentMemoryEntry
         let attempted: Bool
@@ -232,59 +232,37 @@ actor SQLiteAgentMemoryCacheStore {
         }
     }
 
-    private nonisolated(unsafe) var database: OpaquePointer?
+    private let database: DesktopPostgres
     private var remoteFailureCount = 0
     private var nextRemoteAttemptAt = Date.distantPast
 
     init(databaseURL: URL) throws {
-        try FileManager.default.createDirectory(
-            at: databaseURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(
-            databaseURL.path,
-            &handle,
-            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        ) == SQLITE_OK else {
-            sqlite3_close(handle)
-            throw AgentContextError.unavailable
-        }
-        sqlite3_busy_timeout(handle, 5_000)
         let schema = """
-        PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS agent_memory_threads (
             thread_id TEXT PRIMARY KEY NOT NULL,
             tenant_id TEXT NOT NULL,
             source_id TEXT NOT NULL,
             subject_id TEXT NOT NULL,
-            context_json BLOB,
-            updated_at REAL NOT NULL
+            context_json BYTEA,
+            updated_at DOUBLE PRECISION NOT NULL
         );
         CREATE TABLE IF NOT EXISTS agent_memory_records (
             thread_id TEXT NOT NULL,
             record_id TEXT NOT NULL,
-            message_index INTEGER NOT NULL,
-            entry_json BLOB NOT NULL,
-            pending INTEGER NOT NULL DEFAULT 1,
-            attempted INTEGER NOT NULL DEFAULT 0,
-            represented INTEGER NOT NULL DEFAULT 0,
-            created_at REAL NOT NULL,
+            message_index BIGINT NOT NULL,
+            entry_json BYTEA NOT NULL,
+            pending BIGINT NOT NULL DEFAULT 1,
+            attempted BIGINT NOT NULL DEFAULT 0,
+            represented BIGINT NOT NULL DEFAULT 0,
+            created_at DOUBLE PRECISION NOT NULL,
             PRIMARY KEY (thread_id, record_id),
             FOREIGN KEY (thread_id) REFERENCES agent_memory_threads(thread_id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_agent_memory_outbox
             ON agent_memory_records(thread_id, pending, message_index);
         """
-        guard sqlite3_exec(handle, schema, nil, nil, nil) == SQLITE_OK else {
-            sqlite3_close(handle)
-            throw AgentContextError.unavailable
-        }
-        database = handle
+        database = try DesktopPostgres(at: databaseURL, component: "memory_cache", schema: schema)
     }
-
-    deinit { sqlite3_close(database) }
 
     func shouldAttemptRemote(now: Date = Date()) -> Bool {
         now >= nextRemoteAttemptAt
@@ -372,7 +350,7 @@ actor SQLiteAgentMemoryCacheStore {
             [.text(scope.threadID), .integer(Int64(limit))]
         ) { statement in
             let stored = try decoder.decode(StoredEntry.self, from: blob(statement, 0))
-            return PendingEntry(entry: stored.entry, attempted: sqlite3_column_int(statement, 1) != 0)
+            return PendingEntry(entry: stored.entry, attempted: statement.integer(1) != 0)
         }
     }
 
@@ -405,7 +383,7 @@ actor SQLiteAgentMemoryCacheStore {
             "SELECT context_json FROM agent_memory_threads WHERE thread_id = ?",
             [.text(scope.threadID)]
         ) { statement -> Data? in
-            sqlite3_column_type(statement, 0) == SQLITE_NULL ? nil : blob(statement, 0)
+            statement.text(0) == nil ? nil : blob(statement, 0)
         }.first ?? nil
         var context = try contextData.map { try JSONDecoder().decode(StoredContext.self, from: $0).context }
             ?? .init(blocks: [], recentRecords: [])
@@ -444,77 +422,23 @@ actor SQLiteAgentMemoryCacheStore {
         }
     }
 
-    private enum Value {
-        case text(String), integer(Int64), double(Double), blob(Data)
+    private func execute(_ sql: String, _ values: [PGValue]) throws {
+        try database.run(sql, values)
     }
 
-    private func execute(_ sql: String, _ values: [Value]) throws {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw AgentContextError.unavailable
-        }
-        defer { sqlite3_finalize(statement) }
-        try bind(values, to: statement)
-        guard sqlite3_step(statement) == SQLITE_DONE else { throw AgentContextError.unavailable }
-    }
-
-    private func rows<T>(
-        _ sql: String,
-        _ values: [Value],
-        row: (OpaquePointer) throws -> T
-    ) throws -> [T] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement else { throw AgentContextError.unavailable }
-        defer { sqlite3_finalize(statement) }
-        try bind(values, to: statement)
-        var result: [T] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_ROW: result.append(try row(statement))
-            case SQLITE_DONE: return result
-            default: throw AgentContextError.unavailable
-            }
-        }
-    }
-
-    private func bind(_ values: [Value], to statement: OpaquePointer?) throws {
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (offset, value) in values.enumerated() {
-            let index = Int32(offset + 1)
-            let result: Int32
-            switch value {
-            case let .text(value): result = sqlite3_bind_text(statement, index, value, -1, transient)
-            case let .integer(value): result = sqlite3_bind_int64(statement, index, value)
-            case let .double(value): result = sqlite3_bind_double(statement, index, value)
-            case let .blob(value):
-                result = value.withUnsafeBytes { bytes in
-                    sqlite3_bind_blob(statement, index, bytes.baseAddress, Int32(bytes.count), transient)
-                }
-            }
-            guard result == SQLITE_OK else { throw AgentContextError.unavailable }
-        }
+    private func rows<T>(_ sql: String, _ values: [PGValue], row: (PGRow) throws -> T) throws -> [T] {
+        try database.run(sql, values).map(row)
     }
 
     private func transaction<T>(_ body: () throws -> T) throws -> T {
-        try execute("BEGIN IMMEDIATE", [])
-        do {
-            let value = try body()
-            try execute("COMMIT", [])
-            return value
-        } catch {
-            try? execute("ROLLBACK", [])
-            throw error
-        }
+        try database.transaction(body)
     }
 
-    private func text(_ statement: OpaquePointer, _ index: Int32) -> String {
-        String(cString: sqlite3_column_text(statement, index))
+    private func text(_ row: PGRow, _ index: Int32) -> String {
+        row.text(index) ?? ""
     }
 
-    private func blob(_ statement: OpaquePointer, _ index: Int32) -> Data {
-        let count = Int(sqlite3_column_bytes(statement, index))
-        guard count > 0, let pointer = sqlite3_column_blob(statement, index) else { return Data() }
-        return Data(bytes: pointer, count: count)
+    private func blob(_ row: PGRow, _ index: Int32) -> Data {
+        row.blob(index) ?? Data()
     }
 }

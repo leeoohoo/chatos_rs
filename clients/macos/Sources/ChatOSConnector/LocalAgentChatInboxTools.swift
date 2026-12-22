@@ -384,7 +384,7 @@ extension LocalAgentChatToolProvider {
         await managerInboxSession.record(conversations: conversations)
         let hasMore: Bool?
         if progressiveCommunication, context.selectedProjects == nil,
-           let durableStore = store as? SQLiteAgentGroupChatStore {
+           let durableStore = store as? PostgresAgentGroupChatStore {
             let boundary = await managerInboxSession.completionReceipt()
             hasMore = try? await durableStore.hasNewInboxMessages(
                 ownerUserID: context.ownerUserID, agentID: context.agentID,
@@ -406,7 +406,7 @@ extension LocalAgentChatToolProvider {
         trigger: ProjectAgentMessage,
         profiles: [String: LocalAgentProfile]
     ) async throws -> InboxWakeContext? {
-        guard let store = store as? SQLiteAgentGroupChatStore,
+        guard let store = store as? PostgresAgentGroupChatStore,
               try await store.canReadAgentHistory(context: context, roomID: trigger.roomID) else { return nil }
         let before = AgentMessageRepository.Cursor(createdAtUnixMs: trigger.createdAtUnixMs, messageID: trigger.id)
         let includeUnassigned = context.selectedProjects?.isEmpty != false

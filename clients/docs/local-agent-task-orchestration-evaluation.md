@@ -6,7 +6,7 @@
 
 - `clients/evals/task-orchestration/scenarios.json`：50 个合成中文场景，直接回答 10、单 Task 10、复杂图 20、followup 10。覆盖开发、设计、文案、调研/数据、文档/媒体、桌面与 Plugin。
 - macOS `NativeTaskOrchestrationEvalExportTests`：调用生产 Skill loader、bootstrap、工具 schema 与 revision 算法，导出冻结的五个 profile。不是手写一份类似的 Prompt。
-- Rust `orchestration_eval` example：使用真实 Main Chat planner、durable Profile、Skill gate、Task executor、SQLite 事务、DAG/写锁和 followup 规则。
+- Rust `orchestration_eval` example：使用真实 Main Chat planner、durable Profile、Skill gate、Task executor、PostgreSQL 事务、DAG/写锁和 followup 规则。
 - 默认离线回放 8 个代表场景，以及 11 个拒绝/恢复/检查器灵敏度控制样例。
 - 显式 opt-in 的真实模型规划评测，逐场景输出实际 durable Task、图、tool ledger、检查项和人工验收 rubric。
 
@@ -63,7 +63,7 @@ node clients/evals/task-orchestration/run.mjs --live --all \
 
 ## 安全隔离边界
 
-每个场景用独立内存 SQLite 和合成 Conversation。只注册八个 Task 工具及三个 `agent_skill_*`，不注册 Terminal、文件、Plugin、External 或 native business executor；不启动正常 Host Coordinator/Task 模型 scheduler。
+每个场景用独立的 PostgreSQL schema 和合成 Conversation。只注册八个 Task 工具及三个 `agent_skill_*`，不注册 Terminal、文件、Plugin、External 或 native business executor；不启动正常 Host Coordinator/Task 模型 scheduler。
 
 Task 创建仍会真实持久化图、冻结选择，并 materialize queued Task Runs。这是验证真实调度/写锁的必要部分，但这些 Run 不执行模型或业务操作。评测器逐 step 手动 claim 后，在模型调用前断言 Run 必须为专用 Main Chat；若意外 claim 到其他 Run，立即停止。Main Chat 完成后不再 claim。模型返回的工具名还会再次与当前 planner 暴露的 Task/Skill allowlist 对照。
 

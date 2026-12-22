@@ -1,6 +1,8 @@
 #[tokio::test]
 async fn plugin_hook_history_is_owner_scoped_safe_and_stably_paginated() {
-    let store = SqliteClientStorage::connect_memory().await.expect("store");
+    let store = PostgresClientStorage::connect_isolated()
+        .await
+        .expect("store");
     for (bundle_id, plugin_id) in [
         ("bundle-history", "plugin-history"),
         ("bundle-other", "plugin-other"),
@@ -107,11 +109,11 @@ async fn plugin_hook_history_is_owner_scoped_safe_and_stably_paginated() {
         .is_empty());
 
     let plan = sqlx::query(
-        "EXPLAIN QUERY PLAN SELECT i.invocation_id, e.event_type \
+        "EXPLAIN SELECT i.invocation_id, e.event_type \
              FROM local_hook_invocations i INNER JOIN local_hook_events e \
              ON e.event_id = i.event_id AND e.owner_user_id = i.owner_user_id \
-             WHERE i.owner_user_id = ? AND i.plugin_id = ? \
-             ORDER BY i.updated_at_unix_ms DESC, i.invocation_id DESC LIMIT ?",
+             WHERE i.owner_user_id = $1 AND i.plugin_id = $2 \
+             ORDER BY i.updated_at_unix_ms DESC, i.invocation_id DESC LIMIT $3",
     )
     .bind("user-1")
     .bind("plugin-history")
@@ -120,12 +122,12 @@ async fn plugin_hook_history_is_owner_scoped_safe_and_stably_paginated() {
     .await
     .expect("history query plan")
     .into_iter()
-    .map(|row| row.get::<String, _>("detail"))
+    .map(|row| row.get::<String, _>("QUERY PLAN"))
     .collect::<Vec<_>>()
     .join("\n");
     assert!(
         plan.contains("local_hook_invocations_plugin_history"),
         "{plan}"
     );
-    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    assert!(!plan.contains("External Sort"), "{plan}");
 }

@@ -117,7 +117,7 @@ final class WorkspaceDirectoryStore {
             let registry = try await localProjectsService.registry()
             try Task.checkCancellation()
             let loader = try ClientOwnedWorkspaceLoader(registry: registry, remote: workspaceService, ownerUserID: ownerUserID)
-            // Publish the SQLite registry before asking the Connector actor for pairing
+            // Publish the Postgres registry before asking the Connector actor for pairing
             // metadata. Its network connection or reconnect work must never block the
             // client-owned project list.
             let local = try await loader.loadLocal(deviceID: nil)

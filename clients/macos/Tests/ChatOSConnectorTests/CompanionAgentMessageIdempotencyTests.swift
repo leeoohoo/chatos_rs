@@ -8,7 +8,7 @@ final class CompanionAgentMessageIdempotencyTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("companion-agent-idempotency-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try SQLiteAgentGroupChatStore(
+        let store = try PostgresAgentGroupChatStore(
             databaseURL: directory.appendingPathComponent("group-chat.db")
         )
         let room = try await store.createRoom(

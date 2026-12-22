@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CreateRunCommand, HostCommand, HostRequestEnvelope, HostResult, ListRunsCommand,
     LocalAgentRunListScope, LOCAL_AGENT_PROTOCOL_VERSION,
@@ -36,7 +36,7 @@ fn create(run_id: &str, owner_user_id: &str) -> HostCommand {
 #[tokio::test]
 async fn lists_only_owner_runs_with_a_stable_composite_cursor() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

@@ -10,7 +10,7 @@ extension NativeLocalAgentHostLifecycleTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = NativeLocalAgentHostLifecycle(configuration: .init(
-            executableURL: try nativeHostExecutable(), databaseURL: root.appendingPathComponent("device.sqlite"),
+            executableURL: try nativeHostExecutable(), databaseURL: root.appendingPathComponent("device.pgstore"),
             memorySourceID: "chatos"
         ))
         let scope = try AgentMemoryScope(tenantID: "user-1", profile: "story", projectID: "p",

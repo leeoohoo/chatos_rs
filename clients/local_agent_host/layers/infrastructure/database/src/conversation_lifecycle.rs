@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{conversation_store::next_message_ordinal, ClientStorageError, SqliteResultExt};
+use super::{conversation_store::next_message_ordinal, ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::{LocalAgentRunRecord, LocalAgentRunStatus};
 use serde_json::json;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 pub(super) async fn reconcile_conversation_after_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -17,7 +17,7 @@ pub(super) async fn reconcile_conversation_after_run(
         return Ok(());
     }
     let row = sqlx::query(
-        "SELECT turn_id, conversation_id FROM local_conversation_turns WHERE run_id = ?",
+        "SELECT turn_id, conversation_id FROM local_conversation_turns WHERE run_id = $1",
     )
     .bind(&run.run_id)
     .fetch_optional(&mut *connection)
@@ -37,8 +37,8 @@ pub(super) async fn reconcile_conversation_after_run(
         _ => return Ok(()),
     };
     let updated = sqlx::query(
-        "UPDATE local_conversation_turns SET status = ?, updated_at_unix_ms = ? \
-         WHERE turn_id = ? AND run_id = ? AND status = 'running'",
+        "UPDATE local_conversation_turns SET status = $1, updated_at_unix_ms = $2 \
+         WHERE turn_id = $3 AND run_id = $4 AND status = 'running'",
     )
     .bind(status)
     .bind(now_unix_ms)
@@ -81,7 +81,7 @@ pub(super) async fn reconcile_conversation_after_run(
         sqlx::query(
             "INSERT INTO local_conversation_messages(\
              message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, \
-             created_at_unix_ms) VALUES(?, ?, ?, ?, 'assistant', ?, ?, ?) \
+             created_at_unix_ms) VALUES($1, $2, $3, $4, 'assistant', $5, $6, $7) \
              ON CONFLICT(message_id) DO UPDATE SET ordinal=excluded.ordinal, \
              content_json=excluded.content_json, metadata_json=excluded.metadata_json, \
              created_at_unix_ms=excluded.created_at_unix_ms",
@@ -122,8 +122,8 @@ pub(super) async fn reconcile_conversation_after_run(
         }
     }
     sqlx::query(
-        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-         WHERE conversation_id = ?",
+        "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+         WHERE conversation_id = $2",
     )
     .bind(now_unix_ms)
     .bind(&conversation_id)

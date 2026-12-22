@@ -6,8 +6,8 @@ use super::{
         decode_attachment, decode_message, decode_turn, fetch_conversation_record_for_owner,
         insert_user_message_on,
     },
-    memory_outbox_store, run_commands, ClientStorageError, IdempotentCommand, SqliteClientStorage,
-    SqliteResultExt,
+    memory_outbox_store, run_commands, ClientStorageError, IdempotentCommand, PgResultExt,
+    PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{
     CancelConversationTurnCommand, GuideConversationTurnCommand, LocalAgentRunRecord,
@@ -16,7 +16,7 @@ use chatos_local_agent_protocol::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 include!("conversation_commands/commands.rs");
 include!("conversation_commands/guidance.rs");

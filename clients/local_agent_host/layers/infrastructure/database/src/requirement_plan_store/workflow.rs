@@ -4,7 +4,7 @@
 use super::*;
 
 pub(crate) async fn transition_workflow(
-    store: &SqliteClientStorage,
+    store: &PostgresClientStorage,
     command: &IdempotentCommand,
     transition: &TransitionRequirementWorkflowCommand,
     now: i64,
@@ -13,9 +13,9 @@ pub(crate) async fn transition_workflow(
         .validate()
         .map_err(ClientStorageError::InvalidState)?;
     let mut connection = store.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? {
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? {
             return Ok(replay);
         }
         let (target, allowed_source) = match transition.transition {
@@ -25,9 +25,9 @@ pub(crate) async fn transition_workflow(
         };
         let head = sqlx::query(
             "SELECT source_task_id, source_survey_id FROM local_requirement_workflow_heads \
-             WHERE owner_user_id = ? AND project_resource_id = ? AND source_conversation_id = ? \
-               AND plan_id = ? AND plan_revision = ? AND markdown_sha256 = ? \
-               AND version = ? AND state = ?",
+             WHERE owner_user_id = $1 AND project_resource_id = $2 AND source_conversation_id = $3 \
+               AND plan_id = $4 AND plan_revision = $5 AND markdown_sha256 = $6 \
+               AND version = $7 AND state = $8",
         )
         .bind(&transition.owner_user_id)
         .bind(&transition.project_resource_id)
@@ -48,10 +48,10 @@ pub(crate) async fn transition_workflow(
         let source_task_id: Option<String> = head.try_get("source_task_id").db()?;
         let source_survey_id: Option<String> = head.try_get("source_survey_id").db()?;
         let updated = sqlx::query(
-            "UPDATE local_requirement_workflow_heads SET state = ?, version = version + 1, \
-             updated_at_unix_ms = ? WHERE owner_user_id = ? AND project_resource_id = ? \
-             AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
-             AND markdown_sha256 = ? AND version = ? AND state = ?",
+            "UPDATE local_requirement_workflow_heads SET state = $1, version = version + 1, \
+             updated_at_unix_ms = $2 WHERE owner_user_id = $3 AND project_resource_id = $4 \
+             AND source_conversation_id = $5 AND plan_id = $6 AND plan_revision = $7 \
+             AND markdown_sha256 = $8 AND version = $9 AND state = $10",
         )
         .bind(target)
         .bind(now)
@@ -90,7 +90,7 @@ pub(crate) async fn transition_workflow(
                         task.version \
                  FROM local_tasks task \
                  JOIN local_task_graphs graph ON graph.graph_id = task.graph_id \
-                 WHERE task.task_id = ? AND graph.owner_user_id = ?",
+                 WHERE task.task_id = $1 AND graph.owner_user_id = $2",
             )
             .bind(&source_task_id)
             .bind(&transition.owner_user_id)
@@ -130,9 +130,9 @@ pub(crate) async fn transition_workflow(
                 }),
             );
             let task_updated = sqlx::query(
-                "UPDATE local_tasks SET input_json = ?, status = 'ready', active_run_id = NULL, \
-                 version = version + 1, updated_at_unix_ms = ? \
-                 WHERE task_id = ? AND version = ? AND active_run_id IS NULL \
+                "UPDATE local_tasks SET input_json = $1, status = 'ready', active_run_id = NULL, \
+                 version = version + 1, updated_at_unix_ms = $2 \
+                 WHERE task_id = $3 AND version = $4 AND active_run_id IS NULL \
                    AND status IN ('succeeded','failed','cancelled')",
             )
             .bind(serde_json::to_string(&input)?)
@@ -153,8 +153,8 @@ pub(crate) async fn transition_workflow(
             RequirementWorkflowTransition::Planning
         ) {
             sqlx::query(
-                "UPDATE local_requirement_plans SET lifecycle_status = ? \
-                 WHERE owner_user_id = ? AND plan_id = ? AND revision = ? \
+                "UPDATE local_requirement_plans SET lifecycle_status = $1 \
+                 WHERE owner_user_id = $2 AND plan_id = $3 AND revision = $4 \
                    AND confirmed_at_unix_ms IS NULL",
             )
             .bind(target)
@@ -172,15 +172,15 @@ pub(crate) async fn transition_workflow(
             "revision": transition.expected_revision,
             "binding_version": transition.expected_binding_version + 1,
         });
-        SqliteClientStorage::record_receipt(&mut connection, command, &value, now).await?;
+        PostgresClientStorage::record_receipt(&mut connection, command, &value, now).await?;
         Ok(value)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 pub(super) async fn is_exact_workflow_revision_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     survey_id: &str,
     project_resource_id: &str,
@@ -227,12 +227,12 @@ pub(super) async fn is_exact_workflow_revision_run(
            JOIN local_requirement_plans plan \
              ON plan.owner_user_id = head.owner_user_id \
             AND plan.plan_id = head.plan_id AND plan.revision = head.plan_revision \
-           WHERE head.owner_user_id = ? AND head.project_resource_id = ? \
-             AND head.source_conversation_id = ? AND head.source_task_id = ? \
-             AND head.source_survey_id = ? AND head.state = 'planning' \
-             AND head.plan_id = ? AND head.plan_revision = ? \
-             AND head.markdown_sha256 = ? AND head.version = ? \
-             AND plan.source_survey_id = ? AND plan.confirmed_at_unix_ms IS NULL\
+           WHERE head.owner_user_id = $1 AND head.project_resource_id = $2 \
+             AND head.source_conversation_id = $3 AND head.source_task_id = $4 \
+             AND head.source_survey_id = $5 AND head.state = 'planning' \
+             AND head.plan_id = $6 AND head.plan_revision = $7 \
+             AND head.markdown_sha256 = $8 AND head.version = $9 \
+             AND plan.source_survey_id = $10 AND plan.confirmed_at_unix_ms IS NULL\
          )",
     )
     .bind(&run.owner_user_id)

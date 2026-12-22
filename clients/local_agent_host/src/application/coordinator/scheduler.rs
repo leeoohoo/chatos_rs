@@ -122,7 +122,7 @@ impl LocalAgentHostCoordinator {
                     }
                 }
             }
-            // Register before probing SQLite. A sibling can commit new work
+            // Register before probing PostgreSQL. A sibling can commit new work
             // between our last empty claim and the retry deadline lookup.
             let work_available = self.wakeup.notified();
             let progressed = match self

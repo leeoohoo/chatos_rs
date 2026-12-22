@@ -28,7 +28,7 @@ final class ProjectDeliveryTests: XCTestCase {
     func testTemplateIsAtomicAndDoesNotGrantExtraPermissions() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let room = try await store.createDeliveryTeam(
             ownerUserID: "a", projectID: "p", draft: .init(name: "team"), modelConfigID: "model"
         )
@@ -52,7 +52,7 @@ final class ProjectDeliveryTests: XCTestCase {
     func testRevisionReviewSurvivesReopenAndRejectsStaleApprovals() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let room = try await store.createDeliveryTeam(
             ownerUserID: "a", projectID: "p", draft: .init(name: "team"), modelConfigID: "model"
         )
@@ -68,7 +68,7 @@ final class ProjectDeliveryTests: XCTestCase {
             draft: .init(title: "导出", teamRoomID: room.id, creatorAgentID: manager), nowUnixMs: 101
         )
         _ = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: worker, nowUnixMs: 102)
-        func first(_ db: SQLiteAgentGroupChatStore) async throws -> ProjectDelivery {
+        func first(_ db: PostgresAgentGroupChatStore) async throws -> ProjectDelivery {
             let values = try await db.teamDeliveryPage(owner: "a", project: "p").items
             return try XCTUnwrap(values.first)
         }
@@ -95,7 +95,7 @@ final class ProjectDeliveryTests: XCTestCase {
         XCTAssertEqual(changed.stage, .review)
         XCTAssertEqual(changed.changedAssets, ["导出字段 · v1 → v2"])
         try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: changed, approve: true, note: "checked CSV v2")
-        let reopened = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let reopened = try PostgresAgentGroupChatStore(databaseURL: url)
         let approved = try await first(reopened)
         XCTAssertEqual(approved.stage, .delivered)
         try await reopened.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "禁用发布")
@@ -147,7 +147,7 @@ extension ProjectDeliveryTests {
         let project = NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "a", project: "p")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let item = try XCTUnwrap(project)
         // The legacy journal may already contain the change and a newer approval.
         try await store.execute("""
@@ -179,7 +179,7 @@ extension ProjectDeliveryTests {
     func testTeamDeliveryPaginationWithTiesAndSingleItemReview() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("c.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let room = try await store.createDeliveryTeam(
             ownerUserID: "a", projectID: "p", draft: .init(name: "team"), modelConfigID: "model"
         )

@@ -17,7 +17,7 @@ impl AgentConversationStore {
                        created_by_agent_id, updated_by_agent_id,
                        created_at_unix_ms, updated_at_unix_ms
                 FROM local_agent_team_assets
-                WHERE owner_user_id = ?1 AND team_room_id = ?2 AND status = 'active'
+                WHERE owner_user_id = $1 AND team_room_id = $2 AND status = 'active'
                 ORDER BY category, updated_at_unix_ms DESC, id
                 "#,
             )
@@ -49,7 +49,7 @@ impl AgentConversationStore {
                     r#"
                     SELECT team_room_id, asset_id, category, title, markdown, revision
                     FROM local_agent_todo_asset_snapshots
-                    WHERE owner_user_id = ?1 AND todo_id = ?2 AND team_room_id = ?3
+                    WHERE owner_user_id = $1 AND todo_id = $2 AND team_room_id = $3
                     ORDER BY category, title, asset_id
                     "#,
                 )
@@ -80,11 +80,11 @@ impl AgentConversationStore {
                      AND room.id = asset.team_room_id
                     JOIN project_agent_room_members member
                       ON member.owner_user_id = room.owner_user_id
-                     AND member.room_id = room.id AND member.agent_id = ?2
+                     AND member.room_id = room.id AND member.agent_id = $2
                     JOIN local_agent_profiles profile
                       ON profile.owner_user_id = member.owner_user_id
                      AND profile.id = member.agent_id
-                    WHERE asset.owner_user_id = ?1 AND asset.status = 'active'
+                    WHERE asset.owner_user_id = $1 AND asset.status = 'active'
                       AND room.status = 'active' AND room.conversation_kind = 'project_team'
                       AND member.status = 'active' AND profile.status = 'active'
                     ORDER BY asset.team_room_id, asset.category, asset.title, asset.id

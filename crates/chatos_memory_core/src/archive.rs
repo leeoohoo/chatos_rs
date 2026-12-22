@@ -16,13 +16,13 @@ impl LocalMemory {
         {
             return Err(Error::Conflict);
         }
-        let mut tx = self.write.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.write.begin().await?;
         let mut received = if let Some(after) = &page.after {
-            sqlx::query_scalar::<_,i64>("SELECT received FROM mem_archive_progress WHERE ns=? AND digest=? AND total=? AND epoch=? AND last_id=?")
+            sqlx::query_scalar::<_,i64>("SELECT received FROM mem_archive_progress WHERE ns=$1 AND digest=$2 AND total=$3 AND epoch=$4 AND last_id=$5")
                 .bind(&self.ns).bind(&page.digest).bind(page.total).bind(page.epoch).bind(after)
                 .fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?
         } else {
-            sqlx::query("DELETE FROM mem_archive WHERE ns=? AND staged=1")
+            sqlx::query("DELETE FROM mem_archive WHERE ns=$1 AND staged=1")
                 .bind(&self.ns)
                 .execute(&mut *tx)
                 .await?;
@@ -50,7 +50,7 @@ impl LocalMemory {
                 .map_err(|_| Error::Invalid("archive timestamp"))?;
             let digest = Sha256::digest(line.as_bytes()).to_vec();
             sqlx::query(
-                "INSERT INTO mem_archive(ns,staged,id,at_us,payload,checksum) VALUES(?,1,?,?,?,?)",
+                "INSERT INTO mem_archive(ns,staged,id,at_us,payload,checksum) VALUES($1,1,$2,$3,$4,$5)",
             )
             .bind(&self.ns)
             .bind(&entry.id)
@@ -65,12 +65,12 @@ impl LocalMemory {
         if received > page.total || page.more != (received < page.total) {
             return Err(Error::Conflict);
         }
-        sqlx::query("DELETE FROM mem_archive_progress WHERE ns=?")
+        sqlx::query("DELETE FROM mem_archive_progress WHERE ns=$1")
             .bind(&self.ns)
             .execute(&mut *tx)
             .await?;
         if page.more {
-            sqlx::query("INSERT INTO mem_archive_progress(ns,digest,total,epoch,last_id,received) VALUES(?,?,?,?,?,?)")
+            sqlx::query("INSERT INTO mem_archive_progress(ns,digest,total,epoch,last_id,received) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(&self.ns).bind(&page.digest).bind(page.total).bind(page.epoch).bind(&last).bind(received).execute(&mut *tx).await?;
             tx.commit().await?;
             return Ok(Some(Cursor {
@@ -82,7 +82,7 @@ impl LocalMemory {
         }
         let mut hash = Sha256::new();
         let checksums = sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT checksum FROM mem_archive WHERE ns=? AND staged=1 ORDER BY id",
+            "SELECT checksum FROM mem_archive WHERE ns=$1 AND staged=1 ORDER BY id",
         )
         .bind(&self.ns)
         .fetch_all(&mut *tx)
@@ -96,11 +96,11 @@ impl LocalMemory {
         if format!("{:x}", hash.finalize()) != page.digest {
             return Err(Error::Conflict);
         }
-        sqlx::query("DELETE FROM mem_archive WHERE ns=? AND staged=0")
+        sqlx::query("DELETE FROM mem_archive WHERE ns=$1 AND staged=0")
             .bind(&self.ns)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE mem_archive SET staged=0 WHERE ns=? AND staged=1")
+        sqlx::query("UPDATE mem_archive SET staged=0 WHERE ns=$1 AND staged=1")
             .bind(&self.ns)
             .execute(&mut *tx)
             .await?;
@@ -112,16 +112,19 @@ impl LocalMemory {
         if query.len() > 1024 {
             return Err(Error::Invalid("archive query"));
         }
-        let mut tx = self.read.begin().await?;
+        let mut tx = self
+            .read
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
         let total = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM mem_archive WHERE ns=? AND staged=0",
+            "SELECT count(*) FROM mem_archive WHERE ns=$1 AND staged=0",
         )
         .bind(&self.ns)
         .fetch_one(&mut *tx)
         .await?;
-        let rows=sqlx::query_scalar::<_,String>("SELECT payload FROM mem_archive WHERE ns=? AND staged=0
-              AND (?='' OR instr(lower(json_extract(payload,'$.text')),lower(?))>0 OR instr(json_extract(payload,'$.conversation'),?)>0)
-              ORDER BY at_us DESC,id DESC LIMIT 21 OFFSET ?")
+        let rows=sqlx::query_scalar::<_,String>("SELECT payload FROM mem_archive WHERE ns=$1 AND staged=0
+              AND ($2='' OR strpos(lower((payload::json->>'text')),lower($3))>0 OR strpos((payload::json->>'conversation'),$4)>0)
+              ORDER BY at_us DESC,id DESC LIMIT 21 OFFSET $5")
             .bind(&self.ns).bind(query).bind(query).bind(query).bind(offset as i64).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         let mut bytes = 0;

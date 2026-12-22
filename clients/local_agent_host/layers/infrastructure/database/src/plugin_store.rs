@@ -3,13 +3,13 @@
 
 use super::{
     is_unique_violation, ClientStorageError, IdempotentCommand, LocalPluginInstallationStore,
-    SqliteClientStorage, SqliteResultExt,
+    PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
     LocalPluginInstallationPage, LocalPluginInstallationRecord, LocalPluginInstallationSpec,
 };
-use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
+use sqlx::{postgres::PgRow, PgConnection, Row};
 
 const INSTALLATION_SELECT: &str =
     "SELECT installation_id, owner_user_id, plugin_id, release_id, release_digest, \
@@ -19,7 +19,7 @@ const INSTALLATION_SELECT: &str =
      FROM local_plugin_installations";
 
 #[async_trait]
-impl LocalPluginInstallationStore for SqliteClientStorage {
+impl LocalPluginInstallationStore for PostgresClientStorage {
     async fn put_plugin_installation(
         &self,
         command: &IdempotentCommand,
@@ -31,14 +31,14 @@ impl LocalPluginInstallationStore for SqliteClientStorage {
             .validate()
             .map_err(ClientStorageError::InvalidState)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
             }
             let current_version = sqlx::query_scalar::<_, i64>(
                 "SELECT version FROM local_plugin_installations \
-                 WHERE installation_id = ? AND owner_user_id = ?",
+                 WHERE installation_id = $1 AND owner_user_id = $2",
             )
             .bind(&installation.installation_id)
             .bind(&installation.owner_user_id)
@@ -126,7 +126,7 @@ impl LocalPluginInstallationStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalPluginInstallationRecord, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -142,7 +142,7 @@ impl LocalPluginInstallationStore for SqliteClientStorage {
             }
             let deleted = sqlx::query(
                 "DELETE FROM local_plugin_installations \
-                 WHERE installation_id = ? AND owner_user_id = ? AND version = ?",
+                 WHERE installation_id = $1 AND owner_user_id = $2 AND version = $3",
             )
             .bind(installation_id)
             .bind(owner_user_id)
@@ -166,7 +166,7 @@ impl LocalPluginInstallationStore for SqliteClientStorage {
 }
 
 async fn insert_installation(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     installation: &LocalPluginInstallationSpec,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -176,7 +176,7 @@ async fn insert_installation(
          component_revision, server_id, executable_path, args_json, working_directory, \
          environment_secret_refs_json, tool_prefix, allowed_tools_json, enabled, version, \
          created_at_unix_ms, updated_at_unix_ms) \
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+         VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, $16, $17)",
     )
     .bind(&installation.installation_id)
     .bind(&installation.owner_user_id)
@@ -211,23 +211,23 @@ async fn insert_installation(
             "plugin installation or component already exists: {}",
             installation.installation_id
         ))),
-        Err(error) => Err(ClientStorageError::database(error)),
+        Err(error) => Err(crate::storage_health::postgres_error(error)),
     }
 }
 
 async fn update_installation(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     installation: &LocalPluginInstallationSpec,
     current_version: i64,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
     let result = sqlx::query(
-        "UPDATE local_plugin_installations SET plugin_id = ?, release_id = ?, \
-         release_digest = ?, component_id = ?, component_revision = ?, \
-         server_id = ?, executable_path = ?, args_json = ?, working_directory = ?, \
-         environment_secret_refs_json = ?, tool_prefix = ?, allowed_tools_json = ?, enabled = ?, \
-         version = version + 1, updated_at_unix_ms = ? \
-         WHERE installation_id = ? AND owner_user_id = ? AND version = ?",
+        "UPDATE local_plugin_installations SET plugin_id = $1, release_id = $2, \
+         release_digest = $3, component_id = $4, component_revision = $5, \
+         server_id = $6, executable_path = $7, args_json = $8, working_directory = $9, \
+         environment_secret_refs_json = $10, tool_prefix = $11, allowed_tools_json = $12, enabled = $13, \
+         version = version + 1, updated_at_unix_ms = $14 \
+         WHERE installation_id = $15 AND owner_user_id = $16 AND version = $17",
     )
     .bind(&installation.plugin_id)
     .bind(&installation.release_id)
@@ -266,17 +266,17 @@ async fn update_installation(
             "plugin component is already installed: {}/{}",
             installation.plugin_id, installation.component_id
         ))),
-        Err(error) => Err(ClientStorageError::database(error)),
+        Err(error) => Err(crate::storage_health::postgres_error(error)),
     }
 }
 
 async fn fetch_installation_for_owner(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     installation_id: &str,
 ) -> Result<Option<LocalPluginInstallationRecord>, ClientStorageError> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{INSTALLATION_SELECT} WHERE installation_id = ? AND owner_user_id = ?"
+        "{INSTALLATION_SELECT} WHERE installation_id = $1 AND owner_user_id = $2"
     )))
     .bind(installation_id)
     .bind(owner_user_id)
@@ -287,9 +287,7 @@ async fn fetch_installation_for_owner(
     .transpose()
 }
 
-fn decode_installation(
-    row: SqliteRow,
-) -> Result<LocalPluginInstallationRecord, ClientStorageError> {
+fn decode_installation(row: PgRow) -> Result<LocalPluginInstallationRecord, ClientStorageError> {
     let args: String = row.try_get("args_json").db()?;
     let secret_refs: String = row.try_get("environment_secret_refs_json").db()?;
     let allowed_tools: Option<String> = row.try_get("allowed_tools_json").db()?;
@@ -359,7 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn installation_lifecycle_is_cas_protected_and_idempotent() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         let created = storage

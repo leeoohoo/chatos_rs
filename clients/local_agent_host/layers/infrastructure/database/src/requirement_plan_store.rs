@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, IdempotentCommand, SqliteClientStorage, SqliteResultExt};
+use super::{ClientStorageError, IdempotentCommand, PgResultExt, PostgresClientStorage};
 use chatos_local_agent_protocol::{
     ConfirmRequirementPlanCommand, CreateTaskGraphCommand, LocalAgentRunRecord,
     LocalAgentRunStatus, LocalRequirementPlan, LocalTaskSpec, RequirementWorkflowTransition,
@@ -9,7 +9,7 @@ use chatos_local_agent_protocol::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
+use sqlx::{postgres::PgRow, PgConnection, Row};
 use std::collections::BTreeMap;
 
 mod confirmation;
@@ -29,7 +29,7 @@ const SELECT: &str = "SELECT owner_user_id, plan_id, revision, project_resource_
     FROM local_requirement_plans";
 
 pub(super) async fn get(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     survey: &str,
     revision: Option<u64>,
@@ -41,10 +41,10 @@ pub(super) async fn get(
         })
         .transpose()?;
     let query = format!(
-        "{SELECT} WHERE owner_user_id = ? AND plan_id = (\
+        "{SELECT} WHERE owner_user_id = $1 AND plan_id = (\
            SELECT plan_id FROM local_plan_evidence \
-           WHERE owner_user_id = ? AND survey_id = ?\
-         ) AND (? IS NULL OR revision = ?) ORDER BY revision DESC LIMIT 1"
+           WHERE owner_user_id = $2 AND survey_id = $3\
+         ) AND ($4 IS NULL OR revision = $5) ORDER BY revision DESC LIMIT 1"
     );
     sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(owner)
@@ -61,14 +61,14 @@ pub(super) async fn get(
 }
 
 pub(super) async fn latest_for_scope(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     scope_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalRequirementPlan>, ClientStorageError> {
     let query = format!(
-        "{SELECT} WHERE owner_user_id = ? \
-          AND project_resource_id = ? AND source_conversation_id = ? \
+        "{SELECT} WHERE owner_user_id = $1 \
+          AND project_resource_id = $2 AND source_conversation_id = $3 \
           AND confirmed_at_unix_ms IS NOT NULL \
           AND EXISTS (SELECT 1 FROM local_requirement_workflow_heads head \
             WHERE head.owner_user_id = local_requirement_plans.owner_user_id \
@@ -91,14 +91,14 @@ pub(super) async fn latest_for_scope(
 }
 
 pub(super) async fn recent_confirmed_plan_refs(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     scope_id: &str,
     conversation_id: &str,
 ) -> Result<Vec<Value>, ClientStorageError> {
     let plans = sqlx::query_as::<_, (String, i64, String)>(
         "SELECT plan_id, revision, title FROM local_requirement_plans \
-         WHERE owner_user_id = ? AND project_resource_id = ? AND source_conversation_id = ? \
+         WHERE owner_user_id = $1 AND project_resource_id = $2 AND source_conversation_id = $3 \
            AND confirmed_at_unix_ms IS NOT NULL \
          ORDER BY confirmed_at_unix_ms DESC, plan_id, revision DESC LIMIT 20",
     )
@@ -116,7 +116,7 @@ pub(super) async fn recent_confirmed_plan_refs(
 /// Returns the current workflow state for planning and review. A reference to
 /// a confirmed plan is validated independently against its stored revision.
 pub(super) async fn latest_workflow_binding_for_scope(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     scope_id: &str,
     conversation_id: &str,
@@ -131,8 +131,8 @@ pub(super) async fn latest_workflow_binding_for_scope(
          LEFT JOIN local_requirement_plans plan \
            ON plan.owner_user_id = head.owner_user_id \
           AND plan.plan_id = head.plan_id AND plan.revision = head.plan_revision \
-         WHERE head.owner_user_id = ? AND head.project_resource_id = ? \
-           AND head.source_conversation_id = ? LIMIT 1",
+         WHERE head.owner_user_id = $1 AND head.project_resource_id = $2 \
+           AND head.source_conversation_id = $3 LIMIT 1",
     )
     .bind(owner)
     .bind(scope_id)
@@ -181,16 +181,16 @@ pub(super) async fn latest_workflow_binding_for_scope(
 }
 
 pub(super) async fn release_cancelled_planning_head(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     task_id: &str,
     now: i64,
 ) -> Result<(), ClientStorageError> {
     sqlx::query(
         "UPDATE local_requirement_workflow_heads AS head
-         SET state = 'abandoned', version = version + 1, updated_at_unix_ms = ?
-         WHERE head.state = 'planning' AND head.source_task_id = ?
+         SET state = 'abandoned', version = version + 1, updated_at_unix_ms = $1
+         WHERE head.state = 'planning' AND head.source_task_id = $2
            AND EXISTS (
-               SELECT 1 FROM local_tasks task JOIN local_task_graphs graph USING (graph_id)
+               SELECT 1::bigint FROM local_tasks task JOIN local_task_graphs graph USING (graph_id)
                WHERE task.task_id = head.source_task_id AND task.status = 'cancelled'
                  AND graph.owner_user_id = head.owner_user_id
            )",
@@ -204,7 +204,7 @@ pub(super) async fn release_cancelled_planning_head(
 }
 
 pub(super) async fn repair_cancelled_planning_head_for_scope(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     scope: &str,
     conversation: &str,
@@ -212,7 +212,7 @@ pub(super) async fn repair_cancelled_planning_head_for_scope(
 ) -> Result<(), ClientStorageError> {
     let task_id: Option<String> = sqlx::query_scalar(
         "SELECT source_task_id FROM local_requirement_workflow_heads
-         WHERE owner_user_id = ? AND project_resource_id = ? AND source_conversation_id = ?
+         WHERE owner_user_id = $1 AND project_resource_id = $2 AND source_conversation_id = $3
            AND state = 'planning' AND source_task_id IS NOT NULL",
     )
     .bind(owner)
@@ -228,22 +228,22 @@ pub(super) async fn repair_cancelled_planning_head_for_scope(
 }
 
 pub(super) async fn save(
-    store: &SqliteClientStorage,
+    store: &PostgresClientStorage,
     command: &IdempotentCommand,
     save: &SaveRequirementPlanCommand,
     now: i64,
 ) -> Result<LocalRequirementPlan, ClientStorageError> {
     save.validate().map_err(ClientStorageError::InvalidState)?;
     let mut connection = store.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? { return Ok(replay); }
-        let run = SqliteClientStorage::fetch_run_on(&mut connection, &save.source_run_id).await?
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? { return Ok(replay); }
+        let run = PostgresClientStorage::fetch_run_on(&mut connection, &save.source_run_id).await?
             .ok_or_else(|| ClientStorageError::NotFound(save.source_run_id.clone()))?;
         if run.owner_user_id != save.owner_user_id { return Err(ClientStorageError::NotFound(save.source_run_id.clone())); }
         ensure_direct_plan_review_survey(&mut connection, save, &run, now).await?;
         let survey = sqlx::query("SELECT project_resource_id, source_conversation_id, source_run_id, source_task_id, title \
-            FROM local_requirement_surveys WHERE owner_user_id = ? AND survey_id = ? AND status = 'resolved'")
+            FROM local_requirement_surveys WHERE owner_user_id = $1 AND survey_id = $2 AND status = 'resolved'")
             .bind(&save.owner_user_id).bind(&save.survey_id).fetch_optional(&mut *connection).await.db()?
             .ok_or_else(|| ClientStorageError::NotFound(save.survey_id.clone()))?;
         let project: String = survey.try_get("project_resource_id").db()?;
@@ -269,9 +269,9 @@ pub(super) async fn save(
         match (run.profile_key.as_str(), run.owner_entity_type.as_str()) {
             ("main_chat", "conversation_turn") => {
                 let valid: Option<String> = sqlx::query_scalar("SELECT c.conversation_id FROM local_conversation_turns t JOIN local_conversations c \
-                    ON c.conversation_id = t.conversation_id WHERE t.run_id = ? AND t.turn_id = ? AND c.owner_user_id = ? \
+                    ON c.conversation_id = t.conversation_id WHERE t.run_id = $1 AND t.turn_id = $2 AND c.owner_user_id = $3 \
                     AND CASE WHEN c.resource_kind = 'project' THEN c.resource_id \
-                             ELSE 'conversation:' || c.conversation_id END = ?")
+                             ELSE 'conversation:' || c.conversation_id END = $4")
                     .bind(&run.run_id).bind(&run.owner_entity_id).bind(&run.owner_user_id).bind(&project)
                     .fetch_optional(&mut *connection).await.db()?;
                 conversation = valid.ok_or_else(|| ClientStorageError::InvalidState("plan source Run belongs to another resource or conversation".into()))?;
@@ -289,8 +289,8 @@ pub(super) async fn save(
                 let source_conversation = run.input.get("conversation_id").and_then(Value::as_str)
                     .ok_or_else(|| ClientStorageError::InvalidState("team plan source Run has no conversation".into()))?;
                 let valid: Option<String> = sqlx::query_scalar("SELECT c.conversation_id FROM local_conversation_turns t JOIN local_conversations c \
-                    ON c.conversation_id = t.conversation_id WHERE t.run_id = ? AND t.turn_id = ? AND c.owner_user_id = ? \
-                    AND c.conversation_id = ? AND c.resource_kind IS NULL")
+                    ON c.conversation_id = t.conversation_id WHERE t.run_id = $1 AND t.turn_id = $2 AND c.owner_user_id = $3 \
+                    AND c.conversation_id = $4 AND c.resource_kind IS NULL")
                     .bind(&run.run_id).bind(&run.owner_entity_id).bind(&run.owner_user_id).bind(source_conversation)
                     .fetch_optional(&mut *connection).await.db()?;
                 conversation = valid.ok_or_else(|| ClientStorageError::InvalidState("team plan source Run does not match its internal conversation turn".into()))?;
@@ -330,7 +330,7 @@ pub(super) async fn save(
         };
         if let Some(previous) = current.as_ref() {
             sqlx::query("UPDATE local_requirement_plans SET lifecycle_status = 'superseded' \
-                WHERE owner_user_id = ? AND plan_id = ? AND revision <= ?")
+                WHERE owner_user_id = $1 AND plan_id = $2 AND revision <= $3")
                 .bind(&plan.owner_user_id)
                 .bind(&previous.plan_id)
                 .bind(previous.revision as i64)
@@ -341,21 +341,21 @@ pub(super) async fn save(
         insert(&mut connection, &plan).await?;
         attach_evidence(&mut connection, &plan.owner_user_id, &plan.source_survey_id,
             &plan.plan_id, &plan.plan_id, now).await?;
-        SqliteClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
+        PostgresClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
             "requirement_plan_saved", &json!({"survey_id": plan.source_survey_id, "revision": plan.revision}), now).await?;
         if run.owner_entity_type == "task" {
             if let Some((_, turn_id, _)) = find_plan_coordinator(&mut connection, &plan, &run).await? {
                 write_back_task_plan_review(&mut connection, &plan, &turn_id, now).await?;
             }
         }
-        SqliteClientStorage::record_receipt(&mut connection, command, &plan, now).await?;
+        PostgresClientStorage::record_receipt(&mut connection, command, &plan, now).await?;
         Ok(plan)
     }.await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 async fn ensure_direct_plan_review_survey(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     save: &SaveRequirementPlanCommand,
     run: &LocalAgentRunRecord,
     now: i64,
@@ -365,7 +365,7 @@ async fn ensure_direct_plan_review_survey(
     }
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM local_requirement_surveys \
-         WHERE owner_user_id = ? AND survey_id = ?)",
+         WHERE owner_user_id = $1 AND survey_id = $2)",
     )
     .bind(&save.owner_user_id)
     .bind(&save.survey_id)
@@ -394,8 +394,8 @@ async fn ensure_direct_plan_review_survey(
           AND turn.turn_id = graph.source_entity_id \
          JOIN local_conversations conversation \
            ON conversation.conversation_id = turn.conversation_id \
-         WHERE task.task_id = ? AND graph.owner_user_id = ? \
-           AND conversation.owner_user_id = ?",
+         WHERE task.task_id = $1 AND graph.owner_user_id = $2 \
+           AND conversation.owner_user_id = $3",
     )
     .bind(&run.owner_entity_id)
     .bind(&save.owner_user_id)
@@ -416,7 +416,7 @@ async fn ensure_direct_plan_review_survey(
          owner_user_id, survey_id, project_resource_id, source_conversation_id, \
          source_run_id, source_task_id, title, description, questions_json, answers_json, \
          status, version, created_at_unix_ms, updated_at_unix_ms, resolved_at_unix_ms) \
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, '[]', '{}', 'resolved', 1, ?, ?, ?)",
+         VALUES($1, $2, $3, $4, $5, $6, $7, $8, '[]', '{}', 'resolved', 1, $9, $10, $11)",
     )
     .bind(&save.owner_user_id)
     .bind(&save.survey_id)
@@ -436,7 +436,7 @@ async fn ensure_direct_plan_review_survey(
 }
 
 async fn find_plan_coordinator(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     plan: &LocalRequirementPlan,
     source: &LocalAgentRunRecord,
 ) -> Result<Option<(LocalAgentRunRecord, String, String)>, ClientStorageError> {
@@ -446,8 +446,8 @@ async fn find_plan_coordinator(
              FROM local_conversation_turns turn \
              JOIN local_conversations conversation \
                ON conversation.conversation_id = turn.conversation_id \
-             WHERE turn.turn_id = ? AND turn.run_id = ? \
-               AND conversation.owner_user_id = ?",
+             WHERE turn.turn_id = $1 AND turn.run_id = $2 \
+               AND conversation.owner_user_id = $3",
         )
         .bind(&source.owner_entity_id)
         .bind(&source.run_id)
@@ -462,7 +462,7 @@ async fn find_plan_coordinator(
              JOIN local_conversation_turns turn \
                ON graph.source_entity_type = 'conversation_turn' \
               AND turn.turn_id = graph.source_entity_id \
-             WHERE task.task_id = ? AND graph.owner_user_id = ?",
+             WHERE task.task_id = $1 AND graph.owner_user_id = $2",
         )
         .bind(&source.owner_entity_id)
         .bind(&plan.owner_user_id)
@@ -480,7 +480,7 @@ async fn find_plan_coordinator(
             "requirement plan coordinator belongs to another conversation".into(),
         ));
     }
-    let run = SqliteClientStorage::fetch_run_on(connection, &run_id)
+    let run = PostgresClientStorage::fetch_run_on(connection, &run_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
     if run.owner_user_id != plan.owner_user_id {
@@ -493,7 +493,7 @@ async fn find_plan_coordinator(
 
 /// Associate additional survey answers with a plan that the Run explicitly saved.
 pub(super) async fn link_survey_evidence_for_saved_plan(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &LocalAgentRunRecord,
     now: i64,
 ) -> Result<(), ClientStorageError> {
@@ -506,7 +506,7 @@ pub(super) async fn link_survey_evidence_for_saved_plan(
     };
     let survey_ids: Vec<String> = sqlx::query_scalar(
         "SELECT survey_id FROM local_requirement_surveys
-         WHERE owner_user_id = ? AND source_run_id = ? AND status = 'resolved'",
+         WHERE owner_user_id = $1 AND source_run_id = $2 AND status = 'resolved'",
     )
     .bind(&run.owner_user_id)
     .bind(&run.run_id)
@@ -528,14 +528,14 @@ pub(super) async fn link_survey_evidence_for_saved_plan(
 }
 
 async fn insert(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     plan: &LocalRequirementPlan,
 ) -> Result<(), ClientStorageError> {
     let hash = format!("{:x}", Sha256::digest(plan.markdown.as_bytes()));
     sqlx::query("INSERT INTO local_requirement_plans(owner_user_id, plan_id, revision, project_resource_id, \
         source_conversation_id, source_survey_id, source_run_id, title, markdown, created_at_unix_ms, confirmed_at_unix_ms, \
         workflow_id, lifecycle_status, markdown_sha256) \
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'draft', ?)")
+        VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, 'draft', $12)")
         .bind(&plan.owner_user_id).bind(&plan.plan_id).bind(plan.revision as i64).bind(&plan.project_resource_id)
         .bind(&plan.source_conversation_id).bind(&plan.source_survey_id).bind(&plan.source_run_id).bind(&plan.title)
         .bind(&plan.markdown).bind(plan.created_at_unix_ms).bind(&plan.plan_id).bind(&hash)
@@ -545,10 +545,10 @@ async fn insert(
            owner_user_id, project_resource_id, source_conversation_id, workflow_id, \
            plan_id, plan_revision, markdown_sha256, source_task_id, source_run_id, \
            source_survey_id, state, version, updated_at_unix_ms) \
-         VALUES(?, ?, ?, ?, ?, ?, ?, (\
+         VALUES($1, $2, $3, $4, $5, $6, $7, (\
            SELECT source_task_id FROM local_requirement_surveys \
-           WHERE owner_user_id = ? AND survey_id = ? \
-         ), ?, ?, 'pending_draft', 1, ?) \
+           WHERE owner_user_id = $8 AND survey_id = $9 \
+         ), $10, $11, 'pending_draft', 1, $12) \
          ON CONFLICT(owner_user_id, project_resource_id, source_conversation_id) DO UPDATE SET \
            workflow_id = excluded.workflow_id, plan_id = excluded.plan_id, \
            plan_revision = excluded.plan_revision, markdown_sha256 = excluded.markdown_sha256, \
@@ -575,42 +575,8 @@ async fn insert(
     Ok(())
 }
 
-pub(super) async fn backfill_workflow_head_hashes(
-    connection: &mut SqliteConnection,
-) -> Result<(), ClientStorageError> {
-    let rows = sqlx::query(
-        "SELECT head.owner_user_id, head.project_resource_id, head.source_conversation_id, \
-                plan.markdown \
-         FROM local_requirement_workflow_heads head \
-         JOIN local_requirement_plans plan \
-           ON plan.owner_user_id = head.owner_user_id \
-          AND plan.plan_id = head.plan_id AND plan.revision = head.plan_revision \
-         WHERE head.markdown_sha256 IS NULL OR length(head.markdown_sha256) <> 64",
-    )
-    .fetch_all(&mut *connection)
-    .await
-    .db()?;
-    for row in rows {
-        let markdown: String = row.try_get("markdown").db()?;
-        let hash = format!("{:x}", Sha256::digest(markdown.as_bytes()));
-        sqlx::query(
-            "UPDATE local_requirement_workflow_heads SET markdown_sha256 = ? \
-             WHERE owner_user_id = ? AND project_resource_id = ? \
-               AND source_conversation_id = ?",
-        )
-        .bind(hash)
-        .bind(row.try_get::<String, _>("owner_user_id").db()?)
-        .bind(row.try_get::<String, _>("project_resource_id").db()?)
-        .bind(row.try_get::<String, _>("source_conversation_id").db()?)
-        .execute(&mut *connection)
-        .await
-        .db()?;
-    }
-    Ok(())
-}
-
 async fn attach_evidence(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     survey_id: &str,
     plan_id: &str,
@@ -620,7 +586,7 @@ async fn attach_evidence(
     sqlx::query(
         "INSERT INTO local_plan_evidence(\
         owner_user_id, survey_id, plan_id, workflow_id, created_at_unix_ms) \
-        VALUES(?, ?, ?, ?, ?) ON CONFLICT(owner_user_id, survey_id) DO UPDATE SET \
+        VALUES($1, $2, $3, $4, $5) ON CONFLICT(owner_user_id, survey_id) DO UPDATE SET \
         plan_id = excluded.plan_id, workflow_id = excluded.workflow_id",
     )
     .bind(owner)
@@ -635,14 +601,14 @@ async fn attach_evidence(
 }
 
 async fn get_by_identity(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     plan_id: &str,
     revision: u64,
 ) -> Result<Option<LocalRequirementPlan>, ClientStorageError> {
     let revision = i64::try_from(revision)
         .map_err(|_| ClientStorageError::InvalidState("plan revision overflow".into()))?;
-    let query = format!("{SELECT} WHERE owner_user_id = ? AND plan_id = ? AND revision = ?");
+    let query = format!("{SELECT} WHERE owner_user_id = $1 AND plan_id = $2 AND revision = $3");
     sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(owner)
         .bind(plan_id)
@@ -656,17 +622,17 @@ async fn get_by_identity(
 }
 
 async fn canonical_for_source_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner: &str,
     source_run_id: &str,
 ) -> Result<Option<LocalRequirementPlan>, ClientStorageError> {
     let query = format!(
-        "{SELECT} WHERE owner_user_id = ? AND plan_id = (\
+        "{SELECT} WHERE owner_user_id = $1 AND plan_id = (\
            SELECT evidence.plan_id FROM local_plan_evidence evidence \
            JOIN local_requirement_surveys survey \
              ON survey.owner_user_id = evidence.owner_user_id \
             AND survey.survey_id = evidence.survey_id \
-           WHERE evidence.owner_user_id = ? AND survey.source_run_id = ? \
+           WHERE evidence.owner_user_id = $2 AND survey.source_run_id = $3 \
            ORDER BY evidence.created_at_unix_ms, evidence.plan_id LIMIT 1\
          ) ORDER BY revision DESC LIMIT 1"
     );
@@ -682,7 +648,7 @@ async fn canonical_for_source_run(
         .transpose()
 }
 
-fn decode(row: &SqliteRow) -> Result<LocalRequirementPlan, ClientStorageError> {
+fn decode(row: &PgRow) -> Result<LocalRequirementPlan, ClientStorageError> {
     let revision: i64 = row.try_get("revision").db()?;
     Ok(LocalRequirementPlan {
         owner_user_id: row.try_get("owner_user_id").db()?,

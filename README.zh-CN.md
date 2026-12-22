@@ -49,7 +49,7 @@ ChatOS 是一款让你和 AI 团队在同一个项目目录里工作的桌面应
 flowchart LR
     subgraph device["你的电脑"]
         app["桌面客户端"] <--> host["Local Agent Host"]
-        host <--> db[("本机 SQLite")]
+        host <--> db[("本机 PostgreSQL")]
         app <--> connector["Local Connector"]
         connector --> tools["项目文件、Git、终端与插件"]
     end
@@ -61,7 +61,7 @@ flowchart LR
 - **本机执行。** [Local Agent Host](./clients/local_agent_host/ARCHITECTURE.md) 用 Rust 实现，负责任务调度、对话历史和工具调用记录。桌面端通过 Local Connector 访问本机资源。设备离线时，云端不会接管本机命令。
 - **操作授权。** 在「设置 → 权限控制」检查文件权限和审批策略。初次体验可以将文件权限设为「只读」，审批策略设为「按需审批」，审批人选「用户」。项目可以覆盖默认策略，请在允许写入前核对目录。
 - **模型请求。** API Key 保存在 macOS 钥匙串或 Windows 凭据管理器。对话和记忆总结都可能产生模型费用。使用在线模型前，请确认哪些项目内容可以发给供应商。
-- **记忆与同步。** 会话正文、摘要和项目事实保存在本机 SQLite 中，本机正文为明文。可选的端到端加密同步只同步记忆及其来源记录。附件、任务进度、权限和模型密钥保留在原设备。启用前请离线保存恢复码，详见[本机记忆与恢复](./clients/local_agent_host/DEVICE_MEMORY.md)。
+- **记忆与同步。** 会话正文、摘要和项目事实保存在[客户端自带的 PostgreSQL](./crates/chatos_desktop_postgres/README.md) 中，本机正文为明文。可选的端到端加密同步只同步记忆及其来源记录。附件、任务进度、权限和模型密钥保留在原设备。启用前请离线保存恢复码，详见[本机记忆与恢复](./clients/local_agent_host/DEVICE_MEMORY.md)。
 
 ## 从源码运行
 
@@ -104,7 +104,7 @@ $env:CHATOS_CONNECTOR_BASE_URL = "http://127.0.0.1:9080/api/connector"
 npm --prefix clients/windows-react run tauri -- dev
 ```
 
-[Tauri 启动脚本](./clients/windows-react/src-tauri/tauri.conf.json)会先构建并复制 Local Agent Host。单独执行 `npm --prefix clients/windows-react run dev` 只启动 Vite 页面。生成 Windows 安装包可使用 `npm --prefix clients/windows-react run tauri -- build --bundles nsis`。
+[Tauri 启动脚本](./clients/windows-react/src-tauri/tauri.conf.json)会先打包 Local Agent Host 和 [PostgreSQL 18](./crates/chatos_desktop_postgres/README.md)。单独执行 `npm --prefix clients/windows-react run dev` 只启动 Vite 页面。生成 Windows 安装包可使用 `npm --prefix clients/windows-react run tauri -- build --bundles nsis`。
 
 ### 3. 验证改动
 

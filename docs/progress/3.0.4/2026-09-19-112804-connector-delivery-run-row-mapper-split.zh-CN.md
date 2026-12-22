@@ -7,14 +7,14 @@
 
 ## 实际改动
 
-- 将 `ProjectAgentDelivery` 的 SQLite 行解码迁入 `AgentGroupChatRowMapper`。
+- 将 `ProjectAgentDelivery` 的数据库行解码迁入 `AgentGroupChatRowMapper`。
 - 将 `LocalAgentGroupChatRun` 的 JSON 解码、模型校验和错误转换迁入 mapper。
 - Delivery 列表、dedup 查询与按 ID 查询直接引用 mapper；Run 单条和列表查询统一复用 mapper。
 
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatRowMapper.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -40,7 +40,7 @@
 - Message 主记录仍与 mention、附件子查询耦合，尚未形成纯 mapper/repository 边界。
 - facade 仍包含大量领域 SQL 与事务编排，下一阶段需要按聚合根拆 repository。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

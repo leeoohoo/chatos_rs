@@ -22,7 +22,7 @@
 
 - `AgentGroupChatError` 的 case、关联值、协议遵循和中文错误文本不变。
 - identifier、identifiers、text、optionalText、timestamps 的签名、长度限制、trim、控制字符和时间规则不变。
-- 不修改 Codable、Store protocol、SQLite、Scheduler、Tool Provider 或 UI。
+- 不修改 Codable、Store protocol、数据库、Scheduler、Tool Provider 或 UI。
 - Core 公开领域声明仍为 74 个，Store protocol 方法仍为 76 个。
 - 工作区三处用户并行改动未被暂存、提交或覆盖。
 

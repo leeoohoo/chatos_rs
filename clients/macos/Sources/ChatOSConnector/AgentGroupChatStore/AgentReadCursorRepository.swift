@@ -2,7 +2,7 @@ import ChatOSCore
 
 enum AgentReadCursorRepository {
     static func find(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         agentID: String,
@@ -23,7 +23,7 @@ enum AgentReadCursorRepository {
     }
 
     static func upsert(
-        _ handle: OpaquePointer?,
+        _ handle: DesktopPostgres,
         cursors: [ProjectAgentReadCursor],
         preparedStatement: () -> Void
     ) throws {

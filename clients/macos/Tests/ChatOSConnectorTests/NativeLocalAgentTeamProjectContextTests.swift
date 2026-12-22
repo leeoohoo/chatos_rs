@@ -33,7 +33,7 @@ final class NativeLocalAgentTeamProjectContextTests: XCTestCase {
         )
         let projects = NativeLocalProjectsService(
             connector: connector,
-            databaseURL: root.appendingPathComponent("projects.sqlite3")
+            databaseURL: root.appendingPathComponent("projects.pgstore")
         )
         let project = try await projects.create(
             ownerUserID: "user-1",
@@ -168,7 +168,7 @@ final class NativeLocalAgentTeamProjectContextTests: XCTestCase {
             ),
             projects: NativeLocalProjectsService(
                 connector: connector,
-                databaseURL: root.appendingPathComponent("projects.sqlite3")
+                databaseURL: root.appendingPathComponent("projects.pgstore")
             ),
             connector: connector
         )

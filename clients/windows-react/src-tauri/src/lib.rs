@@ -45,6 +45,7 @@ mod plugin_installer_tool_worker;
 mod plugin_integrity;
 mod plugin_repository;
 mod plugin_settings;
+mod postgres;
 mod product_skill_runtime;
 mod project_conversation;
 mod project_creation;
@@ -769,30 +770,5 @@ fn build_app() -> Result<tauri::App, String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let app = match build_app() {
-        Ok(app) => app,
-        Err(error) => {
-            eprintln!("ChatOS startup failed: {error}");
-            std::process::exit(1);
-        }
-    };
-    let app_handle = app.handle().clone();
-    let exit_code = app.run_return(|_, _| {});
-    tauri::async_runtime::block_on(async {
-        app_handle.state::<AttachmentToolWorker>().reset().await;
-        app_handle.state::<TerminalToolWorker>().reset().await;
-        app_handle.state::<ProjectRunManager>().reset().await;
-        app_handle.state::<RemoteConnectionManager>().reset().await;
-        app_handle.state::<LocalTerminalRegistry>().reset().await;
-        app_handle.state::<MediaStudioManager>().reset();
-        app_handle.state::<StoryStudioManager>().reset();
-        app_handle.state::<AgentProfileStore>().reset();
-        app_handle.state::<PluginApplicationManager>().reset().await;
-        app_handle.state::<HostManager>().shutdown().await;
-    });
-    if exit_code != 0 {
-        std::process::exit(exit_code);
-    }
-}
+mod desktop;
+pub use desktop::run;

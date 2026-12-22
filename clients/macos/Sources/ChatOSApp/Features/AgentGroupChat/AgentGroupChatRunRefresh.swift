@@ -8,12 +8,12 @@ extension AgentGroupChatViewModel {
         let runID: UUID
         let visibleRoomID: String
         let ownerUserID: String
-        let openedStore: SQLiteAgentGroupChatStore?
+        let openedStore: PostgresAgentGroupChatStore?
         let service: NativeAgentGroupChatService
     }
 
     struct RunRefreshOutcome {
-        let store: SQLiteAgentGroupChatStore?
+        let store: PostgresAgentGroupChatStore?
         let run: LocalAgentGroupChatRun?
         let delivery: ProjectAgentDelivery?
         let todoPresentation: TeamTodoRunPresentation?
@@ -58,7 +58,7 @@ extension AgentGroupChatViewModel {
         _ request: RunRefreshRequest
     ) async -> RunRefreshOutcome {
         do {
-            let store: SQLiteAgentGroupChatStore
+            let store: PostgresAgentGroupChatStore
             if let openedStore = request.openedStore {
                 store = openedStore
             } else {

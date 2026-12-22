@@ -4,9 +4,9 @@
 
 ## 决策
 
-每个 Agent manager/executor Run 启动一个 `ChatOSAgentWorker`。Worker 拥有该 Run 的 `AgentRuntime` 状态机、生产 Responses provider 网络连接和响应解析；主 App 继续独占 SQLite、持久模型配置来源、账户会话、Memory 服务及工具授权。两者通过继承 pipe 上的版本化 NDJSON 协议交互，Worker 不接收数据库路径，也不直接写业务 Store。
+每个 Agent manager/executor Run 启动一个 `ChatOSAgentWorker`。Worker 拥有该 Run 的 `AgentRuntime` 状态机、生产 Responses provider 网络连接和响应解析；主 App 继续独占 PostgreSQL、持久模型配置来源、账户会话、Memory 服务及工具授权。两者通过继承 pipe 上的版本化 NDJSON 协议交互，Worker 不接收数据库路径，也不直接写业务 Store。
 
-此边界同时满足两项要求：独立任务有独立 PID、取消、超时和崩溃域；数据库仍只有一个业务写所有者。禁止为了减少 IPC 而让每个 Worker 打开同一 SQLite，也禁止在 Worker 缺失或版本不兼容时静默退回主进程。
+此边界同时满足两项要求：独立任务有独立 PID、取消、超时和崩溃域；数据库仍只有一个业务写所有者。禁止为了减少 IPC 而让每个 Worker 打开同一 PostgreSQL，也禁止在 Worker 缺失或版本不兼容时静默退回主进程。
 
 ## 协议与身份
 

@@ -10,7 +10,7 @@ impl AgentConversationStore {
         let mut statement = connection
             .prepare(
                 r#"
-                SELECT DISTINCT room.id
+                SELECT DISTINCT room.id, room.updated_at_unix_ms
                 FROM project_agent_rooms room
                 JOIN project_agent_deliveries delivery
                   ON delivery.owner_user_id = room.owner_user_id
@@ -18,7 +18,7 @@ impl AgentConversationStore {
                 LEFT JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE room.owner_user_id = ?1 AND room.status = 'active'
+                WHERE room.owner_user_id = $1 AND room.status = 'active'
                   AND (room.conversation_kind = 'agent_agent_direct'
                        OR (room.conversation_kind = 'human_agent_direct'
                            AND delivery.trigger_kind IN ('heartbeat', 'mention')))
@@ -56,7 +56,7 @@ impl AgentConversationStore {
                     LEFT JOIN windows_agent_delivery_runs run
                       ON run.owner_user_id = delivery.owner_user_id
                      AND run.delivery_id = delivery.id
-                    WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                    WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                       AND room.status = 'active'
                       AND (room.conversation_kind = 'agent_agent_direct'
                            OR (room.conversation_kind = 'human_agent_direct'
@@ -82,7 +82,7 @@ impl AgentConversationStore {
                 r#"
                 SELECT room.id
                 FROM project_agent_rooms room
-                WHERE room.owner_user_id = ?1 AND room.status = 'active'
+                WHERE room.owner_user_id = $1 AND room.status = 'active'
                   AND room.conversation_kind = 'project_team'
                   AND (
                     EXISTS (
@@ -157,7 +157,7 @@ impl AgentConversationStore {
                     LEFT JOIN windows_agent_delivery_runs run
                       ON run.owner_user_id = delivery.owner_user_id
                      AND run.delivery_id = delivery.id
-                    WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                    WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                       AND (delivery.status IN ('pending', 'running')
                            OR run.status IN ('ready', 'running'))
                 )

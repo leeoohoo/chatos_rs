@@ -25,7 +25,7 @@ final class ProjectDeliveryReadTests: XCTestCase {
         let connector = try NativeLocalConnectorService(
             configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
                                  stateURL: folder.appendingPathComponent("state.json")),
-            ticketProvider: SQLiteAgentGroupChatStoreTests.NoNetworkTicketProvider()
+            ticketProvider: PostgresAgentGroupChatStoreTests.NoNetworkTicketProvider()
         )
         let host = ReadHost(legacy: false)
         let service = NativeLocalAgentMessageTaskGraphService(host: host)
@@ -70,7 +70,7 @@ final class ProjectDeliveryReadTests: XCTestCase {
         let connector = try NativeLocalConnectorService(
             configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
                                  stateURL: folder.appendingPathComponent("state.json")),
-            ticketProvider: SQLiteAgentGroupChatStoreTests.NoNetworkTicketProvider()
+            ticketProvider: PostgresAgentGroupChatStoreTests.NoNetworkTicketProvider()
         )
         let host = ReadHost(legacy: false)
         await connector.setLocalAgentCompanionServices(host: host, conversation: nil, messageTasks: nil, askUser: nil)

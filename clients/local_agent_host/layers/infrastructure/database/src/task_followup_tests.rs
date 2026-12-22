@@ -39,7 +39,7 @@ fn graph(id: &str, source: &str, ids: &[&str]) -> CreateTaskGraphCommand {
     }
 }
 
-async fn fixture(storage: &SqliteClientStorage) -> LocalAgentRunClaim {
+async fn fixture(storage: &PostgresClientStorage) -> LocalAgentRunClaim {
     create(storage, "conversation-1").await;
     start(storage, &turn("conversation-1", 1, "original"), 2_000)
         .await
@@ -69,7 +69,7 @@ async fn fixture(storage: &SqliteClientStorage) -> LocalAgentRunClaim {
     task
 }
 
-async fn claim(storage: &SqliteClientStorage, id: &str, now: i64) -> Option<LocalAgentRunClaim> {
+async fn claim(storage: &PostgresClientStorage, id: &str, now: i64) -> Option<LocalAgentRunClaim> {
     storage
         .claim_next_run(
             &idempotency(&format!("claim-{id}")),
@@ -105,7 +105,7 @@ fn transition(claim: &LocalAgentRunClaim, status: LocalAgentRunStatus, id: &str)
     }
 }
 
-async fn guide(storage: &SqliteClientStorage, id: &str) {
+async fn guide(storage: &PostgresClientStorage, id: &str) {
     let detail = storage
         .get_conversation("user-1", "conversation-1")
         .await
@@ -165,7 +165,7 @@ fn unchanged(message: &str) -> ResolveTaskFollowupCommand {
     )
 }
 
-async fn blocked(storage: &SqliteClientStorage) {
+async fn blocked(storage: &PostgresClientStorage) {
     assert!(storage
         .start_next_task_run("user-1", "must-not-start", "no-start", 11_000)
         .await
@@ -178,7 +178,7 @@ async fn blocked(storage: &SqliteClientStorage) {
     assert!(claim(storage, "blocked-task", 12_000).await.is_none());
 }
 
-async fn hold_all(storage: &SqliteClientStorage, message: &str, now: i64) {
+async fn hold_all(storage: &PostgresClientStorage, message: &str, now: i64) {
     storage
         .resolve_task_followup(
             &idempotency(&format!("hold-{message}")),
@@ -199,7 +199,7 @@ async fn hold_all(storage: &SqliteClientStorage, message: &str, now: i64) {
 
 #[tokio::test]
 async fn advisory_candidates_do_not_pause_existing_work_or_block_a_new_graph() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let old_claim = fixture(&storage).await;
     guide(&storage, "followup-1").await;
     let current = storage.get_run("run-task").await.unwrap().unwrap();
@@ -270,7 +270,7 @@ async fn advisory_candidates_do_not_pause_existing_work_or_block_a_new_graph() {
 
 #[tokio::test]
 async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "followup-recovery").await;
     let main = claim(&storage, "review-before-omission", 11_000)
@@ -294,7 +294,7 @@ async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
     assert_eq!(failed.status, LocalAgentRunStatus::Failed);
     assert_eq!(
         sqlx::query_scalar::<_, String>(
-            "SELECT status FROM local_conversation_turns WHERE run_id = ?",
+            "SELECT status FROM local_conversation_turns WHERE run_id = $1",
         )
         .bind(&main.run.run_id)
         .fetch_one(&storage.pool)
@@ -304,7 +304,7 @@ async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM local_conversation_messages WHERE message_id = ?",
+            "SELECT COUNT(*) FROM local_conversation_messages WHERE message_id = $1",
         )
         .bind(format!("assistant:{}", main.run.run_id))
         .fetch_one(&storage.pool)
@@ -325,7 +325,7 @@ async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
     assert!(recovered.terminal_outcome.is_none());
     assert_eq!(
         sqlx::query_scalar::<_, String>(
-            "SELECT status FROM local_conversation_turns WHERE run_id = ?",
+            "SELECT status FROM local_conversation_turns WHERE run_id = $1",
         )
         .bind(&main.run.run_id)
         .fetch_one(&storage.pool)
@@ -335,7 +335,7 @@ async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM local_conversation_messages WHERE message_id = ?",
+            "SELECT COUNT(*) FROM local_conversation_messages WHERE message_id = $1",
         )
         .bind(format!("assistant:{}", main.run.run_id))
         .fetch_one(&storage.pool)
@@ -357,7 +357,7 @@ async fn old_guarded_followup_failure_is_still_requeued_after_upgrade() {
 
 #[tokio::test]
 async fn new_turn_review_is_exact_conversation_scoped_and_cancels_before_replacement() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     create(&storage, "conversation-2").await;
     start(&storage, &turn("conversation-2", 1, "other"), 7_000)
@@ -450,7 +450,7 @@ async fn new_turn_review_is_exact_conversation_scoped_and_cancels_before_replace
 
 #[tokio::test]
 async fn foreign_duplicate_and_stale_decisions_do_not_change_candidates() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "review-old").await;
     for (name, actions) in [
@@ -513,7 +513,7 @@ async fn foreign_duplicate_and_stale_decisions_do_not_change_candidates() {
 
 #[tokio::test]
 async fn direct_cancellation_reconciles_review_and_remaining_candidates_can_be_resolved() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "followup").await;
 
@@ -575,7 +575,7 @@ async fn direct_cancellation_reconciles_review_and_remaining_candidates_can_be_r
 
 #[tokio::test]
 async fn status_reply_does_not_end_a_clarification_hold_or_block_independent_creation() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "followup").await;
     let main = claim(&storage, "unreviewed", 11_000).await.unwrap();

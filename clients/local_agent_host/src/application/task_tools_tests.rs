@@ -1,5 +1,5 @@
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CreateRunCommand, HostCommand, LocalAgentToolStatus, LocalCapabilityPolicySnapshot,
     LocalModelConfigSnapshot, LocalPluginHookBundleSpec, LocalPluginHookDefinition,
@@ -23,7 +23,7 @@ async fn runtime_with_parent_workflow(
     requirement_plan_binding: Option<Value>,
 ) -> Arc<LocalAgentRuntime> {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

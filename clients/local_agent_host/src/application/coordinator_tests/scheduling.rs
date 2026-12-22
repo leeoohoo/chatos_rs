@@ -6,7 +6,7 @@ use super::*;
 #[tokio::test]
 async fn ready_tool_is_not_stranded_behind_slow_model_backlog() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

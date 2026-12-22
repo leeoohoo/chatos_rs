@@ -123,7 +123,7 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
     });
     try {
       let merged = snapshot;
-      // Match macOS live reconciliation. Memory owns pagination, SQLite owns
+      // Match macOS live reconciliation. Memory owns pagination, PostgreSQL owns
       // local writebacks. A missing turn ID requires the latest local page
       // plus all loaded turns, in batches bounded by the Host protocol.
       const batches = historyBatches(localTurnIds, snapshot.turns);
@@ -134,7 +134,7 @@ export const useConversationHistoryStore = create<ConversationHistoryState>((set
         try {
           page = await port.loadHistory(current.ownerUserId, current.conversationId, undefined, ids);
         } catch (error) {
-          // A transient Memory outage must not hide durable SQLite writebacks.
+          // A transient Memory outage must not hide durable PostgreSQL writebacks.
           if (ids !== undefined || localTurnIds === undefined) throw error;
           if (!accepts(get, current.ownerUserId, current.conversationId, requestId)) return false;
           transcriptError = errorMessage(error);

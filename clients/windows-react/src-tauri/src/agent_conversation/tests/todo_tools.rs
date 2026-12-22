@@ -164,7 +164,7 @@ fn manager_todo_planning_tools_create_update_and_reorder_transactionally() {
                  JOIN project_agent_messages message \
                    ON message.owner_user_id = source.owner_user_id \
                   AND message.id = source.message_id \
-                 WHERE source.owner_user_id = 'alice' AND message.id = ?1",
+                 WHERE source.owner_user_id = 'alice' AND message.id = $1",
             params![message.message_id],
             |row| row.get(0),
         )
@@ -351,7 +351,7 @@ fn team_agent_messages_use_run_scoped_mentions_and_idempotent_receipts() {
     connection
         .execute(
             "UPDATE project_agent_messages SET hop_count = 4 \
-                 WHERE owner_user_id = 'alice' AND id = ?1",
+                 WHERE owner_user_id = 'alice' AND id = $1",
             params![trigger.message_id],
         )
         .unwrap();

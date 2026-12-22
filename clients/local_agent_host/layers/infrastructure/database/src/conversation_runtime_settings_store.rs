@@ -2,23 +2,23 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    ClientStorageError, IdempotentCommand, LocalConversationRuntimeSettingsStore,
-    SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, IdempotentCommand, LocalConversationRuntimeSettingsStore, PgResultExt,
+    PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_protocol::{
     LocalConversationRuntimeSettings, PutConversationRuntimeSettingsCommand,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
 const SETTINGS_SELECT: &str = "SELECT owner_user_id, conversation_id, selected_model_config_ref, \
      selected_model_config_revision, selected_thinking_level, remote_connection_id, \
      reasoning_enabled, version, updated_at_unix_ms \
      FROM local_conversation_runtime_settings \
-     WHERE owner_user_id = ? AND conversation_id = ?";
+     WHERE owner_user_id = $1 AND conversation_id = $2";
 
 #[async_trait]
-impl LocalConversationRuntimeSettingsStore for SqliteClientStorage {
+impl LocalConversationRuntimeSettingsStore for PostgresClientStorage {
     async fn get_conversation_runtime_settings(
         &self,
         owner_user_id: &str,
@@ -43,7 +43,7 @@ impl LocalConversationRuntimeSettingsStore for SqliteClientStorage {
             ));
         }
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -97,7 +97,7 @@ impl LocalConversationRuntimeSettingsStore for SqliteClientStorage {
 }
 
 async fn insert_settings(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     settings: &PutConversationRuntimeSettingsCommand,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -106,7 +106,7 @@ async fn insert_settings(
          owner_user_id, conversation_id, selected_model_config_ref, \
          selected_model_config_revision, selected_thinking_level, remote_connection_id, \
          reasoning_enabled, version, updated_at_unix_ms) \
-         VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)",
+         VALUES($1, $2, $3, $4, $5, $6, $7, 1, $8)",
     )
     .bind(&settings.owner_user_id)
     .bind(&settings.conversation_id)
@@ -123,7 +123,7 @@ async fn insert_settings(
 }
 
 async fn update_settings(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     settings: &PutConversationRuntimeSettingsCommand,
     current_version: u64,
     now_unix_ms: i64,
@@ -133,10 +133,10 @@ async fn update_settings(
     })?;
     let changed = sqlx::query(
         "UPDATE local_conversation_runtime_settings SET \
-         selected_model_config_ref = ?, selected_model_config_revision = ?, \
-         selected_thinking_level = ?, remote_connection_id = ?, reasoning_enabled = ?, \
-         version = version + 1, updated_at_unix_ms = ? \
-         WHERE owner_user_id = ? AND conversation_id = ? AND version = ?",
+         selected_model_config_ref = $1, selected_model_config_revision = $2, \
+         selected_thinking_level = $3, remote_connection_id = $4, reasoning_enabled = $5, \
+         version = version + 1, updated_at_unix_ms = $6 \
+         WHERE owner_user_id = $7 AND conversation_id = $8 AND version = $9",
     )
     .bind(&settings.selected_model_config_ref)
     .bind(&settings.selected_model_config_revision)
@@ -160,7 +160,7 @@ async fn update_settings(
 }
 
 async fn fetch_settings(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     conversation_id: &str,
 ) -> Result<Option<LocalConversationRuntimeSettings>, ClientStorageError> {
@@ -185,7 +185,7 @@ async fn fetch_settings(
                 1 => true,
                 _ => {
                     return Err(ClientStorageError::InvalidState(
-                        "reasoning_enabled is not a SQLite boolean".to_string(),
+                        "reasoning_enabled is not a PostgreSQL boolean".to_string(),
                     ))
                 }
             },

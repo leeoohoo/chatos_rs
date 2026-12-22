@@ -69,7 +69,7 @@ pub(super) fn load_direct_room(
             FROM project_agent_rooms room
             JOIN project_agent_room_members member
               ON member.owner_user_id = room.owner_user_id AND member.room_id = room.id
-            WHERE room.owner_user_id = ?1 AND room.direct_key = ?2
+            WHERE room.owner_user_id = $1 AND room.direct_key = $2
               AND room.conversation_kind = 'human_agent_direct'
               AND room.status = 'active' AND member.status = 'active'
             ORDER BY member.joined_at_unix_ms, member.agent_id
@@ -91,20 +91,12 @@ pub(super) fn load_direct_room(
 }
 
 pub(super) fn open_database(path: &Path, read_only: bool) -> Result<Connection, String> {
-    let flags = if read_only {
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    let connection = if read_only {
+        Connection::read_only(path)
     } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    };
-    let connection = Connection::open_with_flags(path, flags).map_err(|_| store_error())?;
-    connection
-        .busy_timeout(std::time::Duration::from_secs(2))
-        .map_err(|_| store_error())?;
-    connection
-        .execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|_| store_error())?;
+        Connection::open(path)
+    }
+    .map_err(|_| store_error())?;
     Ok(connection)
 }
 
@@ -117,7 +109,7 @@ pub(super) fn reject_link_or_non_file(path: &Path) -> Result<(), String> {
 }
 
 pub(super) fn update_delivery_from_run(
-    transaction: &rusqlite::Transaction<'_>,
+    transaction: &crate::postgres::Transaction<'_>,
     owner_user_id: &str,
     room_id: &str,
     delivery_id: &str,
@@ -126,7 +118,7 @@ pub(super) fn update_delivery_from_run(
     status: &LocalConversationTurnStatus,
     created_at_unix_ms: i64,
     updated_at_unix_ms: i64,
-) -> rusqlite::Result<usize> {
+) -> crate::postgres::Result<usize> {
     let delivery_status = match status {
         LocalConversationTurnStatus::Running => "running",
         LocalConversationTurnStatus::Succeeded => "completed",
@@ -138,16 +130,16 @@ pub(super) fn update_delivery_from_run(
     transaction.execute(
         r#"
         UPDATE project_agent_deliveries
-        SET status = ?1,
-            claimed_at_unix_ms = COALESCE(claimed_at_unix_ms, ?2),
-            completed_at_unix_ms = ?3
-        WHERE owner_user_id = ?4 AND room_id = ?5 AND id = ?6
+        SET status = $1,
+            claimed_at_unix_ms = COALESCE(claimed_at_unix_ms, $2),
+            completed_at_unix_ms = $3
+        WHERE owner_user_id = $4 AND room_id = $5 AND id = $6
           AND status IN ('pending', 'running')
           AND EXISTS (
             SELECT 1 FROM windows_agent_delivery_runs run
             WHERE run.owner_user_id = project_agent_deliveries.owner_user_id
               AND run.delivery_id = project_agent_deliveries.id
-              AND run.turn_id = ?7 AND run.run_id = ?8
+              AND run.turn_id = $7 AND run.run_id = $8
           )
         "#,
         params![

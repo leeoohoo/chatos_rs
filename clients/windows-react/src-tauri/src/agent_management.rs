@@ -7,7 +7,7 @@ use validation::*;
 #[cfg(test)]
 mod tests;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use crate::postgres::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Cursor,
@@ -23,7 +23,7 @@ use crate::{
     media_studio::MediaStudioManager,
 };
 
-const DATABASE_FILENAME: &str = "AgentGroupChat.sqlite3";
+const DATABASE_FILENAME: &str = "AgentGroupChat.pgstore";
 const MAXIMUM_AVATAR_BYTES: i64 = 512 * 1_024;
 const STAFF_HIRE: &str = "agent.staff.hire";
 const STAFF_TERMINATE: &str = "agent.staff.terminate";
@@ -35,9 +35,7 @@ const MODEL_REASONING_CAPABILITIES: &str = include_str!(
 const DEFAULT_AGENT_ROLE_PROMPT: &str =
     include_str!("../../../macos/Sources/ChatOSCore/Resources/AgentPrompt.Agent.DefaultRole.md");
 
-const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
+pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS local_agent_profiles (
     owner_user_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -48,16 +46,16 @@ CREATE TABLE IF NOT EXISTS local_agent_profiles (
     thinking_level TEXT,
     default_plugin_ids_json TEXT NOT NULL,
     default_skill_ids_json TEXT NOT NULL,
-    heartbeat_enabled INTEGER NOT NULL DEFAULT 0 CHECK(heartbeat_enabled IN (0, 1)),
-    heartbeat_interval_seconds INTEGER NOT NULL DEFAULT 900
+    heartbeat_enabled BIGINT NOT NULL DEFAULT 0 CHECK(heartbeat_enabled IN (0, 1)),
+    heartbeat_interval_seconds BIGINT NOT NULL DEFAULT 900
         CHECK(heartbeat_interval_seconds BETWEEN 60 AND 86400),
     heartbeat_prompt TEXT NOT NULL DEFAULT '',
-    last_heartbeat_at_unix_ms INTEGER,
-    next_heartbeat_at_unix_ms INTEGER,
-    avatar_data BLOB,
+    last_heartbeat_at_unix_ms BIGINT,
+    next_heartbeat_at_unix_ms BIGINT,
+    avatar_data BYTEA,
     status TEXT NOT NULL CHECK(status IN ('active', 'archived')),
-    created_at_unix_ms INTEGER NOT NULL,
-    updated_at_unix_ms INTEGER NOT NULL,
+    created_at_unix_ms BIGINT NOT NULL,
+    updated_at_unix_ms BIGINT NOT NULL,
     PRIMARY KEY(owner_user_id, id)
 );
 "#;
@@ -187,9 +185,7 @@ impl AgentProfileStore {
         reject_link_or_non_file(&database)?;
         let mut connection = open_database(&database, false)?;
         connection
-            .execute_batch(SCHEMA)
-            .map_err(|_| store_error())?;
-        connector_storage::agent_migrations::profiles(&mut connection)
+            .install("profiles", crate::agent_management::SCHEMA)
             .map_err(|_| store_error())?;
         Ok(Self {
             database,
@@ -293,7 +289,7 @@ impl AgentProfileStore {
             .map_err(|_| http::StatusCode::SERVICE_UNAVAILABLE)?;
         let bytes: Vec<u8> = connection
             .query_row(
-                "SELECT avatar_data FROM local_agent_profiles WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active' AND updated_at_unix_ms = ?3 AND avatar_data IS NOT NULL",
+                "SELECT avatar_data FROM local_agent_profiles WHERE owner_user_id = $1 AND id = $2 AND status = 'active' AND updated_at_unix_ms = $3 AND avatar_data IS NOT NULL",
                 params![owner_user_id, parts[1], expected_revision],
                 |row| row.get(0),
             )
@@ -314,7 +310,7 @@ impl AgentProfileStore {
                        last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                        length(avatar_data), created_at_unix_ms, updated_at_unix_ms
                 FROM local_agent_profiles
-                WHERE owner_user_id = ?1 AND status = 'active'
+                WHERE owner_user_id = $1 AND status = 'active'
                 ORDER BY name, id
                 "#,
             )
@@ -338,9 +334,7 @@ impl AgentProfileStore {
         validate_mutation_input(&input)?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| store_error())?;
+        let transaction = connection.transaction().map_err(|_| store_error())?;
         let wall_clock_now = chrono::Utc::now().timestamp_millis().max(0);
         let profile_id;
         if let Some(agent_id) = input.agent_id.as_deref() {
@@ -352,7 +346,7 @@ impl AgentProfileStore {
             let now = wall_clock_now.max(expected.saturating_add(1));
             let existing: Option<(String, bool, i64, Option<i64>)> = transaction
                 .query_row(
-                    "SELECT default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds, next_heartbeat_at_unix_ms FROM local_agent_profiles WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active' AND updated_at_unix_ms = ?3",
+                    "SELECT default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds, next_heartbeat_at_unix_ms FROM local_agent_profiles WHERE owner_user_id = $1 AND id = $2 AND status = 'active' AND updated_at_unix_ms = $3",
                     params![owner_user_id, agent_id, expected],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
@@ -380,15 +374,15 @@ impl AgentProfileStore {
                 .execute(
                     r#"
                 UPDATE local_agent_profiles
-                SET name = ?1, description = ?2, role_prompt = ?3, model_config_id = ?4,
-                    thinking_level = ?5,
-                    default_skill_ids_json = ?6, heartbeat_enabled = ?7,
-                    heartbeat_interval_seconds = ?8, heartbeat_prompt = ?9,
-                    next_heartbeat_at_unix_ms = ?10,
-                    avatar_data = CASE WHEN ?11 = 0 THEN avatar_data ELSE ?12 END,
-                    updated_at_unix_ms = ?13
-                WHERE owner_user_id = ?14 AND id = ?15 AND status = 'active'
-                  AND updated_at_unix_ms = ?16
+                SET name = $1, description = $2, role_prompt = $3, model_config_id = $4,
+                    thinking_level = $5,
+                    default_skill_ids_json = $6, heartbeat_enabled = $7,
+                    heartbeat_interval_seconds = $8, heartbeat_prompt = $9,
+                    next_heartbeat_at_unix_ms = $10,
+                    avatar_data = CASE WHEN $11 = 0 THEN avatar_data ELSE $12 END,
+                    updated_at_unix_ms = $13
+                WHERE owner_user_id = $14 AND id = $15 AND status = 'active'
+                  AND updated_at_unix_ms = $16
                 "#,
                     params![
                         input.name.trim(),
@@ -443,8 +437,8 @@ impl AgentProfileStore {
                     heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
                     last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, avatar_data,
                     status, created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, ?10, ?11,
-                          NULL, ?12, ?13, 'active', ?14, ?14)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, '[]', $8, $9, $10, $11,
+                          NULL, $12, $13, 'active', $14, $14)
                 "#,
                     params![
                         owner_user_id,
@@ -476,7 +470,7 @@ impl AgentProfileStore {
     ) -> Result<AgentProfileSummary, String> {
         let connection = open_database(&self.database, true)?;
         connection.query_row(
-            &format!("SELECT {PROFILE_COLUMNS} FROM local_agent_profiles WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'"),
+            &format!("SELECT {PROFILE_COLUMNS} FROM local_agent_profiles WHERE owner_user_id = $1 AND id = $2 AND status = 'active'"),
             params![owner_user_id, agent_id],
             map_profile,
         ).map_err(|_| store_error())
@@ -492,7 +486,7 @@ impl AgentProfileStore {
         let connection = open_database(&self.database, true)?;
         connection
             .query_row(
-                &format!("SELECT {PROFILE_COLUMNS} FROM local_agent_profiles WHERE owner_user_id = ?1 AND id = ?2 AND status = 'active'"),
+                &format!("SELECT {PROFILE_COLUMNS} FROM local_agent_profiles WHERE owner_user_id = $1 AND id = $2 AND status = 'active'"),
                 params![owner_user_id, agent_id],
                 |row| {
                     let role_prompt: String = row.get(3)?;

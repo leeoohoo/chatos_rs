@@ -49,16 +49,16 @@ pub(super) fn reconcile_todo_from_delivery(
         .execute(
             r#"
             UPDATE local_agent_todos
-            SET status = ?1, blocked_reason = ?2, result = ?3,
+            SET status = $1, blocked_reason = $2, result = $3,
                 updated_at_unix_ms = CASE
-                  WHEN updated_at_unix_ms >= ?4 THEN updated_at_unix_ms + 1
-                  ELSE ?4
+                  WHEN updated_at_unix_ms >= $4 THEN updated_at_unix_ms + 1
+                  ELSE $4
                 END
-            WHERE owner_user_id = ?5 AND status = 'in_progress'
+            WHERE owner_user_id = $5 AND status = 'in_progress'
               AND EXISTS (
                 SELECT 1 FROM project_agent_deliveries delivery
                 WHERE delivery.owner_user_id = local_agent_todos.owner_user_id
-                  AND delivery.id = ?6 AND delivery.trigger_kind = 'todo'
+                  AND delivery.id = $6 AND delivery.trigger_kind = 'todo'
                   AND delivery.target_agent_id = local_agent_todos.agent_id
                   AND (delivery.deduplication_key = 'todo:' || local_agent_todos.id
                        OR delivery.deduplication_key LIKE
@@ -94,7 +94,7 @@ pub(super) fn delivery_todo_requires_project_write(
              AND delivery.trigger_kind = 'todo'
              AND (delivery.deduplication_key = 'todo:' || todo.id
                   OR delivery.deduplication_key LIKE 'todo:' || todo.id || ':attempt:%')
-            WHERE todo.owner_user_id = ?1 AND delivery.id = ?2
+            WHERE todo.owner_user_id = $1 AND delivery.id = $2
             LIMIT 1
             "#,
             params![owner_user_id, delivery_id],

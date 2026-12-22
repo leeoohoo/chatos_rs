@@ -3,11 +3,11 @@
 
 use super::*;
 use chatos_local_agent_ports::{LocalMemoryOutboxStore, LocalMemoryRunClaim};
-use sqlx::{sqlite::SqliteConnectOptions, Connection};
+
 use std::time::Duration;
 
 async fn stage(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     claim: &LocalAgentRunClaim,
     text: &str,
     now: i64,
@@ -29,7 +29,7 @@ async fn stage(
         .await
 }
 
-async fn assert_not_syncable(storage: &SqliteClientStorage, now: i64) {
+async fn assert_not_syncable(storage: &PostgresClientStorage, now: i64) {
     assert!(storage
         .claim_next_memory_record("user-1", "sync", now, now + 100_000)
         .await
@@ -37,7 +37,7 @@ async fn assert_not_syncable(storage: &SqliteClientStorage, now: i64) {
         .is_none());
 }
 
-async fn staged_count(storage: &SqliteClientStorage) -> i64 {
+async fn staged_count(storage: &PostgresClientStorage) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_step_memory")
         .fetch_one(&storage.pool)
         .await
@@ -47,27 +47,12 @@ async fn staged_count(storage: &SqliteClientStorage) -> i64 {
 #[tokio::test]
 async fn model_reply_is_saved_after_a_competing_writer_releases_the_lock() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("client.sqlite");
-    let options = SqliteConnectOptions::new()
-        .filename(&path)
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .busy_timeout(Duration::ZERO);
-    let storage = SqliteClientStorage::connect_with_options(
-        options.clone(),
-        Some((&path, false)),
-        path.with_extension("artifacts"),
-        path.with_extension("artifact-staging"),
-        None,
-        1,
-    )
-    .await
-    .unwrap();
+    let path = directory.path().join("client.pgstore");
+    let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
     let claim = fixture(&storage).await;
-    let mut competing_writer = SqliteConnection::connect_with(&options).await.unwrap();
-    let transaction = competing_writer
-        .begin_with("BEGIN IMMEDIATE")
+    let mut transaction = storage.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text, 0))")
+        .execute(&mut *transaction)
         .await
         .unwrap();
 
@@ -100,7 +85,7 @@ async fn model_reply_is_saved_after_a_competing_writer_releases_the_lock() {
 #[tokio::test]
 async fn explicit_hold_discards_old_memory_before_or_after_model_reply_and_reuses_iteration() {
     for reply_before_interrupt in [true, false] {
-        let storage = SqliteClientStorage::connect_memory().await.unwrap();
+        let storage = PostgresClientStorage::connect_isolated().await.unwrap();
         let old = fixture(&storage).await;
         if reply_before_interrupt {
             stage(&storage, &old, "obsolete reply", 7_000)
@@ -170,7 +155,7 @@ async fn explicit_hold_discards_old_memory_before_or_after_model_reply_and_reuse
 
 #[tokio::test]
 async fn failed_run_commit_rolls_back_memory_publication_and_recovery_discards_staging() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let old = fixture(&storage).await;
     stage(&storage, &old, "uncommitted reply", 7_000)
         .await
@@ -196,7 +181,7 @@ async fn failed_run_commit_rolls_back_memory_publication_and_recovery_discards_s
 
 #[tokio::test]
 async fn cancelling_a_run_discards_staged_memory() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let old = fixture(&storage).await;
     stage(&storage, &old, "cancelled reply", 7_000)
         .await

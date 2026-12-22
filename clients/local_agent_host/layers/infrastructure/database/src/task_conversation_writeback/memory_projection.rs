@@ -2,7 +2,7 @@ use chatos_local_agent_domain::memory::{MemoryIdentity, ProgramMessage};
 
 #[allow(clippy::too_many_arguments)]
 async fn project_program_message_to_memory(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     source_run_id: &str,
     source_run_input: &Value,
@@ -14,7 +14,7 @@ async fn project_program_message_to_memory(
     created_at_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
     let source_id = sqlx::query_scalar::<_, String>(
-        "SELECT source_id FROM local_memory_projection_config WHERE owner_user_id = ?",
+        "SELECT source_id FROM local_memory_projection_config WHERE owner_user_id = $1",
     )
     .bind(owner_user_id)
     .fetch_optional(&mut *connection)
@@ -67,7 +67,7 @@ async fn project_program_message_to_memory(
 }
 
 async fn legacy_program_memory_identity(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     source_run_id: &str,
     conversation_id: &str,
@@ -76,8 +76,8 @@ async fn legacy_program_memory_identity(
         "SELECT run.profile_key, conversation.resource_kind, conversation.resource_id, \
          conversation.title FROM local_agent_runs run \
          JOIN local_conversations conversation \
-           ON conversation.conversation_id = ? AND conversation.owner_user_id = ? \
-         WHERE run.run_id = ? AND run.owner_user_id = ?",
+           ON conversation.conversation_id = $1 AND conversation.owner_user_id = $2 \
+         WHERE run.run_id = $3 AND run.owner_user_id = $4",
     )
     .bind(conversation_id)
     .bind(owner_user_id)

@@ -26,10 +26,10 @@ pub(super) fn require_running_todo_tool_binding(
                 JOIN windows_agent_delivery_runs run
                   ON run.owner_user_id = delivery.owner_user_id
                  AND run.delivery_id = delivery.id
-                WHERE todo.owner_user_id = ?1 AND todo.id = ?2
-                  AND todo.team_room_id = ?3 AND todo.agent_id = ?4
+                WHERE todo.owner_user_id = $1 AND todo.id = $2
+                  AND todo.team_room_id = $3 AND todo.agent_id = $4
                   AND todo.status = 'in_progress' AND delivery.status = 'running'
-                  AND run.run_id = ?5 AND run.status IN ('ready', 'running')
+                  AND run.run_id = $5 AND run.status IN ('ready', 'running')
             )
             "#,
             params![
@@ -68,7 +68,7 @@ pub(in crate::agent_conversation) fn insert_todo_progress(
     let sequence: i64 = connection
         .query_row(
             "SELECT COALESCE(MAX(sequence), 0) + 1 FROM local_agent_todo_events \
-             WHERE owner_user_id = ?1 AND todo_id = ?2",
+             WHERE owner_user_id = $1 AND todo_id = $2",
             params![owner_user_id, todo_id],
             |row| row.get(0),
         )
@@ -82,7 +82,7 @@ pub(in crate::agent_conversation) fn insert_todo_progress(
             INSERT INTO local_agent_todo_events (
                 owner_user_id, id, todo_id, sequence, run_id, kind, stage, detail,
                 asset_update_suggestions_json, created_at_unix_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
             params![
                 owner_user_id,
@@ -102,7 +102,7 @@ pub(in crate::agent_conversation) fn insert_todo_progress(
         let (team_id, source_agent_id): (String, String) = connection
             .query_row(
                 "SELECT team_room_id, agent_id FROM local_agent_todos \
-                 WHERE owner_user_id = ?1 AND id = ?2",
+                 WHERE owner_user_id = $1 AND id = $2",
                 params![owner_user_id, todo_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -117,8 +117,8 @@ pub(in crate::agent_conversation) fn insert_todo_progress(
                         rationale, status, resolved_asset_id, resolved_asset_revision,
                         reviewed_by_agent_id, review_reason,
                         created_at_unix_ms, updated_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                              ?11, 'pending', NULL, NULL, NULL, '', ?12, ?12)
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                              $11, 'pending', NULL, NULL, NULL, '', $12, $12)
                     "#,
                     params![
                         owner_user_id,
@@ -180,9 +180,9 @@ pub(super) fn load_todo_progress(
             r#"
             SELECT sequence, run_id, kind, stage, detail, created_at_unix_ms
             FROM local_agent_todo_events
-            WHERE owner_user_id = ?1 AND todo_id = ?2
+            WHERE owner_user_id = $1 AND todo_id = $2
             ORDER BY sequence DESC
-            LIMIT ?3
+            LIMIT $3
             "#,
         )
         .map_err(|_| team_todo_store_error())?;
@@ -234,11 +234,11 @@ pub(super) fn load_todo_prerequisites(
             JOIN local_agent_todos prerequisite
               ON prerequisite.owner_user_id = dependency.owner_user_id
              AND prerequisite.id = dependency.prerequisite_todo_id
-             AND prerequisite.team_room_id = ?2
+             AND prerequisite.team_room_id = $2
             JOIN local_agent_profiles profile
               ON profile.owner_user_id = prerequisite.owner_user_id
              AND profile.id = prerequisite.agent_id
-            WHERE dependency.owner_user_id = ?1 AND dependency.todo_id = ?3
+            WHERE dependency.owner_user_id = $1 AND dependency.todo_id = $3
             ORDER BY dependency.created_at_unix_ms, dependency.prerequisite_todo_id
             "#,
         )
@@ -268,7 +268,7 @@ pub(super) fn load_todo_asset_summaries(
             r#"
             SELECT category, title, revision, captured_at_unix_ms
             FROM local_agent_todo_asset_snapshots
-            WHERE owner_user_id = ?1 AND todo_id = ?2
+            WHERE owner_user_id = $1 AND todo_id = $2
             ORDER BY category, title, asset_id
             "#,
         )
@@ -307,7 +307,7 @@ pub(super) fn todo_has_terminal_receipt(
                  AND delivery.trigger_kind = 'todo'
                  AND (delivery.deduplication_key = 'todo:' || todo.id
                       OR delivery.deduplication_key LIKE 'todo:' || todo.id || ':attempt:%')
-                WHERE event.owner_user_id = ?1 AND delivery.id = ?2 AND event.run_id = ?3
+                WHERE event.owner_user_id = $1 AND delivery.id = $2 AND event.run_id = $3
                   AND event.kind IN ('completed', 'blocked')
             )
             "#,
@@ -361,9 +361,9 @@ pub(super) fn load_dependencies(
             JOIN local_agent_todos prerequisite
               ON prerequisite.owner_user_id = dependency.owner_user_id
              AND prerequisite.id = dependency.prerequisite_todo_id
-            WHERE dependency.owner_user_id = ?1
-              AND todo.team_room_id = ?2
-              AND prerequisite.team_room_id = ?2
+            WHERE dependency.owner_user_id = $1
+              AND todo.team_room_id = $2
+              AND prerequisite.team_room_id = $2
             ORDER BY dependency.todo_id, dependency.created_at_unix_ms,
                      dependency.prerequisite_todo_id
             "#,

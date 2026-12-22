@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    infrastructure::SqliteClientStorage, LocalModelConfigSnapshot, LocalModelCredentialResolver,
+    infrastructure::PostgresClientStorage, LocalModelConfigSnapshot, LocalModelCredentialResolver,
     MemorySyncTick,
 };
 use memory_engine_sdk::ComposeContextPolicy;
@@ -94,7 +94,7 @@ async fn run_summary(compact: bool) {
         let reply = r#"{"id":"resp-1","status":"completed","output_text":"remember this"}"#;
         stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
     });
-    let store = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let store = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let db = store.device_memory("account", "chatos").await.unwrap();
     let services = LocalMemoryRuntimeServices::on_device(store, db.clone()).unwrap();
     let scope = MemoryScope::thread("account", "chatos", "thread")
@@ -192,7 +192,7 @@ async fn run_summary(compact: bool) {
 }
 #[tokio::test]
 async fn provider_rejects_foreign_owner_and_cleartext_remote_endpoint() {
-    let db = SqliteClientStorage::connect_memory()
+    let db = PostgresClientStorage::connect_isolated()
         .await
         .unwrap()
         .device_memory("account", "chatos")

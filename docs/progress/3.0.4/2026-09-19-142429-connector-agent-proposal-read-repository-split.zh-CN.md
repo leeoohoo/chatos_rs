@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Agent 创建提案读取 Repository
 
 - 时间：2026-09-19 14:24:29（Asia/Shanghai）
-- 本轮目标：保持 Agent 创建提案的列表、定点读取、幂等读取和 DEBUG statement 计数不变，建立 Proposal 聚合根的首个 SQLite repository 读取边界。
+- 本轮目标：保持 Agent 创建提案的列表、定点读取、幂等读取和 DEBUG statement 计数不变，建立 Proposal 聚合根的首个数据库 repository 读取边界。
 - 起始提交：`a8d5e2cbb`
 - 代码提交：`c1153ee01`
 
@@ -15,7 +15,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentProposalRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -44,7 +44,7 @@
 - 所有 Proposal 写事务及权限校验仍由 facade 编排，尚未评估进一步拆分边界。
 - Delivery 与 Run 聚合根尚未建立完整 repository 读取边界。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

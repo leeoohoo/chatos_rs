@@ -78,7 +78,7 @@ Web fixture 直接使用安装版服务器完成真实渲染，不导入源码 s
 
 ## 隔离与留下的产物
 
-原生测试项目目录：`/Users/lilei/Documents/chatos-plugin-acceptance.GRiYCN`。项目及测试产物保留便于复核，没有删除或重试任何历史业务任务，没有直接改写客户端 SQLite。
+原生测试项目目录：`/Users/lilei/Documents/chatos-plugin-acceptance.GRiYCN`。项目及测试产物保留便于复核，没有删除或重试任何历史业务任务，没有直接改写客户端本地数据库。
 
 - Solution：原先 UI 验收保存 v2；模型随后将同一个 `solution-a6257ad6` 更新为「虚构待办清单方案」revision 3，当前有两项需求，设计/执行计划仍未完成。
 - Diagram：「UI入口验收（空白流程图）」已填入订单流程并保存 v2；模型另新增「模型验收-订单处理」`flowchart-7749d31a` 及项目内 SVG 导出，没有覆盖原图。

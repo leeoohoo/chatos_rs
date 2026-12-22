@@ -4,7 +4,7 @@
 
 ## 测试范围
 
-虚构界面与文字产物测试，不操作真实账务。模型只能使用方案和会话信息，禁止项目读写、命令、业务插件、联网查询和报告落文件。测试人员通过只读SQLite查询及文件SHA-256核对实际状态，不以模型自述替代程序事实。
+虚构界面与文字产物测试，不操作真实账务。模型只能使用方案和会话信息，禁止项目读写、命令、业务插件、联网查询和报告落文件。测试人员通过对本地数据库的只读查询及文件SHA-256核对实际状态，不以模型自述替代程序事实。
 
 ## 发现并修复的问题
 
@@ -98,7 +98,7 @@ CI增加macOS真实Rust Host构建和storage回归，强制原生生命周期测
 
 浮窗对needs_review显示取消，但shared Host原先拒绝blocked Task；返回错误仅在另一任务列表展示，当前浮窗没有错误反馈。已统一修复：允许用户取消blocked工作流、级联取消未完成后续，保留原未知Run与诊断；active投影移除已取消Task，发布task_cancelled驱动刷新。取消回调采用任务实际取消时间，不沿用旧Run中断时间；失败直接在当前浮窗显示。
 
-真实Host在隔离历史副本 `/tmp/chatos-fixed-startup.qnkB5G/agent.sqlite3` 上通过正式cancel_task验证：目标Task变cancelled、旧needs_review Run逐字段不变、同command重复请求无增量、active查询不含该Task、health正常。另有owner/版本冲突、级联、无重新启动、幂等及回调时间的storage回归。本测试没有替用户取消截图身份不明确的其他历史任务；其UI取消需使用更新后的仓库debug构建，未把隔离副本测试冒充对原任务的实机点击验收。
+真实Host在隔离历史副本上通过正式cancel_task验证：目标Task变cancelled、旧needs_review Run逐字段不变、同command重复请求无增量、active查询不含该Task、health正常。另有owner/版本冲突、级联、无重新启动、幂等及回调时间的storage回归。本测试没有替用户取消截图身份不明确的其他历史任务；其UI取消需使用更新后的仓库debug构建，未把隔离副本测试冒充对原任务的实机点击验收。
 
 ## 追加：连接凭据误提示
 

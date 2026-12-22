@@ -9,7 +9,7 @@
 ## 实际改动
 
 1. 扩展 opt-in Agent Store 性能基线，在既有 20 Agent、10 团队、500 消息、500 Run、100 Todo fixture 上新建 scheduler，并连续执行三轮空闲账号级 `drainAccount`。
-2. 为每轮记录耗时、prepared statement 数量和 SQLite 累计 change 差值。
+2. 为每轮记录耗时、prepared statement 数量和数据库累计 change 差值。
 3. 冻结三轮一致的查询数量 `103 / 103 / 103`，并断言返回结果为空且数据库 changes 为 `0 / 0 / 0`。
 4. 用拒绝任何模型或 Memory 构造的测试服务保证空闲路径不会意外进入 Agent 运行时。
 
@@ -20,7 +20,7 @@
 ## 业务不变量
 
 - 不修改 scheduler 的账号串行、claim、lane、公平性、取消、恢复、heartbeat 或执行规则。
-- 不修改 SQLite schema、SQL、事务、排序或持久化数据。
+- 不修改数据库结构、SQL、事务、排序或持久化数据。
 - 不通过降低轮询频率、吞掉工作或放宽错误处理来改善数字；本轮只建立可复现基线。
 - 工作区中原有的 ViewModel、Workspace 和 Store 测试并行改动未被暂存、提交或覆盖。
 

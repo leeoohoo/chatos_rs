@@ -2,14 +2,14 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{
-    ClientStorageError, LocalMemoryContextCacheEntry, LocalMemoryContextCacheStore,
-    SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, LocalMemoryContextCacheEntry, LocalMemoryContextCacheStore, PgResultExt,
+    PostgresClientStorage,
 };
 use async_trait::async_trait;
 use serde_json::Value;
 
 #[async_trait]
-impl LocalMemoryContextCacheStore for SqliteClientStorage {
+impl LocalMemoryContextCacheStore for PostgresClientStorage {
     async fn put_memory_context_cache(
         &self,
         cache_key: &str,
@@ -28,13 +28,15 @@ impl LocalMemoryContextCacheStore for SqliteClientStorage {
             "response": response,
             "local_message_high_water": message_high_water,
         });
-        sqlx::query(
+        let written = sqlx::query(
             "INSERT INTO local_memory_context_cache(\
              cache_key, tenant_id, source_id, thread_id, response_json, refreshed_at_unix_ms) \
-             VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET \
+             VALUES($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT(memory_cache_digest(cache_key)) DO UPDATE SET \
              tenant_id = excluded.tenant_id, source_id = excluded.source_id, \
              thread_id = excluded.thread_id, response_json = excluded.response_json, \
-             refreshed_at_unix_ms = excluded.refreshed_at_unix_ms",
+             refreshed_at_unix_ms = excluded.refreshed_at_unix_ms \
+             WHERE local_memory_context_cache.cache_key = excluded.cache_key",
         )
         .bind(cache_key)
         .bind(tenant_id)
@@ -45,6 +47,11 @@ impl LocalMemoryContextCacheStore for SqliteClientStorage {
         .execute(&mut *connection)
         .await
         .db()?;
+        if written.rows_affected() != 1 {
+            return Err(ClientStorageError::InvalidState(
+                "Memory context cache key digest collision".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -60,7 +67,7 @@ impl LocalMemoryContextCacheStore for SqliteClientStorage {
         let mut connection = self.pool.acquire().await.db()?;
         let row = sqlx::query(
             "SELECT response_json, refreshed_at_unix_ms, thread_id FROM local_memory_context_cache \
-             WHERE cache_key = ?",
+             WHERE memory_cache_digest(cache_key) = memory_cache_digest($1) AND cache_key = $1",
         )
         .bind(cache_key)
         .fetch_optional(&mut *connection)
@@ -102,12 +109,12 @@ impl LocalMemoryContextCacheStore for SqliteClientStorage {
 }
 
 async fn conversation_message_high_water(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     conversation_id: &str,
 ) -> Result<u64, ClientStorageError> {
     let value = sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(MAX(ordinal), 0) FROM local_conversation_messages \
-         WHERE conversation_id = ?",
+         WHERE conversation_id = $1",
     )
     .bind(conversation_id)
     .fetch_one(&mut *connection)
@@ -155,8 +162,34 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn maximum_size_cache_key_supports_exact_reads_and_updates() {
+        let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+        let key: String = (0..2048)
+            .map(|_| uuid::Uuid::new_v4().simple().to_string())
+            .collect();
+        assert_eq!(key.len(), 65_536);
+        for timestamp in [1, 2] {
+            storage
+                .put_memory_context_cache(&key, "tenant", "source", "thread", &json!({}), timestamp)
+                .await
+                .unwrap();
+        }
+        let cached = storage
+            .get_memory_context_cache(&key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.refreshed_at_unix_ms, 2);
+        assert!(storage
+            .get_memory_context_cache(&key[..key.len() - 1])
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn cache_upserts_and_survives_exact_key_reads() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         storage

@@ -1,5 +1,5 @@
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -89,7 +89,7 @@ async fn fact(runtime: &LocalAgentRuntime, name: &str, arguments: Value, output:
 #[tokio::test]
 async fn discovered_plugin_gate_uses_durable_success_and_survives_restart() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

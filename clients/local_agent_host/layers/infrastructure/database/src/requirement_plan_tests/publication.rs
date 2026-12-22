@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut project = conversation("project-chat");
     project.resource = Some(LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Contact,
@@ -94,9 +94,9 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
     assert!(review.questions.is_empty());
     let notice_id = format!("plan-review-status:{}", direct.plan_id);
     let notice = sqlx::query(
-        "SELECT turn_id, json_extract(content_json, '$.status') AS status, \
-                json_extract(metadata_json, '$.survey_id') AS survey_id \
-         FROM local_conversation_messages WHERE message_id = ?",
+        "SELECT turn_id, payload_field(content_json, '$.status') AS status, \
+                payload_field(metadata_json, '$.survey_id') AS survey_id \
+         FROM local_conversation_messages WHERE message_id = $1",
     )
     .bind(&notice_id)
     .fetch_one(&storage.pool)
@@ -125,7 +125,7 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
         .await
         .unwrap();
     let revision: i64 = sqlx::query_scalar(
-        "SELECT json_extract(content_json, '$.plan_revision') FROM local_conversation_messages WHERE message_id = ?",
+        "SELECT payload_field(content_json, '$.plan_revision')::bigint FROM local_conversation_messages WHERE message_id = $1",
     ).bind(&notice_id).fetch_one(&storage.pool).await.unwrap();
     assert_eq!(revision, 2);
 
@@ -150,7 +150,7 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
         .await
         .unwrap();
     let statuses: Vec<String> = sqlx::query_scalar(
-        "SELECT json_extract(content_json, '$.status') FROM local_conversation_messages \
+        "SELECT payload_field(content_json, '$.status') FROM local_conversation_messages \
          WHERE conversation_id = 'project-chat' AND message_id LIKE 'plan-review-status:%'",
     )
     .fetch_all(&storage.pool)
@@ -160,8 +160,8 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
     let events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_agent_events WHERE run_id = 'planning-run' \
            AND event_type = 'requirement_plan_review_written_back' \
-           AND json_extract(payload_json, '$.conversation_id') = 'project-chat' \
-           AND json_extract(payload_json, '$.turn_id') = ?",
+           AND payload_field(payload_json, '$.conversation_id') = 'project-chat' \
+           AND payload_field(payload_json, '$.turn_id') = $1",
     )
     .bind(&started.turn.turn_id)
     .fetch_one(&storage.pool)
@@ -172,7 +172,7 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
 
 #[tokio::test]
 async fn confirmed_replacement_plan_retires_old_replan_and_dispatches_execution() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut project = conversation("project-chat");
     project.resource = Some(LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Project,
@@ -186,9 +186,8 @@ async fn confirmed_replacement_plan_retires_old_replan_and_dispatches_execution(
     let started = start_project_turn(&storage, "project-chat", "replan", 2_000).await;
     let main_run_id = &started.run.run_id;
     sqlx::query(
-        "UPDATE local_agent_runs SET input_json = json_set(input_json, \
-         '$.requirement_plan_binding', json('{\"state\":\"consumed\",\"source_survey_id\":\"old-consumed-survey\"}')) \
-         WHERE run_id = ?",
+        "UPDATE local_agent_runs SET input_json = jsonb_set(input_json::jsonb, '{requirement_plan_binding}', '{\"state\":\"consumed\",\"source_survey_id\":\"old-consumed-survey\"}'::jsonb)::text \
+         WHERE run_id = $1",
     )
     .bind(main_run_id)
     .execute(&storage.pool)
@@ -242,9 +241,8 @@ async fn confirmed_replacement_plan_retires_old_replan_and_dispatches_execution(
     sqlx::query(
         "INSERT INTO local_agent_tool_invocations(\
          invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,\
-         status,result_json,version,created_at_unix_ms,updated_at_unix_ms) \
-         VALUES('report-blocked-planning',?,'report-batch','report-call',\
-         'task_run_process_report_outcome','{}',0,'succeeded',?,2,2375,2375)",
+         status,result_json,version,created_at_unix_ms,updated_at_unix_ms) VALUES('report-blocked-planning',$1,'report-batch','report-call',\
+         'task_run_process_report_outcome','{}',FALSE,'succeeded',$2,2,2375,2375)",
     )
     .bind(&blocked_run.run_id)
     .bind(report.to_string())

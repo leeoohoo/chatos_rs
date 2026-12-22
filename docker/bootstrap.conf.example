@@ -47,6 +47,8 @@ PLUGIN_MANAGEMENT_MTLS_DIR=./secrets/plugin-management-mtls
 
 # Harness is infrastructure and must be available before project execution.
 HARNESS_IMAGE=harness/harness:latest
+# Use a separate URL-safe PostgreSQL password in production. Defaults to POSTGRES_APP_PASSWORD.
+# HARNESS_APP_PASSWORD=
 HARNESS_ADMIN_EMAIL=admin@chatos.local
 HARNESS_ADMIN_PASSWORD=admin123456
 HARNESS_PUBLIC_BASE_URL=http://localhost:3000

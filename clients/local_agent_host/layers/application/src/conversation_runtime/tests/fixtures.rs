@@ -2,7 +2,7 @@ struct TranscriptFixture;
 
 struct LiveTranscriptFixture {
     complete: std::sync::atomic::AtomicBool,
-    storage: Arc<SqliteClientStorage>,
+    storage: Arc<PostgresClientStorage>,
     records: std::sync::Mutex<Vec<AuthoritativeConversationRecord>>,
     sync_during_read: std::sync::atomic::AtomicBool,
 }

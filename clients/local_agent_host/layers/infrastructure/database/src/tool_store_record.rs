@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{ClientStorageError, SqliteResultExt};
+use super::{ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::{
     local_agent_tool_execution_route, LocalAgentToolApprovalStatus, LocalAgentToolExecutionRoute,
     LocalAgentToolInvocationRecord, LocalAgentToolOutcome, LocalAgentToolStatus,
 };
 use serde_json::Value;
-use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
+use sqlx::{postgres::PgRow, PgConnection, Row};
 use std::str::FromStr;
 
 pub(super) async fn fetch_invocation(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     invocation_id: &str,
 ) -> Result<Option<LocalAgentToolInvocationRecord>, ClientStorageError> {
     sqlx::query(
@@ -19,7 +19,7 @@ pub(super) async fn fetch_invocation(
          side_effecting, requires_approval, approval_status, approval_decided_by, \
          approval_reason, approval_decided_at_unix_ms, status, result_json, error_text, version, claim_token, \
          claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms \
-         FROM local_agent_tool_invocations WHERE invocation_id = ?",
+         FROM local_agent_tool_invocations WHERE invocation_id = $1",
     )
     .bind(invocation_id)
     .fetch_optional(&mut *connection)
@@ -30,7 +30,7 @@ pub(super) async fn fetch_invocation(
 }
 
 pub(super) fn decode_invocation(
-    row: SqliteRow,
+    row: PgRow,
 ) -> Result<LocalAgentToolInvocationRecord, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let approval_status: String = row.try_get("approval_status").db()?;

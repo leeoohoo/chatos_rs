@@ -5,17 +5,17 @@ use super::{
     conversation_store::{
         decode_attachment, decode_message, decode_turn, fetch_conversation_record_for_owner,
     },
-    ClientStorageError, SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{
     LocalConversationAttachmentRecord, LocalConversationHistoryPage,
     LocalConversationMessageRecord, LocalConversationTurnRecord,
     LOCAL_CONVERSATION_MAX_HISTORY_PAGE_SIZE,
 };
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use sqlx::{PgConnection, Postgres, QueryBuilder};
 
 pub(super) async fn get_conversation_history(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     conversation_id: &str,
     before_ordinal: Option<u64>,
@@ -39,7 +39,7 @@ pub(super) async fn get_conversation_history(
             "history cursor must be greater than zero".to_string(),
         ));
     }
-    let mut connection = storage.pool.begin().await.db()?;
+    let mut connection = storage.read_snapshot().await?;
     let conversation =
         fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id)
             .await?
@@ -51,10 +51,10 @@ pub(super) async fn get_conversation_history(
         "SELECT m.turn_id, m.ordinal, \
            (SELECT COUNT(*) FROM local_conversation_messages child WHERE child.turn_id = m.turn_id) \
          FROM local_conversation_messages m \
-         WHERE m.conversation_id = ? AND m.ordinal <= ? \
+         WHERE m.conversation_id = $1 AND m.ordinal <= $2 \
            AND EXISTS (SELECT 1 FROM local_conversation_turns t \
                        WHERE t.user_message_id = m.message_id AND t.turn_id = m.turn_id) \
-         ORDER BY m.ordinal DESC LIMIT ?",
+         ORDER BY m.ordinal DESC LIMIT $3",
     )
     .bind(conversation_id)
     .bind(before_ordinal.map_or(i64::MAX, |ordinal| ordinal - 1))
@@ -100,12 +100,12 @@ pub(super) async fn get_conversation_history(
 }
 
 pub(super) async fn get_conversation_turns(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     conversation_id: &str,
     turn_ids: &[String],
 ) -> Result<LocalConversationHistoryPage, ClientStorageError> {
-    let mut connection = storage.pool.begin().await.db()?;
+    let mut connection = storage.read_snapshot().await?;
     let conversation =
         fetch_conversation_record_for_owner(&mut connection, owner_user_id, conversation_id)
             .await?
@@ -129,17 +129,17 @@ pub(super) async fn get_conversation_turns(
 }
 
 async fn fetch_messages_for_turns(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     turn_ids: &[String],
 ) -> Result<Vec<LocalConversationMessageRecord>, ClientStorageError> {
     if turn_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut query = QueryBuilder::<Sqlite>::new(
+    let mut query = QueryBuilder::<Postgres>::new(
         "SELECT message_id, conversation_id, turn_id, ordinal, role, content_json, \
          metadata_json, created_at_unix_ms FROM local_conversation_messages \
-         INDEXED BY local_conversation_messages_turn WHERE conversation_id = ",
+         WHERE conversation_id = ",
     );
     query.push_bind(conversation_id).push(" AND turn_id IN (");
     {
@@ -160,14 +160,14 @@ async fn fetch_messages_for_turns(
 }
 
 async fn fetch_turns(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     turn_ids: &[String],
 ) -> Result<Vec<LocalConversationTurnRecord>, ClientStorageError> {
     if turn_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut query = QueryBuilder::<Sqlite>::new(
+    let mut query = QueryBuilder::<Postgres>::new(
         "SELECT turn_id, conversation_id, user_message_id, run_id, status, \
          created_at_unix_ms, updated_at_unix_ms FROM local_conversation_turns \
          WHERE conversation_id = ",
@@ -191,7 +191,7 @@ async fn fetch_turns(
 }
 
 async fn fetch_attachments(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     turn_ids: &[String],
 ) -> Result<Vec<LocalConversationAttachmentRecord>, ClientStorageError> {
@@ -211,12 +211,12 @@ async fn fetch_attachments(
 
 // Start at the requested Turns, then seek attachments by message. Filtering
 // only on attachment conversation/Turn would scan all attachments in v60.
-fn attachment_query(conversation_id: &str, turn_ids: &[String]) -> QueryBuilder<Sqlite> {
-    let mut query = QueryBuilder::<Sqlite>::new(
+fn attachment_query(conversation_id: &str, turn_ids: &[String]) -> QueryBuilder<Postgres> {
+    let mut query = QueryBuilder::<Postgres>::new(
         "SELECT a.attachment_id, a.conversation_id, a.turn_id, a.message_id, a.ordinal, \
          a.display_name, a.media_type, a.byte_size, a.sha256, a.authorized_local_ref, \
          a.metadata_json, a.created_at_unix_ms FROM local_conversation_messages m \
-         INDEXED BY local_conversation_messages_turn \
+         \
          JOIN local_conversation_message_attachments a ON a.message_id = m.message_id \
            AND a.turn_id = m.turn_id AND a.conversation_id = m.conversation_id \
          WHERE m.conversation_id = ",

@@ -72,12 +72,12 @@ fn project_commit_persists_registry_and_grant_without_exposing_path() {
         Path::new(&grants[0].absolute_root),
         fs::canonicalize(root.path()).unwrap()
     );
-    let database = app_data.path().join("NativeConnector/Projects.sqlite3");
+    let database = app_data.path().join("NativeConnector/Projects.pgstore");
     let connection = open_project_registry(&database).unwrap();
     let row = connection
         .query_row(
             "SELECT name, workspace_id, relative_root, status FROM local_project_records \
-             WHERE owner_user_id = 'alice' AND id = ?1",
+             WHERE owner_user_id = 'alice' AND id = $1",
             params![created.id],
             |row| {
                 Ok((
@@ -123,10 +123,10 @@ fn active_and_archived_projects_block_duplicate_roots_but_removed_projects_do_no
             "",
         )
         .unwrap();
-        let database = app_data.path().join("NativeConnector/Projects.sqlite3");
+        let database = app_data.path().join("NativeConnector/Projects.pgstore");
         let connection = open_project_registry(&database).unwrap();
         connection.execute(
-            "UPDATE local_project_records SET status = ?1 WHERE owner_user_id = 'alice' AND id = ?2",
+            "UPDATE local_project_records SET status = $1 WHERE owner_user_id = 'alice' AND id = $2",
             params![status, first.id],
         ).unwrap();
         let second = create_project_transaction(
@@ -161,7 +161,7 @@ fn journal_recovery_completes_a_registry_only_commit_even_if_root_is_offline() {
     };
     let connector = connector_directory(app_data.path()).unwrap();
     let journal_path = persist_journal(&connector, &journal).unwrap();
-    let mut connection = open_project_registry(&connector.join("Projects.sqlite3")).unwrap();
+    let mut connection = open_project_registry(&connector.join("Projects.pgstore")).unwrap();
     insert_journal_project(&mut connection, &journal).unwrap();
     drop(root);
     recover_project_creations(app_data.path(), "alice").unwrap();

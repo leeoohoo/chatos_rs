@@ -3,7 +3,7 @@ use platform::*;
 #[cfg(test)]
 mod tests;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::postgres::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
     fs::{self, File},
@@ -143,12 +143,29 @@ impl ClipboardHistoryManager {
         Ok(())
     }
 
+    // The monitor and the Tauri protocol handler both retain the store.
+    // Join the monitor before the application's final database lease is released.
+    pub(crate) fn shutdown(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(mut monitor) = inner.monitor.take() {
+                monitor.stop.store(true, Ordering::Release);
+                if let Some(worker) = monitor.thread.take() {
+                    worker.thread().unpark();
+                    let _ = worker.join();
+                }
+            }
+            inner.store.take();
+        }
+    }
+
     pub(crate) fn set_monitoring(&self, enabled: bool) -> Result<(), String> {
         let mut inner = self.inner.lock().map_err(|_| clipboard_error())?;
         if !enabled {
             if let Some(mut monitor) = inner.monitor.take() {
                 monitor.stop.store(true, Ordering::Release);
-                let _ = monitor.thread.take();
+                if let Some(worker) = monitor.thread.take() {
+                    worker.thread().unpark();
+                }
             }
             return Ok(());
         }
@@ -266,7 +283,7 @@ impl ClipboardHistoryStore {
     fn open(root: PathBuf) -> Result<Self, String> {
         let payloads = root.join("Payloads");
         ensure_owned_directory(&payloads).map_err(|_| clipboard_error())?;
-        let database = root.join("clipboard.sqlite3");
+        let database = root.join("clipboard.pgstore");
         if let Ok(metadata) = fs::symlink_metadata(&database) {
             if !metadata.is_file()
                 || metadata.file_type().is_symlink()
@@ -275,21 +292,20 @@ impl ClipboardHistoryStore {
                 return Err(clipboard_error());
             }
         }
-        let connection = Connection::open(database).map_err(|_| clipboard_error())?;
+        let mut connection = Connection::open(database).map_err(|_| clipboard_error())?;
         connection
-            .execute_batch(
-                "PRAGMA journal_mode=WAL;
-                 PRAGMA synchronous=NORMAL;
-                 CREATE TABLE IF NOT EXISTS clipboard_entries (
+            .install(
+                "clipboard",
+                "CREATE TABLE IF NOT EXISTS clipboard_entries (
                    id TEXT PRIMARY KEY,
                    kind TEXT NOT NULL,
-                   created_at_unix_ms INTEGER NOT NULL,
-                   updated_at_unix_ms INTEGER NOT NULL,
+                   created_at_unix_ms BIGINT NOT NULL,
+                   updated_at_unix_ms BIGINT NOT NULL,
                    content_hash TEXT NOT NULL UNIQUE,
                    preview TEXT,
                    payload_reference TEXT NOT NULL,
-                   byte_count INTEGER NOT NULL,
-                   is_pinned INTEGER NOT NULL DEFAULT 0
+                   byte_count BIGINT NOT NULL,
+                   is_pinned BIGINT NOT NULL DEFAULT 0
                  );
                  CREATE INDEX IF NOT EXISTS clipboard_entries_updated
                    ON clipboard_entries(is_pinned DESC, updated_at_unix_ms DESC);",
@@ -328,7 +344,7 @@ impl ClipboardHistoryStore {
             .execute(
                 "INSERT INTO clipboard_entries
                  (id,kind,created_at_unix_ms,updated_at_unix_ms,content_hash,preview,payload_reference,byte_count,is_pinned)
-                 VALUES (?1,?2,?3,MAX(?4,COALESCE((SELECT MAX(updated_at_unix_ms)+1 FROM clipboard_entries),?4)),?5,?6,?7,?8,0)",
+                 VALUES ($1,$2,$3,GREATEST($4,COALESCE((SELECT MAX(updated_at_unix_ms)+1 FROM clipboard_entries),$4)),$5,$6,$7,$8,0)",
                 params![
                     id.to_string(),
                     captured.kind.as_str(),
@@ -352,8 +368,8 @@ impl ClipboardHistoryStore {
         self.connection.lock().map_err(|_| clipboard_error())?
             .query_row(
                 "UPDATE clipboard_entries
-                 SET updated_at_unix_ms = MAX(?1, (SELECT MAX(updated_at_unix_ms) + 1 FROM clipboard_entries))
-                 WHERE id = ?2 RETURNING updated_at_unix_ms",
+                 SET updated_at_unix_ms = GREATEST($1, (SELECT MAX(updated_at_unix_ms) + 1 FROM clipboard_entries))
+                 WHERE id = $2 RETURNING updated_at_unix_ms",
                 params![Utc::now().timestamp_millis(), id.to_string()],
                 |row| row.get(0),
             )
@@ -365,7 +381,7 @@ impl ClipboardHistoryStore {
         let mut statement = connection
             .prepare(
                 "SELECT id,kind,created_at_unix_ms,updated_at_unix_ms,content_hash,preview,payload_reference,byte_count,is_pinned
-                 FROM clipboard_entries ORDER BY is_pinned DESC, updated_at_unix_ms DESC LIMIT ?1",
+                 FROM clipboard_entries ORDER BY is_pinned DESC, updated_at_unix_ms DESC LIMIT $1",
             )
             .map_err(|_| clipboard_error())?;
         let rows = statement
@@ -390,7 +406,7 @@ impl ClipboardHistoryStore {
     fn single_entry(&self, column: &str, value: &str) -> Result<Option<ClipboardEntry>, String> {
         let sql = format!(
             "SELECT id,kind,created_at_unix_ms,updated_at_unix_ms,content_hash,preview,payload_reference,byte_count,is_pinned
-             FROM clipboard_entries WHERE {column} = ?1 LIMIT 1"
+             FROM clipboard_entries WHERE {column} = $1 LIMIT 1"
         );
         self.connection
             .lock()
@@ -406,7 +422,7 @@ impl ClipboardHistoryStore {
             .lock()
             .map_err(|_| clipboard_error())?
             .execute(
-                "UPDATE clipboard_entries SET is_pinned = ?1 WHERE id = ?2",
+                "UPDATE clipboard_entries SET is_pinned = $1 WHERE id = $2",
                 params![pinned, id.to_string()],
             )
             .map_err(|_| clipboard_error())?;
@@ -425,7 +441,7 @@ impl ClipboardHistoryStore {
             .lock()
             .map_err(|_| clipboard_error())?
             .execute(
-                "DELETE FROM clipboard_entries WHERE id = ?1",
+                "DELETE FROM clipboard_entries WHERE id = $1",
                 [id.to_string()],
             )
             .map_err(|_| clipboard_error())?;
@@ -443,16 +459,16 @@ impl ClipboardHistoryStore {
             let mut statement = connection
                 .prepare(
                     "DELETE FROM clipboard_entries WHERE is_pinned = 0 AND
-                 (updated_at_unix_ms < ?1 OR id IN (
+                 (updated_at_unix_ms < $1 OR id IN (
                      SELECT id FROM clipboard_entries WHERE is_pinned = 0
-                     ORDER BY updated_at_unix_ms DESC LIMIT -1 OFFSET ?2
+                     ORDER BY updated_at_unix_ms DESC OFFSET $2
                  )) RETURNING payload_reference",
                 )
                 .map_err(|_| clipboard_error())?;
             let rows = statement
                 .query_map(params![cutoff, keep as i64], |row| row.get::<_, String>(0))
                 .map_err(|_| clipboard_error())?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
+            rows.collect::<crate::postgres::Result<Vec<_>>>()
                 .map_err(|_| clipboard_error())?
         };
         let payloads = self.root.join("Payloads");
@@ -612,14 +628,14 @@ fn project_entry(entry: ClipboardEntry) -> ClipboardEntryProjection {
     }
 }
 
-fn decode_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardEntry> {
+fn decode_entry(row: &crate::postgres::Row<'_>) -> crate::postgres::Result<ClipboardEntry> {
     let id: String = row.get(0)?;
     let kind: String = row.get(1)?;
     let byte_count: i64 = row.get(7)?;
-    let parsed_id = Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let parsed_kind = ClipboardKind::parse(&kind).ok_or(rusqlite::Error::InvalidQuery)?;
+    let parsed_id = Uuid::parse_str(&id).map_err(|_| crate::postgres::Error::InvalidQuery)?;
+    let parsed_kind = ClipboardKind::parse(&kind).ok_or(crate::postgres::Error::InvalidQuery)?;
     if !(1..=MAXIMUM_PAYLOAD_BYTES as i64).contains(&byte_count) {
-        return Err(rusqlite::Error::InvalidQuery);
+        return Err(crate::postgres::Error::InvalidQuery);
     }
     Ok(ClipboardEntry {
         id: parsed_id,
@@ -684,7 +700,10 @@ fn monitor_clipboard(
             5..=9 => 1_000,
             _ => 1_500,
         };
-        thread::sleep(Duration::from_millis(milliseconds));
+        thread::park_timeout(Duration::from_millis(milliseconds));
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         let sequence = clipboard_sequence();
         if sequence == last_sequence {
             idle_count = idle_count.saturating_add(1).min(32);
@@ -715,6 +734,6 @@ fn monitor_clipboard(
     _ignore_sequence: Arc<AtomicU32>,
 ) {
     while !stop.load(Ordering::Acquire) {
-        thread::sleep(Duration::from_secs(1));
+        thread::park_timeout(Duration::from_secs(1));
     }
 }

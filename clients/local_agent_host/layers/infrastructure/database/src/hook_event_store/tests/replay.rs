@@ -1,6 +1,8 @@
 #[tokio::test]
 async fn event_and_invocation_resume_without_repeating_completed_work() {
-    let store = SqliteClientStorage::connect_memory().await.expect("store");
+    let store = PostgresClientStorage::connect_isolated()
+        .await
+        .expect("store");
     let mut large_event = event();
     large_event.event_id = "hook-event-large".to_string();
     large_event.sequence = 5_000_000_000;

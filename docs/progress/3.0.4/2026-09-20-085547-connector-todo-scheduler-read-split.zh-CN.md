@@ -2,7 +2,7 @@
 
 ## 本轮目标
 
-将 Todo 调度路径中重复的候选与运行状态读取统一迁移到 `AgentTodoRepository`，继续完成阶段 1 的 SQLite facade 收口。
+将 Todo 调度路径中重复的候选与运行状态读取统一迁移到 `AgentTodoRepository`，继续完成阶段 1 的存储层入口收口。
 
 ## 起始提交
 
@@ -18,7 +18,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentTodoRepository.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 

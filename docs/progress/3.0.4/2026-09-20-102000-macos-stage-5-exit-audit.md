@@ -8,7 +8,7 @@
 ## 已完成
 
 1. 精简消息与文档附件 M0～M4 的代码闭环、阈值权威来源、离线本地文档、Agent artifact、统一预览、观测指标与回归测试已完成。
-2. macOS Core 与 SQLite 已按领域拆分；历史迁移、Codable、事务与冻结数据量基准持续通过。
+2. macOS Core 与数据库已按领域拆分；历史迁移、Codable、事务与冻结数据量基准持续通过。
 3. Tool Provider 已拆为 registry、codec、response、reference vault、proposal、inbox、messaging、Todo、Todo execution 和 asset 工具组。
 4. Scheduler 已拆为 drain、lifecycle、execution 和 prompt；账号租约与 manager/executor lane 语义保持不变。
 5. UI 与组合根热点已拆分：团队工作区、Workspace ViewModel、Agent 管理、主 Chat ViewModel、AppModel、Media Studio 和 Story Studio。
@@ -30,11 +30,11 @@
 1. 工作区仍有 4 份在本轮开始前或执行期间出现的并行改动，已完整保留且未提交：
    - `AgentGroupChatViewModel.swift`：移除未使用的 `members` 参数；
    - `AgentGroupChatWorkspaceViewModel.swift`：trigger Run 的 Delivery/Message 批量读取；
-   - `SQLiteAgentGroupChatStoreTests.swift`：批量读取覆盖；
+   - 群聊存储测试文件：批量读取覆盖；
    - `StoryWorkbenchView.swift`：解除嵌套 ScrollView 的循环高度 proposal。
 2. 这些改动随当前工作区一起通过了最终 build、test、make 和 package，但其所有权不属于本轮，不能由本轮擅自提交或丢弃。
 3. 当前环境未注入测试账号 Secret，无法自动完成登录后普通聊天、真实附件上传/跨设备恢复、插件、终端、文件/Git、宠物与 Visual Session 的人工关键路径。
-4. `/Applications/ChatOS.app` 已有用户实例运行；为避免第二实例争抢 SQLite、Connector 和 Agent scheduler，本轮未强制启动 debug 包。
+4. `/Applications/ChatOS.app` 已有用户实例运行；为避免第二实例争抢数据库、Connector 和 Agent scheduler，本轮未强制启动 debug 包。
 5. debug 包使用 ad-hoc 签名，`spctl` 拒绝未公证包属于开发产物的预期限制，不代表 Release 公证验收通过。
 
 ## 结论

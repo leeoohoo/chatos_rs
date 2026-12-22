@@ -16,13 +16,13 @@
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentReadCursorRepository.swift`
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatRowMapper.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
 - SELECT 列、列顺序及 owner/room/agent 参数顺序保持不变。
 - 查询仍使用 `LIMIT 1`，无记录仍返回 nil，存在记录仍取首行。
-- `messageCreatedAtUnixMs` 与 `updatedAtUnixMs` 仍按 SQLite Int64 原样映射。
+- `messageCreatedAtUnixMs` 与 `updatedAtUnixMs` 仍按数据库 Int64 原样映射。
 - room 范围未读读取和 `markMessagesRead` 仍通过同一 facade 辅助入口读取 cursor。
 - cursor 的防回退判断、更新时间计算和 UPSERT 事务边界不变。
 - repository 查询仍在 prepare 前精确增加一次 DEBUG statement 计数。
@@ -46,7 +46,7 @@
 - 消息行组装仍会为每条消息读取 mentions 和 attachments；没有可复现基准前不改变此行为。
 - macOS 阶段 1 尚未满足退出条件，不得进入阶段 2。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

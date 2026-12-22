@@ -1,7 +1,7 @@
 # 3.0.4 进度：拆分 Proposal 行映射
 
 - 时间：2026-09-19 10:53:31（Asia/Shanghai）
-- 本轮目标：保持 Proposal draft JSON、状态解析、列索引、校验和错误文本不变，将五类 Proposal 的纯 SQLite 行映射移出 Store facade。
+- 本轮目标：保持 Proposal draft JSON、状态解析、列索引、校验和错误文本不变，将五类 Proposal 的纯数据库行映射移出 Store facade。
 - 起始提交：`bbb4bbc9e`
 - 代码提交：`5f6ab1fae`
 
@@ -14,7 +14,7 @@
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatRowMapper.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
@@ -41,7 +41,7 @@
 - Delivery 的纯行映射仍位于 facade，适合下一轮独立迁移。
 - Message 映射依赖附件和 mention 子查询，需等待 repository 查询边界明确后再拆。
 - 测试资源泄漏问题仍待独立工作单元修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

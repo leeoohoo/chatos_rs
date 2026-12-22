@@ -16,16 +16,16 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let journal_matches: bool = transaction
             .query_row(
                 r#"
                 SELECT EXISTS(
                     SELECT 1 FROM windows_agent_run_control_journal
-                    WHERE owner_user_id = ?1 AND id = ?2 AND action = 'cancel'
-                      AND team_room_id = ?3 AND todo_id = ?4 AND delivery_id = ?5
-                      AND conversation_id = ?6 AND turn_id = ?7 AND run_id = ?8
+                    WHERE owner_user_id = $1 AND id = $2 AND action = 'cancel'
+                      AND team_room_id = $3 AND todo_id = $4 AND delivery_id = $5
+                      AND conversation_id = $6 AND turn_id = $7 AND run_id = $8
                       AND status = 'pending'
                 )
                 "#,
@@ -65,8 +65,8 @@ impl AgentConversationStore {
         };
         let current_todo_status: String = transaction
             .query_row(
-                "SELECT status FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3",
+                "SELECT status FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3",
                 params![intent.owner_user_id, intent.team_id, intent.todo_id],
                 |row| row.get(0),
             )
@@ -91,9 +91,9 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE project_agent_deliveries
-                SET status = ?1, last_error = CASE WHEN ?1 = 'failed' THEN ?2 ELSE NULL END,
-                    completed_at_unix_ms = ?3
-                WHERE owner_user_id = ?4 AND id = ?5 AND room_id = ?6
+                SET status = $1, last_error = CASE WHEN $1 = 'failed' THEN $2 ELSE NULL END,
+                    completed_at_unix_ms = $3
+                WHERE owner_user_id = $4 AND id = $5 AND room_id = $6
                   AND status IN ('pending', 'running')
                 "#,
                 params![
@@ -108,8 +108,8 @@ impl AgentConversationStore {
             .map_err(|_| team_todo_store_error())?;
         transaction
             .execute(
-                "UPDATE windows_agent_delivery_runs SET status = ?1, updated_at_unix_ms = ?2 \
-                 WHERE owner_user_id = ?3 AND delivery_id = ?4 AND turn_id = ?5 AND run_id = ?6",
+                "UPDATE windows_agent_delivery_runs SET status = $1, updated_at_unix_ms = $2 \
+                 WHERE owner_user_id = $3 AND delivery_id = $4 AND turn_id = $5 AND run_id = $6",
                 params![
                     turn.status.as_str(),
                     turn.updated_at_unix_ms,
@@ -124,12 +124,12 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_todos
-                SET status = ?1, blocked_reason = ?2, result = ?3,
+                SET status = $1, blocked_reason = $2, result = $3,
                     updated_at_unix_ms = CASE
-                      WHEN updated_at_unix_ms >= ?4 THEN updated_at_unix_ms + 1
-                      ELSE ?4
+                      WHEN updated_at_unix_ms >= $4 THEN updated_at_unix_ms + 1
+                      ELSE $4
                     END
-                WHERE owner_user_id = ?5 AND team_room_id = ?6 AND id = ?7
+                WHERE owner_user_id = $5 AND team_room_id = $6 AND id = $7
                 "#,
                 params![
                     todo_status,
@@ -149,8 +149,8 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE windows_agent_run_control_journal
-                SET status = 'completed', host_status = ?1, completed_at_unix_ms = ?2
-                WHERE owner_user_id = ?3 AND id = ?4 AND status = 'pending'
+                SET status = 'completed', host_status = $1, completed_at_unix_ms = $2
+                WHERE owner_user_id = $3 AND id = $4 AND status = 'pending'
                 "#,
                 params![
                     turn.status.as_str(),
@@ -191,16 +191,16 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let journal_matches: bool = transaction
             .query_row(
                 r#"
                 SELECT EXISTS(
                     SELECT 1 FROM windows_agent_run_control_journal
-                    WHERE owner_user_id = ?1 AND id = ?2 AND action = 'retry'
-                      AND team_room_id = ?3 AND todo_id = ?4 AND delivery_id = ?5
-                      AND conversation_id = ?6 AND turn_id = ?7 AND run_id = ?8
+                    WHERE owner_user_id = $1 AND id = $2 AND action = 'retry'
+                      AND team_room_id = $3 AND todo_id = $4 AND delivery_id = $5
+                      AND conversation_id = $6 AND turn_id = $7 AND run_id = $8
                       AND status = 'pending'
                 )
                 "#,
@@ -248,8 +248,8 @@ impl AgentConversationStore {
         };
         let current_todo_status: String = transaction
             .query_row(
-                "SELECT status FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3",
+                "SELECT status FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3",
                 params![intent.owner_user_id, intent.team_id, intent.todo_id],
                 |row| row.get(0),
             )
@@ -263,10 +263,10 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE project_agent_deliveries
-                SET status = ?1,
-                    last_error = CASE WHEN ?1 IN ('failed', 'cancelled') THEN ?2 ELSE NULL END,
-                    completed_at_unix_ms = CASE WHEN ?1 = 'running' THEN NULL ELSE ?3 END
-                WHERE owner_user_id = ?4 AND id = ?5 AND room_id = ?6
+                SET status = $1,
+                    last_error = CASE WHEN $1 IN ('failed', 'cancelled') THEN $2 ELSE NULL END,
+                    completed_at_unix_ms = CASE WHEN $1 = 'running' THEN NULL ELSE $3 END
+                WHERE owner_user_id = $4 AND id = $5 AND room_id = $6
                 "#,
                 params![
                     delivery_status,
@@ -280,8 +280,8 @@ impl AgentConversationStore {
             .map_err(|_| team_todo_store_error())?;
         transaction
             .execute(
-                "UPDATE windows_agent_delivery_runs SET status = ?1, updated_at_unix_ms = ?2 \
-                 WHERE owner_user_id = ?3 AND delivery_id = ?4 AND turn_id = ?5 AND run_id = ?6",
+                "UPDATE windows_agent_delivery_runs SET status = $1, updated_at_unix_ms = $2 \
+                 WHERE owner_user_id = $3 AND delivery_id = $4 AND turn_id = $5 AND run_id = $6",
                 params![
                     local_run_status,
                     now_unix_ms,
@@ -296,12 +296,12 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_todos
-                SET status = ?1, blocked_reason = ?2, result = ?3,
+                SET status = $1, blocked_reason = $2, result = $3,
                     updated_at_unix_ms = CASE
-                      WHEN updated_at_unix_ms >= ?4 THEN updated_at_unix_ms + 1
-                      ELSE ?4
+                      WHEN updated_at_unix_ms >= $4 THEN updated_at_unix_ms + 1
+                      ELSE $4
                     END
-                WHERE owner_user_id = ?5 AND team_room_id = ?6 AND id = ?7
+                WHERE owner_user_id = $5 AND team_room_id = $6 AND id = $7
                 "#,
                 params![
                     todo_status,
@@ -321,8 +321,8 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE windows_agent_run_control_journal
-                SET status = 'completed', host_status = ?1, completed_at_unix_ms = ?2
-                WHERE owner_user_id = ?3 AND id = ?4 AND status = 'pending'
+                SET status = 'completed', host_status = $1, completed_at_unix_ms = $2
+                WHERE owner_user_id = $3 AND id = $4 AND status = 'pending'
                 "#,
                 params![
                     run_status.as_str(),

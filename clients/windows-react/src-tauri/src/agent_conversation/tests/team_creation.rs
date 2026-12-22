@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn team_creation_requires_an_active_account_scoped_project() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("Projects.sqlite3");
+    let database = directory.path().join("Projects.pgstore");
     let connection = Connection::open(&database).unwrap();
     connection
         .execute_batch(crate::workspace_index::PROJECT_REGISTRY_SCHEMA)

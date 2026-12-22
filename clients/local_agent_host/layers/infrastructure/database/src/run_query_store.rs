@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{decode_run_summary, ClientStorageError, SqliteClientStorage, SqliteResultExt};
+use super::{decode_run_summary, ClientStorageError, PgResultExt, PostgresClientStorage};
 use chatos_local_agent_protocol::{LocalAgentRunListScope, LocalAgentRunPage, LocalAgentRunStatus};
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::{Postgres, QueryBuilder};
 
 pub(super) async fn list_runs(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     scope: LocalAgentRunListScope,
     status: Option<LocalAgentRunStatus>,
@@ -28,7 +28,7 @@ pub(super) async fn list_runs(
         LocalAgentRunListScope::Active => {
             " AND run.status NOT IN ('succeeded','failed','cancelled') \
              AND NOT (run.status = 'needs_review' AND run.owner_entity_type = 'task' \
-               AND EXISTS (SELECT 1 FROM local_tasks task \
+               AND EXISTS (SELECT 1::bigint FROM local_tasks task \
                  WHERE task.task_id = run.owner_entity_id AND task.status <> 'blocked'))"
         }
         LocalAgentRunListScope::Terminal => " AND run.status IN ('succeeded','failed','cancelled')",
@@ -58,7 +58,8 @@ pub(super) async fn list_runs(
          WHERE run.owner_user_id = ?{scope_filter}{status_filter}{updated_after_filter}{cursor_filter} \
          ORDER BY run.updated_at_unix_ms DESC, run.run_id DESC LIMIT ?"
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner_user_id);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(crate::schema::number_parameters(&sql)))
+        .bind(owner_user_id);
     if let Some(status) = status {
         query = query.bind(status.as_str());
     }
@@ -136,26 +137,26 @@ fn validate_page(
 }
 
 pub(super) async fn next_retry_at(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
 ) -> Result<Option<i64>, ClientStorageError> {
     let mut connection = storage.pool.acquire().await.db()?;
     sqlx::query_scalar::<_, Option<i64>>(
         "SELECT MIN(deadline) FROM (\
            SELECT MIN(next_attempt_at_unix_ms) AS deadline FROM local_agent_runs \
-             WHERE owner_user_id = ? AND status = 'retry_scheduled' \
+             WHERE owner_user_id = $1 AND status = 'retry_scheduled' \
                AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                  WHERE local_agent_runs.owner_entity_type = 'task' \
                    AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held') \
            UNION ALL \
            SELECT MIN(claim_until_unix_ms) AS deadline FROM local_agent_runs \
-             WHERE owner_user_id = ? AND status = 'model_running' \
+             WHERE owner_user_id = $2 AND status = 'model_running' \
                AND claim_until_unix_ms IS NOT NULL \
            UNION ALL \
            SELECT MIN(i.claim_until_unix_ms) AS deadline \
              FROM local_agent_tool_invocations i \
              INNER JOIN local_agent_runs r ON r.run_id = i.run_id \
-             WHERE r.owner_user_id = ? AND i.status = 'running' \
+             WHERE r.owner_user_id = $3 AND i.status = 'running' \
                AND i.claim_until_unix_ms IS NOT NULL\
          )",
     )
@@ -168,7 +169,7 @@ pub(super) async fn next_retry_at(
 }
 
 pub(super) async fn ready_host_work_count(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     owner_user_id: &str,
     now_unix_ms: i64,
     include_tool_names: Option<&[String]>,
@@ -178,9 +179,9 @@ pub(super) async fn ready_host_work_count(
     let mut connection = storage.pool.acquire().await.db()?;
     let run_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_agent_runs \
-         WHERE owner_user_id = ? AND iteration < max_iterations \
+         WHERE owner_user_id = $1 AND iteration < max_iterations \
             AND status IN ('queued', 'model_ready', 'continuation_ready', 'retry_scheduled') \
-            AND (status <> 'retry_scheduled' OR next_attempt_at_unix_ms <= ?) \
+            AND (status <> 'retry_scheduled' OR next_attempt_at_unix_ms <= $2) \
             AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
            WHERE local_agent_runs.owner_entity_type = 'task' \
              AND f.task_id = local_agent_runs.owner_entity_id \
@@ -194,11 +195,11 @@ pub(super) async fn ready_host_work_count(
     let task_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_tasks t \
          INNER JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-         WHERE g.owner_user_id = ? AND t.status = 'ready' AND t.active_run_id IS NULL \
+         WHERE g.owner_user_id = $1 AND t.status = 'ready' AND t.active_run_id IS NULL \
          AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
            WHERE f.task_id = t.task_id AND f.state = 'held') \
-         AND (json_extract(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
-           OR json_extract(t.input_json, '$.schedule.run_at_unix_ms') <= ?)",
+         AND (payload_field(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
+           OR payload_field(t.input_json, '$.schedule.run_at_unix_ms')::bigint <= $2)",
     )
     .bind(owner_user_id)
     .bind(now_unix_ms)
@@ -206,7 +207,7 @@ pub(super) async fn ready_host_work_count(
     .await
     .db()?;
 
-    let mut tool_query = QueryBuilder::<Sqlite>::new(
+    let mut tool_query = QueryBuilder::<Postgres>::new(
         "SELECT COUNT(*) FROM local_agent_tool_invocations i \
          INNER JOIN local_agent_runs r ON r.run_id = i.run_id \
          WHERE r.owner_user_id = ",

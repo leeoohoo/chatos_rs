@@ -3,7 +3,7 @@
 
 use super::{
     ClientStorageError, IdempotentCommand, LocalCapabilityPolicySnapshot,
-    LocalCapabilitySnapshotStore, SqliteClientStorage, SqliteResultExt,
+    LocalCapabilitySnapshotStore, PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use sqlx::Row;
@@ -11,10 +11,10 @@ use sqlx::Row;
 const SNAPSHOT_SELECT: &str =
     "SELECT owner_user_id, profile_key, capability_policy_revision, instructions, \
      prefixed_input_items_json, tools_json FROM local_capability_policy_snapshots \
-     WHERE owner_user_id = ? AND profile_key = ? AND capability_policy_revision = ?";
+     WHERE owner_user_id = $1 AND profile_key = $2 AND capability_policy_revision = $3";
 
 #[async_trait]
-impl LocalCapabilitySnapshotStore for SqliteClientStorage {
+impl LocalCapabilitySnapshotStore for PostgresClientStorage {
     async fn put_capability_snapshot(
         &self,
         command: &IdempotentCommand,
@@ -49,7 +49,7 @@ impl LocalCapabilitySnapshotStore for SqliteClientStorage {
                 snapshot.profile_key, snapshot.capability_policy_revision
             )));
         }
-        Self::begin_immediate(&mut connection).await?;
+        Self::begin_write(&mut connection).await?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await? {
                 return Ok(replay);
@@ -74,7 +74,7 @@ impl LocalCapabilitySnapshotStore for SqliteClientStorage {
                 "INSERT INTO local_capability_policy_snapshots(\
                  owner_user_id, profile_key, capability_policy_revision, instructions, \
                  prefixed_input_items_json, tools_json, created_at_unix_ms) \
-                 VALUES(?, ?, ?, ?, ?, ?, ?)",
+                 VALUES($1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(&snapshot.owner_user_id)
             .bind(&snapshot.profile_key)
@@ -118,8 +118,8 @@ impl LocalCapabilitySnapshotStore for SqliteClientStorage {
         let row = sqlx::query(
             "SELECT owner_user_id, profile_key, capability_policy_revision, instructions, \
              prefixed_input_items_json, tools_json FROM local_capability_policy_snapshots \
-             WHERE owner_user_id = ? AND profile_key = ? \
-             ORDER BY created_at_unix_ms DESC, rowid DESC LIMIT 1",
+             WHERE owner_user_id = $1 AND profile_key = $2 \
+             ORDER BY created_at_unix_ms DESC, insertion_order DESC LIMIT 1",
         )
         .bind(owner_user_id)
         .bind(profile_key)
@@ -131,7 +131,7 @@ impl LocalCapabilitySnapshotStore for SqliteClientStorage {
 }
 
 async fn fetch_snapshot(
-    connection: &mut sqlx::SqliteConnection,
+    connection: &mut sqlx::PgConnection,
     owner_user_id: &str,
     profile_key: &str,
     capability_policy_revision: &str,
@@ -147,7 +147,7 @@ async fn fetch_snapshot(
 }
 
 fn decode_snapshot(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &sqlx::postgres::PgRow,
 ) -> Result<LocalCapabilityPolicySnapshot, ClientStorageError> {
     let prefixed_input_items: String = row.try_get("prefixed_input_items_json").db()?;
     let tools: String = row.try_get("tools_json").db()?;
@@ -168,7 +168,6 @@ fn decode_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uuid::Uuid;
 
     fn command(id: &str, fingerprint: &str) -> IdempotentCommand {
         IdempotentCommand {
@@ -191,7 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn identical_capability_revisions_are_isolated_by_owner() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         storage
@@ -232,7 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn latest_capability_snapshot_is_isolated_by_owner_and_profile() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         let first = snapshot("user-1", "old policy");
@@ -281,7 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn immutable_snapshot_round_trips_and_rejects_revision_reuse() {
-        let storage = SqliteClientStorage::connect_memory()
+        let storage = PostgresClientStorage::connect_isolated()
             .await
             .expect("storage");
         storage
@@ -326,11 +325,9 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_survives_database_reopen() {
-        let database_path = std::env::temp_dir().join(format!(
-            "chatos-local-capabilities-{}.sqlite",
-            Uuid::new_v4()
-        ));
-        let storage = SqliteClientStorage::connect_file(&database_path)
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("client.pgstore");
+        let storage = PostgresClientStorage::connect_local(&database_path)
             .await
             .expect("storage");
         storage
@@ -344,7 +341,7 @@ mod tests {
         storage.pool.close().await;
         drop(storage);
 
-        let reopened = SqliteClientStorage::connect_file(&database_path)
+        let reopened = PostgresClientStorage::connect_local(&database_path)
             .await
             .expect("reopen storage");
         assert_eq!(
@@ -356,14 +353,6 @@ mod tests {
         );
         reopened.pool.close().await;
         drop(reopened);
-        for path in [
-            database_path.clone(),
-            database_path.with_extension("sqlite-wal"),
-            database_path.with_extension("sqlite-shm"),
-        ] {
-            if let Err(error) = std::fs::remove_file(path) {
-                assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-            }
-        }
+        assert!(!database_path.exists());
     }
 }

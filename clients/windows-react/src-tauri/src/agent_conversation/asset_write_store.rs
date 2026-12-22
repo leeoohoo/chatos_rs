@@ -26,9 +26,7 @@ impl AgentConversationStore {
         }
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         if let Some(agent_id) = editor_agent_id {
             require_project_team_manager(&transaction, owner_user_id, team_id, agent_id)?;
@@ -43,7 +41,7 @@ impl AgentConversationStore {
                        created_by_agent_id, updated_by_agent_id,
                        created_at_unix_ms, updated_at_unix_ms
                 FROM local_agent_team_assets
-                WHERE owner_user_id = ?1 AND team_room_id = ?2 AND id = ?3
+                WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3
                 LIMIT 1
                 "#,
                 params![owner_user_id, team_id, resolved_id],
@@ -61,10 +59,10 @@ impl AgentConversationStore {
                 .execute(
                     r#"
                     UPDATE local_agent_team_assets
-                    SET category = ?1, title = ?2, markdown = ?3, revision = ?4,
-                        updated_by_agent_id = ?5, updated_at_unix_ms = ?6
-                    WHERE owner_user_id = ?7 AND team_room_id = ?8 AND id = ?9
-                      AND status = 'active' AND revision = ?10
+                    SET category = $1, title = $2, markdown = $3, revision = $4,
+                        updated_by_agent_id = $5, updated_at_unix_ms = $6
+                    WHERE owner_user_id = $7 AND team_room_id = $8 AND id = $9
+                      AND status = 'active' AND revision = $10
                     "#,
                     params![
                         category,
@@ -107,7 +105,7 @@ impl AgentConversationStore {
                         owner_user_id, id, team_room_id, category, title, markdown,
                         revision, status, created_by_agent_id, updated_by_agent_id,
                         created_at_unix_ms, updated_at_unix_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 'active', ?7, ?7, ?8, ?8)
+                    ) VALUES ($1, $2, $3, $4, $5, $6, 1, 'active', $7, $7, $8, $8)
                     "#,
                     params![
                         owner_user_id,
@@ -142,7 +140,7 @@ impl AgentConversationStore {
                 INSERT INTO local_agent_team_asset_revisions (
                     owner_user_id, asset_id, revision, title, markdown,
                     editor_agent_id, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
                 "#,
                 params![
                     owner_user_id,
@@ -212,9 +210,7 @@ impl AgentConversationStore {
         }
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         require_active_project_team(&transaction, owner_user_id, team_id)?;
         if let Some(agent_id) = editor_agent_id {
             require_project_team_manager(&transaction, owner_user_id, team_id, agent_id)?;
@@ -224,9 +220,9 @@ impl AgentConversationStore {
                 r#"
                 UPDATE local_agent_team_assets
                 SET status = 'archived', revision = revision + 1,
-                    updated_by_agent_id = ?1, updated_at_unix_ms = ?2
-                WHERE owner_user_id = ?3 AND team_room_id = ?4 AND id = ?5
-                  AND status = 'active' AND revision = ?6
+                    updated_by_agent_id = $1, updated_at_unix_ms = $2
+                WHERE owner_user_id = $3 AND team_room_id = $4 AND id = $5
+                  AND status = 'active' AND revision = $6
                 "#,
                 params![
                     editor_agent_id,
@@ -248,7 +244,7 @@ impl AgentConversationStore {
                        created_by_agent_id, updated_by_agent_id,
                        created_at_unix_ms, updated_at_unix_ms
                 FROM local_agent_team_assets
-                WHERE owner_user_id = ?1 AND team_room_id = ?2 AND id = ?3
+                WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3
                 "#,
                 params![owner_user_id, team_id, asset_id],
                 map_team_asset,
@@ -261,7 +257,7 @@ impl AgentConversationStore {
                 INSERT INTO local_agent_team_asset_revisions (
                     owner_user_id, asset_id, revision, title, markdown,
                     editor_agent_id, created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
                 "#,
                 params![
                     owner_user_id,
@@ -291,8 +287,8 @@ impl AgentConversationStore {
         require_active_project_team(&connection, owner_user_id, team_id)?;
         let belongs = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_agent_team_assets WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3)",
+                "SELECT EXISTS(SELECT 1 FROM local_agent_team_assets WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3)",
                 params![owner_user_id, team_id, asset_id],
                 |row| row.get::<_, bool>(0),
             )
@@ -305,7 +301,7 @@ impl AgentConversationStore {
                 r#"
                 SELECT asset_id, revision, title, markdown, editor_agent_id, created_at_unix_ms
                 FROM local_agent_team_asset_revisions
-                WHERE owner_user_id = ?1 AND asset_id = ?2
+                WHERE owner_user_id = $1 AND asset_id = $2
                 ORDER BY revision DESC LIMIT 500
                 "#,
             )

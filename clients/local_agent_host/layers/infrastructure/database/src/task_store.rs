@@ -3,8 +3,7 @@
 
 use super::{
     task_graph_store::{fetch_graph, fetch_graph_for_owner, insert_graph},
-    ClientStorageError, IdempotentCommand, LocalAgentTaskStore, SqliteClientStorage,
-    SqliteResultExt,
+    ClientStorageError, IdempotentCommand, LocalAgentTaskStore, PgResultExt, PostgresClientStorage,
 };
 use async_trait::async_trait;
 use chatos_local_agent_ports::{LocalTaskListFilter, TaskRunEvidenceSource};
@@ -15,7 +14,7 @@ use chatos_local_agent_protocol::{
 };
 #[cfg(test)]
 use chatos_local_agent_protocol::{LocalTaskDependency, LocalTaskGraphStatus};
-use sqlx::{sqlite::SqliteRow, QueryBuilder, Row, Sqlite};
+use sqlx::{postgres::PgRow, Postgres, QueryBuilder, Row};
 use std::{collections::HashMap, str::FromStr};
 
 use super::task_result::{decode_result_gate, decode_result_summary};
@@ -29,23 +28,23 @@ pub(super) const SCOPED_TASK_SELECT: &str =
      g.source_entity_type, g.source_entity_id, \
      (SELECT f.state FROM local_task_followup_reviews f WHERE f.task_id = t.task_id) \
        AS followup_review_state, \
-     (SELECT json_group_array(replacement.task_id) FROM local_tasks replacement \
+     (SELECT coalesce(json_agg(replacement.task_id)::text,'[]') FROM local_tasks replacement \
         JOIN local_task_graphs replacement_graph ON replacement_graph.graph_id = replacement.graph_id \
-        CROSS JOIN json_each(replacement.input_json, '$.supersedes_task_ids') superseded \
+        CROSS JOIN payload_items(replacement.input_json, '$.supersedes_task_ids') superseded \
         WHERE replacement_graph.owner_user_id = g.owner_user_id \
           AND superseded.value = t.task_id) AS derived_replacement_task_ids_json, \
      (SELECT r.status FROM local_agent_runs r WHERE r.run_id = t.terminal_run_id) \
        AS terminal_run_status, \
      (SELECT r.terminal_outcome_json FROM local_agent_runs r \
         WHERE r.run_id = t.terminal_run_id) AS latest_terminal_outcome_json, \
-     (SELECT json_object('result_json', invocation.result_json, \
-                         'arguments_json', invocation.arguments_json) \
+     (SELECT json_build_object('result_json', invocation.result_json, \
+                         'arguments_json', invocation.arguments_json)::text \
         FROM local_agent_tool_invocations invocation \
         WHERE invocation.run_id = t.terminal_run_id \
           AND invocation.tool_name = 'task_run_process_report_outcome' \
           AND invocation.status = 'succeeded' \
-          AND json_extract(invocation.result_json, '$.reported') = 1 \
-        ORDER BY invocation.rowid DESC LIMIT 1) \
+          AND payload_field(invocation.result_json, '$.reported') IN ('true','1') \
+        ORDER BY invocation.insertion_order DESC LIMIT 1) \
        AS latest_result_report_json FROM local_tasks t \
      JOIN local_task_graphs g ON g.graph_id = t.graph_id \
      JOIN local_conversation_turns source_turn \
@@ -54,10 +53,10 @@ pub(super) const SCOPED_TASK_SELECT: &str =
      JOIN local_conversations source_conversation \
        ON source_conversation.conversation_id = source_turn.conversation_id \
      JOIN local_conversations current_conversation \
-       ON current_conversation.conversation_id = ? \
-     WHERE g.owner_user_id = ? \
-     AND source_conversation.owner_user_id = ? \
-     AND current_conversation.owner_user_id = ? \
+       ON current_conversation.conversation_id = $1 \
+     WHERE g.owner_user_id = $2 \
+     AND source_conversation.owner_user_id = $3 \
+     AND current_conversation.owner_user_id = $4 \
      AND ((current_conversation.resource_kind = 'project' \
            AND current_conversation.resource_id IS NOT NULL \
            AND source_conversation.resource_kind = 'project' \
@@ -67,7 +66,7 @@ pub(super) const SCOPED_TASK_SELECT: &str =
               AND source_conversation.conversation_id = current_conversation.conversation_id))";
 
 #[async_trait]
-impl LocalAgentTaskStore for SqliteClientStorage {
+impl LocalAgentTaskStore for PostgresClientStorage {
     async fn resolve_task_followup(
         &self,
         command: &IdempotentCommand,
@@ -84,7 +83,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         graph.validate().map_err(ClientStorageError::InvalidState)?;
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -171,7 +170,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         let mut connection = self.pool.acquire().await.db()?;
         let graph_id = sqlx::query_scalar::<_, String>(
             "SELECT t.graph_id FROM local_tasks t JOIN local_task_graphs g \
-             ON g.graph_id = t.graph_id WHERE t.task_id = ? AND g.owner_user_id = ?",
+             ON g.graph_id = t.graph_id WHERE t.task_id = $1 AND g.owner_user_id = $2",
         )
         .bind(task_id)
         .bind(owner_user_id)
@@ -223,7 +222,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         let mut connection = self.pool.acquire().await.db()?;
         let exists = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM local_tasks t JOIN local_task_graphs g \
-             ON g.graph_id = t.graph_id WHERE t.task_id = ? AND g.owner_user_id = ?",
+             ON g.graph_id = t.graph_id WHERE t.task_id = $1 AND g.owner_user_id = $2",
         )
         .bind(task_id)
         .bind(owner_user_id)
@@ -240,8 +239,8 @@ impl LocalAgentTaskStore for SqliteClientStorage {
              claim_until_unix_ms, next_attempt_at_unix_ms, pending_tool_batch_json, \
              terminal_outcome_json, checkpoint_json, continuation_input_json, \
              created_at_unix_ms, updated_at_unix_ms FROM local_agent_runs \
-             WHERE owner_user_id = ? AND owner_entity_type = 'task' AND owner_entity_id = ? \
-             ORDER BY created_at_unix_ms DESC, run_id DESC LIMIT ?",
+             WHERE owner_user_id = $1 AND owner_entity_type = 'task' AND owner_entity_id = $2 \
+             ORDER BY created_at_unix_ms DESC, run_id DESC LIMIT $3",
         )
         .bind(owner_user_id)
         .bind(task_id)
@@ -275,7 +274,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
 
         // The graph snapshot needs the linked Run and a bounded presentation
         // projection. Full operational state is available from the Run detail endpoint.
-        let mut query = QueryBuilder::<Sqlite>::new(
+        let mut query = QueryBuilder::<Postgres>::new(
             "WITH linked AS (SELECT COALESCE(task.active_run_id, task.terminal_run_id) AS run_id
              FROM local_tasks task JOIN local_task_graphs graph ON graph.graph_id = task.graph_id
              WHERE graph.owner_user_id = ",
@@ -290,38 +289,38 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         ids.push_unseparated(
             ")) SELECT run.run_id, run.owner_entity_id, run.status, \
              run.next_attempt_at_unix_ms, run.created_at_unix_ms, run.updated_at_unix_ms, \
-             CASE WHEN json_valid(run.terminal_outcome_json) THEN substr(coalesce(\
-                 CASE WHEN json_type(run.terminal_outcome_json, '$.result_summary') = 'text' \
-                   THEN json_extract(run.terminal_outcome_json, '$.result_summary') END, \
-                 CASE WHEN json_type(run.terminal_outcome_json, '$.content') = 'text' \
-                   THEN json_extract(run.terminal_outcome_json, '$.content') END, \
-                 CASE WHEN json_type(run.terminal_outcome_json, '$.answer') = 'text' \
-                   THEN json_extract(run.terminal_outcome_json, '$.answer') END, \
-                 CASE WHEN json_type(run.terminal_outcome_json, '$.text') = 'text' \
-                   THEN json_extract(run.terminal_outcome_json, '$.text') END, \
-                 CASE WHEN json_type(run.terminal_outcome_json, '$.output') = 'text' \
-                   THEN json_extract(run.terminal_outcome_json, '$.output') END, \
-                 CASE WHEN json_type(run.terminal_outcome_json, '$') = 'text' \
-                   THEN json_extract(run.terminal_outcome_json, '$') END\
+             CASE WHEN (run.terminal_outcome_json IS JSON) THEN substr(coalesce(\
+                 CASE WHEN payload_kind(run.terminal_outcome_json, '$.result_summary') = 'string' \
+                   THEN payload_field(run.terminal_outcome_json, '$.result_summary') END, \
+                 CASE WHEN payload_kind(run.terminal_outcome_json, '$.content') = 'string' \
+                   THEN payload_field(run.terminal_outcome_json, '$.content') END, \
+                 CASE WHEN payload_kind(run.terminal_outcome_json, '$.answer') = 'string' \
+                   THEN payload_field(run.terminal_outcome_json, '$.answer') END, \
+                 CASE WHEN payload_kind(run.terminal_outcome_json, '$.text') = 'string' \
+                   THEN payload_field(run.terminal_outcome_json, '$.text') END, \
+                 CASE WHEN payload_kind(run.terminal_outcome_json, '$.output') = 'string' \
+                   THEN payload_field(run.terminal_outcome_json, '$.output') END, \
+                 CASE WHEN payload_kind(run.terminal_outcome_json, '$') = 'string' \
+                   THEN payload_field(run.terminal_outcome_json, '$') END\
                ), 1, 4096) END AS outcome_content, \
-             CASE WHEN json_valid(run.terminal_outcome_json) \
-               AND json_type(run.terminal_outcome_json, '$.report') = 'text' \
-               THEN substr(json_extract(run.terminal_outcome_json, '$.report'), 1, 4096) END \
+             CASE WHEN (run.terminal_outcome_json IS JSON) \
+               AND payload_kind(run.terminal_outcome_json, '$.report') = 'string' \
+               THEN substr(payload_field(run.terminal_outcome_json, '$.report'), 1, 4096) END \
                AS outcome_report, \
-             CASE WHEN json_valid(run.terminal_outcome_json) \
-               AND json_type(run.terminal_outcome_json, '$.error') = 'text' \
-               THEN substr(json_extract(run.terminal_outcome_json, '$.error'), 1, 4096) END \
+             CASE WHEN (run.terminal_outcome_json IS JSON) \
+               AND payload_kind(run.terminal_outcome_json, '$.error') = 'string' \
+               THEN substr(payload_field(run.terminal_outcome_json, '$.error'), 1, 4096) END \
                AS outcome_error, \
-             CASE WHEN json_valid(run.terminal_outcome_json) \
-               AND json_type(run.terminal_outcome_json, '$.reason') = 'text' \
-               THEN substr(json_extract(run.terminal_outcome_json, '$.reason'), 1, 4096) END \
+             CASE WHEN (run.terminal_outcome_json IS JSON) \
+               AND payload_kind(run.terminal_outcome_json, '$.reason') = 'string' \
+               THEN substr(payload_field(run.terminal_outcome_json, '$.reason'), 1, 4096) END \
                AS outcome_reason, \
-             CASE WHEN json_valid(run.terminal_outcome_json) \
-               AND json_extract(run.terminal_outcome_json, '$.reason_code') = 'execution_interrupted' \
+             CASE WHEN (run.terminal_outcome_json IS JSON) \
+               AND payload_field(run.terminal_outcome_json, '$.reason_code') = 'execution_interrupted' \
                THEN 'execution_interrupted' END AS interruption_code, \
-             CASE WHEN json_valid(run.terminal_outcome_json) \
-               AND length(json_extract(run.terminal_outcome_json, '$.task_acceptance')) <= 16384 \
-               THEN json_extract(run.terminal_outcome_json, '$.task_acceptance') END AS acceptance_json \
+             CASE WHEN (run.terminal_outcome_json IS JSON) \
+               AND length(payload_field(run.terminal_outcome_json, '$.task_acceptance')) <= 16384 \
+               THEN payload_field(run.terminal_outcome_json, '$.task_acceptance') END AS acceptance_json \
              FROM linked JOIN local_agent_runs run ON run.run_id = linked.run_id \
              ORDER BY run.owner_entity_id",
         );
@@ -345,7 +344,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         if ready_task_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut snapshot = self.pool.begin().await.db()?;
+        let mut snapshot = self.read_snapshot().await?;
         let blockers = super::task_lifecycle::task_write_lock_blockers(
             &mut snapshot,
             owner_user_id,
@@ -393,7 +392,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             Some(LocalTaskListFilter::Queued) => {
                 " AND t.status = 'ready' AND t.active_run_id IS NOT NULL"
             }
-            Some(LocalTaskListFilter::Never) => " AND 0",
+            Some(LocalTaskListFilter::Never) => " AND FALSE",
             Some(LocalTaskListFilter::Status(status)) => match status {
                 LocalTaskStatus::Pending => " AND t.status = 'pending'",
                 LocalTaskStatus::Ready => " AND t.status = 'ready'",
@@ -414,15 +413,15 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             .filter(|value| !value.is_empty());
         let sql = format!(
             "{SCOPED_TASK_SELECT}{status_clause} \
-             AND (? IS NULL OR LOWER(t.task_id || ' ' || t.title || ' ' || t.input_json) \
-                  LIKE ? ESCAPE '\\') \
-             AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(t.input_json, '$.tags') tag_item \
-                  WHERE tag_item.value = ?)) \
-             AND (? = 0 OR COALESCE(json_extract(t.input_json, '$.schedule.mode'), 'manual') \
+             AND ($5 IS NULL OR LOWER(t.task_id || ' ' || t.title || ' ' || t.input_json) \
+                  LIKE $6 ESCAPE '\\') \
+             AND ($7 IS NULL OR EXISTS (SELECT 1 FROM payload_items(t.input_json, '$.tags') tag_item \
+                  WHERE tag_item.value = $8)) \
+             AND ($9 = 0 OR COALESCE(payload_field(t.input_json, '$.schedule.mode'), 'manual') \
                   <> 'manual') \
-             AND (? IS NULL OR json_extract(t.input_json, '$.parent_task_id') = ?) \
-             AND (? IS NULL OR json_extract(t.input_json, '$.source_run_id') = ?) \
-             ORDER BY t.updated_at_unix_ms DESC, t.task_id DESC LIMIT ? OFFSET ?"
+             AND ($10 IS NULL OR payload_field(t.input_json, '$.parent_task_id') = $11) \
+             AND ($12 IS NULL OR payload_field(t.input_json, '$.source_run_id') = $13) \
+             ORDER BY t.updated_at_unix_ms DESC, t.task_id DESC LIMIT $14 OFFSET $15"
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(conversation_id)
@@ -459,7 +458,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
                 "invalid task id".to_string(),
             ));
         }
-        let sql = format!("{SCOPED_TASK_SELECT} AND t.task_id = ?");
+        let sql = format!("{SCOPED_TASK_SELECT} AND t.task_id = $5");
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(conversation_id)
             .bind(owner_user_id)
@@ -480,12 +479,12 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<Option<LocalAgentRunRecord>, ClientStorageError> {
         // The scheduler checks this on every wake and after every model/tool commit. Avoid taking
-        // SQLite's write reservation when the account has no materializable task; the
+        // PostgreSQL's write reservation when the account has no materializable task; the
         // transactional implementation below rechecks the candidate before writing.
         let has_ready_task = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM local_tasks t \
+            "SELECT 1::bigint FROM local_tasks t \
              JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-             WHERE g.owner_user_id = ? \
+             WHERE g.owner_user_id = $1 \
              AND (t.status = 'ready' OR (t.status = 'pending' \
                AND NOT EXISTS (SELECT 1 FROM local_task_dependencies d \
                  JOIN local_tasks p ON p.task_id = d.prerequisite_task_id \
@@ -506,7 +505,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             return Ok(None);
         }
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = super::task_lifecycle::start_next_task_run(
             &mut connection,
             owner_user_id,
@@ -529,9 +528,9 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<Option<LocalAgentRunRecord>, ClientStorageError> {
         let has_ready_task = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM local_tasks t \
+            "SELECT 1::bigint FROM local_tasks t \
              JOIN local_task_graphs g ON g.graph_id = t.graph_id \
-             WHERE g.owner_user_id = ? AND t.graph_id = ? \
+             WHERE g.owner_user_id = $1 AND t.graph_id = $2 \
              AND (t.status = 'ready' OR (t.status = 'pending' \
                AND NOT EXISTS (SELECT 1 FROM local_task_dependencies d \
                  JOIN local_tasks p ON p.task_id = d.prerequisite_task_id \
@@ -551,7 +550,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
             return Ok(None);
         }
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = super::task_lifecycle::start_next_task_run(
             &mut connection,
             owner_user_id,
@@ -577,7 +576,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = super::task_commands::cancel_task(
             &mut connection,
             command,
@@ -600,7 +599,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = super::task_commands::remove_task_terminal(
             &mut connection,
             command,
@@ -622,7 +621,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = super::task_commands::retry_task(
             &mut connection,
             command,
@@ -648,7 +647,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = super::task_commands::restart_task(
             &mut connection,
             command,
@@ -665,7 +664,7 @@ impl LocalAgentTaskStore for SqliteClientStorage {
 }
 
 fn decode_message_task_graph_run(
-    row: SqliteRow,
+    row: PgRow,
 ) -> Result<LocalMessageTaskGraphRunSummary, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let mut terminal = serde_json::Map::new();
@@ -698,7 +697,7 @@ fn decode_message_task_graph_run(
     })
 }
 
-pub(super) fn decode_scoped_task(row: SqliteRow) -> Result<LocalTaskRecord, ClientStorageError> {
+pub(super) fn decode_scoped_task(row: PgRow) -> Result<LocalTaskRecord, ClientStorageError> {
     let status: String = row.try_get("status").db()?;
     let (result_status, result_reason) = decode_result_gate(&row)?;
     Ok(LocalTaskRecord {
@@ -734,7 +733,7 @@ pub(super) fn decode_scoped_task(row: SqliteRow) -> Result<LocalTaskRecord, Clie
     })
 }
 
-fn replacement_task_ids(row: &SqliteRow) -> Result<Vec<String>, ClientStorageError> {
+fn replacement_task_ids(row: &PgRow) -> Result<Vec<String>, ClientStorageError> {
     let task_id: String = row.try_get("task_id").db()?;
     let stored: String = row.try_get("replacement_task_ids_json").db()?;
     let mut ids = serde_json::from_str::<Vec<String>>(&stored)?;

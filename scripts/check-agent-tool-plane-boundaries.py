@@ -163,7 +163,7 @@ forbid(
 
 for retired_survey_path in (
     "clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentRequirementSurveyRepository.swift",
-    "clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/SQLiteAgentGroupChatStore+RequirementSurvey.swift",
+    "clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/PostgresAgentGroupChatStore+RequirementSurvey.swift",
 ):
     if (ROOT / retired_survey_path).exists():
         ERRORS.append(

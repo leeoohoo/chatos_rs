@@ -4,7 +4,7 @@
 use super::*;
 
 pub(crate) async fn confirm(
-    store: &SqliteClientStorage,
+    store: &PostgresClientStorage,
     command: &IdempotentCommand,
     confirm: &ConfirmRequirementPlanCommand,
     now: i64,
@@ -13,15 +13,15 @@ pub(crate) async fn confirm(
         .validate()
         .map_err(ClientStorageError::InvalidState)?;
     let mut connection = store.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
-        if let Some(replay) = SqliteClientStorage::replay(&mut connection, command).await? { return Ok(replay); }
+        if let Some(replay) = PostgresClientStorage::replay(&mut connection, command).await? { return Ok(replay); }
         let mut plan = get(&mut connection, &confirm.owner_user_id, &confirm.survey_id, None).await?
             .ok_or_else(|| ClientStorageError::NotFound(confirm.survey_id.clone()))?;
         if plan.revision != confirm.expected_revision {
             return Err(ClientStorageError::Conflict("plan changed; review the latest revision before confirming".into()));
         }
-        let source = SqliteClientStorage::fetch_run_on(&mut connection, &plan.source_run_id).await?
+        let source = PostgresClientStorage::fetch_run_on(&mut connection, &plan.source_run_id).await?
             .ok_or_else(|| ClientStorageError::NotFound(plan.source_run_id.clone()))?;
         if plan.confirmed_at_unix_ms.is_none() {
             let (mut coordinator, coordinator_turn_id, coordinator_conversation_id) =
@@ -44,25 +44,25 @@ pub(crate) async fn confirm(
             // The unique active-turn constraint still prevents resuming alongside another turn.
             let can_resume_coordinator: bool = sqlx::query_scalar(
                 "SELECT NOT EXISTS (SELECT 1 FROM local_conversation_turns
-                 WHERE conversation_id = ? AND turn_id <> ? AND status = 'running')",
+                 WHERE conversation_id = $1 AND turn_id <> $2 AND status = 'running')",
             )
             .bind(&coordinator_conversation_id)
             .bind(&coordinator_turn_id)
             .fetch_one(&mut *connection)
             .await
             .db()?;
-            sqlx::query("UPDATE local_requirement_plans SET confirmed_at_unix_ms = ?, \
+            sqlx::query("UPDATE local_requirement_plans SET confirmed_at_unix_ms = $1, \
                 lifecycle_status = 'confirmed' \
-                WHERE owner_user_id = ? AND plan_id = ? AND revision = ? AND confirmed_at_unix_ms IS NULL")
+                WHERE owner_user_id = $2 AND plan_id = $3 AND revision = $4 AND confirmed_at_unix_ms IS NULL")
                 .bind(now).bind(&plan.owner_user_id).bind(&plan.plan_id).bind(plan.revision as i64)
                 .execute(&mut *connection).await.db()?;
             let transitioned = sqlx::query(
                 "UPDATE local_requirement_workflow_heads \
-                 SET state = 'confirmed_ready', version = version + 1, updated_at_unix_ms = ? \
-                 WHERE owner_user_id = ? AND project_resource_id = ? \
-                   AND source_conversation_id = ? AND plan_id = ? AND plan_revision = ? \
+                 SET state = 'confirmed_ready', version = version + 1, updated_at_unix_ms = $1 \
+                 WHERE owner_user_id = $2 AND project_resource_id = $3 \
+                   AND source_conversation_id = $4 AND plan_id = $5 AND plan_revision = $6 \
                    AND state = 'pending_draft' \
-                   AND (? IS NULL OR (markdown_sha256 = ? AND version = ?))",
+                   AND ($7 IS NULL OR (markdown_sha256 = $8 AND version = $9))",
             )
             .bind(now)
             .bind(&plan.owner_user_id)
@@ -82,7 +82,7 @@ pub(crate) async fn confirm(
                 ));
             }
             plan.confirmed_at_unix_ms = Some(now);
-            SqliteClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
+            PostgresClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(), &plan.source_run_id,
                 "requirement_plan_confirmed", &json!({"survey_id": plan.source_survey_id, "revision": plan.revision}), now).await?;
             if source.owner_entity_type == "task" {
                 write_back_task_plan_review(&mut connection, &plan, &coordinator_turn_id, now).await?;
@@ -145,11 +145,11 @@ pub(crate) async fn confirm(
             )
                 .await?;
                 let resumed = sqlx::query(
-                "UPDATE local_agent_runs SET input_json = ?, status = 'continuation_ready', \
-                 version = version + 1, continuation_input_json = ?, \
+                "UPDATE local_agent_runs SET input_json = $1, status = 'continuation_ready', \
+                 version = version + 1, continuation_input_json = $2, \
                  terminal_outcome_json = NULL, claim_token = NULL, claim_until_unix_ms = NULL, \
-                 updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND version = ? \
+                 updated_at_unix_ms = $3 \
+                 WHERE run_id = $4 AND version = $5 \
                    AND status IN ('waiting_user','succeeded','failed')",
             )
             .bind(serde_json::to_string(&coordinator.input)?)
@@ -166,8 +166,8 @@ pub(crate) async fn confirm(
                     ));
                 }
                 let reopened = sqlx::query(
-                "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? \
-                 WHERE turn_id = ? AND run_id = ? AND status IN ('running','succeeded','failed')",
+                "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = $1 \
+                 WHERE turn_id = $2 AND run_id = $3 AND status IN ('running','succeeded','failed')",
             )
             .bind(now)
             .bind(&coordinator_turn_id)
@@ -181,15 +181,15 @@ pub(crate) async fn confirm(
                     ));
                 }
                 sqlx::query(
-                "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
-                 WHERE conversation_id = ?",
+                "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
+                 WHERE conversation_id = $2",
             )
             .bind(now)
             .bind(&coordinator_conversation_id)
             .execute(&mut *connection)
             .await
                 .db()?;
-                SqliteClientStorage::insert_event(
+                PostgresClientStorage::insert_event(
                 &mut connection,
                 &format!("requirement-plan-dispatch:{}:{}", plan.plan_id, plan.revision),
                 &coordinator.run_id,
@@ -206,14 +206,14 @@ pub(crate) async fn confirm(
                 .await?;
             }
         }
-        SqliteClientStorage::record_receipt(&mut connection, command, &plan, now).await?;
+        PostgresClientStorage::record_receipt(&mut connection, command, &plan, now).await?;
         Ok(plan)
     }.await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 pub(super) async fn write_back_task_plan_review(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     plan: &LocalRequirementPlan,
     turn_id: &str,
     now: i64,
@@ -238,11 +238,11 @@ pub(super) async fn write_back_task_plan_review(
     let notice_turn_id: String = sqlx::query_scalar(
         "INSERT INTO local_conversation_messages(\
          message_id, conversation_id, turn_id, ordinal, role, content_json, metadata_json, created_at_unix_ms) \
-         VALUES(?, ?, ?, ?, 'assistant', ?, ?, ?) \
+         VALUES($1, $2, $3, $4, 'assistant', $5, $6, $7) \
          ON CONFLICT(message_id) DO UPDATE SET \
             content_json = excluded.content_json, metadata_json = excluded.metadata_json, \
-            ordinal = CASE WHEN ? THEN excluded.ordinal ELSE ordinal END, \
-            created_at_unix_ms = CASE WHEN ? THEN excluded.created_at_unix_ms ELSE created_at_unix_ms END \
+            ordinal = CASE WHEN $8 THEN excluded.ordinal ELSE local_conversation_messages.ordinal END, \
+            created_at_unix_ms = CASE WHEN $9 THEN excluded.created_at_unix_ms ELSE local_conversation_messages.created_at_unix_ms END \
          RETURNING turn_id",
     )
     .bind(&message_id)
@@ -257,13 +257,13 @@ pub(super) async fn write_back_task_plan_review(
     .fetch_one(&mut *connection)
     .await
     .db()?;
-    sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? WHERE conversation_id = ?")
+    sqlx::query("UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 WHERE conversation_id = $2")
         .bind(now)
         .bind(&plan.source_conversation_id)
         .execute(&mut *connection)
         .await
         .db()?;
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         &uuid::Uuid::new_v4().to_string(),
         &plan.source_run_id,
@@ -276,7 +276,7 @@ pub(super) async fn write_back_task_plan_review(
 }
 
 async fn retire_replans_resolved_by_confirmation(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     coordinator: &mut LocalAgentRunRecord,
     source: &LocalAgentRunRecord,
 ) -> Result<Vec<String>, ClientStorageError> {
@@ -327,19 +327,20 @@ async fn retire_replans_resolved_by_confirmation(
 }
 
 async fn plan_confirmation_resumes(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     source: &LocalAgentRunRecord,
 ) -> Result<bool, ClientStorageError> {
     if source.owner_entity_type != "task" {
         return Ok(true);
     }
-    let action: Option<String> = sqlx::query_scalar(
-        "SELECT json_extract(input_json, '$.after_plan_confirmation') \
-         FROM local_tasks WHERE task_id = ?",
+    let action: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT payload_field(input_json, '$.after_plan_confirmation') \
+         FROM local_tasks WHERE task_id = $1",
     )
     .bind(&source.owner_entity_id)
     .fetch_optional(&mut *connection)
     .await
-    .db()?;
+    .db()?
+    .flatten();
     Ok(action.as_deref() != Some("deliver_plan"))
 }

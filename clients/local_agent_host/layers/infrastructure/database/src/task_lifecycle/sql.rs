@@ -4,13 +4,13 @@ const INLINE_PREREQUISITE_RESULT_MAX_CHARS: usize = 160_000;
 const PROPAGATE_BLOCKED_SQL: &str = r#"UPDATE local_tasks
 SET status = 'blocked',
     version = version + 1,
-    updated_at_unix_ms = ?
+    updated_at_unix_ms = $1
 WHERE status IN ('pending', 'ready')
   AND graph_id IN (
     SELECT graph_id
     FROM local_task_graphs
     WHERE owner_user_id = (
-      SELECT owner_user_id FROM local_task_graphs WHERE graph_id = ?
+      SELECT owner_user_id FROM local_task_graphs WHERE graph_id = $2
     )
   )
   AND (
@@ -41,13 +41,13 @@ WHERE status IN ('pending', 'ready')
 const UNLOCK_SATISFIED_SQL: &str = r#"UPDATE local_tasks
 SET status = 'ready',
     version = version + 1,
-    updated_at_unix_ms = ?
+    updated_at_unix_ms = $1
 WHERE status = 'pending'
   AND graph_id IN (
     SELECT graph_id
     FROM local_task_graphs
     WHERE owner_user_id = (
-      SELECT owner_user_id FROM local_task_graphs WHERE graph_id = ?
+      SELECT owner_user_id FROM local_task_graphs WHERE graph_id = $2
     )
   )
   AND NOT EXISTS (

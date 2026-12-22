@@ -7,7 +7,7 @@ use super::{
     task_graph_store::fetch_graph,
     task_writeback_source::{callback_source, CallbackSource},
     task_writeback_summary::graph_task_summaries,
-    ClientStorageError, SqliteClientStorage, SqliteResultExt,
+    ClientStorageError, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{
     resolve_local_task_graph_notification_policy, LocalAgentRunRecord, LocalAgentRunStatus,
@@ -15,7 +15,7 @@ use chatos_local_agent_protocol::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 #[cfg(test)]

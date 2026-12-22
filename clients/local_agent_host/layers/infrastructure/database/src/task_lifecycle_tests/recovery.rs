@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn future_contact_async_task_waits_until_its_run_at_deadline() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut scheduled = graph();
@@ -37,7 +37,7 @@ async fn future_contact_async_task_waits_until_its_run_at_deadline() {
 
 #[tokio::test]
 async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut task_graph = graph();
@@ -74,8 +74,7 @@ async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes()
         "INSERT INTO local_agent_tool_invocations(\
              invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
              side_effecting, requires_approval, approval_status, status, result_json, error_text, \
-             version, created_at_unix_ms, updated_at_unix_ms) \
-             VALUES('outcome-1', ?, 'batch-1', 'call-1', ?, ?, 0, 0, 'not_required', \
+             version, created_at_unix_ms, updated_at_unix_ms) VALUES('outcome-1', $1, 'batch-1', 'call-1', $2, $3, FALSE, FALSE, 'not_required', \
              'succeeded', '{\"reported\":true}', NULL, 2, 2002, 2002)",
     )
     .bind(&claim.run.run_id)
@@ -147,7 +146,7 @@ async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes()
 
 #[tokio::test]
 async fn plain_final_response_unlocks_a_dependent_task() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let mut graph = graph();
@@ -178,7 +177,7 @@ async fn plain_final_response_unlocks_a_dependent_task() {
 
 #[tokio::test]
 async fn expired_model_claim_requeues_without_blocking_its_task() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -242,7 +241,7 @@ async fn expired_model_claim_requeues_without_blocking_its_task() {
 
 #[tokio::test]
 async fn startup_repairs_a_legacy_needs_review_run_with_a_running_task() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -274,7 +273,7 @@ async fn startup_repairs_a_legacy_needs_review_run_with_a_running_task() {
         .expect("claimed task run");
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-         claim_token = NULL, claim_until_unix_ms = NULL WHERE run_id = ?",
+         claim_token = NULL, claim_until_unix_ms = NULL WHERE run_id = $1",
     )
     .bind(&run.run_id)
     .execute(&storage.pool)
@@ -300,7 +299,7 @@ async fn startup_repairs_a_legacy_needs_review_run_with_a_running_task() {
 
 #[tokio::test]
 async fn private_agent_task_uses_the_same_project_write_lock_as_main_chat() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     create_source_turn(

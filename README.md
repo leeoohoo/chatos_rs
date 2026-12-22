@@ -49,7 +49,7 @@ Inspect installed tools and permissions in **Settings → Plugins & Skills**. Th
 flowchart LR
     subgraph device["Your computer"]
         app["Desktop client"] <--> host["Local Agent Host"]
-        host <--> db[("Local SQLite")]
+        host <--> db[("Local PostgreSQL")]
         app <--> connector["Local Connector"]
         connector --> tools["Files, Git, terminals and plugins"]
     end
@@ -61,7 +61,7 @@ flowchart LR
 - **Local execution.** The Rust [Local Agent Host](./clients/local_agent_host/ARCHITECTURE.md) schedules tasks and records conversations and tool calls. The desktop app uses the Local Connector to access device resources. If the computer goes offline, the cloud cannot take over local commands.
 - **Access control.** Review file access and approval policies in **Settings → Access Control**. For a first run, try **Read only** and **On request** with **User** as the reviewer. Projects can override the defaults. Check the directory before granting write access.
 - **Model requests.** The client stores API keys in macOS Keychain or Windows Credential Manager. Both chat and memory summaries can incur provider charges. Check which project data you can share before using an online model.
-- **Memory and sync.** Local SQLite stores conversations, summaries, and project facts. Conversation text is stored in plaintext. Optional end-to-end encrypted sync covers memory and its source records. Attachments, task progress, permissions, and model keys stay on the original device. Save the recovery code offline before enabling sync. See [Device memory and recovery](./clients/local_agent_host/DEVICE_MEMORY.md).
+- **Memory and sync.** [Bundled PostgreSQL](./crates/chatos_desktop_postgres/README.md) stores conversations, summaries, and project facts. Conversation text is stored in plaintext. Optional end-to-end encrypted sync covers memory and its source records. Attachments, task progress, permissions, and model keys stay on the original device. Save the recovery code offline before enabling sync. See [Device memory and recovery](./clients/local_agent_host/DEVICE_MEMORY.md).
 
 ## Run from source
 
@@ -104,7 +104,7 @@ $env:CHATOS_CONNECTOR_BASE_URL = "http://127.0.0.1:9080/api/connector"
 npm --prefix clients/windows-react run tauri -- dev
 ```
 
-The [Tauri startup hook](./clients/windows-react/src-tauri/tauri.conf.json) builds and copies the Local Agent Host. Running `npm --prefix clients/windows-react run dev` alone starts only the Vite frontend. To build a Windows installer, use `npm --prefix clients/windows-react run tauri -- build --bundles nsis`.
+The [Tauri startup hook](./clients/windows-react/src-tauri/tauri.conf.json) packages the Local Agent Host and [PostgreSQL 18](./crates/chatos_desktop_postgres/README.md). Running `npm --prefix clients/windows-react run dev` alone starts only the Vite frontend. To build a Windows installer, use `npm --prefix clients/windows-react run tauri -- build --bundles nsis`.
 
 ### 3. Verify your changes
 

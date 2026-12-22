@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{task_commands, ClientStorageError, IdempotentCommand, SqliteResultExt};
+use super::{task_commands, ClientStorageError, IdempotentCommand, PgResultExt};
 use chatos_local_agent_protocol::{CreateTaskGraphCommand, LocalAgentRunRecord};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 
-pub(super) fn task_input(row: &sqlx::sqlite::SqliteRow) -> Result<Value, ClientStorageError> {
+pub(super) fn task_input(row: &sqlx::postgres::PgRow) -> Result<Value, ClientStorageError> {
     let mut input: Value = serde_json::from_str(&row.try_get::<String, _>("input_json").db()?)?;
     if let Some(object) = input.as_object_mut() {
         object.remove("followup_review_state");
@@ -23,7 +23,7 @@ pub(super) fn task_input(row: &sqlx::sqlite::SqliteRow) -> Result<Value, ClientS
 }
 
 pub(super) async fn begin_review(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     conversation_id: &str,
     run_id: &str,
     message_id: &str,
@@ -32,9 +32,9 @@ pub(super) async fn begin_review(
     // A new message replaces advisory candidates. Explicit holds survive until an
     // actual decision releases them, even when the next message only asks for status.
     sqlx::query(
-        "DELETE FROM local_task_followup_reviews WHERE conversation_id = ?
+        "DELETE FROM local_task_followup_reviews WHERE conversation_id = $1
          AND (state <> 'held' OR NOT EXISTS (
-            SELECT 1 FROM local_tasks t WHERE t.task_id = local_task_followup_reviews.task_id
+            SELECT 1::bigint FROM local_tasks t WHERE t.task_id = local_task_followup_reviews.task_id
               AND t.status IN ('pending','ready','running')
          ))",
     )
@@ -48,7 +48,7 @@ pub(super) async fn begin_review(
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          JOIN local_conversation_turns source ON g.source_entity_type = 'conversation_turn' \
            AND source.turn_id = g.source_entity_id \
-         WHERE source.conversation_id = ? AND t.status IN ('pending','ready','running') LIMIT 501",
+         WHERE source.conversation_id = $1 AND t.status IN ('pending','ready','running') LIMIT 501",
     )
     .bind(conversation_id)
     .fetch_all(&mut *connection)
@@ -62,7 +62,7 @@ pub(super) async fn begin_review(
     for task_id in tasks {
         sqlx::query(
             "INSERT INTO local_task_followup_reviews(task_id, conversation_id, main_chat_run_id, \
-             review_message_id, state, updated_at_unix_ms) VALUES(?,?,?,?,'pending',?) \
+             review_message_id, state, updated_at_unix_ms) VALUES($1,$2,$3,$4,'pending',$5) \
              ON CONFLICT(task_id) DO UPDATE SET main_chat_run_id = excluded.main_chat_run_id, \
              review_message_id = excluded.review_message_id, \
              state = CASE WHEN local_task_followup_reviews.state = 'held' THEN 'held' ELSE 'pending' END, \
@@ -82,7 +82,7 @@ pub(super) async fn begin_review(
 }
 
 pub(super) async fn attach_context(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run: &mut LocalAgentRunRecord,
 ) -> Result<(), ClientStorageError> {
     if run.profile_key != "main_chat" {
@@ -92,7 +92,7 @@ pub(super) async fn attach_context(
         "SELECT f.review_message_id, f.state, f.reason, f.decision_action, \
                 t.task_id, t.title, t.input_json, t.status \
          FROM local_task_followup_reviews f JOIN local_tasks t ON t.task_id = f.task_id \
-         WHERE f.main_chat_run_id = ? ORDER BY t.task_id",
+         WHERE f.main_chat_run_id = $1 ORDER BY t.task_id",
     )
     .bind(&run.run_id)
     .fetch_all(&mut *connection)
@@ -132,7 +132,7 @@ pub(super) async fn attach_context(
 /// Stop only the held Tasks selected by this graph and this review message.
 /// The graph insert and replacement links share this write transaction.
 pub(super) async fn cancel_replaced_tasks(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     graph: &CreateTaskGraphCommand,
     now: i64,
 ) -> Result<(), ClientStorageError> {
@@ -164,7 +164,7 @@ pub(super) async fn cancel_replaced_tasks(
          JOIN local_tasks t ON t.task_id = f.task_id
          JOIN local_conversation_turns source ON source.conversation_id = f.conversation_id
          JOIN local_conversations c ON c.conversation_id = source.conversation_id
-         WHERE source.turn_id = ? AND c.owner_user_id = ? AND f.state = 'held'
+         WHERE source.turn_id = $1 AND c.owner_user_id = $2 AND f.state = 'held'
          ORDER BY f.task_id",
     )
     .bind(&graph.source_entity_id)
@@ -218,8 +218,8 @@ pub(super) async fn cancel_replaced_tasks(
             "cancelled"
         };
         sqlx::query(
-            "UPDATE local_task_followup_reviews SET state = ?, \
-             updated_at_unix_ms = ? WHERE task_id = ? AND decision_action = 'replace'",
+            "UPDATE local_task_followup_reviews SET state = $1, \
+             updated_at_unix_ms = $2 WHERE task_id = $3 AND decision_action = 'replace'",
         )
         .bind(review_state)
         .bind(now)

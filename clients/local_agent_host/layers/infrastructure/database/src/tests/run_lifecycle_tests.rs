@@ -6,7 +6,7 @@ use chatos_local_agent_ports::LocalMemoryRunClaim;
 
 #[tokio::test]
 async fn dispatched_model_attempts_do_not_reset_when_ownership_expires() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_run(&command("create", "create"), &run(1_000), "created")
         .await
@@ -48,8 +48,8 @@ async fn dispatched_model_attempts_do_not_reset_when_ownership_expires() {
 #[tokio::test]
 async fn saved_model_step_and_its_memory_survive_expiry_and_database_reopen() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("client.sqlite");
-    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let path = directory.path().join("client.pgstore");
+    let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
     storage
         .create_run(&command("create", "create"), &run(1_000), "created")
         .await
@@ -94,7 +94,7 @@ async fn saved_model_step_and_its_memory_survive_expiry_and_database_reopen() {
         .unwrap();
     drop(storage);
 
-    let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+    let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
     let recovered = storage
         .claim_next_run(
             &command("claim-2", "claim"),
@@ -122,7 +122,7 @@ async fn saved_model_step_and_its_memory_survive_expiry_and_database_reopen() {
 
 #[tokio::test]
 async fn large_checkpoint_is_compressed_at_rest_and_loaded_losslessly() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_run(&command("create", "create"), &run(1_000), "created")
         .await
@@ -175,7 +175,7 @@ async fn large_checkpoint_is_compressed_at_rest_and_loaded_losslessly() {
         .unwrap();
 
     let stored: Vec<u8> =
-        sqlx::query_scalar("SELECT checkpoint_json FROM local_agent_runs WHERE run_id = ?")
+        sqlx::query_scalar("SELECT checkpoint_json FROM local_agent_runs WHERE run_id = $1")
             .bind(&claim.run.run_id)
             .fetch_one(&storage.pool)
             .await
@@ -196,7 +196,7 @@ async fn large_checkpoint_is_compressed_at_rest_and_loaded_losslessly() {
 
 #[tokio::test]
 async fn transport_events_only_attach_to_the_current_model_claim() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_run(&command("create-1", "create"), &run(1_000), "event-created")
         .await
@@ -273,7 +273,7 @@ async fn transport_events_only_attach_to_the_current_model_claim() {
 
 #[tokio::test]
 async fn create_and_claim_are_atomic_and_idempotent() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let created = storage
@@ -358,11 +358,9 @@ async fn create_and_claim_are_atomic_and_idempotent() {
 
 #[tokio::test]
 async fn expired_model_step_is_requeued_without_user_review() {
-    let database_path = std::env::temp_dir().join(format!(
-        "chatos-local-agent-storage-{}.sqlite",
-        Uuid::new_v4()
-    ));
-    let storage = SqliteClientStorage::connect_file(&database_path)
+    let directory = tempfile::tempdir().unwrap();
+    let database_path = directory.path().join("client.pgstore");
+    let storage = PostgresClientStorage::connect_local(&database_path)
         .await
         .expect("storage");
     storage
@@ -384,7 +382,7 @@ async fn expired_model_step_is_requeued_without_user_review() {
     storage.pool.close().await;
     drop(storage);
 
-    let storage = SqliteClientStorage::connect_file(&database_path)
+    let storage = PostgresClientStorage::connect_local(&database_path)
         .await
         .expect("reopened storage");
     assert_eq!(
@@ -411,20 +409,12 @@ async fn expired_model_step_is_requeued_without_user_review() {
     assert_eq!(requeued.payload["expired_for_ms"], 1);
     storage.pool.close().await;
     drop(storage);
-    for path in [
-        database_path.clone(),
-        database_path.with_extension("sqlite-wal"),
-        database_path.with_extension("sqlite-shm"),
-    ] {
-        if let Err(error) = std::fs::remove_file(&path) {
-            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-        }
-    }
+    assert!(!database_path.exists());
 }
 
 #[tokio::test]
 async fn recovery_claiming_and_retry_deadlines_are_owner_scoped() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     for (run_id, owner) in [("run-user-1", "user-1"), ("run-user-2", "user-2")] {
@@ -535,7 +525,7 @@ async fn recovery_claiming_and_retry_deadlines_are_owner_scoped() {
 
 #[tokio::test]
 async fn tool_recovery_is_owner_scoped() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     for (run_id, owner) in [("run-user-1", "user-1"), ("run-user-2", "user-2")] {
@@ -547,7 +537,7 @@ async fn tool_recovery_is_owner_scoped() {
             )
             .await
             .expect("create run");
-        sqlx::query("UPDATE local_agent_runs SET status = 'waiting_tool_result' WHERE run_id = ?")
+        sqlx::query("UPDATE local_agent_runs SET status = 'waiting_tool_result' WHERE run_id = $1")
             .bind(run_id)
             .execute(&storage.pool)
             .await
@@ -557,8 +547,8 @@ async fn tool_recovery_is_owner_scoped() {
                invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, \
                side_effecting, status, version, claim_token, claim_until_unix_ms, \
                created_at_unix_ms, updated_at_unix_ms\
-             ) VALUES(?, ?, 'batch-1', 'call-1', 'read_file', '{}', 0, 'running', \
-               1, ?, 3_000, 1_000, 2_000)",
+             ) VALUES($1, $2, 'batch-1', 'call-1', 'read_file', '{}', FALSE, 'running', \
+               1, $3, 3_000, 1_000, 2_000)",
         )
         .bind(format!("invocation-{owner}"))
         .bind(run_id)
@@ -621,7 +611,7 @@ async fn tool_recovery_is_owner_scoped() {
         .expect("claim user-1 tool")
         .expect("claimed user-1 tool");
     let user_2_status: String = sqlx::query_scalar(
-        "SELECT status FROM local_agent_tool_invocations WHERE invocation_id = ?",
+        "SELECT status FROM local_agent_tool_invocations WHERE invocation_id = $1",
     )
     .bind("invocation-user-2")
     .fetch_one(&storage.pool)
@@ -636,8 +626,8 @@ mod receipts;
 async fn exclusive_restart_recovers_only_model_claims_without_open_tools() {
     for (saved, open_tool) in [(false, false), (true, false), (false, true)] {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("client.sqlite");
-        let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+        let path = directory.path().join("client.pgstore");
+        let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
         storage
             .create_run(&command("create", "create"), &run(1000), "created")
             .await
@@ -668,13 +658,12 @@ async fn exclusive_restart_recovers_only_model_claims_without_open_tools() {
         }
         if open_tool {
             sqlx::query(
-                "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,requires_approval,approval_status,status,version,created_at_unix_ms,updated_at_unix_ms)
-                 VALUES('write','run-1','batch','call','write_file','{}',1,0,'not_required','pending',1,2002,2002)"
+                "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,requires_approval,approval_status,status,version,created_at_unix_ms,updated_at_unix_ms) VALUES('write','run-1','batch','call','write_file','{}',TRUE,FALSE,'not_required','pending',1,2002,2002)"
             ).execute(&storage.pool).await.unwrap();
         }
         storage.pool.close().await;
         drop(storage);
-        let storage = SqliteClientStorage::connect_file(&path).await.unwrap();
+        let storage = PostgresClientStorage::connect_local(&path).await.unwrap();
         assert_eq!(
             storage
                 .recover_expired_claims("user-1", 3000)

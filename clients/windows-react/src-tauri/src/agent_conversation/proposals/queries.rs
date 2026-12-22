@@ -9,7 +9,7 @@ pub(super) fn load_creation_proposals(
     let mut statement = connection
         .prepare(
             "SELECT id, proposer_agent_id, draft_json, status, created_at_unix_ms \
-             FROM local_agent_creation_proposals WHERE owner_user_id = ?1 AND room_id = ?2 \
+             FROM local_agent_creation_proposals WHERE owner_user_id = $1 AND room_id = $2 \
              AND status = 'pending' ORDER BY created_at_unix_ms, id LIMIT 1000",
         )
         .map_err(|_| proposal_store_error())?;
@@ -61,7 +61,7 @@ pub(super) fn load_membership_proposals(
     let mut statement = connection
         .prepare(
             "SELECT id, proposer_agent_id, draft_json, status, created_at_unix_ms \
-             FROM local_agent_membership_proposals WHERE owner_user_id = ?1 AND source_room_id = ?2 \
+             FROM local_agent_membership_proposals WHERE owner_user_id = $1 AND source_room_id = $2 \
              AND status = 'pending' ORDER BY created_at_unix_ms, id LIMIT 1000",
         )
         .map_err(|_| proposal_store_error())?;
@@ -113,7 +113,7 @@ pub(super) fn load_removal_proposals(
     let mut statement = connection
         .prepare(
             "SELECT id, proposer_agent_id, draft_json, status, created_at_unix_ms \
-             FROM local_agent_removal_proposals WHERE owner_user_id = ?1 AND room_id = ?2 \
+             FROM local_agent_removal_proposals WHERE owner_user_id = $1 AND room_id = $2 \
              AND status = 'pending' ORDER BY created_at_unix_ms, id LIMIT 1000",
         )
         .map_err(|_| proposal_store_error())?;
@@ -163,8 +163,8 @@ pub(super) fn require_source_room(
 ) -> Result<(), String> {
     let exists: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = ?1 \
-             AND id = ?2 AND status = 'active')",
+            "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = $1 \
+             AND id = $2 AND status = 'active')",
             params![owner_user_id, source_room_id],
             |row| row.get(0),
         )

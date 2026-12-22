@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CancelTaskCommand, CreateTaskGraphCommand, GetTaskGraphCommand, HostCommand,
     HostRequestEnvelope, HostResult, ListTaskGraphsCommand, LocalTaskGraphListScope,
@@ -61,7 +61,7 @@ fn list(
 #[tokio::test]
 async fn lists_owner_task_graphs_with_scope_and_stable_cursor() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -193,7 +193,7 @@ async fn lists_owner_task_graphs_with_scope_and_stable_cursor() {
 #[tokio::test]
 async fn filters_task_graphs_by_source_before_pagination() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -286,7 +286,7 @@ async fn filters_task_graphs_by_source_before_pagination() {
 
 #[tokio::test]
 async fn delivery_wire_commands_persist_one_decision_and_reject_stale_edits() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
     let mut spec = graph("graph", "task", "user");
     spec.tasks[0].input["project_id"] = json!("p");

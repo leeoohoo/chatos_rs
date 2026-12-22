@@ -272,9 +272,8 @@ start_infra() {
     docker network create "$network_name" >/dev/null
   fi
   echo "[INFO] reconciling local-dev infrastructure containers: ${INFRA_SERVICES[*]}"
+  # Harness depends on the completed postgres-provision service.
   compose up -d "${INFRA_SERVICES[@]}"
-  echo "[INFO] provisioning isolated PostgreSQL databases and roles"
-  compose run --rm postgres-provision
 }
 
 stop_docker_app_services() {

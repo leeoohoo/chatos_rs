@@ -45,4 +45,4 @@ Swift `ChatOSRealtimeClient` 在 actor 内管理票据、WebSocket、订阅和�
 
 - event sequence 已能识别进程运行期及正常时钟条件下的事件间隙。
 - 服务端尚未提供 `after_event_sequence` 的持久事件回放接口；断线补洞仍需通过历史 snapshot merge。
-- SQLite 本地缓存、Token Keychain 和真实登录接入属于下一阶段。
+- PostgreSQL 本地缓存、Token Keychain 和真实登录接入属于下一阶段。

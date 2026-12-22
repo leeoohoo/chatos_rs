@@ -21,7 +21,7 @@ extension LocalAgentChatToolProvider {
     func sendMessage(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         if let replayed = await replayedSendOutcome(call) { return replayed }
         let sendIdentity = progressiveCommunication ? Self.sendIdentity(context: context, call: call) : nil
-        if let sendIdentity, let durableStore = store as? SQLiteAgentGroupChatStore,
+        if let sendIdentity, let durableStore = store as? PostgresAgentGroupChatStore,
            let posted = try await durableStore.replayAgentSend(ownerUserID: context.ownerUserID, identity: sendIdentity) {
             await roomChangeHandler(posted.message.roomID)
             return try await sendOutcome(for: posted)

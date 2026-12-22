@@ -28,9 +28,6 @@ fn project_team_todos_are_transactional_account_scoped_and_mac_compatible() {
     .to_string();
 
     let mut connection = Connection::open(store.database()).unwrap();
-    connection
-        .execute_batch("PRAGMA foreign_keys = ON")
-        .unwrap();
     {
         let transaction = connection.transaction().unwrap();
         transaction
@@ -41,8 +38,8 @@ fn project_team_todos_are_transactional_account_scoped_and_mac_compatible() {
                         title, detail, priority, sort_order, status, blocked_reason, result,
                         created_at_unix_ms, updated_at_unix_ms,
                         execution_plan_json, execution_contract_json
-                    ) VALUES ('alice', 'rolled-back', 'agent-1', ?1, 'request-rollback',
-                              '不应保留', '', 50, 0, 'pending', '', '', 100, 100, ?2, ?3)
+                    ) VALUES ('alice', 'rolled-back', 'agent-1', $1, 'request-rollback',
+                              '不应保留', '', 50, 0, 'pending', '', '', 100, 100, $2, $3)
                     "#,
                 params![team.id, execution_plan, execution_contract],
             )
@@ -85,8 +82,8 @@ fn project_team_todos_are_transactional_account_scoped_and_mac_compatible() {
                         title, detail, priority, sort_order, status, blocked_reason, result,
                         created_at_unix_ms, updated_at_unix_ms,
                         execution_plan_json, execution_contract_json
-                    ) VALUES ('alice', ?1, 'agent-1', ?2, ?3, ?4, '', ?5, ?6, ?7,
-                              '', '', 100, 100, ?8, ?9)
+                    ) VALUES ('alice', $1, 'agent-1', $2, $3, $4, '', $5, $6, $7,
+                              '', '', 100, 100, $8, $9)
                     "#,
                 params![
                     id,
@@ -261,7 +258,7 @@ fn project_team_todo_mutations_reject_stale_cycles_and_unsafe_running_cancel() {
     connection
         .execute(
             "UPDATE local_agent_todos SET status = 'in_progress' \
-                 WHERE owner_user_id = 'alice' AND id = ?1",
+                 WHERE owner_user_id = 'alice' AND id = $1",
             params![running.id],
         )
         .unwrap();

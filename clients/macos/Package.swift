@@ -107,7 +107,6 @@ let package = Package(
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             linkerSettings: [
-                .linkedLibrary("sqlite3"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("AppKit"),
@@ -143,7 +142,6 @@ let package = Package(
                 .linkedFramework("WebKit"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("IOKit"),
-                .linkedLibrary("sqlite3"),
             ]
         ),
         .executableTarget(
@@ -187,8 +185,7 @@ let package = Package(
                 "ChatOSCodeReadWorkerClient",
                 "ChatOSCodeReadWorkerCore",
                 "ChatOSCodeReadWorkerProtocol",
-            ],
-            resources: [.copy("Fixtures")]
+            ]
         ),
         .testTarget(
             name: "ChatOSAppTests",

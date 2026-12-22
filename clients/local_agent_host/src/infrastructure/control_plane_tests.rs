@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use super::{LocalControlPlaneSnapshot, LocalModelCredentialResolver, SqliteClientStorage};
+use super::{LocalControlPlaneSnapshot, LocalModelCredentialResolver, PostgresClientStorage};
 use crate::{
     LocalCapabilityResolver, LocalModelRuntimeResolver, ResolvedLocalCapabilities,
     MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY,
@@ -84,9 +84,9 @@ async fn capability_cache_keeps_identical_revisions_separate_by_owner() {
 }
 
 #[tokio::test]
-async fn capabilities_reload_from_sqlite_after_process_cache_is_recreated() {
+async fn capabilities_reload_from_postgres_after_process_cache_is_recreated() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -157,9 +157,9 @@ impl LocalModelCredentialResolver for Credentials {
 }
 
 #[tokio::test]
-async fn model_config_rehydrates_from_sqlite_and_resolves_secret_only_on_demand() {
+async fn model_config_rehydrates_from_postgres_and_resolves_secret_only_on_demand() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -236,7 +236,7 @@ fn model_snapshot() -> LocalModelConfigSnapshot {
 
 #[tokio::test]
 async fn old_runs_use_current_published_capacity_without_changing_the_frozen_model() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runner = Arc::new(ContextualTurnRunner::new(AiRuntime::default(), None));
     let credentials = Arc::new(Credentials {
         resolutions: AtomicUsize::new(0),
@@ -302,7 +302,7 @@ async fn old_runs_use_current_published_capacity_without_changing_the_frozen_mod
 
 #[tokio::test]
 async fn device_model_preserves_explicit_output_even_above_the_recall_reserve() {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runner = Arc::new(ContextualTurnRunner::new(AiRuntime::default(), None));
     let credentials = Arc::new(Credentials {
         resolutions: AtomicUsize::new(0),

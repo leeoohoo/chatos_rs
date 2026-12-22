@@ -4,7 +4,7 @@
 use super::*;
 
 #[async_trait]
-impl LocalAgentRunStore for SqliteClientStorage {
+impl LocalAgentRunStore for PostgresClientStorage {
     async fn register_model_dispatch(
         &self,
         claim: &LocalAgentRunClaim,
@@ -34,14 +34,14 @@ impl LocalAgentRunStore for SqliteClientStorage {
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<Option<u32>, ClientStorageError> {
-        sqlx::query_scalar(
-            "SELECT attempt_limit FROM local_agent_model_steps WHERE run_id = ? AND run_version = ?",
+        sqlx::query_scalar::<_, i64>(
+            "SELECT attempt_limit FROM local_agent_model_steps WHERE run_id = $1 AND run_version = $2",
         )
         .bind(&claim.run.run_id)
         .bind(claim.run.version as i64)
         .fetch_optional(&self.pool)
         .await
-        .db()
+        .db()?.map(|limit|u32::try_from(limit).map_err(ClientStorageError::database)).transpose()
     }
 
     async fn has_run_event(
@@ -50,7 +50,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         event_id: &str,
     ) -> Result<bool, ClientStorageError> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM local_agent_events WHERE run_id = ? AND event_id = ?)",
+            "SELECT EXISTS (SELECT 1 FROM local_agent_events WHERE run_id = $1 AND event_id = $2)",
         )
         .bind(run_id)
         .bind(event_id)
@@ -84,9 +84,9 @@ impl LocalAgentRunStore for SqliteClientStorage {
         };
         sqlx::query(
             "INSERT INTO local_agent_events(event_id, run_id, event_type, payload_json, created_at_unix_ms) \
-             SELECT ?, run_id, ?, ?, ? FROM local_agent_runs \
-             WHERE run_id = ? AND owner_user_id = ? AND status = 'model_running' \
-               AND claim_token = ? AND version = ? AND claim_until_unix_ms > ?",
+             SELECT $1, run_id, $2, $3, $4 FROM local_agent_runs \
+             WHERE run_id = $5 AND owner_user_id = $6 AND status = 'model_running' \
+               AND claim_token = $7 AND version = $8 AND claim_until_unix_ms > $9",
         )
         .bind(event_id)
         .bind(event_type)
@@ -99,7 +99,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         .bind(observed_at_unix_ms)
         .execute(&mut *connection)
         .await
-        .db()?;
+        .map_err(|error| self.health.write_error(error))?;
         Ok(())
     }
 
@@ -110,7 +110,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         event_id: &str,
     ) -> Result<LocalAgentRunRecord, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -184,7 +184,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<u64, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result =
             run_recovery_store::recover_expired_claims(&mut connection, owner_user_id, now_unix_ms)
                 .await;
@@ -223,7 +223,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         event_id: &str,
     ) -> Result<Option<LocalAgentRunClaim>, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -234,35 +234,35 @@ impl LocalAgentRunStore for SqliteClientStorage {
             let candidate = sqlx::query(
                 "SELECT run_id, status, version, \
                    CASE WHEN status = 'retry_scheduled' THEN (\
-                     SELECT CASE WHEN json_extract(e.payload_json, '$.scheduled_run_version') = local_agent_runs.version \
-                                 THEN json_extract(e.payload_json, '$.memory_context_deadline_unix_ms') END \
+                     SELECT CASE WHEN payload_field(e.payload_json, '$.scheduled_run_version')::bigint = local_agent_runs.version \
+                                 THEN payload_field(e.payload_json, '$.memory_context_deadline_unix_ms')::bigint END \
                      FROM local_agent_events e \
                      WHERE e.run_id = local_agent_runs.run_id AND e.event_type = 'retry_scheduled' \
                      ORDER BY e.cursor DESC LIMIT 1\
                    ) WHEN status IN ('model_ready', 'continuation_ready') THEN (\
-                     SELECT CASE WHEN json_extract(e.payload_json, '$.requeued_run_version') = local_agent_runs.version \
-                                 THEN json_extract(e.payload_json, '$.memory_context_deadline_unix_ms') END \
+                     SELECT CASE WHEN payload_field(e.payload_json, '$.requeued_run_version')::bigint = local_agent_runs.version \
+                                 THEN payload_field(e.payload_json, '$.memory_context_deadline_unix_ms')::bigint END \
                      FROM local_agent_events e \
                      WHERE e.run_id = local_agent_runs.run_id AND e.event_type = 'claim_expired_requeued' \
                      ORDER BY e.cursor DESC LIMIT 1\
                    ) END AS memory_context_deadline_unix_ms, \
-                   json_extract(input_json, '$.task_graph_recovery.type') AS recovery_type, \
+                   payload_field(input_json, '$.task_graph_recovery.type') AS recovery_type, \
                    (SELECT recovery_turn.status FROM local_conversation_turns recovery_turn \
                      WHERE recovery_turn.run_id = local_agent_runs.run_id \
                        AND NOT EXISTS (SELECT 1 FROM local_conversation_turns newer_turn \
                          WHERE newer_turn.conversation_id = recovery_turn.conversation_id \
                            AND (newer_turn.created_at_unix_ms > recovery_turn.created_at_unix_ms \
                              OR (newer_turn.created_at_unix_ms = recovery_turn.created_at_unix_ms \
-                               AND newer_turn.rowid > recovery_turn.rowid))) \
+                               AND newer_turn.insertion_order > recovery_turn.insertion_order))) \
                      LIMIT 1) AS recovery_turn_status \
                  FROM local_agent_runs \
-                 WHERE owner_user_id = ? AND iteration < max_iterations \
+                 WHERE owner_user_id = $1 AND iteration < max_iterations \
                     AND status IN ('queued', 'model_ready', 'continuation_ready', 'retry_scheduled') \
-                    AND (status <> 'retry_scheduled' OR next_attempt_at_unix_ms <= ?) \
+                    AND (status <> 'retry_scheduled' OR next_attempt_at_unix_ms <= $2) \
                     AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
                    WHERE local_agent_runs.owner_entity_type = 'task' \
                      AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held') \
-                 AND (json_extract(input_json, '$.task_graph_recovery.type') IS NULL OR EXISTS (\
+                 AND (payload_field(input_json, '$.task_graph_recovery.type') IS NULL OR EXISTS (\
                    SELECT 1 FROM local_conversation_turns recovery_turn \
                    WHERE recovery_turn.run_id = local_agent_runs.run_id \
                      AND recovery_turn.status IN ('running','succeeded','failed') \
@@ -270,7 +270,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                        WHERE newer_turn.conversation_id = recovery_turn.conversation_id \
                          AND (newer_turn.created_at_unix_ms > recovery_turn.created_at_unix_ms \
                            OR (newer_turn.created_at_unix_ms = recovery_turn.created_at_unix_ms \
-                             AND newer_turn.rowid > recovery_turn.rowid)))\
+                             AND newer_turn.insertion_order > recovery_turn.insertion_order)))\
                  )) \
                  ORDER BY created_at_unix_ms, run_id LIMIT 1",
             )
@@ -294,13 +294,13 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 && recovery_turn_status.as_deref() != Some("running")
             {
                 let reopened = sqlx::query(
-                    "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = ? \
-                     WHERE run_id = ? AND status IN ('succeeded','failed') \
+                    "UPDATE local_conversation_turns SET status = 'running', updated_at_unix_ms = $1 \
+                     WHERE run_id = $2 AND status IN ('succeeded','failed') \
                        AND NOT EXISTS (SELECT 1 FROM local_conversation_turns newer_turn \
                          WHERE newer_turn.conversation_id = local_conversation_turns.conversation_id \
                            AND (newer_turn.created_at_unix_ms > local_conversation_turns.created_at_unix_ms \
                              OR (newer_turn.created_at_unix_ms = local_conversation_turns.created_at_unix_ms \
-                               AND newer_turn.rowid > local_conversation_turns.rowid)))",
+                               AND newer_turn.insertion_order > local_conversation_turns.insertion_order)))",
                 )
                 .bind(now_unix_ms)
                 .bind(&run_id)
@@ -313,9 +313,9 @@ impl LocalAgentRunStore for SqliteClientStorage {
                     )));
                 }
                 sqlx::query(
-                    "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = ? \
+                    "UPDATE local_conversations SET version = version + 1, updated_at_unix_ms = $1 \
                      WHERE conversation_id = (SELECT conversation_id \
-                       FROM local_conversation_turns WHERE run_id = ?)",
+                       FROM local_conversation_turns WHERE run_id = $2)",
                 )
                 .bind(now_unix_ms)
                 .bind(&run_id)
@@ -327,12 +327,12 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await?;
             let updated = sqlx::query(
                 "UPDATE local_agent_runs SET status = 'model_running', iteration = iteration + 1, \
-                 version = version + 1, claim_token = ?, claim_until_unix_ms = ?, \
+                 version = version + 1, claim_token = $1, claim_until_unix_ms = $2, \
                  next_attempt_at_unix_ms = NULL, \
                  terminal_outcome_json = CASE \
-                   WHEN json_extract(input_json, '$.task_graph_recovery.type') = 'task_graph_recovery' \
+                   WHEN payload_field(input_json, '$.task_graph_recovery.type') = 'task_graph_recovery' \
                    THEN NULL ELSE terminal_outcome_json END, \
-                 updated_at_unix_ms = ? WHERE run_id = ?",
+                 updated_at_unix_ms = $3 WHERE run_id = $4",
             )
             .bind(claim_token)
             .bind(claim_until_unix_ms)
@@ -358,7 +358,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
             )
             .await?
             {
-                sqlx::query("DELETE FROM local_agent_model_steps WHERE run_id = ? AND run_version = ?")
+                sqlx::query("DELETE FROM local_agent_model_steps WHERE run_id = $1 AND run_version = $2")
                     .bind(&run_id)
                     .bind(claimed_version as i64)
                     .execute(&mut *connection)
@@ -394,8 +394,8 @@ impl LocalAgentRunStore for SqliteClientStorage {
             if candidate_status == "queued" && run.owner_entity_type == "task" {
                 let task_started = sqlx::query(
                     "UPDATE local_tasks SET status = 'running', version = version + 1, \
-                     updated_at_unix_ms = ? WHERE task_id = ? AND status = 'ready' \
-                     AND active_run_id = ?",
+                     updated_at_unix_ms = $1 WHERE task_id = $2 AND status = 'ready' \
+                     AND active_run_id = $3",
                 )
                 .bind(now_unix_ms)
                 .bind(&run.owner_entity_id)
@@ -405,7 +405,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .db()?;
                 if task_started.rows_affected() != 1 {
                     let task_exists: i64 =
-                        sqlx::query_scalar("SELECT COUNT(*) FROM local_tasks WHERE task_id = ?")
+                        sqlx::query_scalar("SELECT COUNT(*) FROM local_tasks WHERE task_id = $1")
                             .bind(&run.owner_entity_id)
                             .fetch_one(&mut *connection)
                             .await
@@ -469,7 +469,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
     ) -> Result<LocalAgentRunRecord, ClientStorageError> {
         let started = std::time::Instant::now();
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -494,18 +494,18 @@ impl LocalAgentRunStore for SqliteClientStorage {
                 .await?;
             }
             let updated = sqlx::query(
-                "UPDATE local_agent_runs SET status = ?, model_attempt = ?, iteration = iteration - ?, version = version + 1, \
-                 claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = ?, \
-                 pending_tool_batch_json = ?, terminal_outcome_json = ?, \
-                 checkpoint_json = COALESCE(?, checkpoint_json), \
-                 continuation_input_json = CASE WHEN ? THEN NULL ELSE continuation_input_json END, \
-                 updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND status = ? AND version = ? AND claim_token = ? \
-                 AND claim_until_unix_ms > ?",
+                "UPDATE local_agent_runs SET status = $1, model_attempt = $2, iteration = iteration - $3, version = version + 1, \
+                 claim_token = NULL, claim_until_unix_ms = NULL, next_attempt_at_unix_ms = $4, \
+                 pending_tool_batch_json = $5, terminal_outcome_json = $6, \
+                 checkpoint_json = COALESCE($7, checkpoint_json), \
+                 continuation_input_json = CASE WHEN $8 THEN NULL ELSE continuation_input_json END, \
+                 updated_at_unix_ms = $9 \
+                 WHERE run_id = $10 AND status = $11 AND version = $12 AND claim_token = $13 \
+                 AND claim_until_unix_ms > $14",
             )
             .bind(transition.next_status.as_str())
             .bind(i64::from(transition.next_model_attempt))
-            .bind(refund_model_iteration)
+            .bind(i64::from(refund_model_iteration))
             .bind(transition.next_attempt_at_unix_ms)
             .bind(json_option(&transition.pending_tool_batch)?)
             .bind(json_option(&transition.terminal_outcome)?)
@@ -605,7 +605,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalAgentRunRecord, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -624,8 +624,8 @@ impl LocalAgentRunStore for SqliteClientStorage {
                     .await?;
             let updated = sqlx::query(
                 "UPDATE local_agent_runs SET status = 'continuation_ready', \
-                 version = version + 1, continuation_input_json = ?, updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND status = ? AND version = ?",
+                 version = version + 1, continuation_input_json = $1, updated_at_unix_ms = $2 \
+                 WHERE run_id = $3 AND status = $4 AND version = $5",
             )
             .bind(serde_json::to_string(&continuation_input)?)
             .bind(now_unix_ms)
@@ -705,7 +705,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
         now_unix_ms: i64,
     ) -> Result<LocalAgentRunRecord, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
-        Self::begin_immediate(&mut connection).await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
         let result = async {
             if let Some(replay) = Self::replay(&mut connection, command).await.db()? {
                 return Ok(replay);
@@ -791,6 +791,7 @@ impl LocalAgentRunStore for SqliteClientStorage {
     }
 
     async fn health_check(&self) -> Result<(), ClientStorageError> {
+        self.health.check()?;
         maintenance::verify_available(&self.pool).await
     }
 }

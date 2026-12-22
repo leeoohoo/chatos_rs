@@ -20,7 +20,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| proposal_store_error())?;
         let binding = load_proposal_run_binding(&transaction, owner_user_id, run_id)?;
         require_staff_permission(&binding.default_skill_ids)?;
@@ -30,8 +30,8 @@ impl AgentConversationStore {
             resolve_agent_reference(&transaction, owner_user_id, run_id, target_agent_reference)?;
         let already_member: bool = transaction
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_agent_room_members WHERE owner_user_id = ?1 \
-                 AND room_id = ?2 AND agent_id = ?3 AND status = 'active')",
+                "SELECT EXISTS(SELECT 1 FROM project_agent_room_members WHERE owner_user_id = $1 \
+                 AND room_id = $2 AND agent_id = $3 AND status = 'active')",
                 params![owner_user_id, target_team_room_id, target_agent_id],
                 |row| row.get(0),
             )
@@ -72,7 +72,7 @@ impl AgentConversationStore {
                     owner_user_id, id, source_room_id, proposer_agent_id,
                     source_delivery_id, request_key, draft_json, status,
                     created_at_unix_ms, resolved_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, NULL)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, NULL)
                 "#,
                 params![
                     owner_user_id,
@@ -110,7 +110,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| proposal_store_error())?;
         let binding = load_proposal_run_binding(&transaction, owner_user_id, run_id)?;
         require_staff_permission(&binding.default_skill_ids)?;
@@ -124,8 +124,8 @@ impl AgentConversationStore {
         }
         let active_member: bool = transaction
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_agent_room_members WHERE owner_user_id = ?1 \
-                 AND room_id = ?2 AND agent_id = ?3 AND status = 'active')",
+                "SELECT EXISTS(SELECT 1 FROM project_agent_room_members WHERE owner_user_id = $1 \
+                 AND room_id = $2 AND agent_id = $3 AND status = 'active')",
                 params![
                     owner_user_id,
                     binding.communication.room_id,
@@ -168,7 +168,7 @@ impl AgentConversationStore {
                 INSERT INTO local_agent_removal_proposals (
                     owner_user_id, id, room_id, proposer_agent_id, source_delivery_id,
                     request_key, draft_json, status, created_at_unix_ms, resolved_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, NULL)
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, NULL)
                 "#,
                 params![
                     owner_user_id,
@@ -220,8 +220,8 @@ impl AgentConversationStore {
         let connection = open_database(&self.database, true)?;
         let draft_json = connection
             .query_row(
-                "SELECT draft_json FROM local_agent_creation_proposals WHERE owner_user_id = ?1 \
-                 AND room_id = ?2 AND id = ?3 AND status = 'pending'",
+                "SELECT draft_json FROM local_agent_creation_proposals WHERE owner_user_id = $1 \
+                 AND room_id = $2 AND id = $3 AND status = 'pending'",
                 params![owner_user_id, source_room_id, proposal_id],
                 |row| row.get::<_, String>(0),
             )
@@ -251,7 +251,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| proposal_store_error())?;
         require_source_room(&transaction, owner_user_id, source_room_id)?;
         let resolution = match kind {

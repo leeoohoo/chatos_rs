@@ -80,10 +80,10 @@ fn owner_description(database: &Path) -> serde_json::Value {
 #[tokio::test]
 async fn real_hosts_reject_duplicate_keep_first_healthy_and_release_after_kill() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     let mut first = spawn(&database);
     health(&mut first).await;
-    let sqlite = fs::read(&database).unwrap();
+    let epoch = owner_description(&database)["owner_epoch"].clone();
     let duplicate = timeout(
         DEADLINE,
         spawn_for_owner(&database, "different-owner").wait_with_output(),
@@ -97,7 +97,7 @@ async fn real_hosts_reject_duplicate_keep_first_healthy_and_release_after_kill()
         duplicate.stdout.is_empty(),
         "ownership errors must not corrupt IPC stdout"
     );
-    assert_eq!(fs::read(&database).unwrap(), sqlite);
+    assert_eq!(owner_description(&database)["owner_epoch"], epoch);
     health(&mut first).await;
     timeout(DEADLINE, first.kill()).await.unwrap().unwrap();
     // A stale description is harmless: only the kernel lock decides ownership.
@@ -113,7 +113,7 @@ async fn real_hosts_reject_duplicate_keep_first_healthy_and_release_after_kill()
 #[tokio::test]
 async fn normal_stdio_eof_releases_owner_after_process_exit() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     let mut first = spawn(&database);
     health(&mut first).await;
     drop(first.stdin.take());
@@ -137,7 +137,7 @@ async fn normal_stdio_eof_releases_owner_after_process_exit() {
 #[tokio::test]
 async fn real_host_contended_start_does_not_open_backup_or_modify_database() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
+    let database = directory.path().join("client.pgstore");
     fs::write(&database, b"test-owned unopened database sentinel").unwrap();
     let owner = fs::OpenOptions::new()
         .read(true)
@@ -161,14 +161,18 @@ async fn real_host_contended_start_does_not_open_backup_or_modify_database() {
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
     files.sort();
-    assert_eq!(files, ["client.sqlite", "client.sqlite.owner.lock"]);
+    assert_eq!(files, ["client.pgstore", "client.pgstore.owner.lock"]);
 }
 
 #[tokio::test]
 async fn startup_failure_releases_process_owner_without_deleting_lock_file() {
     let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("client.sqlite");
-    fs::write(&database, b"invalid SQLite test fixture").unwrap();
+    let database = directory.path().join("client.pgstore");
+    fs::write(
+        database.with_extension("artifacts"),
+        b"blocked artifact directory",
+    )
+    .unwrap();
     let mut previous_epoch = None;
     for _ in 0..2 {
         let result = timeout(DEADLINE, spawn(&database).wait_with_output())
@@ -181,5 +185,8 @@ async fn startup_failure_releases_process_owner_without_deleting_lock_file() {
         assert_ne!(previous_epoch, Some(epoch.clone()));
         previous_epoch = Some(epoch);
     }
-    assert_eq!(fs::read(&database).unwrap(), b"invalid SQLite test fixture");
+    assert_eq!(
+        fs::read(database.with_extension("artifacts")).unwrap(),
+        b"blocked artifact directory"
+    );
 }

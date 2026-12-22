@@ -42,7 +42,7 @@ fn command(command_id: &str, fingerprint: &str) -> IdempotentCommand {
 
 #[tokio::test]
 async fn creates_and_replays_complete_task_graph() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let spec = graph("graph-1", &["task-root", "task-child"]);
@@ -85,7 +85,7 @@ async fn creates_and_replays_complete_task_graph() {
 
 #[tokio::test]
 async fn graph_scoped_dispatch_never_starts_an_unrelated_ready_task() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -132,7 +132,7 @@ async fn graph_scoped_dispatch_never_starts_an_unrelated_ready_task() {
 
 #[tokio::test]
 async fn graph_conflicts_roll_back_atomically() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     let first = graph("graph-1", &["task-1", "task-2"]);
@@ -161,7 +161,7 @@ async fn graph_conflicts_roll_back_atomically() {
 
 #[tokio::test]
 async fn task_run_query_rejects_invalid_input() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     assert!(matches!(
@@ -176,7 +176,7 @@ async fn task_run_query_rejects_invalid_input() {
 
 #[tokio::test]
 async fn latest_task_run_batch_returns_one_run_per_requested_task() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -224,7 +224,7 @@ async fn latest_task_run_batch_returns_one_run_per_requested_task() {
 
 #[tokio::test]
 async fn evidence_uses_current_task_input_for_an_owner_scoped_historical_run() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_task_graph(
             &command("create-evidence", "graph-evidence"),
@@ -239,7 +239,7 @@ async fn evidence_uses_current_task_input_for_an_owner_scoped_historical_run() {
         .unwrap()
         .unwrap();
     sqlx::query(
-        "UPDATE local_tasks SET input_json = ?, active_run_id = NULL WHERE task_id = 'first'",
+        "UPDATE local_tasks SET input_json = $1, active_run_id = NULL WHERE task_id = 'first'",
     )
     .bind(json!({"acceptance_criteria":["Current criterion"]}).to_string())
     .execute(&storage.pool)
@@ -264,7 +264,7 @@ async fn evidence_uses_current_task_input_for_an_owner_scoped_historical_run() {
 
 #[tokio::test]
 async fn latest_task_run_batch_returns_only_bounded_presentation_data() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -296,8 +296,8 @@ async fn latest_task_run_batch_returns_only_bounded_presentation_data() {
         }
     });
     sqlx::query(
-        "UPDATE local_agent_runs SET checkpoint_json = ?, continuation_input_json = ?, \
-         terminal_outcome_json = ? WHERE run_id = ?",
+        "UPDATE local_agent_runs SET checkpoint_json = convert_to($1,'UTF8'), continuation_input_json = $2, \
+         terminal_outcome_json = $3 WHERE run_id = $4",
     )
     .bind(json!({"hidden": hidden}).to_string())
     .bind(json!({"hidden": hidden}).to_string())
@@ -343,7 +343,7 @@ async fn latest_task_run_batch_returns_only_bounded_presentation_data() {
 
 #[tokio::test]
 async fn latest_task_run_batch_isolates_a_corrupt_terminal_payload() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -362,11 +362,13 @@ async fn latest_task_run_batch_isolates_a_corrupt_terminal_payload() {
         .await
         .expect("start Task")
         .expect("root Run");
-    sqlx::query("UPDATE local_agent_runs SET terminal_outcome_json = '{not-json' WHERE run_id = ?")
-        .bind("run-corrupt-root")
-        .execute(&storage.pool)
-        .await
-        .expect("seed corrupt legacy payload");
+    sqlx::query(
+        "UPDATE local_agent_runs SET terminal_outcome_json = '{not-json' WHERE run_id = $1",
+    )
+    .bind("run-corrupt-root")
+    .execute(&storage.pool)
+    .await
+    .expect("seed corrupt legacy payload");
 
     let runs = storage
         .latest_task_runs("user-1", &["task-corrupt-root".to_string()])
@@ -380,7 +382,7 @@ async fn latest_task_run_batch_isolates_a_corrupt_terminal_payload() {
 
 #[tokio::test]
 async fn task_queries_use_the_linked_terminal_run() {
-    let storage = SqliteClientStorage::connect_memory()
+    let storage = PostgresClientStorage::connect_isolated()
         .await
         .expect("storage");
     storage
@@ -397,7 +399,7 @@ async fn task_queries_use_the_linked_terminal_run() {
         .expect("start task")
         .expect("ready task");
     sqlx::query(
-        "UPDATE local_agent_runs SET status = 'succeeded', terminal_outcome_json = ? WHERE run_id = 'run-result'",
+        "UPDATE local_agent_runs SET status = 'succeeded', terminal_outcome_json = $1 WHERE run_id = 'run-result'",
     )
     .bind(json!({"content": "Godot project; run with godot --path ."}).to_string())
     .execute(&storage.pool)
@@ -424,13 +426,13 @@ async fn task_queries_use_the_linked_terminal_run() {
 }
 
 #[tokio::test]
-async fn idle_task_materialization_does_not_wait_for_the_sqlite_writer() {
+async fn idle_task_materialization_does_not_wait_for_the_postgres_writer() {
     let root = tempfile::tempdir().expect("temporary database root");
-    let storage = SqliteClientStorage::connect_file(&root.path().join("agent.sqlite3"))
+    let storage = PostgresClientStorage::connect_local(&root.path().join("agent.pgstore"))
         .await
         .expect("storage");
     let mut writer = storage.acquire_write().await.expect("writer connection");
-    SqliteClientStorage::begin_immediate(&mut writer)
+    PostgresClientStorage::begin_write(&mut writer)
         .await
         .expect("hold write reservation");
 
@@ -443,14 +445,14 @@ async fn idle_task_materialization_does_not_wait_for_the_sqlite_writer() {
     .expect("idle task lookup");
     assert!(result.is_none());
 
-    SqliteClientStorage::finish_write(&mut writer, Ok(()))
+    PostgresClientStorage::finish_write(&mut writer, Ok(()))
         .await
         .expect("release writer");
 }
 
 #[tokio::test]
 async fn regression_graph_list_matches_detail_after_run_creation() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_task_graph(&command("audit", "g"), &graph("g", &["a", "b"]), 10000)
         .await
@@ -485,7 +487,7 @@ async fn regression_graph_list_matches_detail_after_run_creation() {
 #[tokio::test]
 async fn graph_index_and_detail_agree_for_every_status_pair_and_scope() {
     use LocalTaskStatus::*;
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .create_task_graph(
             &command("statuses", "all"),
@@ -499,12 +501,14 @@ async fn graph_index_and_detail_agree_for_every_status_pair_and_scope() {
     ];
     for a in states {
         for b in states {
-            sqlx::query("UPDATE local_tasks SET status = CASE task_id WHEN 'a' THEN ? ELSE ? END")
-                .bind(a.as_str())
-                .bind(b.as_str())
-                .execute(&storage.pool)
-                .await
-                .unwrap();
+            sqlx::query(
+                "UPDATE local_tasks SET status = CASE task_id WHEN 'a' THEN $1 ELSE $2 END",
+            )
+            .bind(a.as_str())
+            .bind(b.as_str())
+            .execute(&storage.pool)
+            .await
+            .unwrap();
             let status = storage
                 .get_task_graph("user-1", "all")
                 .await

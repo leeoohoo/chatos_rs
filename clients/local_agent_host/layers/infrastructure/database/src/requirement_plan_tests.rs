@@ -14,7 +14,7 @@ use chatos_local_agent_protocol::{
 };
 
 async fn start_project_turn(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     conversation_id: &str,
     suffix: &str,
     now: i64,
@@ -40,7 +40,7 @@ async fn start_project_turn(
 }
 
 async fn claim(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     run_id: &str,
     suffix: &str,
     now: i64,
@@ -63,7 +63,7 @@ async fn claim(
 }
 
 async fn finish(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     claim: chatos_local_agent_protocol::LocalAgentRunClaim,
     success: bool,
     markdown: &str,
@@ -105,8 +105,8 @@ async fn finish(
         .unwrap();
 }
 
-async fn fixture() -> (SqliteClientStorage, LocalRequirementPlan) {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+async fn fixture() -> (PostgresClientStorage, LocalRequirementPlan) {
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut conversation = conversation("project-chat");
     conversation.resource = Some(LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Project,
@@ -121,7 +121,7 @@ async fn fixture() -> (SqliteClientStorage, LocalRequirementPlan) {
     // Submission/resumption is exercised by the Host tool integration tests.
     // Isolate version/confirmation guards using a valid resolved survey fixture.
     sqlx::query("INSERT INTO local_requirement_surveys(owner_user_id,survey_id,project_resource_id,source_conversation_id,source_run_id,source_task_id,title,questions_json,answers_json,status,version,created_at_unix_ms,updated_at_unix_ms,resolved_at_unix_ms) \
-        VALUES('user-1','survey-1','project-1','project-chat',?,NULL,'Fictional finance proposal','[]','{}','resolved',2,2000,3000,3000)")
+        VALUES('user-1','survey-1','project-1','project-chat',$1,NULL,'Fictional finance proposal','[]','{}','resolved',2,2000,3000,3000)")
         .bind(&started.run.run_id).execute(&storage.pool).await.unwrap();
     finish(
         &storage,
@@ -213,7 +213,7 @@ async fn removing_a_plan_review_keeps_its_plan_and_frees_a_slot_in_the_list() {
 
 #[tokio::test]
 async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the_same_run() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut project = conversation("plan-tool-chat");
     project.resource = Some(LocalConversationResourceBinding {
         kind: LocalConversationResourceKind::Project,
@@ -229,7 +229,7 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
          owner_user_id,survey_id,project_resource_id,source_conversation_id,source_run_id,\
          source_task_id,title,questions_json,answers_json,status,version,created_at_unix_ms,\
          updated_at_unix_ms,resolved_at_unix_ms) VALUES(\
-         'user-1','survey-plan-tool','project-1','plan-tool-chat',?,NULL,\
+         'user-1','survey-plan-tool','project-1','plan-tool-chat',$1,NULL,\
          'Plan tool proposal','[]','{}','resolved',2,2000,2000,2000)",
     )
     .bind(&started.run.run_id)
@@ -340,7 +340,7 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
     );
     let waiting_events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM local_agent_events \
-         WHERE run_id = ? AND event_type = 'requirement_plan_waiting'",
+         WHERE run_id = $1 AND event_type = 'requirement_plan_waiting'",
     )
     .bind(&started.run.run_id)
     .fetch_one(&storage.pool)
@@ -348,7 +348,7 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
     .unwrap();
     assert_eq!(waiting_events, 1);
     let visible_status: String = sqlx::query_scalar(
-        "SELECT json_extract(content_json, '$.status') \
+        "SELECT payload_field(content_json, '$.status') \
          FROM local_conversation_messages WHERE message_id = 'survey-status:survey-plan-tool'",
     )
     .fetch_one(&storage.pool)
@@ -372,7 +372,7 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
         .unwrap();
     assert_eq!(confirmed.confirmed_at_unix_ms, Some(3_500));
     let confirmed_status: String = sqlx::query_scalar(
-        "SELECT json_extract(content_json, '$.status') \
+        "SELECT payload_field(content_json, '$.status') \
          FROM local_conversation_messages WHERE message_id = 'survey-status:survey-plan-tool'",
     )
     .fetch_one(&storage.pool)
@@ -425,10 +425,10 @@ fn plan_graph(turn_id: &str, suffix: &str, plan: &LocalRequirementPlan) -> Creat
     graph
 }
 
-async fn activate_plan_first_policy(storage: &SqliteClientStorage) {
+async fn activate_plan_first_policy(storage: &PostgresClientStorage) {
     sqlx::query(
         "INSERT INTO local_plugin_hook_bundles(owner_user_id,bundle_id,spec_json,created_at_unix_ms) \
-         VALUES('user-1','workflow-policy-bundle',?,1)",
+         VALUES('user-1','workflow-policy-bundle',$1,1)",
     )
     .bind(serde_json::to_string(&json!({
         "component_key": "lifecycle-hooks",

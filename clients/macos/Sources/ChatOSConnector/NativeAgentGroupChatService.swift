@@ -44,7 +44,7 @@ public actor NativeAgentGroupChatService {
     private let databaseURL: URL
     private let agentArtifactStore: (any AgentArtifactServing)?
     private let codeReadWorker: any CodeReadWorkerExecuting
-    private var openedStore: SQLiteAgentGroupChatStore?
+    private var openedStore: PostgresAgentGroupChatStore?
     private var changeObservers: [UUID: ChangeObserver] = [:]
 
     public init(
@@ -57,9 +57,9 @@ public actor NativeAgentGroupChatService {
         self.codeReadWorker = codeReadWorker
     }
 
-    public func store() throws -> SQLiteAgentGroupChatStore {
+    public func store() throws -> PostgresAgentGroupChatStore {
         if let openedStore { return openedStore }
-        let store = try SQLiteAgentGroupChatStore(
+        let store = try PostgresAgentGroupChatStore(
             databaseURL: databaseURL,
             agentArtifactStore: agentArtifactStore,
             codeReadWorker: codeReadWorker
@@ -198,8 +198,8 @@ public actor NativeAgentGroupChatService {
         )
     }
 
-    /// Emits process-local invalidations after the durable SQLite write has completed. Consumers
-    /// always re-read SQLite, so this stream is only a wake-up signal and never a second source of
+    /// Emits process-local invalidations after the durable Postgres write has completed. Consumers
+    /// always re-read Postgres, so this stream is only a wake-up signal and never a second source of
     /// truth. A small bounded buffer preserves a lower-frequency `roomUpdated` invalidation among
     /// rapid model/tool checkpoints while still applying backpressure to slow UI readers.
     public func changes(

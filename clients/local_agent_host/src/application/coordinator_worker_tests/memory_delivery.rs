@@ -47,7 +47,7 @@ async fn consecutive_rejections_slow_delivery_without_stopping_the_queue() {
 }
 
 async fn deliver(records: &[(&str, &str)]) -> (LocalMemorySyncStatus, Vec<Instant>) {
-    let storage = Arc::new(SqliteClientStorage::connect_memory().await.unwrap());
+    let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
     let runtime = Arc::new(LocalAgentRuntime::new(storage.clone()));
     runtime.initialize("user-1").await.unwrap();
     let writer =

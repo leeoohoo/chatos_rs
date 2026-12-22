@@ -2,14 +2,14 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_ports::LocalMemoryOutboxStore;
 use chatos_local_agent_protocol::{GetMemorySyncStatusCommand, LOCAL_AGENT_PROTOCOL_VERSION};
 
 #[tokio::test]
 async fn routes_tenant_scoped_memory_sync_status() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

@@ -2,14 +2,14 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use chatos_local_agent_host::{
-    infrastructure::{DeviceSummaryWorker, SqliteClientStorage},
+    infrastructure::{DeviceSummaryWorker, PostgresClientStorage},
     ChildEnvironmentModelCredentialResolver, LocalMemoryRuntimeServices,
     LocalModelConfigSnapshotStore,
 };
 use std::sync::Arc;
 
 pub(super) async fn assemble(
-    storage: Arc<SqliteClientStorage>,
+    storage: Arc<PostgresClientStorage>,
     owner: &str,
     source: &str,
     summary_model: Option<&str>,
@@ -100,8 +100,8 @@ mod tests {
     #[tokio::test]
     async fn local_mode_needs_neither_model_nor_login_and_is_durable() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("host.sqlite");
-        let storage = Arc::new(SqliteClientStorage::connect_file(&path).await.unwrap());
+        let path = dir.path().join("host.pgstore");
+        let storage = Arc::new(PostgresClientStorage::connect_local(&path).await.unwrap());
         assert!(!storage.uses_device_memory("u").await.unwrap());
         assert!(assemble(storage.clone(), "u", "chatos", Some("absent"))
             .await
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(services.source_id, "chatos");
         drop(services);
         drop(storage);
-        let reopened = SqliteClientStorage::connect_file(&path).await.unwrap();
+        let reopened = PostgresClientStorage::connect_local(&path).await.unwrap();
         assert!(reopened.uses_device_memory("u").await.unwrap());
         assert!(reopened.device_memory("u", "other").await.is_err());
         assert!(!reopened.uses_device_memory("other").await.unwrap());

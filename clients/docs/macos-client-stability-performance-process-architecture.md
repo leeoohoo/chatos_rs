@@ -6,12 +6,14 @@
 
 适用范围：`clients/macos`、`clients/local_agent_host` 以及 macOS 客户端启动的 Plugin/Companion 进程
 
+> 2026-12-22 更新。当前客户端使用内置 PostgreSQL 18。下文第 4 节的测量和第 12 节的阶段记录保留当时的运行环境，不能作为新版基准。表中以 `.pgstore` 结尾的路径仅标识业务存储。
+
 ## 一、执行结论
 
 当前问题不适合用“每个一级功能各启一个进程”解决。推荐采用**选择性多进程 + 单一数据所有者 + 小型 UI 状态域**：
 
 1. `ChatOSSwift` 继续作为唯一原生 UI 进程，负责窗口、导航、轻量展示状态和用户交互。
-2. 现有 Rust `chatos_local_agent_host` 继续拥有项目聊天、Task/Run/Event/Tool Invocation 与 `local-agent.sqlite3`，不得再增加第二个直接写入者。
+2. Rust `chatos_local_agent_host` 负责项目聊天、Task、Run、Event 和 Tool Invocation。客户端通过 Host 访问这些数据。
 3. 现有 Plugin Application/MCP 子进程和 Global Utilities Companion 保持隔离，不合并回主进程。
 4. 媒体链路必须先完成“文件原生化”：下载流式落盘、上传流式读文件、请求 DTO 不再承载大 Base64/`Data`。在此基础上新增 `ChatOSMediaWorker`，将下载、校验、解码、缩略图、帧提取和落盘移出主进程。不能把现有大对象实现原样搬进 Worker。
 5. Agent 团队当前不立即迁入 Rust Host。先把 Swift 调度器、Store、Memory 和 Tool Provider 从 `AppModel` 抽成版本化服务边界；只有达到本文定义的进程化门槛后，才落地独立 `ChatOSAgentRuntimeService`。
@@ -28,7 +30,7 @@
 
 - 项目聊天仍有后台 Run 时，切换 Agent 团队或 AI 创作出现卡顿。
 - AI 创作初始化期间发生 `EXC_BAD_ACCESS`。
-- Local Agent 数据库与命令回执快速增长，产生 JSON、内存和 SQLite 写放大。
+- Local Agent 数据库与命令回执快速增长，产生 JSON、内存和 PostgreSQL 写放大。
 - `AppModel`、Media Studio 和 Story Studio 的观察范围过大。
 - 后台调度、页面生命周期、主线程交互优先级缺少统一资源策略。
 - 未来引入辅助进程时，避免把当前的大 JSON/Data 复制问题原样搬进 IPC。
@@ -42,7 +44,7 @@
 - 不把每个侧边栏菜单做成一个独立 App。
 - 不把 SwiftUI 页面通过远程 View 嵌入主窗口。
 - 不为多进程而重写已经稳定的 Rust/Swift 业务逻辑。
-- 不允许多个进程直接写同一个 SQLite 数据库。
+- 每个业务域只保留一个写入所有者。后台服务共享本地 PostgreSQL 实例，按业务域隔离 schema。
 - 不通过取消用户已经提交的后台 Run 换取表面上的切页流畅。
 - 不在本方案中改变 Agent、Plugin 或媒体生成的产品语义。
 - 不把“移入独立进程”视为降低总 CPU、总内存或总磁盘写入的证明。
@@ -56,7 +58,7 @@
 ChatOSSwift（主进程）
 ├── SwiftUI/AppKit 窗口、导航、AppModel
 ├── 会话 ViewModel、MediaStudioViewModel、StoryStudioViewModel
-├── Agent 团队 SQLite Store、Scheduler、Heartbeat、Recovery
+├── Agent 团队 PostgreSQL Store、Scheduler、Heartbeat、Recovery
 ├── Local Connector 与部分 Platform Tool Worker
 ├── 启动 chatos_local_agent_host（Rust，stdio IPC）
 ├── 启动 Plugin Application / MCP 子进程或进程组
@@ -91,7 +93,7 @@ ChatOSSwift（主进程）
 - Swift 使用 `ManagedLocalAgentHostProcess` 通过 stdio 请求/响应；
 - 单帧最大 4 MiB，单消息最大 64 MiB；
 - App 启动 Host 时使用 12.12、12.84 的进程组逻辑 job 预算：未配置时同时按 CPU 和物理内存计算 2–16 的静态启动额度，为 App/OS 保留 2 个逻辑核与 2 GiB，每个后台 job 预算 2 GiB；Host 默认取得约四分之一且至少 1 个额度，其余交给独立 Swift Agent Run。可通过 `CHATOS_BACKGROUND_JOB_BUDGET` 显式配置 2–16 的总额，旧 Host 单项覆盖也会被总额和 Swift 保留位约束。独立运行 Rust Host 且未指定参数时，其 Rust 默认值仍限制在 2–8；两者必须分别记录，不能混称一个默认值；
-- `local-agent.sqlite3` 保存 Run、Event、Tool Invocation、Command Receipt 等数据。
+- Host 根据 `DeviceAgent/local-agent.pgstore` 的规范路径选择 PostgreSQL schema，保存 Run、Event、Tool Invocation 和 Command Receipt 等数据。该路径是逻辑标识。
 
 页面离开时，`ConversationSessionViewModel.deactivate()` 会取消 Realtime、历史刷新、分页和视口任务，但不会取消已经持久化并提交给 Host 的后台 Run。这符合“切页不丢任务”的产品语义，却要求后台任务降低优先级并受资源预算约束。
 
@@ -99,10 +101,10 @@ ChatOSSwift（主进程）
 
 当前 Agent 团队实现是 Swift 原生运行时：
 
-- `SQLiteAgentGroupChatStore` 是 actor，直接拥有 `AgentGroupChat.sqlite3` 连接；
+- `PostgresAgentGroupChatStore` 是 actor，持有群聊专用的 PostgreSQL 连接。
 - `LocalAgentGroupChatScheduler` 在 macOS 客户端内消费 durable delivery queue；
 - `AppModelAgentRuntime` 启动 Communication、Executor Recovery、Heartbeat 和 Artifact Storage Task；
-- `NativeAgentGroupChatService.changes()` 只是进程内有界失效通知，SQLite 才是事实源；
+- `NativeAgentGroupChatService.changes()` 只是进程内有界失效通知，PostgreSQL 才是事实源；
 - Agent 团队 UI 进入页面后创建 Workspace ViewModel，并订阅变化后重新读取 Store。
 
 另外，`AppModelAgentRuntime` 的 Communication recovery 使用 `batchSize = 64`，该值只表示单次 drain 的吞吐上限。12.12 已增加 Scheduler 共享的执行 Governor：room/account/communication/recovery 路径在 durable claim 前取得 permit，同一轮最多 claim 当前可执行的数量，不能让任务持有数据库 lease 等待额度；`batchSize = 64` 不再等于并发 64。动态前台降额、账户公平、热状态与 Media/Plugin 接入仍未完成。
@@ -160,8 +162,8 @@ AppModel.applyAuthenticationPhase
 
 | 项目 | 结果 |
 | --- | ---: |
-| `local-agent.sqlite3` 文件大小 | 2,757,988,352 bytes，约 2.57 GiB |
-| SQLite freelist | 257,998 页，约 1,008 MiB |
+| 旧版 Host 主库文件大小 | 2,757,988,352 bytes，约 2.57 GiB |
+| 旧版主库空闲页 | 257,998 页，约 1,008 MiB |
 | freelist 比例 | 38.3% |
 | Command Receipt 表 | 约 795.5 MiB |
 | Event 表 | 约 294.7 MiB |
@@ -170,29 +172,29 @@ AppModel.applyAuthenticationPhase
 | 最近 24 小时 Command Receipt JSON | 2,211 条、约 751.5 MiB |
 | 大于 1 MiB 的 Receipt | 302 条 |
 
-审查基线中，`LocalAgentRuntime::try_handle()` 默认构造 `persist_receipt = true` 的命令上下文；纯查询实际上未调用 `record_receipt()`，不能把所有查询算作 Receipt 写入。对持久化写命令，`record_receipt()` 会再次把完整响应序列化为 JSON 写入 SQLite，相同业务数据还可能存在于 Run checkpoint/outcome、Event payload 和 Tool result 中。已实施的指纹与服务端分类优化见 12.1、12.2，完整写响应去重仍待完成。
+审查基线中，`LocalAgentRuntime::try_handle()` 默认构造 `persist_receipt = true` 的命令上下文；纯查询实际上未调用 `record_receipt()`，不能把所有查询算作 Receipt 写入。对持久化写命令，`record_receipt()` 会再次把完整响应序列化为 JSON 写入旧版数据库，相同业务数据还可能存在于 Run checkpoint/outcome、Event payload 和 Tool result 中。已实施的指纹与服务端分类优化见 12.1、12.2，完整写响应去重仍待完成。
 
 响应正文按插入时的 24 小时业务时间窗口和 5,000 条裁剪；12.4 已将长期防重身份独立保存，12.5 再增加全库 128 MiB 正文预算，不再随正文裁剪防重身份。该预算不限制数据库/WAL 文件大小或长期身份总量，也尚未实现 owner 公平配额。`VACUUM` 只在要求压缩的 Schema migration 后执行，不是日常维护策略。
 
-因此卡顿链路不是“SQLite 文件大”这一句，而是：
+这次采样需要结合以下写入路径解释。
 
 ```text
 后台 Run 并发执行
 → 大结果在 Run/Event/Tool/Receipt 多处复制
 → JSON 编解码与大对象分配
-→ stdio 帧复制和 SQLite WAL/事务写入
+→ stdio 帧复制和旧版数据库 WAL/事务写入
 → 同时进入复杂 Agent/Media 页面
 → 主进程争夺 CPU、内存带宽和磁盘
 → SwiftUI 首帧与交互延迟上升
 ```
 
-数据库处于活动写入和保留裁剪中，同日复查可得到不同的 freelist、Receipt 条数和表占用；不得把不同采样时刻拼成一个快照。表占用包括页结构，JSON 正文字节也不等于 SQLite 文件或 WAL 增长。该因果链是待 trace 验证的性能解释，尚不能从文件大小单独推出每次卡顿的根因。
+数据库处于活动写入和保留裁剪中，同日复查可得到不同的 freelist、Receipt 条数和表占用；不得把不同采样时刻拼成一个快照。表占用包括页结构，JSON 正文字节也不等于旧版数据库文件或 WAL 增长。该因果链是待 trace 验证的性能解释，尚不能从文件大小单独推出每次卡顿的根因。
 
 ### 4.3 证据与可复现性
 
 - 源码复核锚点：`6078f0cd88ec8453930f953648e0bb4a40717b08`，时间 `2026-10-22T02:02:01Z`；本工作区存在未提交变更，HEAD 不能独自代表所检查源码，也不能代表原崩溃包。
 - 新采样必须保存 UTC 时间、Git SHA、dirty diff/未跟踪输入的 hash、App/Host UUID、构建 profile、macOS/硬件、数据集 hash、Schema version 和执行命令。
-- SQLite 使用只读事务或 SQLite backup 得到一致样本；文件/WAL 外部大小另记采集时刻。记录 `page_size`、`page_count`、`freelist_count`、`auto_vacuum`、`dbstat` 和 Receipt 聚合 SQL；只保存脱敏统计，禁止把媒体、消息或密钥导出进报告。
+- 在只读的可重复读事务中采集行数与回执统计。单独记录 `pg_total_relation_size`、死元组估算和 WAL 增量，标明采样时间。只导出脱敏统计。
 - 崩溃事实、源码事实、运行测量和待验证假设分开标注。没有构建和采样来源的数字只能作为线索，不能升级为验收结论。
 
 ### 4.4 Debug 是放大器，不是根因
@@ -229,15 +231,15 @@ AppModel.applyAuthenticationPhase
 
 | 数据 | 当前/目标拥有者 | 禁止事项 |
 | --- | --- | --- |
-| `local-agent.sqlite3` | Rust Local Agent Host | 主 App、Media Worker、Agent Runtime 不得直接打开写入 |
-| `AgentGroupChat.sqlite3` | 当前 Swift Store；未来可迁入 Agent Runtime Service | 主 App 与辅助进程不得并行写入 |
-| `AgentMemoryCache.sqlite3` | 与 Agent Runtime 同一所有者 | 不跨进程共享 SQLite 连接语义 |
+| `local-agent.pgstore` | Rust Local Agent Host | 主 App、Media Worker、Agent Runtime 不得直接打开写入 |
+| `AgentGroupChat.pgstore` | 当前 Swift Store；未来可迁入 Agent Runtime Service | 主 App 与辅助进程不得并行写入 |
+| `AgentMemoryCache.pgstore` | 与 Agent Runtime 同一所有者 | 各进程独立建立 PostgreSQL 连接 |
 | Story Studio 项目和媒体文件 | Media/Story Service，通过原子文件协议管理 | UI 不直接持有未落盘的超大媒体结果 |
 | Plugin 安装与进程登记 | Local Connector/Plugin Runtime | Worker 不绕过权限与安装记录 |
 
 如果模块进程化，数据库所有权必须整体迁移，而不是让两个进程同时访问同一文件。
 
-单一写入者必须由操作系统级独占锁与 owner epoch 落实，不能只靠代码约定；主 App 多实例、旧 Helper 尚未退出和升级交接也必须被阻止。锁覆盖迁移、维护和正常运行，失去所有权后拒绝新写入。SQLite 自身写锁不能替代业务层单一所有者。
+写入所有者由应用层协议确定。Host 获取进程锁后再打开数据库。事务和数据库锁用于保证并发写入的一致性。
 
 ### 5.3 大数据走文件，小数据走 IPC
 
@@ -267,7 +269,7 @@ ChatOSSwift（UI 与编排）
 └── Global Utility Client ─── small snapshot/commands ─────┘
 
 chatos_local_agent_host（Rust）
-└── Project Chat / Task / Run / Event / Tool / local-agent.sqlite3
+└── Project Chat / Task / Run / Event / Tool / local-agent.pgstore
 
 ChatOSMediaWorker（新增）
 └── Upload / Download / Decode / Thumbnail / Frame / Validate / Blob Persist
@@ -292,7 +294,7 @@ AgentGroupRuntimeServicing
 └── lifecycle: start(owner), suspend, resume, stop
 ```
 
-UI 和 `AppModel` 只能依赖该协议，不能持有 `SQLiteAgentGroupChatStore` 或直接调用 Scheduler 内部对象。
+UI 和 `AppModel` 只能依赖该协议，不能持有 `PostgresAgentGroupChatStore` 或直接调用 Scheduler 内部对象。
 
 完成协议化后，使用相同契约在两种实现间切换：
 
@@ -351,7 +353,7 @@ provider 支持时优先查询/续签过期下载 URL；不以下载链接失效
 
 ### 6.5 文件与元数据的一致提交
 
-Worker 拥有不可变 blob 和临时文件；Story Service 拥有项目业务元数据，项目通过 artifact ID/hash 引用 blob。两者不对同一可变文件交替写入，也不假定跨文件系统与 SQLite 存在一个原子事务。
+Worker 拥有不可变 blob 和临时文件；Story Service 拥有项目业务元数据，项目通过 artifact ID/hash 引用 blob。两者不对同一可变文件交替写入，也不假定跨文件系统与 PostgreSQL 存在一个原子事务。
 
 1. 在目标同一卷创建受控临时文件，流式写入，校验大小、hash、解码预算及可用空间。
 2. 按所需持久性 flush 文件及目录，以原子 rename 发布不可变 blob；跨卷导入先复制到目标卷临时文件。
@@ -580,7 +582,7 @@ View 只能观察实际使用的状态域。不得为了调用一个动作而观
 
 把可淘汰的完整响应与精简防重 tombstone 分开。tombstone 包含 owner/key、请求摘要、终态、实体/版本标识，至少覆盖最大客户端离线重试期和业务副作用生命周期。若期限无法有界定义，使用长期业务唯一约束；禁止仅因达到 24 小时或字节预算就重新允许副作用。超出重放期限返回明确的 expired/需要对账状态。摘要采用带版本的规范化表示，避免序列化格式变动破坏幂等身份。
 
-SQLite 事务只覆盖本地事实，不覆盖 Plugin、文件系统和 provider 的外部副作用。涉及外部执行时先持久化执行意图/outbox，再携带稳定 invocation key 调用，最后记录结果；不支持幂等的外部系统出现结果不明时对账或等待人工处理，不能把 `CommitTool` 可重放等同于 Tool 恰好执行一次。
+PostgreSQL 事务只覆盖库内写入，不覆盖 Plugin、文件系统和 provider 的外部副作用。涉及外部执行时先持久化执行意图/outbox，再携带稳定 invocation key 调用，最后记录结果；不支持幂等的外部系统出现结果不明时对账或等待人工处理，不能把 `CommitTool` 可重放等同于 Tool 恰好执行一次。
 
 ### 10.2 预算与维护
 
@@ -588,8 +590,8 @@ SQLite 事务只覆盖本地事实，不覆盖 Plugin、文件系统和 provider
 - 新增 Receipt inline 正文目标不超过 512 KiB，与 IPC 目标一致；旧记录超过 1 MiB 优先治理，超限转固定结果引用；请求 fingerprint 也改为有界摘要，不能保留一份大请求正文；
 - 维护 Job 在无活跃写事务、接电且 App 空闲时运行；
 - 首次治理先检查空间、备份并校验，完成分批逻辑清理后，在独占维护窗口 checkpoint/安全压缩并再次检查完整性；
-- 记录实际 `PRAGMA auto_vacuum`：若为 `NONE/0`，直接调用 `incremental_vacuum` 无法回收文件，必须先经一次性重建/`VACUUM` 转换。是否转为 `INCREMENTAL` 由写入与碎片基线决定，避免每次启动完整 `VACUUM`；
-- 数据库暴露 page count、freelist、WAL bytes、写入 bytes、最大 row 和维护时间指标。
+- 通过 `pg_stat_user_tables` 观察死元组和自动清理进度。需要重写表时先评估磁盘空间和锁等待，安排独占维护窗口。
+- 记录表与索引大小、WAL 增量、写入字节数、最大行和维护耗时。
 
 ### 10.3 正确性约束
 
@@ -597,7 +599,7 @@ SQLite 事务只覆盖本地事实，不覆盖 Plugin、文件系统和 provider
 - 不能让清理任务与活跃写事务竞争导致启动或发送路径长暂停；
 - 压缩失败必须保留原库和可恢复备份；
 - Schema migration、数据清理、物理压缩是三个不同阶段，分别记录结果。
-- 写连接必须覆盖 BEGIN 派发前、业务执行与事务收尾的完整生命周期；调用方取消不代表 SQLite 后台语句已停止。未确认清理完成的连接不能回池，不能只在业务成功/失败的显式返回路径回滚。当前实现与验证见 12.9、12.10。
+- 写连接必须覆盖 BEGIN 派发前、业务执行与事务收尾的完整生命周期；调用方取消不代表 PostgreSQL 后台语句已停止。未确认清理完成的连接不能回池，不能只在业务成功/失败的显式返回路径回滚。当前实现与验证见 12.9、12.10。
 
 ### 10.4 维护执行协议
 
@@ -605,7 +607,7 @@ SQLite 事务只覆盖本地事实，不覆盖 Plugin、文件系统和 provider
 
 preflight 按备份输出、重写后的数据库、WAL 峰值和安全余量估算所需空间，并核对实际目标卷容量；不得只用“剩余空间大于原库大小”作为保证。空间不足只做已证明安全的有界清理或延期，不能先删除唯一备份换空间。批量清理分事务限时执行，支持阶段间取消；单次不可安全中断的操作不承诺即时取消。
 
-维护中止、磁盘满或 `kill -9` 后恢复必须能识别完整旧库、完成的新库及不完整临时文件，不能仅按文件修改时间选库。备份采用 SQLite backup/`VACUUM INTO`，不能裸复制活跃的 `.sqlite3` 而忽略 WAL。备份保留数量、校验状态、保留时长和删除条件进入策略，至少保留最后一个验证通过的可恢复版本，覆盖新版本的回滚窗口。
+使用 PostgreSQL 支持的一致性备份方案。离线复制前应确认所有客户端已退出且数据库已正常关闭，完整保留数据目录、访问凭据和关联文件。恢复前核对版本、完整性和备份清单，保留上次验证可用的备份。
 
 当前已落地启动迁移的备份保护与最低空间准入（12.3），以及新版 Host 从打开数据库前直到进程退出的 OS 独占锁（12.7）；后者只约束遵守同一协议的新 Host，旧版进程仍须在升级前停止。v34 → v37 的备份发布、回填与版本提交前后已增加临时库 SIGKILL 回归（12.8），不代表 COMMIT 内部写窗口、旧版本压缩、掉电或真实磁盘耗尽已验收。尚未实现上述完整在线维护协议，不能据此启用活动数据库治理。
 
@@ -621,8 +623,8 @@ preflight 按备份输出、重写后的数据库、WAL 峰值和安全余量估
 
 如果进程化，必须同时满足：
 
-- `AgentGroupChat.sqlite3` 和 `AgentMemoryCache.sqlite3` 整体迁移为 Helper 单一所有；
-- 主进程不再直接获得 `SQLiteAgentGroupChatStore`；
+- `AgentGroupChat.pgstore` 和 `AgentMemoryCache.pgstore` 整体迁移为 Helper 单一所有；
+- 主进程不再直接获得 `PostgresAgentGroupChatStore`；
 - 变化流有 sequence/cursor 和断线补偿；
 - Plugin/项目工具调用有清楚的代理边界，不形成双向无限 RPC；
 - Helper 被强制终止后可从 durable checkpoint 恢复且不重复副作用；
@@ -638,7 +640,7 @@ preflight 按备份输出、重写后的数据库、WAL 峰值和安全余量估
 - 验证 App 与 Rust Host 都是 Release；
 - 产出机器可读 benchmark manifest：Git SHA、dirty 输入摘要（诊断构建适用）、Swift/Rust profile、编译器/SDK、可执行 UUID/dSYM、签名、协议/Schema 版本、OS/硬件、数据集 hash、脚本版本、UTC 起止时间与电源/热状态；
 - 固定复现数据集与导航脚本；
-- 增加 signpost：页面首帧、主线程 hang、Host round-trip、SQLite write bytes、JSON bytes、RSS 和 Worker job。
+- 增加 signpost：页面首帧、主线程 hang、Host round-trip、PostgreSQL write bytes、JSON bytes、RSS 和 Worker job。
 
 完成条件：基线与候选包均可由 manifest 重建，在同一机器、数据集、脚本和环境重复对比；每份 trace 可关联到具体包。
 
@@ -745,14 +747,14 @@ P0 依赖：A 是所有验收前提；B、C、D、E 可按模块推进，但 P2 
 
 - `failed_task_display_distinguishes_execution_from_unverified_acceptance`：Rust `task_writeback_summary::task_display_status` 的 succeeded 分支先把报告总状态 failed 映射为 acceptance_failed，后面的 not_verified 检查不可达；Swift 则先检查逐项 failed/not_verified。已将 Rust 展示优先级对齐为 blocked → 逐项 failed → 逐项 not_verified → 总状态 failed 兜底，并补充新字段 `result_status` 优先于兼容字段、混合检查结果及空检查列表的回归；不改 Task 调度状态。问题实现来自 `904d136fa`，暴露该问题的断言在 `bdb37d1cb` 增补。
 - `failed_branch_reports_partial_success_and_blocked_dependents_then_retry_generation`：`904d136fa` 将成功任务的展示标签改为 completed，测试仍断言旧标签 succeeded。已同步展示断言，保留执行成功/失败/依赖阻塞与重试的业务校验，不更改任务执行结果。
-- Release 编译阻塞：多个测试无条件引用 `#if DEBUG` 中才定义的 SQL 计数 API，`--filter` 不会免除其他测试 target 的编译。已仅条件化计数采样与断言，功能校验仍在 Release 运行；存储基准保留 Release 耗时和 SQLite 写入检查，JSON 标明构建配置与计数能力，未测量的计数字段省略而非伪造为 0。仅按需读取的 SQLite 累计写入指标不增加逐查询计数开销。UI 刷新诊断依赖 Debug 计数器判断稳定状态，因此在 Release 显式跳过，不能视为 Release UI 性能验收通过。
+- Release 编译阻塞：多个测试无条件引用 `#if DEBUG` 中才定义的 SQL 计数 API，`--filter` 不会免除其他测试 target 的编译。已仅条件化计数采样与断言，功能校验仍在 Release 运行；存储基准保留 Release 耗时和旧库写入检查，JSON 标明构建配置与计数能力，未测量的计数字段省略而非伪造为 0。仅按需读取的旧版数据库累计写入指标不增加逐查询计数开销。UI 刷新诊断依赖 Debug 计数器判断稳定状态，因此在 Release 显式跳过，不能视为 Release UI 性能验收通过。
 
 复现 Swift 回归可使用下面的命令；Release 时增加 `-c release` 并去掉 UI 诊断过滤项，避免把预期跳过计入通过数量：
 
 ```sh
 CHATOS_RUN_AGENT_STORE_BASELINE=1 CHATOS_RUN_AGENT_UI_BASELINE=1 \
 swift test --package-path clients/macos \
-  --filter 'MediaStudio(ViewModel|HistoryStore|ImageInteraction|VideoCanvas)Tests|MessageTaskAcceptanceTests|SQLiteAgentGroupChatStoreTests|AgentGroupChat(Store|ViewModel)PerformanceBaselineTests'
+  --filter 'MediaStudio(ViewModel|HistoryStore|ImageInteraction|VideoCanvas)Tests|MessageTaskAcceptanceTests|PostgresAgentGroupChatStoreTests|AgentGroupChat(Store|ViewModel)PerformanceBaselineTests'
 ```
 
 上述首批改动不代表 P0 或整个多进程方案已完成。全 enum 分类的后续实施见 12.2；响应去重、Host/Swift Agent 总准入预算与文件原生媒体传输仍需推进。
@@ -784,7 +786,7 @@ swift test --package-path clients/macos \
 已实施：
 
 - 移除三处启动路径的备份自动删除；成功迁移、失败重试和当前 Schema 重启都保留原恢复点，不自动恢复或覆盖主库。
-- 新快照在同目录以 `.backup.sqlite.incomplete` 创建，Unix 从创建起即使用 `0600`；通过 SQLite `VACUUM INTO` 纳入 WAL 中已提交的数据，执行完整 `integrity_check(1)` 和来源 Schema 版本校验，再同步文件、同目录 rename，Unix 同步目录。通过后才使用 `.backup.sqlite` 名称。旧版本遗留的同名后缀不自动认定有效，也不自动清理。
+- 旧版备份流程会先生成私有临时快照，再校验完整性与版本并原子发布。当前数据库的备份要求见 10.4。
 - 空间预检使用目标目录所在卷的实际可用空间，数据库估算取文件尺寸与 `page_count × page_size` 的较大者；最低空闲门槛为 `3 × 数据库估算 + 当前 WAL 文件尺寸 + 64 MiB`，覆盖备份、一次重写、数据库量级 WAL 增长和安全余量，计算溢出拒绝。
 - 每个数据库累计 8 个恢复/未完成文件时，暂停创建新备份与新迁移，返回非自动重试的 `storage_maintenance_required`，要求先验证并归档恢复文件；不为腾空间自动删除。当前 Schema 的正常重启不消耗槽位，也不受该迁移门槛阻塞。
 
@@ -805,7 +807,7 @@ Schema 升至 v35，新增 `local_agent_command_tombstones`，保存全局 comma
 
 验证：新增 12 项回归。存储层 139 项、Runtime 62 项、协议 37 项、Host 库 112 项与可执行入口 5 项，共 355 项全量通过，无忽略或排除；存储层与 Runtime 全目标严格 Clippy 通过。覆盖时间/数量淘汰、相同时间戳排序、立即淘汰、不同指纹拒绝、跨数据库重启保留、业务实体删除后不能重建、两个独立连接并发同 key 只写一次、回执写入失败回滚业务/事件/身份、可信 ephemeral 零身份且不序列化、v34 新旧指纹精确重放、回填中途失败与重试，以及 IPC 旧 claim 过期后不回收/领取其他 work、错误码与非重试标记。
 
-边界：本批是本地 SQLite 写防重，不保证 Plugin/文件/provider 的外部副作用恰好一次；内部可信调度器一次性入口仍按 token/version/对账协议运行，未改为持久化回执。正文保留仍是基于写入时间高水位的机会式清理，不承诺空闲时满 24 小时立即过期。长期身份不受正文配额驱逐，会持续增长，独立容量统计/准入与归档策略待完成；128 MiB 正文预算、512 KiB inline 目标和不可变大结果引用也仍未实现。旧 `<33` 大库的迁移耗时、空间峰值、既有压缩、跨进程独占维护和强杀恢复仍是发布前门禁，不能把 v35 单事务回归当成这些验收已通过。本批没有安装/重启 App 或升级活动用户库；未改 wire DTO 或协议版本，旧包按原版本上限检查明确拒绝 Schema v35，不能用旧快照自动覆盖新业务数据。具体子决策与回滚语义见 16.2。
+边界：本批是旧版数据库的写入防重，不保证 Plugin/文件/provider 的外部副作用恰好一次；内部可信调度器一次性入口仍按 token/version/对账协议运行，未改为持久化回执。正文保留仍是基于写入时间高水位的机会式清理，不承诺空闲时满 24 小时立即过期。长期身份不受正文配额驱逐，会持续增长，独立容量统计/准入与归档策略待完成；128 MiB 正文预算、512 KiB inline 目标和不可变大结果引用也仍未实现。旧 `<33` 大库的迁移耗时、空间峰值、既有压缩、跨进程独占维护和强杀恢复仍是发布前门禁，不能把 v35 单事务回归当成这些验收已通过。本批没有安装/重启 App 或升级活动用户库；未改 wire DTO 或协议版本，旧包按原版本上限检查明确拒绝 Schema v35，不能用旧快照自动覆盖新业务数据。具体子决策与回滚语义见 16.2。
 
 ### 12.5 第五批实施记录：响应正文总字节预算（2026-10-22）
 
@@ -813,14 +815,14 @@ Schema 升至 v36，在防重身份保持独立的基础上，新增 `local_agen
 
 已实施：
 
-- 每份正文的真实字节数使用 `length(CAST(response_json AS BLOB))` 计量，不能用 SQLite 文本字符数代替。插入/更新/删除、外键级联、时间/数量淘汰和事务回滚均同步维护总字节与条数；`receipt_cache_usage()` 只读单行计数，不在诊断时汇总全部正文。
+- 每份正文的真实字节数使用 `length(CAST(response_json AS BLOB))` 计量，不能用旧版数据库文本字符数代替。插入/更新/删除、外键级联、时间/数量淘汰和事务回滚均同步维护总字节与条数；`receipt_cache_usage()` 只读单行计数，不在诊断时汇总全部正文。
 - 超预算时按 `(created_at_unix_ms DESC, command_id DESC)` 保留最新可容纳的连续前缀，淘汰较旧正文；单份超预算正文先排除。淘汰扫描尺寸/排序元数据，不反复读取大正文。数量与总字节淘汰的扫描均由单行用量先行判断，未超限不做该轮扫描。
 - `record_receipt` 改用有界序列化缓冲，不先构造超大完整 JSON String。单份响应超过整个缓存预算时释放缓冲，继续序列化验证剩余内容但不再保留正文，仅在原业务事务中保存防重身份；正常首次调用仍返回业务结果，重试明确得到 `command_replay_expired`。序列化错误即使出现在超过预算之后也仍使整个写事务失败，不把错误结果当作成功身份。
-- v36 迁移在同一事务内由 SQLite 回填尺寸并执行字节裁剪，不将历史响应加载到 Rust；v35 已先保全身份。元数据回填失败回滚 v36 表、触发器与尺寸变更，保留原响应和迁移前快照。v35 → v36 不新增自动 `VACUUM`；正文删除仅释放逻辑空间，不承诺主库/WAL 立即缩小。
+- v36 迁移在同一事务内由旧版数据库回填尺寸并执行字节裁剪，不将历史响应加载到 Rust；v35 已先保全身份。元数据回填失败回滚 v36 表、触发器与尺寸变更，保留原响应和迁移前快照。v35 → v36 不新增自动 `VACUUM`；正文删除仅释放逻辑空间，不承诺主库/WAL 立即缩小。
 
 验证：新增 16 项测试。存储层 155 项、Runtime 62 项、协议 37 项、Host 库 112 项及可执行入口 5 项，共 371 项全量通过，无忽略或排除；存储层与 Runtime 全目标严格 Clippy 通过。新增覆盖 UTF-8/转义的真实字节计量、预算恰好等于边界、缓冲增长上限与溢出释放、相同时间戳排序、超额淘汰后的身份与 mismatch、更新/删除/级联计数、回滚恢复被淘汰正文、溢出后的序列化错误、下调内部配额、迁移回填/中途失败/重新打开、两个独立连接共享同一预算，以及真实 Run 在超大响应时只执行一次、计数写失败时业务/事件/身份/计数整体回滚。淘汰行为使用缩小的测试配额验证同一 SQL/序列化路径，另校验生产默认值为 128 MiB；这不是 128 MiB 真实磁盘耗尽或性能压测。
 
-边界：这是全库正文总量硬限制，不是每 owner 公平配额；长期 tombstone、请求摘要、SQLite 页/索引、WAL 与其他业务表不计入该正文预算。本批时尚未实现 512 KiB inline 目标与不可变大结果引用，后续由 12.6 补齐存储边界；整个 IPC/业务 DTO 的内存与单帧大小仍不由此得到保证。预算淘汰意味着历史结果可能更早不可重放，调用方必须保留原 key 并对账，不能自动换 key 重做。启动迁移的空间/耗时与独占维护、实际大库故障注入、物理回收、长期身份容量规划仍未验收。本批未改 Swift、wire DTO/协议版本，未安装或重启 App，也未迁移、压缩或清理活动用户库。v36 子决策见 16.3。
+边界：这是全库正文总量硬限制，不是每 owner 公平配额；长期 tombstone、请求摘要、旧版数据库页/索引、WAL 与其他业务表不计入该正文预算。本批时尚未实现 512 KiB inline 目标与不可变大结果引用，后续由 12.6 补齐存储边界；整个 IPC/业务 DTO 的内存与单帧大小仍不由此得到保证。预算淘汰意味着历史结果可能更早不可重放，调用方必须保留原 key 并对账，不能自动换 key 重做。启动迁移的空间/耗时与独占维护、实际大库故障注入、物理回收、长期身份容量规划仍未验收。本批未改 Swift、wire DTO/协议版本，未安装或重启 App，也未迁移、压缩或清理活动用户库。v36 子决策见 16.3。
 
 ### 12.6 第六批实施记录：512 KiB inline 边界与不可变结果引用（2026-10-22）
 
@@ -828,9 +830,9 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 已实施：
 
-- 相同序列化字节在不同命令间共享一份结果正文；复用既有摘要时在 SQLite 内比较原始正文和长度，发现损坏/碰撞使整个业务事务失败。结果表拒绝 UPDATE；回执引用发布后也不允许改指向。每次重放先验证命令身份/指纹，再读取并校验引用正文的长度和 SHA-256，缺失或损坏返回不可重试的 `storage_corrupt`，绝不按“未执行”继续业务写入。
+- 相同序列化字节在不同命令间共享一份结果正文；复用既有摘要时在旧版数据库内比较原始正文和长度，发现损坏/碰撞使整个业务事务失败。结果表拒绝 UPDATE；回执引用发布后也不允许改指向。每次重放先验证命令身份/指纹，再读取并校验引用正文的长度和 SHA-256，缺失或损坏返回不可重试的 `storage_corrupt`，绝不按“未执行”继续业务写入。
 - 引用结果与 inline 共用 v36 的 128 MiB 正文预算、时间高水位与 5,000 条限制。即使共享一份物理正文，也按每个命令的完整响应字节保守计费，不能只计 74 字节引用。触发器用尺寸元数据维护计数；只有最后一个引用被删除才回收正文，引用索引避免按正文扫描所有者。时间/数量/字节淘汰、下调配额与立即淘汰均在同一事务内回收，tombstone 不删除；结果超过整个预算时仍只记身份，不创建结果正文。
-- 正文、引用、身份、业务与事件全部写在同一个 SQLite 事务中，迁移快照也包含正文，不引入跨文件/数据库的原子性假设。业务或计数写失败时，连同新正文和本事务内的旧正文淘汰一起回滚，不留下孤儿结果或悬空引用。
+- 正文、引用、身份、业务与事件全部写在同一个旧版数据库事务中，迁移快照也包含正文，不引入跨文件/数据库的原子性假设。业务或计数写失败时，连同新正文和本事务内的旧正文淘汰一起回滚，不留下孤儿结果或悬空引用。
 - v37 利用 v36 尺寸元数据筛选旧大回执，按主键逐条转存原始字节；不解析重排 JSON，不改变逻辑用量，也不同时把全部结果加载到 Rust。转换与新表/列/触发器/版本标记同一迁移事务，失败整体恢复 v36，已有迁移前恢复快照保留；重试可继续完成升级，不自动降级或覆盖新数据。
 
 验证：新增 14 项回归。存储层 169 项、Runtime 62 项、协议 37 项、Host 库 112 项及可执行入口 5 项，共 385 项全量通过，无忽略或排除；存储层与 Runtime 全目标严格 Clippy 通过。覆盖真实 512 KiB 边界（含 UTF-8/转义）、原始字节迁移、普通 JSON 不误识别为引用、SQL inline 限制、正文/引用不可变与外键、相同结果共享与最后引用回收、混合正文配额/下调/超限、时间/数量/立即淘汰、缺失/摘要损坏与 mismatch 优先、回滚恢复已回收正文、跨连接并发/重启、v36 快照及迁移中途失败重试，以及真实大 Run 更新后精确重放、损坏时不再产生事件、同 key 并发只提交一份业务/事件/结果、计数失败时全部回滚。此处是临时库正确性验证，不是生产数据迁移或性能压测。
@@ -839,20 +841,20 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 ### 12.7 第七批实施记录：Host 数据库进程级独占所有权（2026-10-22）
 
-审查生产调用路径后，Local Agent 数据库的实际打开入口是 Host `main.rs`；Swift Agent 团队、记忆及项目注册使用其他存储。此前 `BEGIN IMMEDIATE` 只能串行化单个 SQLite 写事务，不能阻止两份 Host 分别进行启动备份、迁移、压缩和调度。本批在 Host 创建 SQLite 连接池之前取得数据库专属 OS 非阻塞独占锁，并覆盖整个进程生命周期。
+审查生产调用路径后，Local Agent 数据库的实际打开入口是 Host `main.rs`；Swift Agent 团队、记忆及项目注册使用其他存储。此前 旧版写事务只能串行化单次写入，不能阻止两份 Host 分别进行启动备份、迁移、压缩和调度。本批在 Host 创建旧版数据库连接池之前取得数据库专属 OS 非阻塞独占锁，并覆盖整个进程生命周期。
 
 已实施：
 
-- 按实际数据库路径派生持久的 `<database>.owner.lock`。已有数据库文件和父目录的 symlink 别名先解析为同一锁身份；数据库尚不存在时也先解析父目录，不能让两份首次启动分别建库。Unix 拒绝数据库硬链接、悬空数据库 symlink、锁文件 symlink/硬链接与非普通文件，并在获取锁后再次核对锁文件 inode；锁文件权限为 `0600`。锁身份与诊断使用解析后的路径，SQLite 与 `.artifacts` 继续沿用配置路径，避免悄悄改变旧 artifact 根目录。
-- 获取锁失败直接从启动入口退出，stderr 明确要求先停旧 Host，不污染 IPC stdout；此时不打开 SQLite、不创建业务库/连接池/备份或执行迁移，也不截断当前所有者的诊断内容。不同账户仍不能对同一库各开一份 Host；不同数据库各有独立锁。
-- 锁句柄由进程级 `OnceLock` 持有，不在备份或迁移后提前释放，也不依赖异步 `main` 栈帧的析构顺序；Tokio/SQLite 后台线程关闭期间仍持锁，由操作系统在进程真正退出或被强杀后释放。退出不 unlink 锁文件，防止旧 inode 仍被持有时，新进程锁住另一个 inode。
+- 按实际数据库路径派生持久的 `<database>.owner.lock`。已有数据库文件和父目录的 symlink 别名先解析为同一锁身份；数据库尚不存在时也先解析父目录，不能让两份首次启动分别建库。Unix 拒绝数据库硬链接、悬空数据库 symlink、锁文件 symlink/硬链接与非普通文件，并在获取锁后再次核对锁文件 inode；锁文件权限为 `0600`。锁身份与诊断使用解析后的路径，旧版数据库与 `.artifacts` 继续沿用配置路径，避免悄悄改变旧 artifact 根目录。
+- 获取锁失败直接从启动入口退出，stderr 明确要求先停旧 Host，不污染 IPC stdout；此时不打开旧版数据库、不创建业务库/连接池/备份或执行迁移，也不截断当前所有者的诊断内容。不同账户仍不能对同一库各开一份 Host；不同数据库各有独立锁。
+- 锁句柄由进程级 `OnceLock` 持有，不在备份或迁移后提前释放，也不依赖异步 `main` 栈帧的析构顺序；Tokio/旧版数据库后台线程关闭期间仍持锁，由操作系统在进程真正退出或被强杀后释放。退出不 unlink 锁文件，防止旧 inode 仍被持有时，新进程锁住另一个 inode。
 - 成功取得内核锁后才覆盖诊断，记录格式版本、随机 `owner_epoch`、PID 和解析后的数据库路径。残留/损坏 JSON、过时 PID 或 epoch 不决定所有权，不设置“超时后抢锁”，也不通过删除锁文件强行接管。epoch 目前只是此次持锁进程的诊断身份，不是已经接入事务/IPC 的 fencing token。
 
 排查记录：首轮路径断言因 macOS `/var` → `/private/var` 别名失败；明确区分解析后的锁身份与必须保留的配置/Artifact 路径后补齐断言。扩大严格 Clippy 范围后，`planner.rs` 的 `!Option::is_some_and(...)` 触发 `nonminimal_bool`，改为等价的 `Option::is_none_or(...)`，不改变 pending-review 阻止异步交接收尾的条件。随之纳入的 Profiles 全量测试又暴露 `structured_final_delivers_checked_text_not_a_later_model_rewrite` 的旧断言与当前协议矛盾：协议/Host 已允许执行正常结束并独立报告 `failed`/`not_verified` 验收发现，旧断言却要求 `not_verified` 变成执行错误。未改生产验收语义；将该断言补成保留原 final_response 与两类验收发现的验证，并保留未知 verdict 必须拒绝的负例，不排除失败项或放宽警告。
 
 验证：新增 6 项锁/路径单测和 4 项真实 Host 子进程回归。存储层 169 项、Runtime 62 项、协议 37 项、Host 库 112 项、Host 可执行入口 11 项、子进程集成 4 项及 Profiles 59 项，共 454 项全量通过，无忽略或排除。存储层、Runtime、Host 与 Profiles 全目标严格 Clippy 通过；本批修改文件格式检查及 `git diff --check` 通过。覆盖同库/跨账户互斥、不同数据库独立、未建库先持锁、活 owner 诊断不被截断、残留诊断可重获锁、symlink 别名/硬链接/不安全路径/权限/inode、锁竞争时不打开数据库或创建备份、第二 Host 被拒后首个仍健康、正常 EOF 退出/空闲 SIGKILL/启动失败后的新进程与新 epoch。所有真实进程均使用本次构建的开发 Host 和临时库，非已安装 App，也非 Release 压力验收。
 
-边界：这是生产 Host 入口的协作式进程锁，不是强制阻止所有 SQLite 工具写入的安全沙箱；存储适配器低层 `connect_file()` 仍允许工程测试/受信内部代码建立多个连接，任何未来独立维护工具都必须先加入同一所有权协议。不认识此锁的旧包、绕过协议的进程，以及持锁后恶意替换锁文件或数据库路径，都不由它自动防住；路径及父目录必须受信且稳定，锁文件不得手工删除，发布升级仍需停旧 Host 并确认退出。未实现在线维护的 quiesce/排空/取消/恢复状态机、epoch fencing、跨版本受控交接、迁移各提交窗口强杀或真实磁盘耗尽验收；本批真实强杀只覆盖临时测试库中已启动且空闲的 Host。未升级 Schema（仍为 v37）或 wire 协议，未改 Swift、未安装/重启 App、未访问活动用户数据库；不能据此宣称 P0-C 生产迁移门禁已通过。子决策见 16.5。
+边界：这是生产 Host 入口的协作式进程锁，不是强制阻止所有旧版数据库工具写入的安全沙箱；存储适配器低层 `connect_file()` 仍允许工程测试/受信内部代码建立多个连接，任何未来独立维护工具都必须先加入同一所有权协议。不认识此锁的旧包、绕过协议的进程，以及持锁后恶意替换锁文件或数据库路径，都不由它自动防住；路径及父目录必须受信且稳定，锁文件不得手工删除，发布升级仍需停旧 Host 并确认退出。未实现在线维护的 quiesce/排空/取消/恢复状态机、epoch fencing、跨版本受控交接、迁移各提交窗口强杀或真实磁盘耗尽验收；本批真实强杀只覆盖临时测试库中已启动且空闲的 Host。未升级 Schema（仍为 v37）或 wire 协议，未改 Swift、未安装/重启 App、未访问活动用户数据库；不能据此宣称 P0-C 生产迁移门禁已通过。子决策见 16.5。
 
 ### 12.8 第八批实施记录：迁移期间 SIGKILL 与恢复回归（2026-10-22）
 
@@ -873,40 +875,40 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 验证：新增 12 项强杀回归和 1 项子进程辅助入口测试。存储层 182 项、Runtime 62 项、协议 37 项、Host 库 112 项、Host 可执行入口 11 项、Host 子进程集成 4 项及 Profiles 59 项，共 467 项全量通过，无忽略或排除。存储层、Runtime、Host 与 Profiles 全目标严格 Clippy、正常非测试 Host `cargo check`、本批文件格式检查及 `git diff --check` 通过。独立复验可执行 `cargo test --locked -p chatos_client_storage migration_crash_tests`；全量仍使用 12.7 所列七组测试对应的五个包，不将辅助入口算作第 13 个强杀场景。
 
-边界：本批强杀的是执行真实存储路径的测试子进程，不是实际 Host；12.7 的真实 Host 锁生命周期回归与本批迁移回归是两组证据，尚未证明两者组合的所有窗口。停点覆盖备份前后、部分回填及 COMMIT 调用前后，不覆盖 `VACUUM INTO` 执行内部、SQLite COMMIT 内部任意 I/O 窗口、断电/系统崩溃、真实 ENOSPC、旧 `<33` 路径的自动压缩、生产大库空间/耗时、旧 Host 升级交接、在线维护状态机或 Release 性能。测试进程 SIGKILL 不等于断电持久性证明。未安装/重启 App，未访问或修改活动用户数据库；P0-C 生产迁移门禁仍未全部通过。
+边界：本批强杀的是执行真实存储路径的测试子进程，不是实际 Host；12.7 的真实 Host 锁生命周期回归与本批迁移回归是两组证据，尚未证明两者组合的所有窗口。停点覆盖备份前后、部分回填及 COMMIT 调用前后，不覆盖 生成快照期间、旧版数据库 COMMIT 内部任意 I/O 窗口、断电/系统崩溃、真实 ENOSPC、旧 `<33` 路径的自动压缩、生产大库空间/耗时、旧 Host 升级交接、在线维护状态机或 Release 性能。测试进程 SIGKILL 不等于断电持久性证明。未安装/重启 App，未访问或修改活动用户数据库；P0-C 生产迁移门禁仍未全部通过。
 
 ### 12.9 第九批实施记录：COMMIT 失败回滚与连接收尾隔离（2026-10-22）
 
-本批发现并修复真实事务泄漏，不是单纯增加测试。原 `finish_write()` 在业务语句成功后执行 `COMMIT`，提交报错即直接返回；但 SQLite 的延迟外键等提交错误会保留事务。当前使用裸 SQL `BEGIN IMMEDIATE`，未建立 SQLx `Transaction` RAII 对象，不能假设池连接归还时会自动回滚。新增三个回归首先在原实现上失败：提交被拒后，同一个池连接仍能读到未提交的 Run；事务内已经淘汰的旧大结果也暂时不可重放。这证明失败请求的中间状态可能泄漏给后续请求。
+本批发现并修复真实事务泄漏，不是单纯增加测试。原 `finish_write()` 在业务语句成功后执行 `COMMIT`，提交报错即直接返回；但旧版数据库的延迟外键等提交错误会保留事务。当前使用裸 SQL 旧版写事务，未建立 SQLx `Transaction` RAII 对象，不能假设池连接归还时会自动回滚。新增三个回归首先在原实现上失败：提交被拒后，同一个池连接仍能读到未提交的 Run；事务内已经淘汰的旧大结果也暂时不可重放。这证明失败请求的中间状态可能泄漏给后续请求。
 
 已实施：
 
 - 将写事务辅助逻辑集中到 `transaction.rs`。业务成功且 COMMIT 确认成功才返回结果；COMMIT 失败与业务失败都执行 ROLLBACK，始终返回原始业务/提交错误，不用清理错误覆盖原错误分类与信息。不自动换 key、不自动重新执行外部副作用，也不将提交失败当作确定的“未执行”。
 - 收尾函数显式接收池连接，并以同步析构守卫保护 COMMIT/ROLLBACK 的异步等待。只有确认提交或回滚完成才允许该句柄继续回池；回滚失败或收尾 future 被取消时标记 `close_on_drop`，连接释放后关闭而非复用，由连接池按原上限补建。正常提交/回滚不关闭健康句柄，避免给普通业务拒绝增加连接重建开销。
-- 守卫不伪造取消的事务语义：SQLite 后台线程可能在调用方取消后继续完成 COMMIT。测试用真实 SQLite commit hook 暂停后台线程，先取消 Rust future，再允许 SQLite 提交，确认提交数据保留但原句柄不被复用。调用方仍须使用原命令 key 重试/对账，不能因取消另起一次操作。
+- 守卫不伪造取消的事务语义：旧版数据库后台线程可能在调用方取消后继续完成 COMMIT。测试用真实旧版数据库 commit hook 暂停后台线程，先取消 Rust future，再允许旧版数据库提交，确认提交数据保留但原句柄不被复用。调用方仍须使用原命令 key 重试/对账，不能因取消另起一次操作。
 
-验证：新增 7 项回归，覆盖 inline/引用大结果在真实 COMMIT 失败时的 Run/事件/正文/身份/计数整体回滚、用原 key 成功重试且只产生一份事件、恢复被淘汰的大结果与用量、健康提交/回滚保留同一连接、真实 SQLite progress interruption 导致清理失败时保留原业务错误并更换连接，以及 COMMIT/ROLLBACK 执行期间取消等待。单连接内存池证明读到的是原句柄的状态；单连接临时文件池配合 TEMP 表证明失败/取消后的物理句柄确实被替换，并确认已提交基线仍在、下一事务能启动。
+验证：新增 7 项回归，覆盖 inline/引用大结果在真实 COMMIT 失败时的 Run/事件/正文/身份/计数整体回滚、用原 key 成功重试且只产生一份事件、恢复被淘汰的大结果与用量、健康提交/回滚保留同一连接、真实旧版数据库 progress interruption 导致清理失败时保留原业务错误并更换连接，以及 COMMIT/ROLLBACK 执行期间取消等待。单连接内存池证明读到的是原句柄的状态；单连接临时文件池配合 TEMP 表证明失败/取消后的物理句柄确实被替换，并确认已提交基线仍在、下一事务能启动。
 
 全量结果：存储层 189 项、Runtime 62 项、协议 37 项、Host 库 112 项、Host 可执行入口 11 项、Host 子进程集成 4 项及 Profiles 59 项，共 474 项通过，无忽略或排除；存储层、Runtime、Host 与 Profiles 全目标严格 Clippy、正常非测试 Host `cargo check`、本批文件格式检查和 `git diff --check` 通过。定向复验：`cargo test --locked -p chatos_client_storage transaction_tests`。
 
-边界：守卫从进入 `finish_write()` 才开始保护；BEGIN 等待或业务 future 在调用收尾前被取消的完整事务生命周期治理仍待补齐，不能宣称所有取消路径都已安全。关闭不确定句柄不等于回滚已提交数据，也不保证外部文件/provider 副作用回滚。本批使用延迟外键与 SQLite 回调在临时库中制造真实错误/等待，不等于真实 ENOSPC、掉电或生产大库验收；异步关闭与补建的压力/资源指标仍需 Release 测量。未改 Schema v37、wire 协议或 Swift，未安装/重启 App、未访问活动用户数据库，P0-C 生产门禁仍未全部通过。
+边界：守卫从进入 `finish_write()` 才开始保护；BEGIN 等待或业务 future 在调用收尾前被取消的完整事务生命周期治理仍待补齐，不能宣称所有取消路径都已安全。关闭不确定句柄不等于回滚已提交数据，也不保证外部文件/provider 副作用回滚。本批使用延迟外键与旧版数据库回调在临时库中制造真实错误/等待，不等于真实 ENOSPC、掉电或生产大库验收；异步关闭与补建的压力/资源指标仍需 Release 测量。未改 Schema v37、wire 协议或 Swift，未安装/重启 App、未访问活动用户数据库，P0-C 生产门禁仍未全部通过。
 
 ### 12.10 第十批实施记录：写事务全生命周期取消保护（2026-10-22）
 
-本批补齐 12.9 明确保留的 BEGIN/业务阶段缺口。四个新回归先在旧实现上失败：BEGIN 执行中取消、业务 SQL 执行中取消、业务已写完但未进入收尾时取消，以及业务 panic unwind，都会让原池连接未经清理就复用。此前收尾守卫尚未创建，不能保护这些窗口；SQLite 工作线程还可能在 Rust future 消失后继续执行语句。
+本批补齐 12.9 明确保留的 BEGIN/业务阶段缺口。四个新回归先在旧实现上失败：BEGIN 执行中取消、业务 SQL 执行中取消、业务已写完但未进入收尾时取消，以及业务 panic unwind，都会让原池连接未经清理就复用。此前收尾守卫尚未创建，不能保护这些窗口；旧版数据库的工作线程还可能在 Rust future 消失后继续执行语句。
 
 已实施：
 
 - 引入拥有池连接的 `WriteConnection`，所有现有生产写入口和逐版本迁移统一经 `acquire_write()` 获取。`begin_immediate()` 与 `finish_write()` 的参数类型要求该守卫，裸池连接无法直接传给这两个入口；普通只读路径仍沿用原连接池。BEGIN 派发之前就标记待清理，不能等到 BEGIN 返回成功后再开始保护。
-- BEGIN/业务阶段取消、panic unwind 或提前返回时，守卫将连接连同原 pool permit 交给独立回滚任务；permit 在回滚确认前保持占用。回滚排在同一 SQLite 线程已经派发的语句之后，确认成功才允许句柄回池，不向后来请求暴露待清理状态。不靠立即关闭健康的单连接内存库来通过测试，正常取消回滚后其既有 Schema 与已提交数据仍保留。
+- BEGIN/业务阶段取消、panic unwind 或提前返回时，守卫将连接连同原 pool permit 交给独立回滚任务；permit 在回滚确认前保持占用。回滚排在同一旧版数据库线程已经派发的语句之后，确认成功才允许句柄回池，不向后来请求暴露待清理状态。不靠立即关闭健康的单连接内存库来通过测试，正常取消回滚后其既有 Schema 与已提交数据仍保留。
 - 回滚任务进入执行前就持有失败即关闭的所有权守卫，且由消费整个守卫的 future 承载；即使 future 从未轮询便被丢弃、执行中被取消或真实回滚报错，也关闭句柄而非回池。保存原 Tokio runtime handle，析构发生在 runtime enter 范围外时仍能正确调度清理/释放；显式声明 `rt` 依赖，不靠其他包合并特性。
-- 正常显式提交/回滚仍直接完成，不为每次业务写新增后台任务。12.9 的更严格收尾策略保留：COMMIT/ROLLBACK 等待被取消或清理失败时直接退休句柄，不能因为 SQLite 最终可能提交成功就猜测结果。调用方仍使用原 key 重试/对账，不把取消转成另一份副作用。
+- 正常显式提交/回滚仍直接完成，不为每次业务写新增后台任务。12.9 的更严格收尾策略保留：COMMIT/ROLLBACK 等待被取消或清理失败时直接退休句柄，不能因为旧版数据库最终可能提交成功就猜测结果。调用方仍使用原 key 重试/对账，不把取消转成另一份副作用。
 
-验证：新增 10 项回归，覆盖上述四个复现窗口、内存库取消后的已提交基线、绕过显式收尾的提前错误、后台回滚实际中断、清理 future 未轮询被丢弃、清理执行中取消，以及 runtime enter 范围外析构。单连接临时库用 TEMP 表验证成功回滚后健康句柄可复用、异常清理后确实换句柄；SQLite 回调在真实执行期间阻塞，先等待 Rust 任务取消完成再释放后台线程，并检查清理期间 permit 不可重新领取。业务取消还验证 Run 版本、Event、长期身份、大正文、用量共同回滚，未提交的原 key 可以正常重试。原迁移 SIGKILL、提交失败及收尾取消回归继续保留。
+验证：新增 10 项回归，覆盖上述四个复现窗口、内存库取消后的已提交基线、绕过显式收尾的提前错误、后台回滚实际中断、清理 future 未轮询被丢弃、清理执行中取消，以及 runtime enter 范围外析构。单连接临时库用 TEMP 表验证成功回滚后健康句柄可复用、异常清理后确实换句柄；旧版数据库回调在真实执行期间阻塞，先等待 Rust 任务取消完成再释放后台线程，并检查清理期间 permit 不可重新领取。业务取消还验证 Run 版本、Event、长期身份、大正文、用量共同回滚，未提交的原 key 可以正常重试。原迁移 SIGKILL、提交失败及收尾取消回归继续保留。
 
 全量结果：存储层 199 项、Runtime 62 项、协议 37 项、Host 库 112 项、Host 可执行入口 11 项、Host 子进程集成 4 项及 Profiles 59 项，共 484 项通过，无忽略或排除。存储层、Runtime、Host 与 Profiles 全目标严格 Clippy、非测试存储包/Host `cargo check`、本批文件格式检查及 `git diff --check` 通过。可执行 `cargo test --locked -p chatos_client_storage transaction` 复验事务相关场景；该筛选也包含两项原有事务/并发读取回归，不将筛选总数当新增测试数。
 
-边界：这是本地 SQLite 写连接状态隔离与回收，不是立即中断 SQLite 工作线程的硬时限；慢语句仍可能延迟回滚和释放 permit，取消风暴、长查询、关闭时资源回收及 Release 指标仍需测量。panic 用例为 unwind，不是 panic=abort、系统掉电或实际 App 退出验收。测试覆盖的是清理任务被丢弃的机制，不声称所有真实 Host 关闭窗口已验证。若清理失败必须关闭唯一 `:memory:` 连接，内存库本身不具备跨连接恢复能力；本批验证其成功回滚路径，生产 Host 使用文件库。SQLite 回滚不撤销已发生的文件/provider 副作用，外部一致性仍按 outbox/对账协议治理。新增手写裸事务若绕过这两个受类型约束的入口，仍须另行审查。未改 Schema v37、wire 或 Swift，未安装/重启 App、未访问活动用户库；真实 ENOSPC、生产大库、掉电、在线维护与 Release 门禁仍待完成。
+历史回归覆盖了事务取消、回滚和连接回收。慢语句会延迟资源释放，取消数据库操作也无法撤销已经执行的文件和外部服务操作。断电、进程崩溃与真实设备故障需要独立验证。
 
 ### 12.11 第十一批实施记录：Release 构建证据与固定工程基准入口（2026-10-22）
 
@@ -921,11 +923,11 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 此前脚本回归 23 项通过，覆盖源码/index/资源变化、dirty 分类、元数据不符、dSYM UUID 对应、缺失/重复/畸形测量、原始样本分位数和失败/超时留证；收紧 arm64-only 后补充拒绝 Intel/未知硬件及三个 shell 入口提前拒绝的回归，统一用系统原生 Python 复验。实际三轮基准及完整打包链路尚未通过；不能用这些工具回归宣称 P0-A 已验收。
 
-剩余 P0-A：固定干净实施提交、正式数据集与导航脚本、页面/IPC/SQLite/内存 signpost/trace、同机基线与候选对照。当前工作区未提交，不自动提交、清理或安装 App；正式发布基线仍不能建立。后续依次推进 Story 崩溃/状态域、统一 Governor 与媒体文件化，再按前置门槛决定 Worker；其余阶段和生产数据库门禁未因本批工具落地而完成。
+剩余 P0-A：固定干净实施提交、正式数据集与导航脚本、页面/IPC/旧版数据库/内存 signpost/trace、同机基线与候选对照。当前工作区未提交，不自动提交、清理或安装 App；正式发布基线仍不能建立。后续依次推进 Story 崩溃/状态域、统一 Governor 与媒体文件化，再按前置门槛决定 Worker；其余阶段和生产数据库门禁未因本批工具落地而完成。
 
 ### 12.12 第十二批实施记录：Host/Swift Agent 共享预算与 claim 前准入（2026-10-22）
 
-本批纠正实施重心长期停留在 SQLite 边界的问题，开始推进 P0-D。此前 App 为 Rust Host 单独按逻辑处理器一半配置 1–16 个 work item，而 Swift Agent 的 `batchSize = 64` 会先 claim 一轮 work、再为每项创建无独立上限的 Task；两个局部默认值可能相乘争抢 CPU、内存带宽和磁盘，且提前 claim 的工作可能在等待执行时消耗 lease。
+本批纠正实施重心长期停留在旧版数据库边界的问题，开始推进 P0-D。此前 App 为 Rust Host 单独按逻辑处理器一半配置 1–16 个 work item，而 Swift Agent 的 `batchSize = 64` 会先 claim 一轮 work、再为每项创建无独立上限的 Task；两个局部默认值可能相乘争抢 CPU、内存带宽和磁盘，且提前 claim 的工作可能在等待执行时消耗 lease。
 
 已实施：
 
@@ -950,7 +952,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 | Store 打开 | 1.356 ms | 4.410 ms |
 | 空闲 account drain | 0.224 ms | 0.562 ms |
 
-三轮空闲 heartbeat/account drain 的 SQLite change 数均为 0。证据位于本地 ignored 目录 `clients/macos/.build/performance/store-release-9zb5yb7d/`，manifest 状态为 `completed`、`performance_acceptance` 为 `not-evaluated`，`source_input_sha256` 为 `5802dfb6c50b001bf5760d272e5723c5b6b05fdcb7c11f8b45ae9522d0f1e027`；该路径可用于本工作区复核，不是应提交或长期归档的位置。采集完成后的本文记录和两处 Protocol Clippy 清理不属于该输入摘要。以上只证明合成存储热路径，不替代同机候选/基线对照、真实 App 导航、Host + Agent + Media 组合负载、内存/能耗 trace、干净打包或发布 SLO。
+三轮空闲 heartbeat/account drain 的旧版数据库 change 数均为 0。证据位于本地 ignored 目录 `clients/macos/.build/performance/store-release-9zb5yb7d/`，manifest 状态为 `completed`、`performance_acceptance` 为 `not-evaluated`，`source_input_sha256` 为 `5802dfb6c50b001bf5760d272e5723c5b6b05fdcb7c11f8b45ae9522d0f1e027`；该路径可用于本工作区复核，不是应提交或长期归档的位置。采集完成后的本文记录和两处 Protocol Clippy 清理不属于该输入摘要。以上只证明合成存储热路径，不替代同机候选/基线对照、真实 App 导航、Host + Agent + Media 组合负载、内存/能耗 trace、干净打包或发布 SLO。
 
 ### 12.13 第十三批实施记录：Story 高频状态域与进度写放大收敛（2026-10-22）
 
@@ -1672,7 +1674,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 已实施：
 
-- `SQLiteAgentGroupChatStore.messageAttachment` 在生产 `AgentArtifactFileServing` 可用时只请求 owner 与 artifact ID 绑定的受控文件引用，不再调用 `read`；不具备文件能力的内存/兼容实现仍保留原有有界 `Data` 后备，不改变协议抽象和既有测试替身。
+- `群聊存储.messageAttachment` 在生产 `AgentArtifactFileServing` 可用时只请求 owner 与 artifact ID 绑定的受控文件引用，不再调用 `read`；不具备文件能力的内存/兼容实现仍保留原有有界 `Data` 后备，不改变协议抽象和既有测试替身。
 - 新增 `AgentArtifactFileRestorer`，把恢复 I/O 放到可取消的 utility detached task；严格复验文件引用与消息记录的 size、SHA-256 和 2 MiB 文档上限，以 `O_NOFOLLOW | O_CLOEXEC` 打开 Host-owned 源文件，并要求 descriptor 指向精确尺寸的普通文件。
 - 恢复使用固定 256 KiB 缓冲分块读取、增量 SHA-256 和完整短写/`EINTR` 处理；目标目录执行容量门禁，在同目录创建 `0600`、`O_EXCL | O_NOFOLLOW` 临时文件，写完 `fsync`，仅在摘要及源 descriptor 的 device/inode/size/mtime/ctime 前后复查全部通过后才用 `rename(2)` 原子安装。
 - Host-owned artifact 源始终保留；摘要不符、引用元数据不符、符号链接、短读、并发改写或取消均不安装附件并清理临时文件。文件型服务失败不会静默降级到完整 `Data` 下载，避免安全校验失败重新引入内存峰值或绕过路径约束。
@@ -1716,7 +1718,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 ### 12.62 第六十二批实施记录：Agent Artifact 上传读取脱离 Store actor（2026-10-23）
 
-本批处理 Agent Artifact 创建侧在进入 Host IPC 前的本地文件读取。`claimNextAgentArtifactStorage` 原先在 SQLite Store actor 内同步读取最多 2 MiB 附件并整块计算 SHA-256；协调器每轮最多连续领取 8 份文档，期间同一 actor 上的房间、消息和附件查询都必须等待。该路径还通过 `try?` 吞掉取消，把用户退出/任务取消误记为“本地文档完整性失败”并进入失败退避。
+本批处理 Agent Artifact 创建侧在进入 Host IPC 前的本地文件读取。`claimNextAgentArtifactStorage` 原先在旧版数据库 Store actor 内同步读取最多 2 MiB 附件并整块计算 SHA-256；协调器每轮最多连续领取 8 份文档，期间同一 actor 上的房间、消息和附件查询都必须等待。该路径还通过 `try?` 吞掉取消，把用户退出/任务取消误记为“本地文档完整性失败”并进入失败退避。
 
 已实施：
 
@@ -1738,7 +1740,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 - `AgentArtifactWriteRequest` 改为只持有受控源文件 URL、精确大小、SHA-256 和幂等键；领取队列不再读取正文。`NativeLocalAgentArtifactClient` 在 utility detached task 中以固定 256 KiB 缓冲、`O_NOFOLLOW | O_CLOEXEC`、descriptor 前后身份复验、增量摘要、短读/短写/`EINTR`、取消和 `fsync` 把源文件发布到数据库旁的私有 `.artifact-staging` 根，文件与目录权限分别为 `0600/0700`。
 - IPC `create_artifact` 不再携带 `data_base64` 或任意绝对路径，只传 lowercase UUID staging token、大小、SHA-256 与原有 owner/名称/MIME/幂等键。App 在请求成功、失败或取消后都尝试清理 token 文件；Host 进程启动时只回收名称严格匹配且超过 24 小时的普通 staging 文件，未知项和 symlink 保留，避免误删。
-- Host 从配置数据库路径独立派生同一个 staging 根；协议层限制 token 语法和 2 MiB 大小，存储层再在该根下构造单文件名，以 `O_NOFOLLOW` 打开并要求普通文件、单硬链接、私有权限、精确大小、稳定 device/inode/size/mtime/ctime。正文使用固定缓冲增量校验 SHA-256 与 UTF-8，不聚合 `Vec<u8>`；校验完成后先移动为 artifact 根内隐藏 import 文件，再在短 SQLite 写事务中原子发布最终文件和元数据。
+- Host 从配置数据库路径独立派生同一个 staging 根；协议层限制 token 语法和 2 MiB 大小，存储层再在该根下构造单文件名，以 `O_NOFOLLOW` 打开并要求普通文件、单硬链接、私有权限、精确大小、稳定 device/inode/size/mtime/ctime。正文使用固定缓冲增量校验 SHA-256 与 UTF-8，不聚合 `Vec<u8>`；校验完成后先移动为 artifact 根内隐藏 import 文件，再在短旧库写事务中原子发布最终文件和元数据。
 - command receipt 与 artifact 幂等键都在读取 staging 前预检，并在短事务内再次复验；响应丢失重放不要求已被消费的 token 仍存在，并发同幂等键只发布一个 artifact。校验失败、事务失败和竞争输家会清理隐藏 import，数据库不会引用未验证或半发布文件。
 - Local Agent Host 协议升级到 v46；Rust、Swift 与 Windows React 的常量、共享 fixture 和契约测试同步迁移。新增回归覆盖多分块 staging、权限、摘要失败无残留、symlink 拒绝、IPC 不含 Base64、Host 摘要/symlink 双重拒绝、逻辑幂等重放，以及 24 小时崩溃遗留只清理受控名称。
 
@@ -1973,12 +1975,12 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 - manager/executor 的 running 唯一索引与 pending claim 改为 `(owner_user_id, room_id, target_agent_id)` 范围；Schema migration 33 在单个 immediate transaction 内替换旧索引。同一房间内同一 Agent 仍各自保持 manager/executor 单通道，不同房间不再互相占用通道。
 - Todo executor 的占用范围缩小到 `team_room_id`。调度状态可以同时报告某团队中正在运行的 Todo 和另一团队可独立启动的 ready Todo；manager 在仍有可启动工作时继续调用 `todo_start_next`，而不是被全账户 busy 状态提前结束。
-- 删除覆盖整个模型 Run 生命周期的 account drain lease。并发 drain 依靠 SQLite 原子 claim、room-scoped 唯一索引、进程内 active-delivery registry 和共享 execution governor 防止重复；后到的独立任务可以使用剩余额度立即领取和执行。
+- 删除覆盖整个模型 Run 生命周期的 account drain lease。并发 drain 依靠旧版数据库原子 claim、room-scoped 唯一索引、进程内 active-delivery registry 和共享 execution governor 防止重复；后到的独立任务可以使用剩余额度立即领取和执行。
 - 账户队列改为按 Agent round-robin 多轮领取：同一 Agent 可以在不同房间领取多个独立任务，但每轮先给其他 Agent 领取机会，避免单个 Agent 抢完全部 permit。共享 Governor 的默认总并发上限仍为 2，不把“可并行”误解为无限制并发。
 
 验证：Debug 与原生 arm64 Release 的针对性矩阵各 34 项全部通过，包括调度器 23 项、聊天工具 9 项及 Todo schedule/migration 2 项；Release 使用 `warnings-as-errors` 优化编译。新增回归证明同一 Agent 可跨项目会话与私聊达到并发 2、可跨两个项目团队并发执行 Todo、后创建的项目 B executor 能在项目 A executor 尚未释放时启动并完成；同时验证同一房间仍严格串行、并发 drain 不重复领取、全局执行额度不被突破，以及取消、恢复、manager/executor fast lane 语义不回退。测试仅使用独立临时数据库，不启动或安装正式 App，不访问活动用户数据库。
 
-边界：本里程碑消除了已确认的跨会话软件锁与数据库 lane 阻塞，但 Agent 模型 Run 仍执行在主 App 进程内；等待、崩溃、CPU/内存失控和进程级取消尚未形成每任务故障边界。用户已明确要求所有可并行任务拥有独立进程，因此 Agent Runtime 进程化现在是后续硬性里程碑，不再仅由旧方案中的性能阈值决定。下一阶段必须保持 Store 单一写所有者，由主 App 调度并通过版本化 IPC 启动每 Run worker；worker 不直接并发写共享 SQLite，并需补齐独立取消/超时、资源额度、durable checkpoint、工具代理、副作用 fencing、崩溃回收和真实多任务压力门禁。
+边界：本里程碑消除了已确认的跨会话软件锁与数据库 lane 阻塞，但 Agent 模型 Run 仍执行在主 App 进程内；等待、崩溃、CPU/内存失控和进程级取消尚未形成每任务故障边界。用户已明确要求所有可并行任务拥有独立进程，因此 Agent Runtime 进程化现在是后续硬性里程碑，不再仅由旧方案中的性能阈值决定。下一阶段必须保持 Store 单一写所有者，由主 App 调度并通过版本化 IPC 启动每 Run worker；worker 不直接并发写共享旧版数据库，并需补齐独立取消/超时、资源额度、durable checkpoint、工具代理、副作用 fencing、崩溃回收和真实多任务压力门禁。
 
 ### 12.79 第八完整里程碑：Agent Run 一任务一 Worker 进程（2026-10-23）
 
@@ -1987,7 +1989,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 已实施：
 
 - 新增 `ChatOSAgentWorkerProtocol` v1、`ChatOSAgentWorker` 和 `AgentWorkerProcessClient`。握手绑定 parent PID、Run UUID、随机 nonce 和协议区间；单条 NDJSON 消息硬限制 64 MiB，未知顺序、错误 Run/scope、协议不兼容或无父进程启动均 fail closed。
-- Worker 独占 `AgentRuntime` 的模型/工具循环、检查点状态转换、重试/无进展计数和 Run 总时限；每次模型、工具、完成校验、Memory compose/sync 与 checkpoint record 通过父进程 capability 代理。App 只保留数据库、凭据、Memory 和工具授权的单一所有权，Worker 不打开也不写共享 SQLite。
+- Worker 独占 `AgentRuntime` 的模型/工具循环、检查点状态转换、重试/无进展计数和 Run 总时限；每次模型、工具、完成校验、Memory compose/sync 与 checkpoint record 通过父进程 capability 代理。App 只保留数据库、凭据、Memory 和工具授权的单一所有权，Worker 不打开也不写共享旧版数据库。
 - 生产 `AppModel` 显式注入进程执行器；没有“Worker 找不到就静默退回主进程”的生产 fallback。测试仍可注入 in-process `AgentRuntime`，但不改变已打包 App 的进程边界。
 - 取消或墙钟超时立即终止所属 Worker；两秒后仍未退出会升级 `SIGKILL`。Worker 同时监视父 PID，App 退出后自行终止，不能成为孤儿常驻进程。
 - checkpoint 在每个模型/工具边界仍由 App 原子持久化。若 Worker 在 `inFlightCallID` 清除前中断，Run 转为 `needsReview`，Todo 进入 blocked，不能把结果未知的写入/计费工具自动重放；没有 in-flight 副作用的故障按普通失败处理。
@@ -2005,7 +2007,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 
 - `ChatOSAgentWorkerProtocol` 升至 v2，Start capability 可携带严格类型化的 Responses 配置。旧 v1 App/Worker 与 v2 版本区间不重叠时 fail closed，不允许静默退回主进程模型调用。
 - App 仍从当前账户会话读取模型配置并决定是否授权；只有生产 `URLSessionHTTPTransport` 路径生成 Worker 配置，注入测试 transport 和其他未声明可迁移的模型继续走显式 callback，不猜测任意闭包可以跨进程序列化。
-- endpoint、model、推理参数、输出预算、prompt cache key 与上游 key 仅经继承匿名 pipe 交付给单 Run Worker，不进入 argv、环境变量、checkpoint、日志或 build manifest。Worker 不获得账户 API client、SQLite 路径或任意配置查询能力。
+- endpoint、model、推理参数、输出预算、prompt cache key 与上游 key 仅经继承匿名 pipe 交付给单 Run Worker，不进入 argv、环境变量、checkpoint、日志或 build manifest。Worker 不获得账户 API client、旧版数据库路径或任意配置查询能力。
 - 凭据交付前、每次 provider 请求前和响应完成后均由 App 对原 authentication session 做授权检查。账户切换后的 provider 结果会在进入 durable checkpoint 或工具调用前被拒绝；取消仍只终止所属 Worker 和它拥有的 URLSession。
 - Worker 本地直接产生模型流活动和解析状态，不再让每个 SSE 事件在 App 与 Worker 之间往返。工具、Memory 与 checkpoint 仍走父进程 capability，保持单一数据库写所有者和已有副作用 fencing。
 
@@ -2536,7 +2538,7 @@ Schema 升至 v37。序列化后 UTF-8 JSON 正文 **不超过 512 KiB（含等�
 已实施：
 
 - model 与 tool scheduler 共用进程内 claim activity tracker；只有成功取得 durable claim 后才计入 active，guard 覆盖正常提交、执行错误、取消、lease 丢失和提前返回，任一路径离开 `run_once` 都会归还，不把短暂的数据库探测冒充长期占用。
-- Host 从同一 SQLite 事实源只读统计当前 owner 的 queued/model-ready/continuation-ready/到期 retry Run、尚未 materialize 的 ready Task，以及符合内置 tool scheduler 名称与 execution-route 过滤器的 pending Tool。追加要求 review/hold、未到计划时间、待批准和 platform-owned Tool 不计入 Host ready queue。
+- Host 从同一旧版数据库事实源只读统计当前 owner 的 queued/model-ready/continuation-ready/到期 retry Run、尚未 materialize 的 ready Task，以及符合内置 tool scheduler 名称与 execution-route 过滤器的 pending Tool。追加要求 review/hold、未到计划时间、待批准和 platform-owned Tool 不计入 Host ready queue。
 - Local Agent Host 协议升级到 v47；Health 增加最大 worker 数、active、idle 和 queued-ready 数，Rust、Swift、Windows、TypeScript Zod 与共享 fixture 同步迁移。macOS 和 Windows 启动握手都校验 `active + idle == maximum`，旧 Helper 不会被新版客户端误接纳。
 - macOS `NativeLocalAgentHostLifecycle.resourceSnapshot()` 只观察已运行的同一进程 identity；Host 未启动或观测失败返回 unknown，不触发启动或恢复，也不影响正常任务 IPC。`NativeClientMachineResourceSnapshotProvider` 取得 v47 数据后把 Host 从 `configuredLimitOnly` 提升为 `exact`，否则保持未知而非伪造为零。
 - 新增真实 claim 边界回归：两个 Host worker 同时执行两个不同 conversation 的阻塞 Run，第三个 Run 保持 durable-ready 队列；Health 必须报告 `maximum=2 / active=2 / idle=0 / queued=1`。该用例直接证明一个长会话不会占住整个 Host，且排队发生在第三个任务领取 lease 之前。
@@ -2613,17 +2615,17 @@ Code Read Worker 协议升至 v3；Agent 默认项目目录创建现在接收 Wo
 
 ### 12.117 第四十九完整里程碑：Agent/存储强杀分类与隔离熔断（2026-10-26）
 
-本里程碑把 Agent 恢复与 SQLite 不确定提交窗口统一收敛为代码级三分类，不再由不同调用方自行猜测。`ready`、尚无 `inFlightCallID` 的 `running` 以及仅因 Memory 暂不可用/同步结果不确定而暂停的 checkpoint 是“安全重试”；已经持久化 `inFlightCallID` 或 `needsReview` 的 checkpoint 是“待对账”，恢复扫描直接持久化 `needsReview`，不再启动新 Worker；其他不可恢复终态是“明确失败”。工具开始前被杀可继续，工具开始标记已提交但结果未确认时绝不自动重放，已提交 receipt/checkpoint 则继续依靠稳定 call ID 与本地防重结果恢复。
+本里程碑把 Agent 恢复与旧版数据库不确定提交窗口统一收敛为代码级三分类，不再由不同调用方自行猜测。`ready`、尚无 `inFlightCallID` 的 `running` 以及仅因 Memory 暂不可用/同步结果不确定而暂停的 checkpoint 是“安全重试”；已经持久化 `inFlightCallID` 或 `needsReview` 的 checkpoint 是“待对账”，恢复扫描直接持久化 `needsReview`，不再启动新 Worker；其他不可恢复终态是“明确失败”。工具开始前被杀可继续，工具开始标记已提交但结果未确认时绝不自动重放，已提交 receipt/checkpoint 则继续依靠稳定 call ID 与本地防重结果恢复。
 
 自动恢复现在在启动 Worker 前为该 Run 持久化 `automatic_recovery_started`。同一 Run 连续三次在自动恢复中终止后写入 `automatic_recovery_circuit_open`，只失败该 Delivery/Todo 并通知其管理链；Human 显式 retry 是计数边界。该计数不放在 `AgentWorkerProcessClient` 全局状态中，因此一个坏任务不会 quarantine 其他会话、Agent、项目或账户。恢复滚动窗口也不再因为一个独立 Run 返回 suspended/needs-review/局部熔断而停止后续调度，保留共享资源额度但消除故障传播。
 
-存储层的真实子进程 SIGKILL 矩阵新增四个不确定窗口：SQLite commit hook 内部、COMMIT 已返回但业务调用方尚未收到确认、`VACUUM INTO` progress handler 内部、主库 `VACUUM` progress handler 内部。停点先同步发布带 PID 的 marker，再由父进程发送真实 SIGKILL；所有注入仍限定在 `#[cfg(all(test, unix))]`，正常 Host/Release 不读取环境变量或安装 hook。业务 COMMIT 强杀后允许完整旧状态或完整新状态，随后用同一 idempotency key 重试并精确验证 Run/Event 只有一份；两类 VACUUM 强杀后重开执行完整 integrity/foreign-key 检查，原业务行必须保留，迁移备份内部强杀只留下明确 `.incomplete` 文件，不能冒充可恢复快照。
+旧版存储回归使用真实子进程覆盖提交期间、提交结果返回前、备份期间和压缩期间的中断。父进程等待子进程到达指定停点，再终止进程并复查恢复状态。
 
-Agent 侧继续保留此前 13 项真实 Worker 进程用例，覆盖凭据授权、provider 网络、写工具 IPC、账户切换、取消、资源超限、独立 Run 与 16 Worker 并行；本批新增 scheduler 的三分类、局部熔断和“熔断 Run 不阻塞后续独立 Run”回归。SQLite 新停点与原 12 个迁移停点共同证明进程强杀后只有安全重试、明确失败或待对账三种结果，不存在自动重复外部副作用、跨账户落盘或静默丢失已提交业务行。
+Agent 侧继续保留此前 13 项真实 Worker 进程用例，覆盖凭据授权、provider 网络、写工具 IPC、账户切换、取消、资源超限、独立 Run 与 16 Worker 并行；本批新增 scheduler 的三分类、局部熔断和“熔断 Run 不阻塞后续独立 Run”回归。存储新停点与原 12 个迁移停点共同证明进程强杀后只有安全重试、明确失败或待对账三种结果，不存在自动重复外部副作用、跨账户落盘或静默丢失已提交业务行。
 
 验收：存储包 209 项全量测试通过，其中真实子进程强杀矩阵 16 个父级场景全部使用 signal 9；Scheduler 32 项通过；13 项 Agent Worker 真实进程集成测试在显式绑定 Debug Worker 后 0 跳过通过。存储包 all-targets 严格 Clippy、macOS 全优化依赖图 Release `warnings-as-errors`、Rust 格式与 `git diff --check` 均通过。
 
-边界：SIGKILL 进程测试不是断电/控制器缓存持久性证明；真实 ENOSPC、只读卷、移动盘拔出、睡眠和 SSH 断网属于 12.118。VACUUM 测试使用 SQLite progress/commit hook 锁定真实引擎执行窗口，但不穷举每个底层 sector 写入顺序。8 小时组合崩溃风暴与长期资源曲线仍属于 12.119。本阶段没有停止、替换、启动、打包或安装当前 ChatOS，也没有访问活动用户数据库。
+历史停点实验只验证进程中断。断电、磁盘空间耗尽、只读卷、移动盘拔出、睡眠和 SSH 断网需要独立验收。
 
 ### 12.118 第五十完整里程碑：外部卷、SSH 与不可确认提交门禁（2026-10-26）
 
@@ -2679,7 +2681,7 @@ Agent Worker 父进程读端从不可取消的 `getline` 改为独立 descriptor
 
 隔离负载现在同时执行：一 Run 一 `ChatOSAgentWorker`，父进程以 750 ms 可配置模型等待模拟真实 provider 延迟；`ChatOSMediaWorker` 对确定性的 2048×2048 BMP 做真实解码与 PNG 归一化；Plugin 通过正式安装完整性校验、Seatbelt、进程组登记、loopback 健康检查和停止协议启动本地 HTTP Runtime。三条路径分别记录 completion/failure，Plugin 在 App 终止路径另有同步进程组清理，不读取真实账户、已安装 Plugin 或活动数据库。
 
-提交 `918eb7f1a` 对应的 clean arm64 Release 短门禁运行 30 秒、0.2 秒采样，共 151 个进程组样本；必需进程实际观测数为 App 151、Host 151、Agent Worker 127、Media Worker 46、Plugin node 151。负载完成 Agent 44 次、Media 134 次、Plugin 324 次，三类失败均为 0；FD 由 92 降至 90，范围 82...97，无单调增长；进程组 physical footprint 从 161,551,784 降至 117,364,112 bytes，峰值 179,476,408 bytes；临时文件数起止均为 29。临时字节净增 1,130,642 bytes，检查确认来自首次启动的 SQLite 与 URL cache WAL 建立，不是 Worker 输出残留，必须由长时 checkpoint 后曲线继续判定。原始证据位于 ignored 的 `clients/macos/.build/performance/soak-output-combined-parent.skTFZl/result/run.json`。
+提交 `918eb7f1a` 对应的 clean arm64 Release 短门禁运行 30 秒、0.2 秒采样，共 151 个进程组样本；必需进程实际观测数为 App 151、Host 151、Agent Worker 127、Media Worker 46、Plugin node 151。负载完成 Agent 44 次、Media 134 次、Plugin 324 次，三类失败均为 0；FD 由 92 降至 90，范围 82...97，无单调增长；进程组 physical footprint 从 161,551,784 降至 117,364,112 bytes，峰值 179,476,408 bytes；临时文件数起止均为 29。临时字节净增 1,130,642 bytes，检查确认来自首次启动的旧版数据库与 URL cache WAL 建立，不是 Worker 输出残留，必须由长时 checkpoint 后曲线继续判定。原始证据位于 ignored 的 `clients/macos/.build/performance/soak-output-combined-parent.skTFZl/result/run.json`。
 
 提交 `35bcf9aac` 又补齐 Plugin 健康失败后的同 Runtime 清理和重启，并在 clean arm64 Release 上轮流 `SIGKILL` Agent Worker 6 次、Media Worker 5 次、Plugin node 6 次。故障后仍完成 Agent 37、Media 130、Plugin 278 次；预期的当前任务基础设施失败分别为 6、5、6，Plugin 恢复 6/6、恢复失败 0。同期 151 个样本中五类必需进程均达到观测门槛；FD 82→86、范围 67...91 且非单调增长，进程组 footprint 净下降 36,633,688 bytes，临时文件数 29→29。原始证据位于 ignored 的 `clients/macos/.build/performance/soak-output-fault-parent.V4Vg3w/result/run.json`。
 
@@ -2766,7 +2768,7 @@ App ZIP 在独立临时目录提交公证，Accepted 后 staple、validate 并�
 | 进度风暴/损坏帧/消费者变慢 | 缓冲有界、终态可查询、长度检查先于分配，主线程不被进度挤占 |
 | 同机伪造命令/越权路径 | 未认证进程、旧 epoch、其他账户、symlink/路径逃逸均拒绝 |
 | 同时启动两份 App/升级交接 | OS 锁与 epoch 保证单一写入者；不抢占仍存活所有者 |
-| SQLite 维护 | 先备份与 integrity check；失败可恢复；活跃任务不被长时间阻塞 |
+| 数据库维护 | 验证一致性备份，复核恢复结果，并限制维护锁的等待时间 |
 | 维护阶段 kill -9/备份盘空间耗尽 | 能恢复已验证数据库；不丢 WAL；不删除唯一可恢复备份。12.8 已覆盖临时 v34 → v37 库的 12 个备份/迁移停点；COMMIT/VACUUM 内部、旧路径压缩、掉电、真实空间耗尽及实际 Host 组合验收仍待完成 |
 | Receipt 保留策略 | 字节预算有效；必要幂等结果仍可重放 |
 | Receipt 淘汰后离线重试/并发同 key | 同 key 不同 fingerprint 拒绝；副作用不重复；过期行为明确 |
@@ -2780,7 +2782,7 @@ Release 验收建议记录：
 - 页面切换到可交互时间；
 - Main Thread hang 次数和最长时间；
 - Host/Worker IPC 请求数、字节数和 p50/p95/p99；
-- SQLite transaction、WAL bytes、freelist 和维护时间；
+- PostgreSQL 事务耗时、WAL 增量、死元组估算与维护时间。
 - SwiftUI body/signpost 次数；
 - 运行中 Task、observer、文件描述符和子进程数量。
 
@@ -2819,7 +2821,7 @@ Release 验收建议记录：
 - Agent 常驻协调器：`clients/macos/Sources/ChatOSApp/AppModelAgentRuntime.swift`
 - 根视图观察边界：`clients/macos/Sources/ChatOSApp/RootView.swift`
 - Agent 团队服务：`clients/macos/Sources/ChatOSConnector/NativeAgentGroupChatService.swift`
-- Agent 团队 Store：`clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- Agent 团队 Store：`clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`
 - Agent 团队 Scheduler：`clients/macos/Sources/ChatOSConnector/LocalAgentGroupChatScheduler*.swift`
 - Agent Run Worker 协议/入口/父进程客户端：`clients/macos/Sources/ChatOSAgentWorkerProtocol/`、`clients/macos/Sources/ChatOSAgentWorker/`、`clients/macos/Sources/ChatOSConnector/AgentWorkerProcessClient.swift`
 - Agent Worker 模型传输 capability：`clients/macos/Sources/ChatOSAgentRuntime/AgentWorkerModelTransport.swift`、`clients/macos/Sources/ChatOSAPI/ChatOSStoryPlanningService.swift`
@@ -2853,7 +2855,7 @@ Release 验收建议记录：
 - 不可变结果引用、共享回收、摘要校验与 v37：`clients/local_agent_host/layers/infrastructure/database/src/receipt_result.rs`
 - inline 边界/引用完整性/事务回收/迁移回滚回归：`clients/local_agent_host/layers/infrastructure/database/src/receipt_result_tests.rs`
 - Receipt 保留策略：`clients/local_agent_host/layers/infrastructure/database/src/schema.rs`
-- SQLite 维护：`clients/local_agent_host/layers/infrastructure/database/src/maintenance.rs`
+- 本地 PostgreSQL 运行时位于 `crates/chatos_desktop_postgres/src/cluster.rs`。
 - 写事务提交/回滚与连接收尾隔离：`clients/local_agent_host/layers/infrastructure/database/src/transaction.rs`
 - 提交失败/清理中断/收尾取消与连接复用回归：`clients/local_agent_host/layers/infrastructure/database/src/transaction_tests.rs`
 - BEGIN/业务取消、panic/提前退出与异步回滚回归：`clients/local_agent_host/layers/infrastructure/database/src/transaction_cancellation_tests.rs`；清理 future 的所有权边界回归另见 `transaction.rs` 的测试模块。
@@ -2909,23 +2911,23 @@ Release 验收建议记录：
 ### 16.4 ADR：v37 数据库内不可变结果引用（实现范围冻结，生产迁移门禁未通过）
 
 - 问题/证据：v36 虽然限制总正文，但单条回执仍可能携带接近 128 MiB 的 JSON；引用可变 Run 的当前值无法满足精确重放。固定摘要应指向原始历史字节，而不能把返回实体最新状态冒充原响应。
-- 备选与选择：选择同一 SQLite 中的内容寻址结果表与显式外键列，超过 512 KiB 才引用，相同字节共享。暂不新增文件 sidecar，以免在尚无 durable 文件所有权/孤儿对账协议时引入跨存储提交窗口；也不把普通业务 JSON 中看似引用的字段当存储格式。该选择提供回执正文隔离和相同结果缓存去重，不承诺已解决不同业务表的重复写入。
+- 备选与选择：选择同一旧版数据库中的内容寻址结果表与显式外键列，超过 512 KiB 才引用，相同字节共享。暂不新增文件 sidecar，以免在尚无 durable 文件所有权/孤儿对账协议时引入跨存储提交窗口；也不把普通业务 JSON 中看似引用的字段当存储格式。该选择提供回执正文隔离和相同结果缓存去重，不承诺已解决不同业务表的重复写入。
 - 所有权/预算：回执持有强引用，最后一个引用删除时同事务回收正文。全库配额按每命令完整逻辑字节保守计费，物理共享不扩大可重放集合。tombstone 继续独立保留；正常淘汰为 `command_replay_expired`，仍被引用但正文缺失或校验失败为不可重试 `storage_corrupt`，两者均不能重新放行副作用。
 - 迁移/失败：v36 → v37 在单事务内逐条转换原始大结果，逻辑字节数保持不变；失败回滚本版本，前序已提交版本不倒退，保留恢复快照。新正文与业务事实同事务，避免文件 rename/数据库提交之间的悬空引用；这不扩展为外部 provider 或文件操作的恰好一次保证。
 - 回滚/门禁：旧包按 Schema 上限拒绝 v37，禁止通过清版本标记、删引用或清身份强行降级。引用格式未改变 wire 协议，但并不代表旧 Host 能读新 Schema；生产迁移仍须独占维护与大库空间/耗时/故障验收。首次大结果写入及重放都需实测，不能用小型正确性回归替代性能结果；证据和限制见 12.6。
 
 ### 16.5 ADR：Host 数据库协作式进程所有权（实现范围冻结，生产迁移门禁未通过）
 
-- 问题/证据：SQLite 写事务锁不覆盖启动备份/迁移/压缩之间的间隙，也不赋予唯一业务调度所有权。生产入口当前仅 Host `main.rs` 打开这份数据库，因而在这里先取得锁可同时保护启动阶段和正常运行，而不把测试用的多连接能力伪装成多 Host 所有权。
+- 问题/证据：旧库写事务锁不覆盖启动备份/迁移/压缩之间的间隙，也不赋予唯一业务调度所有权。生产入口当前仅 Host `main.rs` 打开这份数据库，因而在这里先取得锁可同时保护启动阶段和正常运行，而不把测试用的多连接能力伪装成多 Host 所有权。
 - 选择：采用数据库专属持久 sidecar 上的 OS 非阻塞独占锁，先加锁再创建池，持锁至操作系统销毁进程。获取失败不等待、不接管、不改当前所有者诊断；新 owner 的随机 epoch 在取得锁后产生，仅用于诊断。不以 PID/修改时间/TTL 推断旧执行已经终止，不允许 unlink 锁文件来“解锁”。
-- 路径与生命周期：解析数据库/父目录别名形成共同锁身份，Unix 拒绝硬链接与不安全锁路径；保留 SQLite 配置路径与 Artifact 根目录兼容。进程级静态持有避免异步入口返回时早于后台资源销毁释放所有权，崩溃或 SIGKILL 交给内核释放，不把残留文件当成仍持锁。
+- 路径与生命周期：解析数据库/父目录别名形成共同锁身份，Unix 拒绝硬链接与不安全锁路径；保留旧版数据库配置路径与 Artifact 根目录兼容。进程级静态持有避免异步入口返回时早于后台资源销毁释放所有权，崩溃或 SIGKILL 交给内核释放，不把残留文件当成仍持锁。
 - 兼容/失败：不改变 Schema/wire。新版与新版互斥，旧版与新版不保证互斥；旧 Host 未确认停止就禁止生产升级。持锁路径必须受信且稳定，绕过协议/替换 inode 的写入者不受 advisory lock 强制隔离；当前 epoch 未实现提交 fencing，未来独立维护入口和跨版本交接需遵守同一协议。
 - 门禁：macOS 临时库上的真实子进程测试证明重复启动拒绝、原所有者健康、正常退出/启动失败/空闲强杀后可重开，不证明迁移中途强杀、跨版本 App 双开、磁盘满、Windows 行为或在线维护完成。验证与边界见 12.7；不得据此启用无人值守的活动库治理。
 
 ### 16.6 ADR：Agent Run Worker 单一数据所有者与 capability 代理
 
 - 问题/选择：跨会话 lane 并行只能解决软件锁等待，不能阻止一个 Agent 状态机崩溃或卡死影响主 App。生产调度器因此为每个 manager/executor Run 启动一个短生命周期 Worker，而不是为账户、Agent 或会话复用常驻进程。
-- 数据所有权：SQLite、Delivery/Todo claim、Memory 服务、持久模型配置来源和工具授权只存在于 App；Worker 不接收数据库路径。v2 仅在 App 重新验证账户 session 后经继承 pipe 交付该 Run 的 provider 配置与凭据，并在请求前后再次授权；这不会引入多个 SQLite 写所有者，也不允许 Worker 查询其他模型或绕过 Todo 身份 fencing。
+- 数据所有权：旧版数据库、Delivery/Todo claim、Memory 服务、持久模型配置来源和工具授权只存在于 App；Worker 不接收数据库路径。v2 仅在 App 重新验证账户 session 后经继承 pipe 交付该 Run 的 provider 配置与凭据，并在请求前后再次授权；这不会引入多个旧库写所有者，也不允许 Worker 查询其他模型或绕过 Todo 身份 fencing。
 - 协议/生命周期：v2 握手绑定父 PID、Run UUID、nonce 和版本区间；父进程取消/超时先 `SIGTERM`、两秒后 `SIGKILL`，Worker 监视父 PID。每个请求严格顺序、消息有 64 MiB 硬上限，最终 checkpoint 必须匹配起始 Run/scope。旧 v1 不支持模型传输，版本不匹配必须拒绝。
 - 副作用：`tool_started` checkpoint 必须先由 App 持久化再执行 capability。Worker/IPC 在结果确认前中断时保留 `inFlightCallID` 并转 `needsReview`，不能通过启动新 Worker自动重放；只有 Human 明确走既有 retry/reconcile 流程才能清理该 fencing。
 - 回滚/边界：打包生产路径不允许静默 in-process fallback；回滚必须回到上一完整 App 包，并遵守当前 Schema/Run checkpoint 兼容性。生产 Responses provider 已在 Worker，Memory/tool 仍在 App capability 端；下一阶段继续跨进程动态资源预算、熔断、强杀矩阵并逐项审查工具迁移。详细传输约束见 `clients/macos/docs/24-agent-run-worker-transport-adr.md`。

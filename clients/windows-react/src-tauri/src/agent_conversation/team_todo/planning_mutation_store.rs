@@ -28,7 +28,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let (binding, source_message_id) =
             require_todo_planning_manager_tool_binding(&transaction, owner_user_id, run_id)?;
@@ -61,8 +61,8 @@ impl AgentConversationStore {
         )?;
         if let Some(existing_id) = transaction
             .query_row(
-                "SELECT id FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND agent_id = ?2 AND request_key = ?3",
+                "SELECT id FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND agent_id = $2 AND request_key = $3",
                 params![owner_user_id, assignee_id, input.request_key],
                 |row| row.get::<_, String>(0),
             )
@@ -77,7 +77,7 @@ impl AgentConversationStore {
         let sort_order = transaction
             .query_row(
                 "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM local_agent_todos \
-                 WHERE owner_user_id = ?1 AND agent_id = ?2",
+                 WHERE owner_user_id = $1 AND agent_id = $2",
                 params![owner_user_id, assignee_id],
                 |row| row.get::<_, i64>(0),
             )
@@ -103,8 +103,8 @@ impl AgentConversationStore {
                     source_message_id, request_key, title, detail, priority, sort_order,
                     status, blocked_reason, result, created_at_unix_ms, updated_at_unix_ms,
                     execution_plan_json, execution_contract_json
-                ) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                          'pending', '', '', ?11, ?11, ?12, ?13)
+                ) VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10,
+                          'pending', '', '', $11, $11, $12, $13)
                 "#,
                 params![
                     owner_user_id,
@@ -136,7 +136,7 @@ impl AgentConversationStore {
                 INSERT INTO local_agent_todo_sources (
                     owner_user_id, todo_id, conversation_id, message_id, relation,
                     created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, 'created', ?5)
+                ) VALUES ($1, $2, $3, $4, 'created', $5)
                 "#,
                 params![
                     owner_user_id,
@@ -188,7 +188,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let (binding, source_message_id) =
             require_todo_planning_manager_tool_binding(&transaction, owner_user_id, run_id)?;
@@ -205,7 +205,7 @@ impl AgentConversationStore {
         let existing: (String, String, i64, String, String) = transaction
             .query_row(
                 "SELECT title, detail, priority, status, execution_contract_json \
-                 FROM local_agent_todos WHERE owner_user_id = ?1 AND team_room_id = ?2 AND id = ?3",
+                 FROM local_agent_todos WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3",
                 params![owner_user_id, binding.team_id, todo_id],
                 |row| {
                     Ok((
@@ -284,8 +284,8 @@ impl AgentConversationStore {
             serde_json::to_string(&contract).map_err(|_| team_todo_store_error())?;
         let updated_at_unix_ms: i64 = transaction
             .query_row(
-                "SELECT CASE WHEN updated_at_unix_ms >= ?1 THEN updated_at_unix_ms + 1 ELSE ?1 END \
-                 FROM local_agent_todos WHERE owner_user_id = ?2 AND id = ?3",
+                "SELECT CASE WHEN updated_at_unix_ms >= $1 THEN updated_at_unix_ms + 1 ELSE $1 END \
+                 FROM local_agent_todos WHERE owner_user_id = $2 AND id = $3",
                 params![now_unix_ms, owner_user_id, todo_id],
                 |row| row.get(0),
             )
@@ -294,11 +294,11 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_todos
-                SET title = ?1, detail = ?2, priority = ?3, status = ?4,
-                    blocked_reason = CASE WHEN ?4 = 'pending' THEN '' ELSE blocked_reason END,
-                    result = CASE WHEN ?4 = 'pending' THEN '' ELSE result END,
-                    execution_contract_json = ?5, updated_at_unix_ms = ?6
-                WHERE owner_user_id = ?7 AND team_room_id = ?8 AND id = ?9
+                SET title = $1, detail = $2, priority = $3, status = $4,
+                    blocked_reason = CASE WHEN $4 = 'pending' THEN '' ELSE blocked_reason END,
+                    result = CASE WHEN $4 = 'pending' THEN '' ELSE result END,
+                    execution_contract_json = $5, updated_at_unix_ms = $6
+                WHERE owner_user_id = $7 AND team_room_id = $8 AND id = $9
                   AND status IN ('pending', 'blocked')
                 "#,
                 params![
@@ -321,7 +321,7 @@ impl AgentConversationStore {
             transaction
                 .execute(
                     "DELETE FROM local_agent_todo_dependencies \
-                     WHERE owner_user_id = ?1 AND todo_id = ?2",
+                     WHERE owner_user_id = $1 AND todo_id = $2",
                     params![owner_user_id, todo_id],
                 )
                 .map_err(|_| team_todo_store_error())?;
@@ -341,10 +341,11 @@ impl AgentConversationStore {
         transaction
             .execute(
                 r#"
-                INSERT OR IGNORE INTO local_agent_todo_sources (
+                INSERT INTO local_agent_todo_sources (
                     owner_user_id, todo_id, conversation_id, message_id, relation,
                     created_at_unix_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ) VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT DO NOTHING
                 "#,
                 params![
                     owner_user_id,
@@ -373,9 +374,9 @@ impl AgentConversationStore {
                     r#"
                     UPDATE project_agent_deliveries
                     SET status = 'cancelled', last_error = 'Todo 已由项目经理取消。',
-                        completed_at_unix_ms = ?1
-                    WHERE owner_user_id = ?2 AND trigger_kind = 'todo' AND status = 'pending'
-                      AND (deduplication_key = ?3 OR deduplication_key LIKE ?4)
+                        completed_at_unix_ms = $1
+                    WHERE owner_user_id = $2 AND trigger_kind = 'todo' AND status = 'pending'
+                      AND (deduplication_key = $3 OR deduplication_key LIKE $4)
                     "#,
                     params![
                         updated_at_unix_ms,
@@ -407,7 +408,7 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction()
             .map_err(|_| team_todo_store_error())?;
         let (binding, _) =
             require_todo_planning_manager_tool_binding(&transaction, owner_user_id, run_id)?;
@@ -422,8 +423,8 @@ impl AgentConversationStore {
         let active_ids = {
             let mut statement = transaction
                 .prepare(
-                    "SELECT id FROM local_agent_todos WHERE owner_user_id = ?1 \
-                     AND team_room_id = ?2 AND status NOT IN ('completed', 'cancelled') \
+                    "SELECT id FROM local_agent_todos WHERE owner_user_id = $1 \
+                     AND team_room_id = $2 AND status NOT IN ('completed', 'cancelled') \
                      ORDER BY priority DESC, sort_order, created_at_unix_ms, id",
                 )
                 .map_err(|_| team_todo_store_error())?;
@@ -451,12 +452,12 @@ impl AgentConversationStore {
                 .execute(
                     r#"
                     UPDATE local_agent_todos
-                    SET priority = ?1, sort_order = ?2,
+                    SET priority = $1, sort_order = $2,
                         updated_at_unix_ms = CASE
-                          WHEN updated_at_unix_ms >= ?3 THEN updated_at_unix_ms + 1
-                          ELSE ?3
+                          WHEN updated_at_unix_ms >= $3 THEN updated_at_unix_ms + 1
+                          ELSE $3
                         END
-                    WHERE owner_user_id = ?4 AND team_room_id = ?5 AND id = ?6
+                    WHERE owner_user_id = $4 AND team_room_id = $5 AND id = $6
                       AND status NOT IN ('completed', 'cancelled')
                     "#,
                     params![

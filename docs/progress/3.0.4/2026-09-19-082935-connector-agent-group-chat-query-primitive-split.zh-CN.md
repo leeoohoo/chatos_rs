@@ -1,26 +1,26 @@
-# 3.0.4 进度：拆分 Agent Group Chat SQLite 查询原语
+# 3.0.4 进度：拆分 Agent Group Chat 数据库查询原语
 
 - 时间：2026-09-19 08:29:35（Asia/Shanghai）
-- 本轮目标：保持 statement 生命周期、绑定顺序、错误文本和测试计数不变，将 SQLite query/bind/step 原语移入数据库内核。
+- 本轮目标：保持 statement 生命周期、绑定顺序、错误文本和测试计数不变，将数据库 query/bind/step 原语移入数据库内核。
 - 起始提交：`03d92b0bf`
 - 代码提交：`16ef627d8`
 
 ## 实际改动
 
-- 将 SQL 参数 `Value`、prepare、bind、step、finalize 与 SQLite 错误转换移动到 `AgentGroupChatDatabase`。
-- `SQLiteAgentGroupChatStore` 保留一个薄 `query` 转发层，以维持现有所有调用点和 DEBUG prepared-statement 计数。
+- 将 SQL 参数 `Value`、prepare、bind、step、finalize 与数据库错误转换移动到 `AgentGroupChatDatabase`。
+- 群聊存储 actor保留一个薄 `query` 转发层，以维持现有所有调用点和 DEBUG prepared-statement 计数。
 - `execute`、`scalarInt64` 与 `transaction` 仍通过该转发层工作，未改变调用拓扑或事务实现。
 
 ## 涉及文件
 
 - `clients/macos/Sources/ChatOSConnector/AgentGroupChatStore/AgentGroupChatDatabase.swift`
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 
 ## 业务不变量
 
-- 每次查询仍执行一次 `sqlite3_prepare_v2`，并在作用域结束时 `sqlite3_finalize`。
+- 每次查询都先准备语句，离开作用域时释放语句资源。
 - text/integer/null 参数的绑定顺序、索引和 destructor 语义不变。
-- row callback、`SQLITE_ROW` / `SQLITE_DONE` 处理和错误文本不变。
+- 保留逐行回调、结果集结束处理和原有错误文本。
 - prepared-statement 计数仍由 facade 在每次 query 前递增，BEGIN/COMMIT/ROLLBACK 的计数路径不变。
 - SQL、排序、索引、事务边界和 facade 公共 API 不变。
 
@@ -42,7 +42,7 @@
 - `execute`、`scalarInt64` 和 `transaction` 的薄编排仍位于 facade；后续可在保持计数回调与事务边界的前提下继续收拢。
 - handle 仍由 facade 持有，尚未完全封装到数据库对象。
 - 测试资源泄漏问题仍待独立修复。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

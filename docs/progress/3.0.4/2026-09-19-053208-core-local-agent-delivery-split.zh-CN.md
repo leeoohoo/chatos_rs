@@ -22,7 +22,7 @@
 - Delivery entity 的属性、初始化器、默认值、lane 推导与 Codable 契约不变。
 - 路由 hop/run 限制的默认值和验证范围不变。
 - Post Result 中消息、投递与停止原因的语义不变。
-- Store、SQLite、Tool Provider、Scheduler 和 UI 行为不变。
+- Store、数据库、Tool Provider、Scheduler 和 UI 行为不变。
 - 除新文件所需的 `Foundation` 导入外，移动声明与原声明逐字一致。
 
 ## 验证结果
@@ -33,7 +33,7 @@
 - 定向测试：43 个测试，0 失败：
   - `AgentGroupChatCodableContractTests`
   - `LocalAgentDraftTests`
-  - `SQLiteAgentGroupChatStoreTests`
+  - 群聊存储测试组
   - `LocalAgentChatToolProviderTests`
 - 第一次完整 `swift test --package-path clients/macos` 中，未涉及本轮代码的 `NativeTerminalTests/localPTYSmokeTest` 因 PTY 五秒超时失败；该测试随后单独重跑通过。
 - 再次完整执行 `swift test --package-path clients/macos`：退出码 0；App target 105 个测试中 1 个按设计 opt-in 跳过、0 失败，其余测试目标全部通过。
@@ -42,7 +42,7 @@
 
 - `NativeTerminalTests/localPTYSmokeTest` 存在偶发 PTY 启动超时；本轮未改终端代码，单测重跑和完整套件重跑均通过，后续阶段继续观察。
 - 本轮为声明纯移动；后续 Delivery/Run 模型应继续进入独立领域文件。
-- 用户并行修改的 ViewModel、WorkspaceView 与 SQLite 测试文件未纳入本轮提交。
+- 用户并行修改的 ViewModel、WorkspaceView 与数据库测试文件未纳入本轮提交。
 
 ## 下一步
 

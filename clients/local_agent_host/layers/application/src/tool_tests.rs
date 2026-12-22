@@ -2,7 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_client_storage::SqliteClientStorage;
+use chatos_client_storage::PostgresClientStorage;
 use chatos_local_agent_protocol::{
     CancelRunCommand, ClaimNextRunCommand, ClaimNextToolCommand, CommitStepCommand,
     CommitToolCommand, CreateRunCommand, GetRunCommand, HostCommand, HostRequestEnvelope,
@@ -25,7 +25,7 @@ async fn prepare_claimed_tool(
     side_effecting: bool,
 ) -> (LocalAgentRuntime, Arc<AtomicI64>, LocalAgentToolClaim) {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -280,7 +280,7 @@ async fn cancelling_run_invalidates_outstanding_tool_claim() {
 #[tokio::test]
 async fn tool_claim_filters_partition_reserved_and_platform_tools() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -399,7 +399,7 @@ async fn tool_claim_filters_partition_reserved_and_platform_tools() {
 #[tokio::test]
 async fn waiting_user_resume_preserves_checkpoint_and_supplies_input() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

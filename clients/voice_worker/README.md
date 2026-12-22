@@ -33,7 +33,7 @@ APP="$PWD/clients/macos/.build/debug/ChatOS.app"
 export CHATOS_TEST_VOICE_BINARY="$APP/Contents/MacOS/chatos_voice_worker"
 export CHATOS_TEST_VOICE_MODELS="$PWD/clients/macos/.build/debug/VoiceModels"
 export CHATOS_TEST_VOICE_REFERENCE="/path/to/authorized-reference.wav"
-(cd clients/macos && swift test --filter 'AgentVoiceTests|VoiceConversationTests|VoiceCallTests|SQLiteAgentGroupChatStoreTests.testVoiceHistory|AgentGroupChatErrorPresentationTests')
+(cd clients/macos && swift test --filter 'AgentVoiceTests|VoiceConversationTests|VoiceCallTests|PostgresAgentGroupChatStoreTests.testVoiceHistory|AgentGroupChatErrorPresentationTests')
 python3 clients/voice_worker/smoke.py "$CHATOS_TEST_VOICE_BINARY" "$CHATOS_TEST_VOICE_MODELS" \
   "$CHATOS_TEST_VOICE_REFERENCE" /path/to/spoken-sentence.wav
 ```

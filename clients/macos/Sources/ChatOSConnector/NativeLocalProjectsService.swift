@@ -18,7 +18,7 @@ public actor NativeLocalProjectsService:
     private let databaseURL: URL
     private let managedProjectsRootURL: URL
     private let codeReadWorker: any CodeReadWorkerExecuting
-    private var store: SQLiteProjectRegistry?
+    private var store: PostgresProjectRegistry?
 
     public init(
         connector: NativeLocalConnectorService,
@@ -34,9 +34,9 @@ public actor NativeLocalProjectsService:
         self.codeReadWorker = codeReadWorker
     }
 
-    public func registry() throws -> SQLiteProjectRegistry {
+    public func registry() throws -> PostgresProjectRegistry {
         if let store { return store }
-        let opened = try SQLiteProjectRegistry(databaseURL: databaseURL)
+        let opened = try PostgresProjectRegistry(databaseURL: databaseURL)
         store = opened
         return opened
     }
@@ -323,7 +323,7 @@ public actor NativeLocalProjectsService:
     }
 
     private func activeRecordWithCurrentBinding(
-        registry: SQLiteProjectRegistry,
+        registry: PostgresProjectRegistry,
         ownerUserID: String,
         projectID: String
     ) async throws -> LocalProjectRecord {

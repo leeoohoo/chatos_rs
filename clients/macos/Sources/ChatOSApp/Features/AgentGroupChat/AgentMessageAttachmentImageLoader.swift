@@ -72,7 +72,7 @@ enum AgentMessageAttachmentThumbnailLoader {
         requests: [AgentAttachmentThumbnailLoadRequest],
         roomID: String,
         ownerUserID: String,
-        store: SQLiteAgentGroupChatStore,
+        store: PostgresAgentGroupChatStore,
         maximumMemoryCost: Int
     ) async throws -> [String: AgentMessageAttachmentThumbnail] {
         guard maximumMemoryCost > 0 else { return [:] }

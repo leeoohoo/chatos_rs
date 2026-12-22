@@ -86,7 +86,7 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
     )
     .await;
     // The previous work has finished before the user makes the new request.
-    sqlx::query("UPDATE local_tasks SET status = 'succeeded' WHERE graph_id = ?")
+    sqlx::query("UPDATE local_tasks SET status = 'succeeded' WHERE graph_id = $1")
         .bind(&created.graph_id)
         .execute(&storage.pool)
         .await
@@ -131,7 +131,7 @@ async fn unconfirmed_plan_rejects_graph_atomically_and_confirmed_body_is_program
     assert!(created.tasks[0].input.get("requirement_plan").is_none());
 
     let binding_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = $1")
             .bind(&plan.plan_id)
             .fetch_one(&storage.pool)
             .await
@@ -191,7 +191,7 @@ async fn independent_execution_preserves_the_unconfirmed_draft() {
         .unwrap();
     assert_eq!(stored, plan);
     let state: String =
-        sqlx::query_scalar("SELECT state FROM local_requirement_workflow_heads WHERE plan_id = ?")
+        sqlx::query_scalar("SELECT state FROM local_requirement_workflow_heads WHERE plan_id = $1")
             .bind(&plan.plan_id)
             .fetch_one(&storage.pool)
             .await
@@ -217,7 +217,7 @@ async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
          max_iterations,version,terminal_outcome_json,created_at_unix_ms,updated_at_unix_ms) \
          VALUES('run-planning-evidence','user-1','task','task-planning-evidence',\
          'task_execution','model-1','revision-1','policy-1',\
-         '{\"task_kind\":\"planning\"}','succeeded',1,8,1,?,4200,4300)",
+         '{\"task_kind\":\"planning\"}','succeeded',1,8,1,$1,4200,4300)",
     )
     .bind(
         json!({
@@ -238,7 +238,7 @@ async fn prior_workflow_task_callback_is_compiled_into_the_next_task_context() {
          capability_policy_revision,input_json,max_iterations,status,terminal_run_id,version,\
          created_at_unix_ms,updated_at_unix_ms) VALUES(\
          'task-planning-evidence','graph-planning-evidence','核实 Git 状态','task_execution',\
-         'model-1','revision-1','policy-1',?,8,'succeeded','run-planning-evidence',1,4200,4300)",
+         'model-1','revision-1','policy-1',$1,8,'succeeded','run-planning-evidence',1,4200,4300)",
     )
     .bind(
         json!({
@@ -366,8 +366,7 @@ async fn an_explicit_confirmed_revision_does_not_depend_on_the_current_survey() 
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE local_agent_runs SET input_json = json_set(input_json,\
-         '$.requirement_plan_binding',json_object('source_survey_id','survey-current'))\
+        "UPDATE local_agent_runs SET input_json = jsonb_set(input_json::jsonb, '{requirement_plan_binding}',jsonb_build_object('source_survey_id','survey-current'))::text \
          WHERE run_id='run-proposal'",
     )
     .execute(&storage.pool)
@@ -387,7 +386,7 @@ async fn an_explicit_confirmed_revision_does_not_depend_on_the_current_survey() 
         old_plan.markdown
     );
     let bindings: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = ?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_plan_execution_bindings WHERE plan_id = $1")
             .bind(old_plan.plan_id)
             .fetch_one(&storage.pool)
             .await

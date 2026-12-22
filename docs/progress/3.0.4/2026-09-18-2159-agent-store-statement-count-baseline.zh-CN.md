@@ -2,25 +2,25 @@
 
 - 时间：2026-09-18 21:59:48 CST（Asia/Shanghai）
 - 阶段：原生客户端重构阶段 0——行为冻结与可测基线。
-- 本轮目标：给上一轮数据规模基线补上可重复的 SQLite prepared statement 数量证据，避免只凭耗时判断热点。
+- 本轮目标：给上一轮数据规模基线补上可重复的预编译语句数量证据，避免只凭耗时判断热点。
 - 起始提交：`a125ddbf5`
 - 代码提交：`d5f30a086`
 
 ## 实际改动
 
-1. 在 Debug 构建中为 `SQLiteAgentGroupChatStore` 增加 actor 隔离的 prepared statement 计数器；Release 构建不包含计数状态或递增开销。
+1. 在 Debug 构建中为群聊存储 actor增加 actor 隔离的 prepared statement 计数器；Release 构建不包含计数状态或递增开销。
 2. 测试通过 `@testable` 读取计数，不扩大 Store 的公开生产 API。
 3. 扩展 opt-in 性能基线，同时输出并冻结工作区快照、最近消息和单附件读取的语句数量。
 4. 首次按“预期批量读取”的 6/2/1 次断言运行时稳定得到 1008/42/1 次；据此将现状冻结为基线，后续只有携带前后测量的修复才能更新断言。
 
 ## 涉及文件
 
-- `clients/macos/Sources/ChatOSConnector/SQLiteAgentGroupChatStore.swift`
+- 群聊存储主文件（现位于 `clients/macos/Sources/ChatOSConnector/PostgresAgentGroupChatStore.swift`）
 - `clients/macos/Tests/ChatOSConnectorTests/AgentGroupChatStorePerformanceBaselineTests.swift`
 
 ## 业务不变量
 
-- 不修改 SQLite schema、SQL、索引、事务、查询结果、排序或 UI 行为。
+- 不修改数据库结构、SQL、索引、事务、查询结果、排序或 UI 行为。
 - 计数器仅在 `DEBUG` 编译条件下存在；Release 生产路径保持原样。
 - 不把测量钩子公开给 App 或模型，不记录 SQL 参数、消息内容、路径或账号信息。
 - 工作区中原有的 ViewModel、Workspace 和 Store 测试并行改动未被暂存、提交或覆盖。

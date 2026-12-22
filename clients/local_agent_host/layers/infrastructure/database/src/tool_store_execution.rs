@@ -3,11 +3,11 @@
 
 use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle,
-    tool_store_record::decode_invocation, ClientStorageError, SqliteClientStorage, SqliteResultExt,
+    tool_store_record::decode_invocation, ClientStorageError, PgResultExt, PostgresClientStorage,
 };
 use chatos_local_agent_protocol::{completed_task_acceptance_report, LocalAgentToolStatus};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgConnection, Row};
 use std::io;
 
 pub(super) fn json_encoded_size(value: &Value) -> Result<usize, serde_json::Error> {
@@ -34,7 +34,7 @@ pub(super) fn json_encoded_size(value: &Value) -> Result<usize, serde_json::Erro
 }
 
 pub(super) async fn recover_expired_on(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     now_unix_ms: i64,
 ) -> Result<u64, ClientStorageError> {
@@ -44,8 +44,8 @@ pub(super) async fn recover_expired_on(
              WHERE saved.invocation_id = local_agent_tool_invocations.invocation_id \
              AND saved.invocation_version = local_agent_tool_invocations.version) AS has_result \
          FROM local_agent_tool_invocations WHERE status = 'running' \
-         AND claim_until_unix_ms IS NOT NULL AND claim_until_unix_ms <= ? \
-         AND run_id IN (SELECT run_id FROM local_agent_runs WHERE owner_user_id = ?) \
+         AND claim_until_unix_ms IS NOT NULL AND claim_until_unix_ms <= $1 \
+         AND run_id IN (SELECT run_id FROM local_agent_runs WHERE owner_user_id = $2) \
          ORDER BY invocation_id",
     )
     .bind(now_unix_ms)
@@ -71,11 +71,11 @@ pub(super) async fn recover_expired_on(
             LocalAgentToolStatus::Pending
         };
         sqlx::query(
-            "UPDATE local_agent_tool_invocations SET status = ?, version = version + 1, \
-             claim_token = NULL, claim_until_unix_ms = NULL, error_text = ?, \
-             updated_at_unix_ms = ? WHERE invocation_id = ? AND version = ? \
+            "UPDATE local_agent_tool_invocations SET status = $1, version = version + 1, \
+             claim_token = NULL, claim_until_unix_ms = NULL, error_text = $2, \
+             updated_at_unix_ms = $3 WHERE invocation_id = $4 AND version = $5 \
              AND status = 'running' AND run_id IN (\
-               SELECT run_id FROM local_agent_runs WHERE owner_user_id = ?\
+               SELECT run_id FROM local_agent_runs WHERE owner_user_id = $6\
              )",
         )
         .bind(next_status.as_str())
@@ -96,9 +96,9 @@ pub(super) async fn recover_expired_on(
             });
             let updated = sqlx::query(
                 "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-                 continuation_input_json = ?, terminal_outcome_json = COALESCE(terminal_outcome_json, ?), \
-                 updated_at_unix_ms = ? \
-                 WHERE run_id = ? AND status = 'waiting_tool_result'",
+                 continuation_input_json = $1, terminal_outcome_json = COALESCE(terminal_outcome_json, $2), \
+                 updated_at_unix_ms = $3 \
+                 WHERE run_id = $4 AND status = 'waiting_tool_result'",
             )
             .bind(serde_json::to_string(&continuation)?)
             .bind(serde_json::to_string(&outcome)?)
@@ -115,7 +115,7 @@ pub(super) async fn recover_expired_on(
             "tool_claim_expired_requeued"
         };
         let event_id = format!("tool-recovery:{invocation_id}:{}", version + 1);
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             &event_id,
             &run_id,
@@ -135,13 +135,13 @@ pub(super) async fn recover_expired_on(
 }
 
 pub(super) async fn advance_saved_tool_outcome(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     invocation_id: &str,
     version: i64,
 ) -> Result<(), ClientStorageError> {
     sqlx::query(
         "UPDATE local_agent_tool_results SET invocation_version = invocation_version + 1 \
-         WHERE invocation_id = ? AND invocation_version = ?",
+         WHERE invocation_id = $1 AND invocation_version = $2",
     )
     .bind(invocation_id)
     .bind(version)
@@ -152,11 +152,11 @@ pub(super) async fn advance_saved_tool_outcome(
 }
 
 async fn reconcile_terminal_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
-    let run = SqliteClientStorage::fetch_run_on(connection, run_id)
+    let run = PostgresClientStorage::fetch_run_on(connection, run_id)
         .await?
         .ok_or_else(|| ClientStorageError::NotFound(run_id.to_string()))?;
     task_lifecycle::reconcile_task_after_run(connection, &run, now_unix_ms).await?;
@@ -166,7 +166,7 @@ async fn reconcile_terminal_run(
 }
 
 pub(super) async fn advance_run_after_tool(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
     batch_id: &str,
     completed_status: LocalAgentToolStatus,
@@ -182,9 +182,9 @@ pub(super) async fn advance_run_after_tool(
         });
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
-             continuation_input_json = ?, terminal_outcome_json = COALESCE(terminal_outcome_json, ?), \
-             updated_at_unix_ms = ? \
-             WHERE run_id = ? AND status = 'waiting_tool_result'",
+             continuation_input_json = $1, terminal_outcome_json = COALESCE(terminal_outcome_json, $2), \
+             updated_at_unix_ms = $3 \
+             WHERE run_id = $4 AND status = 'waiting_tool_result'",
         )
         .bind(serde_json::to_string(&continuation)?)
         .bind(serde_json::to_string(&outcome)?)
@@ -199,7 +199,7 @@ pub(super) async fn advance_run_after_tool(
         return Ok(());
     }
     let remaining: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = ? AND batch_id = ? \
+        "SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = $1 AND batch_id = $2 \
          AND status IN ('pending','running')",
     )
     .bind(run_id)
@@ -212,7 +212,7 @@ pub(super) async fn advance_run_after_tool(
     }
     let waiting_prompt = sqlx::query(
         "SELECT invocation_id, call_id, result_json FROM local_agent_tool_invocations \
-         WHERE run_id = ? AND batch_id = ? AND status = 'succeeded' \
+         WHERE run_id = $1 AND batch_id = $2 AND status = 'succeeded' \
          AND tool_name IN ('ask_user_prompt_key_values','ask_user_prompt_choices',\
                            'ask_user_prompt_mixed_form') \
          ORDER BY invocation_id LIMIT 1",
@@ -227,7 +227,7 @@ pub(super) async fn advance_run_after_tool(
         let call_id: String = prompt_row.try_get("call_id").db()?;
         let result_json: String = prompt_row.try_get("result_json").db()?;
         let input_json: String =
-            sqlx::query_scalar("SELECT input_json FROM local_agent_runs WHERE run_id = ?")
+            sqlx::query_scalar("SELECT input_json FROM local_agent_runs WHERE run_id = $1")
                 .bind(run_id)
                 .fetch_one(&mut *connection)
                 .await
@@ -271,8 +271,8 @@ pub(super) async fn advance_run_after_tool(
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'waiting_user', version = version + 1, \
              pending_tool_batch_json = NULL, continuation_input_json = NULL, \
-             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND status = 'waiting_tool_result'",
+             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = $1 \
+             WHERE run_id = $2 AND status = 'waiting_tool_result'",
         )
         .bind(now_unix_ms)
         .bind(run_id)
@@ -280,7 +280,7 @@ pub(super) async fn advance_run_after_tool(
         .await
         .db()?;
         if updated.rows_affected() == 1 {
-            SqliteClientStorage::insert_event(
+            PostgresClientStorage::insert_event(
                 connection,
                 event_id,
                 run_id,
@@ -299,11 +299,11 @@ pub(super) async fn advance_run_after_tool(
          INNER JOIN local_agent_tool_invocations invocation \
            ON invocation.run_id = survey.source_run_id \
           AND survey.survey_id = ('local-survey-' || invocation.invocation_id) \
-         WHERE survey.source_run_id = ? AND survey.status = 'open' \
-           AND invocation.batch_id = ? \
+         WHERE survey.source_run_id = $1 AND survey.status = 'open' \
+           AND invocation.batch_id = $2 \
            AND invocation.tool_name = 'requirement_survey_create' \
            AND invocation.status = 'succeeded' \
-           AND json_extract(invocation.result_json, '$.run_state') IS NOT 'continuation_ready' \
+           AND payload_field(invocation.result_json, '$.run_state') IS DISTINCT FROM 'continuation_ready' \
          ORDER BY survey.created_at_unix_ms, survey.survey_id LIMIT 1",
     )
     .bind(run_id)
@@ -322,8 +322,8 @@ pub(super) async fn advance_run_after_tool(
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'waiting_user', version = version + 1, \
              pending_tool_batch_json = NULL, continuation_input_json = NULL, \
-             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND status = 'waiting_tool_result'",
+             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = $1 \
+             WHERE run_id = $2 AND status = 'waiting_tool_result'",
         )
         .bind(now_unix_ms)
         .bind(run_id)
@@ -331,7 +331,7 @@ pub(super) async fn advance_run_after_tool(
         .await
         .db()?;
         if updated.rows_affected() == 1 {
-            SqliteClientStorage::insert_event(
+            PostgresClientStorage::insert_event(
                 connection,
                 event_id,
                 run_id,
@@ -352,11 +352,11 @@ pub(super) async fn advance_run_after_tool(
         return Ok(());
     }
     let waiting_plan = sqlx::query(
-        "SELECT json_extract(invocation.result_json, '$.plan.source_survey_id') AS survey_id, \
-                json_extract(invocation.result_json, '$.plan.revision') AS revision \
+        "SELECT payload_field(invocation.result_json, '$.plan.source_survey_id') AS survey_id, \
+                payload_field(invocation.result_json, '$.plan.revision')::bigint AS revision \
          FROM local_agent_tool_invocations invocation \
          JOIN local_agent_runs run ON run.run_id = invocation.run_id \
-         WHERE invocation.run_id = ? AND invocation.batch_id = ? \
+         WHERE invocation.run_id = $1 AND invocation.batch_id = $2 \
            AND invocation.tool_name = 'requirement_plan_save' \
            AND invocation.status = 'succeeded' \
            AND run.profile_key = 'main_chat' AND run.owner_entity_type = 'conversation_turn' \
@@ -373,8 +373,8 @@ pub(super) async fn advance_run_after_tool(
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'waiting_user', version = version + 1, \
              pending_tool_batch_json = NULL, continuation_input_json = NULL, \
-             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = ? \
-             WHERE run_id = ? AND status = 'waiting_tool_result'",
+             claim_token = NULL, claim_until_unix_ms = NULL, updated_at_unix_ms = $1 \
+             WHERE run_id = $2 AND status = 'waiting_tool_result'",
         )
         .bind(now_unix_ms)
         .bind(run_id)
@@ -382,7 +382,7 @@ pub(super) async fn advance_run_after_tool(
         .await
         .db()?;
         if updated.rows_affected() == 1 {
-            SqliteClientStorage::insert_event(
+            PostgresClientStorage::insert_event(
                 connection,
                 event_id,
                 run_id,
@@ -421,8 +421,8 @@ pub(super) async fn advance_run_after_tool(
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'succeeded', version = version + 1,
              pending_tool_batch_json = NULL, continuation_input_json = NULL,
-             terminal_outcome_json = ?, updated_at_unix_ms = ?
-             WHERE run_id = ? AND status = 'waiting_tool_result'
+             terminal_outcome_json = $1, updated_at_unix_ms = $2
+             WHERE run_id = $3 AND status = 'waiting_tool_result'
                AND owner_entity_type = 'task' AND profile_key = 'task_execution'",
         )
         .bind(serde_json::to_string(&output)?)
@@ -432,7 +432,7 @@ pub(super) async fn advance_run_after_tool(
         .await
         .db()?;
         if updated.rows_affected() == 1 {
-            SqliteClientStorage::insert_event(
+            PostgresClientStorage::insert_event(
                 connection, event_id, run_id, "run_succeeded",
                 &json!({"status": "succeeded", "batch_id": batch_id, "source": "task_outcome_report"}),
                 now_unix_ms,
@@ -444,8 +444,8 @@ pub(super) async fn advance_run_after_tool(
     }
     let updated = sqlx::query(
         "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \
-         pending_tool_batch_json = NULL, continuation_input_json = ?, updated_at_unix_ms = ? \
-         WHERE run_id = ? AND status = 'waiting_tool_result'",
+         pending_tool_batch_json = NULL, continuation_input_json = $1, updated_at_unix_ms = $2 \
+         WHERE run_id = $3 AND status = 'waiting_tool_result'",
     )
     .bind(serde_json::to_string(&continuation)?)
     .bind(now_unix_ms)
@@ -455,7 +455,7 @@ pub(super) async fn advance_run_after_tool(
     .db()?;
     if updated.rows_affected() == 1 {
         let event_payload = tool_batch_event_payload(&continuation);
-        SqliteClientStorage::insert_event(
+        PostgresClientStorage::insert_event(
             connection,
             event_id,
             run_id,
@@ -523,7 +523,7 @@ pub(super) fn tool_batch_event_payload(continuation: &Value) -> Value {
 }
 
 pub(super) async fn tool_batch_continuation(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     run_id: &str,
     batch_id: &str,
 ) -> Result<Value, ClientStorageError> {
@@ -532,7 +532,7 @@ pub(super) async fn tool_batch_continuation(
          side_effecting, requires_approval, approval_status, approval_decided_by, \
          approval_reason, approval_decided_at_unix_ms, status, result_json, error_text, version, claim_token, \
          claim_until_unix_ms, created_at_unix_ms, updated_at_unix_ms \
-         FROM local_agent_tool_invocations WHERE run_id = ? AND batch_id = ? \
+         FROM local_agent_tool_invocations WHERE run_id = $1 AND batch_id = $2 \
          ORDER BY invocation_id",
     )
     .bind(run_id)

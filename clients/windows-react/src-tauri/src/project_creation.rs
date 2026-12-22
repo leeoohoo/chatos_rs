@@ -5,6 +5,7 @@ use journal::*;
 #[cfg(test)]
 mod tests;
 
+use crate::postgres::{params, Connection, OptionalExtension};
 use crate::{
     app_data_transaction::{create_owned_file, ensure_owned_directory},
     authentication::AuthenticationManager,
@@ -15,7 +16,6 @@ use crate::{
     },
     workspace_index::open_project_registry,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -316,7 +316,7 @@ pub(crate) fn recover_project_creations(
             continue;
         }
         validate_journal(&journal)?;
-        let database = connector_directory.join("Projects.sqlite3");
+        let database = connector_directory.join("Projects.pgstore");
         let mut connection = open_project_registry(&database)?;
         ensure_journal_project(&mut connection, &journal)?;
         ensure_workspace_grant(app_data_directory, owner_user_id, &journal.workspace)?;

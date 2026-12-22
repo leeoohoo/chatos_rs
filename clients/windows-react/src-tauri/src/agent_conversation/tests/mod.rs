@@ -20,15 +20,15 @@ fn store() -> (tempfile::TempDir, AgentConversationStore) {
                     thinking_level TEXT DEFAULT 'high',
                     default_plugin_ids_json TEXT NOT NULL DEFAULT '[]',
                     default_skill_ids_json TEXT NOT NULL DEFAULT '["local.project.list"]',
-                    heartbeat_enabled INTEGER NOT NULL DEFAULT 0,
-                    heartbeat_interval_seconds INTEGER NOT NULL DEFAULT 900,
+                    heartbeat_enabled BIGINT NOT NULL DEFAULT 0,
+                    heartbeat_interval_seconds BIGINT NOT NULL DEFAULT 900,
                     heartbeat_prompt TEXT NOT NULL DEFAULT '',
-                    last_heartbeat_at_unix_ms INTEGER,
-                    next_heartbeat_at_unix_ms INTEGER,
-                    avatar_data BLOB,
+                    last_heartbeat_at_unix_ms BIGINT,
+                    next_heartbeat_at_unix_ms BIGINT,
+                    avatar_data BYTEA,
                     status TEXT NOT NULL,
-                    created_at_unix_ms INTEGER NOT NULL DEFAULT 0,
-                    updated_at_unix_ms INTEGER NOT NULL DEFAULT 0,
+                    created_at_unix_ms BIGINT NOT NULL DEFAULT 0,
+                    updated_at_unix_ms BIGINT NOT NULL DEFAULT 0,
                     PRIMARY KEY(owner_user_id, id)
                 );
                 "#,
@@ -44,7 +44,7 @@ fn insert_agent(store: &AgentConversationStore, owner: &str, id: &str, status: &
     connection
         .execute(
             "INSERT INTO local_agent_profiles (owner_user_id, id, name, description, status) \
-                 VALUES (?1, ?2, '测试 Agent', '负责测试', ?3)",
+                 VALUES ($1, $2, '测试 Agent', '负责测试', $3)",
             params![owner, id, status],
         )
         .unwrap();

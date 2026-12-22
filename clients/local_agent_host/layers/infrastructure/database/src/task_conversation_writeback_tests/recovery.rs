@@ -5,19 +5,19 @@ use super::*;
 
 #[tokio::test]
 async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn = create_callback_conversation(&storage, "auto-recovery", "Complete the work").await;
     // create_callback_conversation closes its source Run for callback-only tests; restore a
     // real completed Main Chat state for this recovery scenario.
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'queued', version = 1, terminal_outcome_json = NULL \
-         WHERE run_id = ?",
+         WHERE run_id = $1",
     )
     .bind(&turn.run_id)
     .execute(&storage.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = $1")
         .bind(&turn.turn_id)
         .execute(&storage.pool)
         .await
@@ -30,8 +30,8 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
             "name":"wait_for_task_completion", "arguments":"{}"
         }]
     }});
-    sqlx::query("UPDATE local_agent_runs SET checkpoint_json = ? WHERE run_id = ?")
-        .bind(checkpoint.to_string())
+    sqlx::query("UPDATE local_agent_runs SET checkpoint_json = $1 WHERE run_id = $2")
+        .bind(checkpoint.to_string().into_bytes())
         .bind(&turn.run_id)
         .execute(&storage.pool)
         .await
@@ -39,9 +39,8 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
     sqlx::query(
         "INSERT INTO local_agent_tool_invocations(\
          invocation_id, run_id, batch_id, call_id, tool_name, arguments_json, side_effecting, \
-         status, result_json, error_text, version, created_at_unix_ms, updated_at_unix_ms) \
-         VALUES('invocation-wait', ?, 'batch-wait', 'call-wait', \
-         'wait_for_task_completion', '{}', 0, 'succeeded', ?, NULL, 3, 2200, 2300)",
+         status, result_json, error_text, version, created_at_unix_ms, updated_at_unix_ms) VALUES('invocation-wait', $1, 'batch-wait', 'call-wait', \
+         'wait_for_task_completion', '{}', FALSE, 'succeeded', $2, NULL, 3, 2200, 2300)",
     )
     .bind(&turn.run_id)
     .bind(r#"{"accepted":true,"mode":"background"}"#)
@@ -68,14 +67,14 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
         .unwrap();
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'failed', version = version + 1, \
-         terminal_outcome_json = ? WHERE run_id = ?",
+         terminal_outcome_json = $1 WHERE run_id = $2",
     )
     .bind(r#"{"error":"Previous recovery request failed"}"#)
     .bind(&turn.run_id)
     .execute(&storage.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'failed' WHERE turn_id = $1")
         .bind(&turn.turn_id)
         .execute(&storage.pool)
         .await
@@ -159,7 +158,7 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
         .as_str()
         .is_some_and(|message| message.contains("task_graph_recovery")));
     let invocation_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = ?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM local_agent_tool_invocations WHERE run_id = $1")
             .bind(&turn.run_id)
             .fetch_one(&storage.pool)
             .await
@@ -208,7 +207,7 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
     );
     sqlx::query(
         "UPDATE local_agent_runs SET status = 'continuation_ready', version = version + 1, \
-         claim_token = NULL, claim_until_unix_ms = NULL WHERE run_id = ?",
+         claim_token = NULL, claim_until_unix_ms = NULL WHERE run_id = $1",
     )
     .bind(&turn.run_id)
     .execute(&storage.pool)
@@ -252,15 +251,15 @@ async fn new_task_result_reopens_a_failed_main_chat_for_program_owned_recovery()
 
 #[tokio::test]
 async fn blocked_write_task_finishing_before_handoff_is_returned_to_main_chat() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn =
         create_callback_conversation(&storage, "blocked-write", "Clean project artifacts").await;
-    sqlx::query("UPDATE local_agent_runs SET status = 'waiting_tool_result' WHERE run_id = ?")
+    sqlx::query("UPDATE local_agent_runs SET status = 'waiting_tool_result' WHERE run_id = $1")
         .bind(&turn.run_id)
         .execute(&storage.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = ?")
+    sqlx::query("UPDATE local_conversation_turns SET status = 'running' WHERE turn_id = $1")
         .bind(&turn.turn_id)
         .execute(&storage.pool)
         .await
@@ -307,7 +306,7 @@ async fn blocked_write_task_finishing_before_handoff_is_returned_to_main_chat() 
     assert_eq!(waiting.status, LocalAgentRunStatus::WaitingToolResult);
     assert!(waiting.input.get("task_graph_recovery").is_none());
 
-    sqlx::query("UPDATE local_agent_runs SET status = 'queued' WHERE run_id = ?")
+    sqlx::query("UPDATE local_agent_runs SET status = 'queued' WHERE run_id = $1")
         .bind(&turn.run_id)
         .execute(&storage.pool)
         .await

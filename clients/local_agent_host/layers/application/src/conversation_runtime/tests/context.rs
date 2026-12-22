@@ -15,9 +15,20 @@ fn agent_context_requires_a_matching_contact_resource() {
     assert_eq!(normalized["agent_id"], "agent-1");
     assert!(normalized.get("profession_key").is_none());
     let mut current = agent_context();
-    current["agent_execution_context"].as_object_mut().unwrap()
+    current["agent_execution_context"]
+        .as_object_mut()
+        .unwrap()
         .retain(|key, _| !key.starts_with("profession_"));
-    assert_eq!(normalized_agent_execution_context(&current, "agent-direct-v2-room-1", Some(&resource), None).unwrap(), Some(normalized));
+    assert_eq!(
+        normalized_agent_execution_context(
+            &current,
+            "agent-direct-v2-room-1",
+            Some(&resource),
+            None
+        )
+        .unwrap(),
+        Some(normalized)
+    );
     assert!(normalized_agent_execution_context(
         &agent_context(),
         "agent-direct-v2-room-1",
@@ -83,7 +94,10 @@ fn agent_context_rejects_unknown_fields_and_partial_legacy_bundles() {
     .is_err());
 
     let mut incomplete = agent_context();
-    incomplete["agent_execution_context"].as_object_mut().unwrap().remove("profession_label");
+    incomplete["agent_execution_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("profession_label");
     assert!(normalized_agent_execution_context(
         &incomplete,
         "agent-direct-v2-room-1",
@@ -221,7 +235,7 @@ fn executor_context_projects_only_frozen_plugin_selections() {
 #[tokio::test]
 async fn only_a_bound_team_executor_turn_uses_task_execution() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );
@@ -280,7 +294,7 @@ async fn only_a_bound_team_executor_turn_uses_task_execution() {
 #[tokio::test]
 async fn project_conversation_carries_its_display_name_into_memory_input() {
     let storage = Arc::new(
-        SqliteClientStorage::connect_memory()
+        PostgresClientStorage::connect_isolated()
             .await
             .expect("storage"),
     );

@@ -1,6 +1,8 @@
 #[tokio::test]
 async fn async_context_claim_is_iteration_stable_and_interrupted_work_is_not_replayed() {
-    let store = SqliteClientStorage::connect_memory().await.expect("store");
+    let store = PostgresClientStorage::connect_isolated()
+        .await
+        .expect("store");
     let mut async_event = event();
     async_event.event_id = "hook-event-async".to_string();
     async_event.subject_id = "run-async".to_string();

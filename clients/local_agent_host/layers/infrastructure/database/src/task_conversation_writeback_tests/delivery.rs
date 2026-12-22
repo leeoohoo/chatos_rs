@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn progress_summary_cancelled_queued_graph_does_not_invent_start_callbacks() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let turn =
         create_callback_conversation(&storage, "progress-cancel", "Stop this work if cancelled.")
             .await;
@@ -194,7 +194,7 @@ fn completed_callback_keeps_success_report_that_discusses_runtime_errors() {
 
 #[tokio::test]
 async fn succeeded_writeback_sends_the_full_report_to_chat_and_memory() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     storage
         .configure_memory_projection("user-1", "chatos", 1_000)
         .await
@@ -263,7 +263,7 @@ async fn succeeded_writeback_sends_the_full_report_to_chat_and_memory() {
         "succeeded"
     );
     let (thread_id, status, payload): (String, String, String) = sqlx::query_as(
-        "SELECT thread_id, status, payload_json FROM local_memory_outbox WHERE record_id = ?",
+        "SELECT thread_id, status, payload_json FROM local_memory_outbox WHERE record_id = $1",
     )
     .bind(&callback.message_id)
     .fetch_one(&storage.pool)

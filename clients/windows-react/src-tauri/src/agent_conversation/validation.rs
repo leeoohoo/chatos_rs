@@ -72,7 +72,7 @@ pub(super) fn read_project_dashboard(
             r#"
             SELECT dashboard_json, revision, updated_by_agent_id, updated_at_unix_ms
             FROM local_agent_project_dashboards
-            WHERE owner_user_id = ?1 AND team_room_id = ?2
+            WHERE owner_user_id = $1 AND team_room_id = $2
             LIMIT 1
             "#,
             params![owner_user_id, team_id],
@@ -199,8 +199,8 @@ pub(super) fn validate_project_dashboard_todo_links(
     for todo_id in todo_ids {
         let exists = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_agent_todos WHERE owner_user_id = ?1 \
-                 AND team_room_id = ?2 AND id = ?3)",
+                "SELECT EXISTS(SELECT 1 FROM local_agent_todos WHERE owner_user_id = $1 \
+                 AND team_room_id = $2 AND id = $3)",
                 params![owner_user_id, team_id, todo_id],
                 |row| row.get::<_, bool>(0),
             )

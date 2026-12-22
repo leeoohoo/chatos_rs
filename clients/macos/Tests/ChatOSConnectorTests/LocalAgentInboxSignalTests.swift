@@ -248,11 +248,11 @@ final class LocalAgentInboxSignalTests: XCTestCase {
     }
 }
 
-extension SQLiteAgentGroupChatStoreTests {
+extension PostgresAgentGroupChatStoreTests {
     func testInboxSignalFailureKeepsCompletedToolReceiptAndReportsUnknown() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let runID = UUID()
         let scope = try AgentMemoryScope(tenantID: "alice", todoID: "signal", agentID: "agent", projectID: "team", runID: runID, runtimeScope: "signal-failure")
         let base = AgentMemoryContextProvider(scope: scope, service: SchedulerTestMemory())
@@ -266,8 +266,8 @@ extension SQLiteAgentGroupChatStoreTests {
         checkpoint.messages += [.init(role: .assistant, toolCalls: [call]), .init(role: .tool, content: receipt.content, toolCallID: call.id)]
         checkpoint.receipts[call.id] = receipt
         checkpoint.status = .running
-        // A real SQLite query failure, confined to this test's temporary database.
-        try executeSQLite(url, sql: "DROP TABLE project_agent_read_cursors")
+        // A real Postgres query failure, confined to this test's temporary database.
+        try executePostgres(url, sql: "DROP TABLE project_agent_read_cursors")
         let capability = try AgentModelCapabilitySnapshot(revision: "test", contextWindowTokens: 128_000, outputReserveTokens: 10_000, protocolOverheadEstimatorID: "responses-json-v1", tokenizerID: nil)
         let prepared = try await provider.prepare(checkpoint: checkpoint, tools: [], modelCapability: capability, deadline: Date().addingTimeInterval(10), synchronizeOnly: true, shouldPause: { false }, record: { _, _ in })
         XCTAssertEqual(prepared.checkpoint.status, .running)
@@ -282,7 +282,7 @@ extension SQLiteAgentGroupChatStoreTests {
     func testInboxCompletionOnlyFoldsObservedUnstartedMessageWakes() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try SQLiteAgentGroupChatStore(databaseURL: url)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
         let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "唤醒边界", rolePrompt: "读取", modelConfigID: "model"))
         let direct = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
         var deliveries: [ProjectAgentDelivery] = []
@@ -302,7 +302,7 @@ extension SQLiteAgentGroupChatStoreTests {
         let saved = try LocalAgentGroupChatRun(id: runID, context: context, modelConfigID: "model", policy: .init(), checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100)
         try await store.saveRun(saved)
         for (index, kind) in [(3, "heartbeat"), (4, "todo_status"), (5, "todo")] {
-            try executeSQLite(url, sql: "UPDATE project_agent_deliveries SET trigger_kind = '\(kind)' WHERE id = '\(deliveries[index].id)'")
+            try executePostgres(url, sql: "UPDATE project_agent_deliveries SET trigger_kind = '\(kind)' WHERE id = '\(deliveries[index].id)'")
         }
         let unread = try await store.listAllUnreadMessages(ownerUserID: "alice", agentID: agent.id)
         let boundary = try XCTUnwrap(unread.first?.messages.last?.id)
@@ -326,7 +326,7 @@ private struct InboxSignalTestServices: AgentServiceProviding {
 }
 
 private struct InboxSignalTestTools: AgentToolProvider {
-    let store: SQLiteAgentGroupChatStore
+    let store: PostgresAgentGroupChatStore
     let directRoomID: String
     func definitions() async throws -> [AgentToolDefinition] {
         [.init(name: "signal_work", description: "Verify inbox notifications", schema: Data(#"{"type":"object","properties":{"action":{"type":"string"}},"required":["action"],"additionalProperties":false}"#.utf8))]

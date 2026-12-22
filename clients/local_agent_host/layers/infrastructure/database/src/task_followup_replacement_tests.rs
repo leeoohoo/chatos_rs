@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn replacement_holds_old_work_until_graph_creation_commits_both_changes() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "replace-followup").await;
     storage
@@ -74,7 +74,7 @@ async fn replacement_holds_old_work_until_graph_creation_commits_both_changes() 
 
 #[tokio::test]
 async fn replacement_stops_only_selected_tasks_and_checks_the_review_message() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "selected-review").await;
     storage
@@ -141,7 +141,7 @@ async fn replacement_stops_only_selected_tasks_and_checks_the_review_message() {
 
 #[tokio::test]
 async fn failed_replacement_insert_rolls_back_old_task_cancellation() {
-    let storage = SqliteClientStorage::connect_memory().await.unwrap();
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     fixture(&storage).await;
     guide(&storage, "replace-followup").await;
     storage

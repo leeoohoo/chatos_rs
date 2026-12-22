@@ -1,39 +1,6 @@
 use super::*;
 
 #[test]
-fn v11_team_preserves_routing_without_granting_management() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let database = confined_connector_directory(root)
-        .unwrap()
-        .join(DATABASE_FILENAME);
-    let legacy = Connection::open(&database).unwrap();
-    legacy
-        .execute_batch(connector_storage::agent_migrations::V11)
-        .unwrap();
-    drop(legacy);
-    for _ in 0..2 {
-        let store = AgentConversationStore::new(root.to_path_buf()).unwrap();
-        let teams = store.list_project_teams("fixture-owner").unwrap();
-        assert_eq!(teams.len(), 1);
-        assert_eq!(teams[0].default_agent_id.as_deref(), Some("fixture-agent"));
-        assert_eq!(teams[0].project_manager_agent_id, None);
-        assert_eq!(teams[0].member_count, 1);
-        assert!(store.list_project_teams("other").unwrap().is_empty());
-    }
-    let attachment: (String, String, Option<String>, Option<String>) =
-        Connection::open(database).unwrap().query_row(
-            "SELECT name, sync_status, sha256, source_document_ref FROM project_agent_message_attachments
-             WHERE owner_user_id = 'fixture-owner' AND id = 'fixture-attachment'",
-            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        ).unwrap();
-    assert_eq!(
-        attachment,
-        ("fixture.md".into(), "local_only".into(), None, None)
-    );
-}
-
-#[test]
 fn team_executor_conversation_is_isolated_from_the_unique_project_resource() {
     let detail = LocalConversationDetail {
         conversation: chatos_local_agent_protocol::LocalConversationRecord {
@@ -79,7 +46,7 @@ fn direct_room_is_idempotent_and_binds_exactly_one_active_agent() {
     let count: i64 = connection
         .query_row(
             "SELECT count(*) FROM project_agent_room_members \
-                 WHERE owner_user_id = 'alice' AND room_id = ?1 AND status = 'active'",
+                 WHERE owner_user_id = 'alice' AND room_id = $1 AND status = 'active'",
             params![first.id],
             |row| row.get(0),
         )

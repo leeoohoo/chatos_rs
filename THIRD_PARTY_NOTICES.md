@@ -34,3 +34,10 @@ The macOS Markdown reader uses [Mermaid 11.17.2](https://www.npmjs.com/package/m
 for offline diagram rendering. The unmodified browser distribution and its MIT license
 are included in `clients/macos/Sources/ChatOSApp/vendor/Mermaid/`.
 The SHA-256 of `dist/mermaid.min.js` is `581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8`.
+
+## PostgreSQL
+
+ChatOS desktop packages include PostgreSQL 18.7, libpq and their runtime dependencies.
+The [PostgreSQL License](crates/chatos_desktop_postgres/notices/PostgreSQL.txt)
+and [runtime notices](crates/chatos_desktop_postgres/notices/README.txt) accompany each build.
+The [packaging script](scripts/prepare-desktop-postgres.py) pins the platform archives by SHA-256.

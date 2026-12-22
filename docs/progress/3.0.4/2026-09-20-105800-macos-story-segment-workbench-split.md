@@ -39,7 +39,7 @@
 
 ## 并行改动与剩余风险
 
-原 `StoryWorkbenchView.swift` 的并行布局修复现完整保留在 `StoryWorkbenchSegments.swift` 与 `StoryWorkbenchSegmentDetail.swift` 的未提交 diff 中。两个 Agent Group Chat ViewModel 和 `SQLiteAgentGroupChatStoreTests.swift` 的并行修改也保持未提交。登录后真实账号关键路径仍受运行时 Secret 与用户实例占用阻塞。
+原 `StoryWorkbenchView.swift` 的并行布局修复现完整保留在 `StoryWorkbenchSegments.swift` 与 `StoryWorkbenchSegmentDetail.swift` 的未提交 diff 中。两个 Agent Group Chat ViewModel 和群聊存储测试文件的并行修改也保持未提交。登录后真实账号关键路径仍受运行时 Secret 与用户实例占用阻塞。
 
 ## 下一步
 

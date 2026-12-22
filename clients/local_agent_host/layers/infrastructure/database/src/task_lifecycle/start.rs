@@ -7,7 +7,7 @@ pub(super) struct ReportedTaskOutcome {
 }
 
 pub(super) async fn start_next_task_run(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     owner_user_id: &str,
     graph_id: Option<&str>,
     run_id: &str,
@@ -18,7 +18,7 @@ pub(super) async fn start_next_task_run(
     // Recover pending Tasks whose external prerequisites had already completed
     // before creation (including records left by older Hosts).
     let owner_graph: Option<String> = sqlx::query_scalar(
-        "SELECT graph_id FROM local_task_graphs WHERE owner_user_id = ? LIMIT 1",
+        "SELECT graph_id FROM local_task_graphs WHERE owner_user_id = $1 LIMIT 1",
     )
     .bind(owner_user_id)
     .fetch_optional(&mut *connection)
@@ -33,15 +33,14 @@ pub(super) async fn start_next_task_run(
          t.model_config_ref, t.model_config_revision, t.capability_policy_revision, \
          t.input_json, t.max_iterations, t.version, \
          {TASK_WRITE_SCOPE_FROM} \
-         WHERE g.owner_user_id = ? AND (? IS NULL OR t.graph_id = ?) \
+         WHERE g.owner_user_id = $1 AND ($3 IS NULL OR t.graph_id = $3) \
          {READY_TO_START} \
          ORDER BY t.created_at_unix_ms, t.task_id"
     );
     let candidates = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(owner_user_id)
-        .bind(graph_id)
-        .bind(graph_id)
         .bind(now_unix_ms)
+        .bind(graph_id)
         .fetch_all(&mut *connection)
         .await
         .db()?;
@@ -80,8 +79,8 @@ pub(super) async fn start_next_task_run(
          claim_until_unix_ms, next_attempt_at_unix_ms, pending_tool_batch_json, \
          terminal_outcome_json, checkpoint_json, continuation_input_json, \
          created_at_unix_ms, updated_at_unix_ms) \
-         VALUES(?, ?, 'task', ?, ?, ?, ?, ?, ?, 'queued', 0, 1, ?, 1, NULL, NULL, NULL, \
-         NULL, NULL, 'null', NULL, ?, ?)",
+         VALUES($1, $2, 'task', $3, $4, $5, $6, $7, $8, 'queued', 0, 1, $9, 1, NULL, NULL, NULL, \
+         NULL, NULL, 'null', NULL, $10, $11)",
     )
     .bind(run_id)
     .bind(candidate.try_get::<String, _>("owner_user_id").db()?)
@@ -106,10 +105,10 @@ pub(super) async fn start_next_task_run(
     .await
     .db()?;
     let updated = sqlx::query(
-        "UPDATE local_tasks SET active_run_id = ?, \
-         version = version + 1, updated_at_unix_ms = ? \
-         WHERE task_id = ? AND graph_id = ? AND status = 'ready' \
-         AND active_run_id IS NULL AND version = ?",
+        "UPDATE local_tasks SET active_run_id = $1, \
+         version = version + 1, updated_at_unix_ms = $2 \
+         WHERE task_id = $3 AND graph_id = $4 AND status = 'ready' \
+         AND active_run_id IS NULL AND version = $5",
     )
     .bind(run_id)
     .bind(now_unix_ms)
@@ -124,7 +123,7 @@ pub(super) async fn start_next_task_run(
             "task changed while starting: {task_id}"
         )));
     }
-    SqliteClientStorage::insert_event(
+    PostgresClientStorage::insert_event(
         connection,
         event_id,
         run_id,
@@ -134,5 +133,5 @@ pub(super) async fn start_next_task_run(
     )
     .await
     .db()?;
-    SqliteClientStorage::fetch_run_on(connection, run_id).await
+    PostgresClientStorage::fetch_run_on(connection, run_id).await
 }

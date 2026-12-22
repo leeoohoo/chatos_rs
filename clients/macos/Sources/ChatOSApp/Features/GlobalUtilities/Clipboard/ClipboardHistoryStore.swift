@@ -1,6 +1,5 @@
 import ChatOSCore
 import Foundation
-import SQLite3
 
 enum ClipboardHistoryStoreError: LocalizedError {
     case databaseUnavailable
@@ -23,7 +22,7 @@ actor ClipboardHistoryStore {
     private var retentionDays = 30
     private let rootURL: URL
     private let payloadDirectoryURL: URL
-    nonisolated(unsafe) private var database: OpaquePointer?
+    private let database: DesktopPostgres?
 
     init(rootURL: URL = ClipboardHistoryStore.defaultRootURL) {
         self.rootURL = rootURL
@@ -33,55 +32,26 @@ actor ClipboardHistoryStore {
                 at: payloadDirectoryURL,
                 withIntermediateDirectories: true
             )
-            var handle: OpaquePointer?
-            let databaseURL = rootURL.appendingPathComponent("clipboard.sqlite")
-            guard sqlite3_open_v2(
-                databaseURL.path,
-                &handle,
-                SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
-                nil
-            ) == SQLITE_OK else {
-                sqlite3_close(handle)
-                return
-            }
-            database = handle
-            try Self.execute(database: handle, sql: "PRAGMA journal_mode=WAL;")
-            try Self.execute(database: handle, sql: "PRAGMA synchronous=NORMAL;")
-            try Self.execute(database: handle, sql: """
+            let databaseURL = rootURL.appendingPathComponent("clipboard.pgstore")
+            database = try DesktopPostgres(at: databaseURL, component: "clipboard", schema: """
                 CREATE TABLE IF NOT EXISTS clipboard_entries (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
+                    created_at DOUBLE PRECISION NOT NULL,
+                    updated_at DOUBLE PRECISION NOT NULL,
                     content_hash TEXT NOT NULL UNIQUE,
                     text_preview TEXT,
                     source_bundle_id TEXT,
                     payload_reference TEXT NOT NULL,
-                    byte_count INTEGER NOT NULL,
-                    is_pinned INTEGER NOT NULL DEFAULT 0
+                    byte_count BIGINT NOT NULL,
+                    is_pinned BIGINT NOT NULL DEFAULT 0,
+                    favorite_group TEXT
                 );
+                CREATE INDEX clipboard_entries_updated ON clipboard_entries(is_pinned DESC, updated_at DESC);
                 """)
-            var columns: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, "SELECT 1 FROM pragma_table_info('clipboard_entries') WHERE name='favorite_group'", -1, &columns, nil) == SQLITE_OK else {
-                throw ClipboardHistoryStoreError.databaseUnavailable
-            }
-            let needsGroup = sqlite3_step(columns) == SQLITE_DONE
-            sqlite3_finalize(columns)
-            if needsGroup {
-                try Self.execute(database: handle, sql: "ALTER TABLE clipboard_entries ADD COLUMN favorite_group TEXT")
-            }
-            try Self.execute(
-                database: handle,
-                sql: "CREATE INDEX IF NOT EXISTS clipboard_entries_updated ON clipboard_entries(is_pinned DESC, updated_at DESC);"
-            )
         } catch {
-            sqlite3_close(database)
             database = nil
         }
-    }
-
-    deinit {
-        sqlite3_close(database)
     }
 
     func add(
@@ -109,23 +79,16 @@ actor ClipboardHistoryStore {
             )
         }
 
-        let statement = try prepare("""
+        let sql = """
             INSERT INTO clipboard_entries
             (id, kind, created_at, updated_at, content_hash, text_preview, source_bundle_id, payload_reference, byte_count, is_pinned)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0);
-            """)
-        defer { sqlite3_finalize(statement) }
-        bind(id.uuidString, to: 1, statement: statement)
-        bind(payload.kind.rawValue, to: 2, statement: statement)
-        sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
-        sqlite3_bind_double(statement, 4, now.timeIntervalSince1970)
-        bind(contentHash, to: 5, statement: statement)
-        bind(preview, to: 6, statement: statement)
-        bind(sourceBundleID, to: 7, statement: statement)
-        bind(payloadReference, to: 8, statement: statement)
-        sqlite3_bind_int64(statement, 9, sqlite3_int64(encoded.data.count))
+            """
         do {
-            try stepDone(statement)
+            try run(sql, [.text(id.uuidString), .text(payload.kind.rawValue),
+                .double(now.timeIntervalSince1970), .double(now.timeIntervalSince1970),
+                .text(contentHash), .optionalText(preview), .optionalText(sourceBundleID),
+                .text(payloadReference), .integer(Int64(encoded.data.count))])
         } catch {
             removePayload(payloadReference)
             throw error
@@ -148,36 +111,24 @@ actor ClipboardHistoryStore {
     // Restores carry a pasteboard marker so the monitor deliberately skips them.
     // Touch the existing row only after a successful write, preserving its origin and group.
     func recordUse(id: UUID, sourceBundleID: String? = nil) throws -> ClipboardHistoryEntry {
-        let statement = try prepare("""
+        let sql = """
             UPDATE clipboard_entries SET updated_at = ?, source_bundle_id = COALESCE(?, source_bundle_id)
             WHERE id = ?;
-            """)
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
-        bind(sourceBundleID, to: 2, statement: statement)
-        bind(id.uuidString, to: 3, statement: statement)
-        try stepDone(statement)
+            """
+        try run(sql, [.double(Date().timeIntervalSince1970), .optionalText(sourceBundleID), .text(id.uuidString)])
         guard let updated = try entry(id: id) else { throw ClipboardHistoryStoreError.payloadMissing }
         return updated
     }
 
     func entries(limit: Int = Int.max) throws -> [ClipboardHistoryEntry] {
-        let statement = try prepare("""
+        let sql = """
             SELECT id, kind, created_at, updated_at, content_hash, text_preview,
                    source_bundle_id, payload_reference, byte_count, is_pinned, favorite_group
             FROM clipboard_entries
             ORDER BY is_pinned DESC, updated_at DESC
             LIMIT ?;
-            """)
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_int(statement, 1, Int32(min(Int(Int32.max), max(1, limit))))
-        var result: [ClipboardHistoryEntry] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            if let entry = Self.decodeEntry(statement) {
-                result.append(entry)
-            }
-        }
-        return result
+            """
+        return try run(sql, [.integer(Int64(max(1, limit)))]).compactMap(Self.decodeEntry)
     }
 
     func payload(for entry: ClipboardHistoryEntry) throws -> ClipboardHistoryPayload {
@@ -212,12 +163,8 @@ actor ClipboardHistoryStore {
     }
 
     func setPinned(_ pinned: Bool, id: UUID, group: String? = nil) throws {
-        let statement = try prepare("UPDATE clipboard_entries SET is_pinned = ?, favorite_group = ? WHERE id = ?;")
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_int(statement, 1, pinned ? 1 : 0)
-        bind(pinned ? group : nil, to: 2, statement: statement)
-        bind(id.uuidString, to: 3, statement: statement)
-        try stepDone(statement)
+        try run("UPDATE clipboard_entries SET is_pinned = ?, favorite_group = ? WHERE id = ?",
+                [.integer(pinned ? 1 : 0), .optionalText(pinned ? group : nil), .text(id.uuidString)])
         if !pinned { try cleanupIfNeeded() }
     }
 
@@ -226,7 +173,7 @@ actor ClipboardHistoryStore {
     }
 
     func clear(includePinned: Bool = false) throws {
-        try remove(matching: includePinned ? "1" : "is_pinned = 0")
+        try remove(matching: includePinned ? "TRUE" : "is_pinned = 0")
     }
 
     func setRetention(days: Int) throws {
@@ -239,26 +186,16 @@ actor ClipboardHistoryStore {
         try remove(matching: """
             is_pinned = 0 AND updated_at < ?
             OR id IN (SELECT id FROM clipboard_entries WHERE is_pinned = 0
-                      ORDER BY updated_at DESC LIMIT -1 OFFSET \(Self.recentLimit))
+                      ORDER BY updated_at DESC OFFSET \(Self.recentLimit))
             """, cutoff: Date().addingTimeInterval(-Double(retentionDays) * 86_400))
     }
 
     private func remove(matching predicate: String, id: UUID? = nil, cutoff: Date? = nil) throws {
-        let statement = try prepare("DELETE FROM clipboard_entries WHERE \(predicate) RETURNING payload_reference")
-        defer { sqlite3_finalize(statement) }
-        if let id { bind(id.uuidString, to: 1, statement: statement) }
-        if let cutoff { sqlite3_bind_double(statement, 1, cutoff.timeIntervalSince1970) }
-        var removed: [String] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_ROW:
-                if let reference = Self.text(statement, column: 0) { removed.append(reference) }
-            case SQLITE_DONE:
-                for reference in removed { removePayload(reference) }
-                return
-            default:
-                throw ClipboardHistoryStoreError.databaseUnavailable
-            }
+        var values = [PGValue]()
+        if let id { values.append(.text(id.uuidString)) }
+        if let cutoff { values.append(.double(cutoff.timeIntervalSince1970)) }
+        for row in try run("DELETE FROM clipboard_entries WHERE \(predicate) RETURNING payload_reference", values) {
+            if let reference = row.text(0) { removePayload(reference) }
         }
     }
 
@@ -279,11 +216,7 @@ actor ClipboardHistoryStore {
     }
 
     private func singleEntry(sql: String, value: String) throws -> ClipboardHistoryEntry? {
-        let statement = try prepare(sql)
-        defer { sqlite3_finalize(statement) }
-        bind(value, to: 1, statement: statement)
-        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-        return Self.decodeEntry(statement)
+        try run(sql, [.text(value)]).first.flatMap(Self.decodeEntry)
     }
 
     private func removePayload(_ reference: String) {
@@ -295,48 +228,13 @@ actor ClipboardHistoryStore {
         )
     }
 
-    private func execute(_ sql: String) throws {
+    @discardableResult
+    private func run(_ sql: String, _ values: [PGValue]) throws -> [PGRow] {
         guard let database else { throw ClipboardHistoryStoreError.databaseUnavailable }
-        try Self.execute(database: database, sql: sql)
+        return try database.run(sql, values)
     }
 
-    private static func execute(database: OpaquePointer?, sql: String) throws {
-        guard let database else { throw ClipboardHistoryStoreError.databaseUnavailable }
-        var message: UnsafeMutablePointer<CChar>?
-        guard sqlite3_exec(database, sql, nil, nil, &message) == SQLITE_OK else {
-            let value = message.map { String(cString: $0) } ?? "SQLite operation failed."
-            sqlite3_free(message)
-            throw ClipboardHistoryStoreError.database(value)
-        }
-    }
-
-    private func prepare(_ sql: String) throws -> OpaquePointer {
-        guard let database else { throw ClipboardHistoryStoreError.databaseUnavailable }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement else {
-            throw ClipboardHistoryStoreError.database(String(cString: sqlite3_errmsg(database)))
-        }
-        return statement
-    }
-
-    private func stepDone(_ statement: OpaquePointer?) throws {
-        guard sqlite3_step(statement) == SQLITE_DONE else {
-            let message = database.map { String(cString: sqlite3_errmsg($0)) }
-                ?? "SQLite operation failed."
-            throw ClipboardHistoryStoreError.database(message)
-        }
-    }
-
-    private func bind(_ value: String?, to index: Int32, statement: OpaquePointer?) {
-        guard let value else {
-            sqlite3_bind_null(statement, index)
-            return
-        }
-        sqlite3_bind_text(statement, index, value, -1, Self.sqliteTransient)
-    }
-
-    private static func decodeEntry(_ statement: OpaquePointer?) -> ClipboardHistoryEntry? {
+    private static func decodeEntry(_ statement: PGRow) -> ClipboardHistoryEntry? {
         guard let idText = text(statement, column: 0),
               let id = UUID(uuidString: idText),
               let kindText = text(statement, column: 1),
@@ -348,22 +246,20 @@ actor ClipboardHistoryStore {
         return ClipboardHistoryEntry(
             id: id,
             kind: kind,
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
+            createdAt: Date(timeIntervalSince1970: statement.double(2)),
+            updatedAt: Date(timeIntervalSince1970: statement.double(3)),
             contentHash: contentHash,
             textPreview: text(statement, column: 5),
             sourceApplicationBundleID: text(statement, column: 6),
             payloadReference: payloadReference,
-            byteCount: Int64(sqlite3_column_int64(statement, 8)),
-            isPinned: sqlite3_column_int(statement, 9) != 0,
+            byteCount: Int64(statement.integer(8)),
+            isPinned: statement.integer(9) != 0,
             favoriteGroup: text(statement, column: 10)
         )
     }
 
-    private static func text(_ statement: OpaquePointer?, column: Int32) -> String? {
-        guard sqlite3_column_type(statement, column) != SQLITE_NULL,
-              let value = sqlite3_column_text(statement, column) else { return nil }
-        return String(cString: value)
+    private static func text(_ row: PGRow, column: Int32) -> String? {
+        row.text(column)
     }
 
     private static func encode(
@@ -381,8 +277,6 @@ actor ClipboardHistoryStore {
             return (data, extensionName)
         }
     }
-
-    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     static let defaultRootURL: URL = FileManager.default.urls(
         for: .applicationSupportDirectory,

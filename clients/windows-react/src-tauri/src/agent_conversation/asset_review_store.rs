@@ -38,12 +38,12 @@ impl AgentConversationStore {
                 JOIN project_agent_rooms room
                   ON room.owner_user_id = review.owner_user_id
                  AND room.id = review.team_room_id
-                WHERE review.owner_user_id = ?1 AND review.status = ?2
-                  AND (?3 IS NULL OR review.team_room_id = ?3)
-                  AND (?4 IS NULL OR room.project_manager_agent_id = ?4)
+                WHERE review.owner_user_id = $1 AND review.status = $2
+                  AND ($3 IS NULL OR review.team_room_id = $3)
+                  AND ($4 IS NULL OR room.project_manager_agent_id = $4)
                   AND room.status = 'active' AND room.conversation_kind = 'project_team'
                 ORDER BY review.created_at_unix_ms, review.id
-                LIMIT ?5
+                LIMIT $5
                 "#,
             )
             .map_err(|_| team_store_error())?;
@@ -97,9 +97,7 @@ impl AgentConversationStore {
         }
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let team_id: String = transaction
             .query_row(
                 r#"
@@ -110,14 +108,14 @@ impl AgentConversationStore {
                  AND room.id = review.team_room_id
                 JOIN project_agent_room_members member
                   ON member.owner_user_id = room.owner_user_id
-                 AND member.room_id = room.id AND member.agent_id = ?3
+                 AND member.room_id = room.id AND member.agent_id = $3
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id
                  AND profile.id = member.agent_id
-                WHERE review.owner_user_id = ?1 AND review.id = ?2
+                WHERE review.owner_user_id = $1 AND review.id = $2
                   AND review.status = 'pending' AND room.status = 'active'
                   AND room.conversation_kind = 'project_team'
-                  AND room.project_manager_agent_id = ?3
+                  AND room.project_manager_agent_id = $3
                   AND member.status = 'active' AND profile.status = 'active'
                 "#,
                 params![owner_user_id, review_id, reviewer_agent_id],
@@ -129,8 +127,8 @@ impl AgentConversationStore {
         if let Some((asset_id, revision)) = resolved_asset {
             let valid_asset: bool = transaction
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM local_agent_team_assets WHERE owner_user_id = ?1 \
-                     AND team_room_id = ?2 AND id = ?3 AND revision = ?4 AND status = 'active')",
+                    "SELECT EXISTS(SELECT 1 FROM local_agent_team_assets WHERE owner_user_id = $1 \
+                     AND team_room_id = $2 AND id = $3 AND revision = $4 AND status = 'active')",
                     params![owner_user_id, team_id, asset_id, revision],
                     |row| row.get(0),
                 )
@@ -143,10 +141,10 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_team_asset_reviews
-                SET status = ?1, resolved_asset_id = ?2, resolved_asset_revision = ?3,
-                    reviewed_by_agent_id = ?4, review_reason = ?5,
-                    updated_at_unix_ms = ?6
-                WHERE owner_user_id = ?7 AND id = ?8 AND status = 'pending'
+                SET status = $1, resolved_asset_id = $2, resolved_asset_revision = $3,
+                    reviewed_by_agent_id = $4, review_reason = $5,
+                    updated_at_unix_ms = $6
+                WHERE owner_user_id = $7 AND id = $8 AND status = 'pending'
                 "#,
                 params![
                     outcome,
@@ -178,7 +176,7 @@ impl AgentConversationStore {
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = review.owner_user_id
                  AND profile.id = review.source_agent_id
-                WHERE review.owner_user_id = ?1 AND review.id = ?2
+                WHERE review.owner_user_id = $1 AND review.id = $2
                 "#,
                 params![owner_user_id, review_id],
                 map_team_asset_review,

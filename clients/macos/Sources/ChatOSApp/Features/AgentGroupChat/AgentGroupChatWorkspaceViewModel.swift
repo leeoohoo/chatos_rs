@@ -66,7 +66,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     private let service: NativeAgentGroupChatService
     private let scheduler: LocalAgentGroupChatScheduler
     private let builderService: LocalAgentBuilderService
-    private var openedStore: SQLiteAgentGroupChatStore?
+    private var openedStore: PostgresAgentGroupChatStore?
     private var modelLoadTask: Task<LocalAgentBuilderResources, Error>?
     private let loadModelResources: @Sendable () async throws -> LocalAgentBuilderResources
     private var changeObservationTask: Task<Void, Never>?
@@ -616,7 +616,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         }
     }
 
-    private func resolveStore() async throws -> SQLiteAgentGroupChatStore {
+    private func resolveStore() async throws -> PostgresAgentGroupChatStore {
         if let openedStore { return openedStore }
         let store = try await service.store()
         openedStore = store

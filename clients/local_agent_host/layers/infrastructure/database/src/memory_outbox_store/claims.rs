@@ -5,7 +5,7 @@ use super::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn transition_claim(
-    storage: &SqliteClientStorage,
+    storage: &PostgresClientStorage,
     source_id: &str,
     record_id: &str,
     claim_token: &str,
@@ -16,12 +16,12 @@ pub(super) async fn transition_claim(
     now_unix_ms: i64,
 ) -> Result<LocalMemoryOutboxRecord, ClientStorageError> {
     let mut connection = storage.acquire_write().await.db()?;
-    SqliteClientStorage::begin_immediate(&mut connection).await?;
+    PostgresClientStorage::begin_write(&mut connection).await?;
     let result = async {
         let row = sqlx::query(
-            "SELECT source_id FROM local_memory_outbox WHERE source_id = ? AND record_id = ? \
+            "SELECT source_id FROM local_memory_outbox WHERE source_id = $1 AND record_id = $2 \
              AND status = 'syncing' \
-             AND claim_token = ? AND version = ? AND claim_until_unix_ms > ?",
+             AND claim_token = $3 AND version = $4 AND claim_until_unix_ms > $5",
         )
         .bind(source_id)
         .bind(record_id)
@@ -38,10 +38,10 @@ pub(super) async fn transition_claim(
         };
         let stored_source_id: String = row.try_get("source_id").db()?;
         sqlx::query(
-            "UPDATE local_memory_outbox SET status = ?, attempt_count = attempt_count + 1, \
+            "UPDATE local_memory_outbox SET status = $1, attempt_count = attempt_count + 1, \
              version = version + 1, claim_token = NULL, claim_until_unix_ms = NULL, \
-             next_attempt_at_unix_ms = ?, last_error = ?, updated_at_unix_ms = ? \
-             WHERE source_id = ? AND record_id = ?",
+             next_attempt_at_unix_ms = $2, last_error = $3, updated_at_unix_ms = $4 \
+             WHERE source_id = $5 AND record_id = $6",
         )
         .bind(status)
         .bind(next_attempt_at_unix_ms)
@@ -61,11 +61,11 @@ pub(super) async fn transition_claim(
         Ok(record)
     }
     .await;
-    SqliteClientStorage::finish_write(&mut connection, result).await
+    PostgresClientStorage::finish_write(&mut connection, result).await
 }
 
 async fn insert_memory_transcript_synced_event(
-    connection: &mut SqliteConnection,
+    connection: &mut PgConnection,
     record: &LocalMemoryOutboxRecord,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
@@ -100,8 +100,8 @@ async fn insert_memory_transcript_synced_event(
     sqlx::query(
         "INSERT INTO local_agent_events(\
          event_id, run_id, event_type, payload_json, created_at_unix_ms) \
-         SELECT ?, run_id, 'memory_transcript_record_synced', ?, ? \
-         FROM local_agent_runs WHERE run_id = ? AND owner_user_id = ?",
+         SELECT $1, run_id, 'memory_transcript_record_synced', $2, $3 \
+         FROM local_agent_runs WHERE run_id = $4 AND owner_user_id = $5",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(serde_json::to_string(&payload)?)

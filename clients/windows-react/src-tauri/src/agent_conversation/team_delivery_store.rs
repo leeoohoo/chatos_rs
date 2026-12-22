@@ -40,7 +40,7 @@ impl AgentConversationStore {
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id
                  AND profile.id = member.agent_id
-                WHERE delivery.owner_user_id = ?1 AND delivery.room_id = ?2
+                WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                   AND delivery.status = 'pending' AND room.status = 'active'
                   AND room.conversation_kind = 'project_team'
                   AND member.status = 'active' AND profile.status = 'active'
@@ -69,7 +69,7 @@ impl AgentConversationStore {
                             .get::<_, Option<String>>(5)?
                             .map(|value| serde_json::from_str(&value))
                             .transpose()
-                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                            .map_err(|_| crate::postgres::Error::InvalidQuery)?,
                         binding: TeamExecutionBinding {
                             agent: AgentExecutionBinding {
                                 room_id: row.get(6)?,
@@ -81,11 +81,11 @@ impl AgentConversationStore {
                                 default_plugin_ids: parse_identifier_array(
                                     &row.get::<_, String>(12)?,
                                 )
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                                .map_err(|_| crate::postgres::Error::InvalidQuery)?,
                                 default_skill_ids: parse_identifier_array(
                                     &row.get::<_, String>(13)?,
                                 )
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                                .map_err(|_| crate::postgres::Error::InvalidQuery)?,
                             },
                             project_id: row.get(14)?,
                             team_name: row.get(15)?,
@@ -130,7 +130,7 @@ impl AgentConversationStore {
             let has_attachment = connection
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM project_agent_message_attachments \
-                     WHERE owner_user_id = ?1 AND message_id = ?2)",
+                     WHERE owner_user_id = $1 AND message_id = $2)",
                     params![owner_user_id, pending.message_id],
                     |row| row.get::<_, bool>(0),
                 )
@@ -166,7 +166,7 @@ impl AgentConversationStore {
                   ON member.owner_user_id = room.owner_user_id AND member.room_id = room.id
                 JOIN local_agent_profiles profile
                   ON profile.owner_user_id = member.owner_user_id AND profile.id = member.agent_id
-                WHERE room.owner_user_id = ?1 AND room.id = ?2 AND profile.id = ?3
+                WHERE room.owner_user_id = $1 AND room.id = $2 AND profile.id = $3
                   AND room.status = 'active' AND room.conversation_kind = 'project_team'
                   AND member.status = 'active' AND profile.status = 'active'
                 "#,
@@ -181,9 +181,11 @@ impl AgentConversationStore {
                             model_config_id: row.get(4)?,
                             thinking_level: row.get(5)?,
                             default_plugin_ids: parse_identifier_array(&row.get::<_, String>(6)?)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                                .map_err(|_| {
+                                crate::postgres::Error::InvalidQuery
+                            })?,
                             default_skill_ids: parse_identifier_array(&row.get::<_, String>(7)?)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                                .map_err(|_| crate::postgres::Error::InvalidQuery)?,
                         },
                         project_id: row.get(8)?,
                         team_name: row.get(9)?,
@@ -227,17 +229,15 @@ impl AgentConversationStore {
         validate_identifier(run_id)?;
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         let changed = transaction
             .execute(
                 "UPDATE project_agent_deliveries SET status = 'running', attempt = attempt + 1, \
-                 claimed_at_unix_ms = ?1, last_error = NULL WHERE owner_user_id = ?2 AND id = ?3 \
-                 AND room_id = ?4 AND target_agent_id = ?5 AND status = 'pending' \
+                 claimed_at_unix_ms = $1, last_error = NULL WHERE owner_user_id = $2 AND id = $3 \
+                 AND room_id = $4 AND target_agent_id = $5 AND status = 'pending' \
                  AND NOT EXISTS (SELECT 1 FROM project_agent_deliveries active \
-                   WHERE active.owner_user_id = ?2 AND active.target_agent_id = ?5 \
-                     AND active.status = 'running' AND active.id != ?3 \
+                   WHERE active.owner_user_id = $2 AND active.target_agent_id = $5 \
+                     AND active.status = 'running' AND active.id != $3 \
                      AND ((project_agent_deliveries.trigger_kind = 'todo' \
                            AND active.trigger_kind = 'todo') \
                           OR (project_agent_deliveries.trigger_kind != 'todo' \
@@ -258,7 +258,7 @@ impl AgentConversationStore {
             .execute(
                 "INSERT INTO windows_agent_delivery_runs (owner_user_id, delivery_id, turn_id, \
                  run_id, status, created_at_unix_ms, updated_at_unix_ms) \
-                 VALUES (?1, ?2, ?3, ?4, 'ready', ?5, ?5)",
+                 VALUES ($1, $2, $3, $4, 'ready', $5, $5)",
                 params![
                     owner_user_id,
                     pending.delivery_id,
@@ -296,21 +296,19 @@ impl AgentConversationStore {
         let now = chrono::Utc::now().timestamp_millis().max(0);
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| team_store_error())?;
+        let transaction = connection.transaction().map_err(|_| team_store_error())?;
         transaction
             .execute(
-                "UPDATE project_agent_deliveries SET status = 'failed', last_error = ?1, \
-                 completed_at_unix_ms = ?2 WHERE owner_user_id = ?3 AND id = ?4 \
+                "UPDATE project_agent_deliveries SET status = 'failed', last_error = $1, \
+                 completed_at_unix_ms = $2 WHERE owner_user_id = $3 AND id = $4 \
                    AND status = 'running'",
                 params![message, now, owner_user_id, delivery_id],
             )
             .map_err(|_| team_store_error())?;
         transaction
             .execute(
-                "UPDATE windows_agent_delivery_runs SET status = 'failed', updated_at_unix_ms = ?1 \
-                 WHERE owner_user_id = ?2 AND delivery_id = ?3 AND status IN ('ready', 'running')",
+                "UPDATE windows_agent_delivery_runs SET status = 'failed', updated_at_unix_ms = $1 \
+                 WHERE owner_user_id = $2 AND delivery_id = $3 AND status IN ('ready', 'running')",
                 params![now, owner_user_id, delivery_id],
             )
             .map_err(|_| team_store_error())?;
@@ -318,16 +316,16 @@ impl AgentConversationStore {
             .execute(
                 r#"
                 UPDATE local_agent_todos
-                SET status = 'blocked', blocked_reason = ?1,
+                SET status = 'blocked', blocked_reason = $1,
                     updated_at_unix_ms = CASE
-                      WHEN updated_at_unix_ms >= ?2 THEN updated_at_unix_ms + 1
-                      ELSE ?2
+                      WHEN updated_at_unix_ms >= $2 THEN updated_at_unix_ms + 1
+                      ELSE $2
                     END
-                WHERE owner_user_id = ?3 AND status = 'in_progress'
+                WHERE owner_user_id = $3 AND status = 'in_progress'
                   AND EXISTS (
                     SELECT 1 FROM project_agent_deliveries delivery
                     WHERE delivery.owner_user_id = local_agent_todos.owner_user_id
-                      AND delivery.id = ?4 AND delivery.trigger_kind = 'todo'
+                      AND delivery.id = $4 AND delivery.trigger_kind = 'todo'
                       AND delivery.target_agent_id = local_agent_todos.agent_id
                       AND (delivery.deduplication_key = 'todo:' || local_agent_todos.id
                            OR delivery.deduplication_key LIKE
