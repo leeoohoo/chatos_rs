@@ -401,9 +401,26 @@ actor ComputerController {
         configuration.showsCursor = false
         configuration.capturesAudio = false
         configuration.ignoreShadowsSingleWindow = true
+        var counts = FrameCounts()
+        let live: LiveCapture?
+        if (action != nil || recheck),
+           ProcessInfo.processInfo.environment["COMPUTER_USE_DISABLE_STREAM"] != "1" {
+            configuration.queueDepth = 3
+            configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+            configuration.pixelFormat = kCVPixelFormatType_32BGRA
+            live = try? LiveCapture(filter: filter, configuration: configuration)
+        } else {
+            live = nil
+        }
+        defer { live?.close() }
 
         func rawFrame() async throws -> CGImage {
             try Task.checkCancellation()
+            if let image = try await live?.nextImage() {
+                counts.streamed += 1
+                return image
+            }
+            counts.snapshots += 1
             do {
                 return try await SCScreenshotManager.captureImage(
                     contentFilter: filter, configuration: configuration
@@ -529,6 +546,7 @@ actor ComputerController {
             encodedByteCount: imageData.count,
             cursorMarkerIncluded: true,
             capturedAt: capturedAt,
+            frameCounts: counts,
             visualResponse: response
         )
         return CapturedObservation(

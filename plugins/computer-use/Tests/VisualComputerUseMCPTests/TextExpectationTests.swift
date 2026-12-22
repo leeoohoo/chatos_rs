@@ -116,7 +116,7 @@ private func receiptFrame(_ label: String) throws -> CGImage {
     var inputs = 0
     var index = 0
     // The first receipt disappears while OCR runs. The next two must both match.
-    let frames = [before, before, loading, loading, receipt, loading, receipt, receipt, receipt, receipt]
+    let frames = [before, before, loading, receipt, loading, receipt, receipt, receipt, receipt]
     let (result, status) = try await ResponseMonitor.run(
         minimumMS: 0,
         rawFrame: {
@@ -127,9 +127,24 @@ private func receiptFrame(_ label: String) throws -> CGImage {
         perform: { inputs += 1 }
     )
     #expect(inputs == 1)
-    #expect(index == 10)
+    #expect(index == 9)
     #expect(result === receipt)
     #expect(status.state == .textVisible)
+}
+
+@Test func missingReceiptReturnsFreshPixelsEvenWhenTheLastScanMissed() async throws {
+    let loading = try receiptFrame("Loading")
+    let changed = try receiptFrame("Checking")
+    var reads = 0
+    var scans = 0
+    let (frame, response) = try await TextResponseMonitor.poll(
+        minimumMS: 0, baseline: nil,
+        rawFrame: { reads += 1; return reads.isMultiple(of: 2) ? changed : loading },
+        recognize: { _ in scans += 1; return false }
+    )
+    #expect(response.state == .textPending)
+    #expect(reads == scans + 1)
+    #expect(frame === (reads.isMultiple(of: 2) ? changed : loading))
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["COMPUTER_USE_TEST_VISION"] == "1"))

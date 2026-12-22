@@ -172,22 +172,38 @@ struct TextResponseMonitor {
     ) async throws -> (CGImage, VisualResponse) {
         let start = ContinuousClock.now
         var monitor = Self(minimumMS: minimumMS, baseline: baseline)
+        var earliestConfirmation: ContinuousClock.Instant?
         try await Task.sleep(for: .milliseconds(max(0, minimumMS - 120)))
         while true {
             try Task.checkCancellation()
+            let scanStart = ContinuousClock.now
             let candidate = try await rawFrame()
+            let candidateAt = ContinuousClock.now
             let visible = try? await recognize(candidate)
-            // OCR can take longer than a UI transition. Return a fresh image and
-            // discard the reading if its pixels have since changed.
-            let frame = try await rawFrame()
+            try Task.checkCancellation()
+            if visible == true, let earliestConfirmation {
+                try await Task.sleep(until: earliestConfirmation, clock: .continuous)
+            }
+            // Negative readings only reset confirmation. Refresh every
+            // positive reading, and always return a post-OCR image.
+            let frame = visible == false ? candidate : try await rawFrame()
+            let checkedAt = ContinuousClock.now
             let sample = try ScreenSample(frame)
-            let fresh = try !sample.differs(from: ScreenSample(candidate))
-            let elapsed = start.duration(to: .now).components
+            let fresh = try visible == true && !sample.differs(from: ScreenSample(candidate))
+            let elapsed = start.duration(to: checkedAt).components
             let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
             if let response = monitor.observe(sample, visible: visible.map { $0 && fresh }, elapsedMS: ms) {
-                return (frame, response)
+                return (visible == false ? try await rawFrame() : frame, response)
             }
-            try await Task.sleep(for: .milliseconds(120))
+            // Include capture and OCR in the cadence. Separate both candidate
+            // frames and their post-OCR confirmations by at least 100 ms.
+            if fresh {
+                earliestConfirmation = checkedAt + .milliseconds(100)
+                try await Task.sleep(until: candidateAt + .milliseconds(100), clock: .continuous)
+            } else {
+                earliestConfirmation = nil
+                try await Task.sleep(until: scanStart + .milliseconds(150), clock: .continuous)
+            }
         }
     }
 }

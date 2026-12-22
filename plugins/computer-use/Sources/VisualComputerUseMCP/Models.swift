@@ -41,6 +41,7 @@ struct ObservationDTO: Codable, Sendable, Equatable {
     let encodedByteCount: Int
     let cursorMarkerIncluded: Bool
     let capturedAt: String
+    let frameCounts: FrameCounts
     let visualResponse: VisualResponse?
 }
 
