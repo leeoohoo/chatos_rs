@@ -50,7 +50,7 @@ struct DesktopActivitySession {
 }
 
 extension DesktopActivity {
-    static let badgeSize = CGSize(width: 274, height: 48)
+    static let badgeSize = CGSize(width: 158, height: 32)
 
     static func badgeFrame(in bounds: CGRect, topInset: CGFloat, cursor: CGPoint?) -> CGRect {
         let size = badgeSize
@@ -67,11 +67,29 @@ extension DesktopActivity {
         return frame
     }
 
-    @MainActor var background: NSColor {
-        switch self {
-        case .observing: .init(srgbRed: 0.10, green: 0.29, blue: 0.83, alpha: 1)
-        case .operating: .init(srgbRed: 0.02, green: 0.43, blue: 0.28, alpha: 1)
-        case .waiting: .init(srgbRed: 1, green: 0.76, blue: 0.31, alpha: 1)
+    @MainActor func badgeImage(chinese: Bool) -> NSImage {
+        let label = title(chinese: chinese)
+        return NSImage(size: Self.badgeSize, flipped: false) { [activity = self] rect in
+            let pill = NSBezierPath(roundedRect: rect, xRadius: 16, yRadius: 16)
+            NSColor(srgbRed: 0.07, green: 0.09, blue: 0.14, alpha: 0.96).setFill()
+            pill.fill()
+            NSColor.white.withAlphaComponent(0.22).setStroke()
+            pill.lineWidth = 1
+            pill.stroke()
+            let accent: NSColor = switch activity {
+            case .observing: .init(srgbRed: 0.40, green: 0.78, blue: 1, alpha: 1)
+            case .operating: .init(srgbRed: 0.29, green: 0.94, blue: 0.77, alpha: 1)
+            case .waiting: .init(srgbRed: 1, green: 0.76, blue: 0.38, alpha: 1)
+            }
+            accent.setFill()
+            let text = NSAttributedString(string: "ChatOS  ·  " + label, attributes: [
+                .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
+            ])
+            let size = text.size()
+            let left = (rect.midX - (size.width + 15) / 2).rounded()
+            NSBezierPath(ovalIn: CGRect(x: left, y: rect.midY - 4, width: 8, height: 8)).fill()
+            text.draw(at: CGPoint(x: left + 15, y: (rect.midY - size.height / 2).rounded()))
+            return true
         }
     }
 }
@@ -93,7 +111,7 @@ final class DesktopOverlayPanel: NSPanel {
         animationBehavior = .none
         ignoresMouseEvents = true
         acceptsMouseMovedEvents = false
-        hasShadow = floating
+        hasShadow = false
         level = .screenSaver
         collectionBehavior = [
             .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary, .ignoresCycle
@@ -106,24 +124,15 @@ final class DesktopOverlayPanel: NSPanel {
 @MainActor
 final class DesktopActivityIndicator {
     private let panel: DesktopOverlayPanel
-    private let label = NSTextField(labelWithString: "")
+    private let badge = NSImageView(frame: NSRect(origin: .zero, size: DesktopActivity.badgeSize))
     private var current: DesktopActivity?
     private var screenFrame: CGRect = .zero
     private var topInset: CGFloat = 0
 
     init() {
-        let size = DesktopActivity.badgeSize
-        let view = NSView(frame: NSRect(origin: .zero, size: size))
-        view.wantsLayer = true
-        view.layer?.cornerRadius = size.height / 2
-        view.layer?.borderWidth = 1.5
-        view.layer?.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
-        label.font = .systemFont(ofSize: 18, weight: .semibold)
-        label.alignment = .center
-        label.frame = NSRect(x: 0, y: 11, width: size.width, height: 26)
-        view.addSubview(label)
-        panel = DesktopOverlayPanel(frame: view.frame, floating: true)
-        panel.contentView = view
+        panel = DesktopOverlayPanel(frame: badge.frame, floating: true)
+        badge.imageScaling = .scaleNone
+        panel.contentView = badge
     }
 
     func updateScreen(_ screen: NSScreen) {
@@ -143,9 +152,7 @@ final class DesktopActivityIndicator {
         if current != activity {
             current = activity
             let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-            label.stringValue = "ChatOS  ·  " + activity.title(chinese: chinese)
-            label.textColor = activity == .waiting ? .black : .white
-            panel.contentView?.layer?.backgroundColor = activity.background.cgColor
+            badge.image = activity.badgeImage(chinese: chinese)
         }
         position(avoiding: cursor)
         if orderFront || !panel.isVisible { panel.orderFrontRegardless() }

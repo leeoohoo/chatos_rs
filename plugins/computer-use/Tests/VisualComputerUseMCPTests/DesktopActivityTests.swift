@@ -49,7 +49,7 @@ import Testing
     let center = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: .zero)
     #expect(DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: nil) == center)
     #expect(center.maxY < 800 - 38)
-    #expect(center.size == CGSize(width: 274, height: 48))
+    #expect(center.size == CGSize(width: 158, height: 32))
     #expect(center.midX == bounds.midX)
     for x in [center.minX, center.midX, center.maxX] {
         let cursor = CGPoint(x: x, y: center.midY)
@@ -58,6 +58,21 @@ import Testing
         #expect(lower.midX == center.midX)
         #expect(lower.maxY < center.minY)
         #expect(!lower.insetBy(dx: -30, dy: -30).contains(cursor))
+    }
+}
+
+@Test @MainActor func activityBadgeKeepsItsDarkBackgroundAcrossStates() throws {
+    _ = NSApplication.shared
+    for activity in [DesktopActivity.observing, .operating, .waiting] {
+        let image = activity.badgeImage(chinese: true)
+        let data = try #require(image.tiffRepresentation)
+        let bitmap = try #require(NSBitmapImageRep(data: data))
+        // Sample the left padding, clear of the colored dot and text at any display scale.
+        let padding = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 20, y: bitmap.pixelsHigh / 2))
+        let color = try #require(padding.usingColorSpace(.sRGB))
+        #expect(color.alphaComponent > 0.9)
+        #expect(max(color.redComponent, color.greenComponent, color.blueComponent) < 0.2)
+        #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == 0)
     }
 }
 
