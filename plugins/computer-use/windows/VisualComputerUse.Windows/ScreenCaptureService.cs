@@ -10,23 +10,29 @@ namespace VisualComputerUse.Windows;
 
 internal sealed class ScreenCaptureService(Dispatcher dispatcher)
 {
+    private ClickTarget? clickTarget;
+
+    internal void ClearClickTarget() => clickTarget = null;
+
     internal Task<CapturedObservation> CaptureAsync(
         ObservationOptions options,
         PointDto cursor,
         IReadOnlyList<PointDto> trail,
         IReadOnlyList<DisplayDto> displays,
         Func<ActiveApplicationDto> activeApplication,
+        string name,
         int settleMs,
         Func<Task>? action) =>
         dispatcher.InvokeAsync(() => CaptureOnDispatcherAsync(
-            options, cursor, trail, displays, activeApplication, settleMs, action)).Task.Unwrap();
+            options, cursor, trail, displays, activeApplication, name, settleMs, action)).Task.Unwrap();
 
-    private static async Task<CapturedObservation> CaptureOnDispatcherAsync(
+    private async Task<CapturedObservation> CaptureOnDispatcherAsync(
         ObservationOptions options,
         PointDto cursor,
         IReadOnlyList<PointDto> trail,
         IReadOnlyList<DisplayDto> displays,
         Func<ActiveApplicationDto> activeApplication,
+        string name,
         int settleMs,
         Func<Task>? action)
     {
@@ -51,7 +57,17 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
         BitmapSource source;
         if (action is not null)
         {
-            var monitor = new ResponseMonitor(Sample(RawFrame()), settleMs);
+            var target = clickTarget;
+            ClearClickTarget();
+            var before = RawFrame();
+            var monitor = new ResponseMonitor(Sample(before), settleMs);
+            if (name == "click")
+            {
+                var current = TargetAt(before, selected, region, cursor, activeApplication().ProcessIdentifier);
+                if (target is null || !target.Matches(current) || !DisplayService.GetDisplays().Contains(selected))
+                    throw new VisualComputerUseException(
+                        "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target.");
+            }
             await action();
             var timer = Stopwatch.StartNew();
             await Task.Delay(monitor.FirstDelayMs);
@@ -79,6 +95,8 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
                 (cursor.Y - region.Y) * targetHeight / region.Height)
             : null;
 
+        if (name == "move_mouse")
+            clickTarget = TargetAt(source, selected, region, cursor, foreground.ProcessIdentifier);
         var metadata = new ObservationDto(
             CoordinateSystem: "Global Windows desktop pixels and screenshot pixels use a top-left origin; x grows right and y grows down. Global coordinates may be negative on displays left of or above the primary display. globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. click uses virtualCursorGlobal.",
             ActiveApplication: foreground,
@@ -106,9 +124,27 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
             options.Format == ScreenshotFormat.Png ? "image/png" : "image/jpeg");
     }
 
-    private static byte[] Sample(BitmapSource raw)
+    private static ClickTarget TargetAt(
+        BitmapSource raw, DisplayDto display, RectDto region, PointDto cursor, int? processId)
     {
-        var scale = Math.Min(1.0, 320.0 / Math.Max(raw.PixelWidth, raw.PixelHeight));
+        if (!region.Contains(cursor))
+            throw new VisualComputerUseException("The virtual cursor is outside this screenshot.");
+        var originX = (int)Math.Round(region.X);
+        var originY = (int)Math.Round(region.Y);
+        var x = (int)Math.Round(cursor.X) - originX;
+        var y = (int)Math.Round(cursor.Y) - originY;
+        var left = Math.Max(0, x - 20);
+        var top = Math.Max(0, y - 20);
+        var width = Math.Min(raw.PixelWidth, x + 20) - left;
+        var height = Math.Min(raw.PixelHeight, y + 20) - top;
+        var patch = new CroppedBitmap(raw, new Int32Rect(left, top, width, height));
+        return new ClickTarget(display, cursor, processId,
+            new RectDto(left + originX, top + originY, width, height), Sample(patch, 20));
+    }
+
+    private static byte[] Sample(BitmapSource raw, int maxSide = 320)
+    {
+        var scale = Math.Min(1.0, (double)maxSide / Math.Max(raw.PixelWidth, raw.PixelHeight));
         BitmapSource image = raw;
         if (scale < 1)
             image = new TransformedBitmap(raw, new ScaleTransform(

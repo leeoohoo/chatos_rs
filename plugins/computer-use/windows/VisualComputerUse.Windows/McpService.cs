@@ -70,7 +70,7 @@ internal sealed class McpService(ComputerController controller)
                 return JsonResult(await controller.RequestPermissionsAsync().ConfigureAwait(false));
             case "observe_screen":
             {
-                var result = await CaptureResultAsync(arguments, 1600).ConfigureAwait(false);
+                var result = await CaptureResultAsync(name, arguments, 1600).ConfigureAwait(false);
                 needsObservation = false;
                 return result;
             }
@@ -83,7 +83,7 @@ internal sealed class McpService(ComputerController controller)
                     target,
                     timing.Duration, timing.Steps).ConfigureAwait(false);
                 await Task.Delay(timing.SettleMs).ConfigureAwait(false);
-                return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+                return await CaptureResultAsync(name, arguments, 1400).ConfigureAwait(false);
             }
             case "click":
             {
@@ -92,7 +92,7 @@ internal sealed class McpService(ComputerController controller)
                 var button = String(arguments, "button") ?? "left";
                 var count = Integer(arguments, "count", 1);
                 var interval = Number(arguments, "interval", 0.10);
-                return await CaptureResultAsync(arguments, 1400, settleMs,
+                return await CaptureResultAsync(name, arguments, 1400, settleMs,
                     () => controller.ClickAsync(button, count, interval)).ConfigureAwait(false);
             }
             case "scroll":
@@ -101,7 +101,7 @@ internal sealed class McpService(ComputerController controller)
                 var timing = ResolveMotion(Motion.Scroll, arguments);
                 var x = ScrollDelta(arguments, "delta_x", 0);
                 var y = ScrollDelta(arguments, "delta_y");
-                return await CaptureResultAsync(arguments, 1400, timing.SettleMs,
+                return await CaptureResultAsync(name, arguments, 1400, timing.SettleMs,
                     () => controller.ScrollAsync(x, y, timing.Duration, timing.Steps)).ConfigureAwait(false);
             }
             case "type_text":
@@ -126,7 +126,7 @@ internal sealed class McpService(ComputerController controller)
                 var settleMs = SettleMilliseconds(arguments, 350);
                 var application = String(arguments, "application")
                     ?? throw new VisualComputerUseException("application is required.");
-                return await CaptureResultAsync(arguments, 1400, settleMs,
+                return await CaptureResultAsync(name, arguments, 1400, settleMs,
                     () => controller.ActivateApplicationAsync(application)).ConfigureAwait(false);
             }
             case "list_shortcuts":
@@ -139,11 +139,11 @@ internal sealed class McpService(ComputerController controller)
     }
 
     private async Task<JsonObject> CaptureResultAsync(
-        JsonObject arguments, int defaultMaxWidth, int settleMs = 0, Func<Task>? action = null)
+        string name, JsonObject arguments, int defaultMaxWidth, int settleMs = 0, Func<Task>? action = null)
     {
         var options = CaptureOptions(arguments, defaultMaxWidth);
         if (action is not null) needsObservation = true;
-        var observation = await controller.ObserveAsync(options, settleMs, action).ConfigureAwait(false);
+        var observation = await controller.ObserveAsync(options, name, settleMs, action).ConfigureAwait(false);
         var metadata = JsonSerializer.SerializeToNode(observation.Metadata, JsonOptions)
             ?? throw new VisualComputerUseException("Could not serialize observation metadata.");
         var cursor = observation.Metadata.VirtualCursorGlobal;
@@ -178,7 +178,7 @@ internal sealed class McpService(ComputerController controller)
         string action, JsonObject arguments, int settleMs, Action send)
     {
         if (Boolean(arguments, "capture_after", true))
-            return await CaptureResultAsync(arguments, 1400, settleMs, () =>
+            return await CaptureResultAsync(action, arguments, 1400, settleMs, () =>
             {
                 send();
                 return Task.CompletedTask;
@@ -373,7 +373,7 @@ internal sealed class McpService(ComputerController controller)
             {
                 ["x"] = NumberProperty(), ["y"] = NumberProperty()
             }, MotionProperties(Motion.Move)), ["x", "y"]), false, false, true, true),
-        Tool("click", "Click and observe", "Send a real Windows click at the visually verified cyan center of the AI reticle, restore the user's physical pointer position, and return a screenshot. It accepts no x/y; call move_mouse first.", ObjectSchema(Merge(
+        Tool("click", "Click and observe", "Send a real Windows click at the visually verified cyan center of the AI reticle, restore the user's physical pointer position, and return a screenshot. Call move_mouse and visually verify before each click. Reuse the crop and image width. A missing or changed target blocks the click.", ObjectSchema(Merge(
             new JsonObject
             {
                 ["button"] = EnumProperty(["left", "right", "middle"], "left"),

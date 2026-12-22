@@ -40,6 +40,7 @@ actor ComputerController {
 
     private let eventSource = CGEventSource(stateID: .hidSystemState)
     private let iso8601 = ISO8601DateFormatter()
+    private var clickTarget: ClickTarget?
     private var virtualCursor: PointDTO?
     private var virtualCursorTrail: [PointDTO] = []
     private var cursorOverlay: VirtualCursorOverlay?
@@ -270,6 +271,7 @@ actor ComputerController {
 
     func observe(
         options: ObservationOptions,
+        toolName: String,
         settleMS: Int = 0,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
@@ -396,8 +398,24 @@ actor ComputerController {
         let captured: CGImage
         let response: VisualResponse?
         if let action {
+            let target = clickTarget
+            clickTarget = nil
             (captured, response) = try await ResponseMonitor.run(
-                minimumMS: settleMS, rawFrame: rawFrame, perform: { try await action(self) }
+                minimumMS: settleMS,
+                rawFrame: rawFrame,
+                validate: { frame in
+                    guard toolName == "click" else { return }
+                    let current = try await ClickTarget(
+                        frame: frame, region: captureRegion, display: selected, cursor: cursor,
+                        processID: self.activeApplication().processIdentifier
+                    )
+                    guard target?.matches(current) == true, try displays().contains(selected) else {
+                        throw VisualComputerUseError.invalidArgument(
+                            "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target."
+                        )
+                    }
+                },
+                perform: { try await action(self) }
             )
         } else {
             captured = try await rawFrame()
@@ -428,6 +446,12 @@ actor ComputerController {
             throw VisualComputerUseError.invalidEncodedImage
         }
 
+        if toolName == "move_mouse" {
+            clickTarget = try ClickTarget(
+                frame: captured, region: captureRegion, display: selected,
+                cursor: cursor, processID: foregroundApplication.processIdentifier
+            )
+        }
         let metadata = ObservationDTO(
             coordinateSystem: "Global macOS display points and screenshot pixels both use a top-left origin; x grows right and y grows down. Screenshot pixel (imageX,imageY) maps to globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. cursorScreenshotPixel is the cursor's direct image coordinate when visible. click uses virtualCursorGlobal.",
             activeApplication: foregroundApplication,
@@ -494,6 +518,7 @@ actor ComputerController {
         duration: Double,
         steps: Int
     ) async throws -> PointDTO {
+        clickTarget = nil
         let allDisplays = try displays()
         guard allDisplays.contains(where: { Self.contains($0.frame, target) }) else {
             throw VisualComputerUseError.pointOutsideDisplays(target.x, target.y)
@@ -528,7 +553,10 @@ actor ComputerController {
 
     func click(button: String, count: Int, interval: Double) async throws -> PointDTO {
         try requireAccessibility()
-        let point = try virtualCursorPosition(in: displays())
+        // A disconnected display must never redirect a verified click to the physical cursor.
+        guard let point = virtualCursor, try displays().contains(where: { Self.contains($0.frame, point) }) else {
+            throw VisualComputerUseError.invalidArgument("Click not sent. Observe the display and move_mouse again.")
+        }
         let mapping = try Self.mouseButton(button)
         let safeCount = min(max(count, 1), 3)
         let safeInterval = min(max(interval, 0), 1)
@@ -607,6 +635,7 @@ actor ComputerController {
     }
 
     func typeText(_ text: String) throws {
+        clickTarget = nil
         try requireAccessibility()
         virtualCursorTrail = []
         for command in Self.textInputCommands(text) {
@@ -709,6 +738,7 @@ actor ComputerController {
     }
 
     func pressKeys(_ keys: [String]) throws {
+        clickTarget = nil
         try requireAccessibility()
         virtualCursorTrail = []
         let shortcut = try Keyboard.parseShortcut(keys)

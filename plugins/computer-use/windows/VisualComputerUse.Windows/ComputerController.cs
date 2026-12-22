@@ -25,7 +25,7 @@ internal sealed class ComputerController
     internal Task<PermissionDto> RequestPermissionsAsync() => permissions.PresentAsync();
 
     internal async Task<CapturedObservation> ObserveAsync(
-        ObservationOptions options, int settleMs = 0, Func<Task>? action = null)
+        ObservationOptions options, string name, int settleMs = 0, Func<Task>? action = null)
     {
         if (action is not null) trail = [];
         var displays = DisplayService.GetDisplays();
@@ -36,11 +36,12 @@ internal sealed class ComputerController
             cursor,
             trail,
             displays,
-            ActiveApplication, settleMs, action).ConfigureAwait(false);
+            ActiveApplication, name, settleMs, action).ConfigureAwait(false);
     }
 
     internal async Task MoveVirtualCursorAsync(PointDto target, double duration, int steps)
     {
+        capture.ClearClickTarget();
         var displays = DisplayService.GetDisplays();
         ValidatePoint(target, displays);
         var start = GetVirtualCursor(displays);
@@ -65,7 +66,8 @@ internal sealed class ComputerController
 
     internal async Task ClickAsync(string button, int count, double interval)
     {
-        var point = CurrentVirtualCursor();
+        var point = virtualCursor ?? throw new VisualComputerUseException("Move and verify the cursor before clicking.");
+        ValidatePoint(point, DisplayService.GetDisplays());
         InputService.Click(point, button, count, interval);
         trail = [];
         await overlay.ShowAsync(point, trail, DisplayService.GetDisplays()).ConfigureAwait(false);
@@ -81,12 +83,14 @@ internal sealed class ComputerController
 
     internal void TypeText(string text)
     {
+        capture.ClearClickTarget();
         trail = [];
         InputService.TypeText(text);
     }
 
     internal void PressKeys(IReadOnlyList<string> keys)
     {
+        capture.ClearClickTarget();
         trail = [];
         InputService.PressKeys(keys);
     }

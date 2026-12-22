@@ -6,8 +6,8 @@ import Foundation
 struct ScreenSample: Sendable {
     let pixels: [UInt8]
 
-    init(_ image: CGImage) throws {
-        let scale = min(1, 320 / Double(max(image.width, image.height)))
+    init(_ image: CGImage, maxSide: Int = 320) throws {
+        let scale = min(1, Double(maxSide) / Double(max(image.width, image.height)))
         let width = max(1, Int((Double(image.width) * scale).rounded()))
         let height = max(1, Int((Double(image.height) * scale).rounded()))
         guard let context = CGContext(
@@ -19,15 +19,16 @@ struct ScreenSample: Sendable {
         pixels = Array(UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: UInt8.self), count: width * height * 4))
     }
 
-    func differs(from other: Self) -> Bool {
+    func differs(from other: Self, threshold: Int = 12, minimumPixels: Int = 2) -> Bool {
         guard pixels.count == other.pixels.count else { return true }
+        let required = min(minimumPixels, pixels.count / 4)
         var changed = 0
         for i in stride(from: 0, to: pixels.count, by: 4) {
-            if abs(Int(pixels[i]) - Int(other.pixels[i])) > 12 ||
-                abs(Int(pixels[i + 1]) - Int(other.pixels[i + 1])) > 12 ||
-                abs(Int(pixels[i + 2]) - Int(other.pixels[i + 2])) > 12 {
+            if abs(Int(pixels[i]) - Int(other.pixels[i])) > threshold ||
+                abs(Int(pixels[i + 1]) - Int(other.pixels[i + 1])) > threshold ||
+                abs(Int(pixels[i + 2]) - Int(other.pixels[i + 2])) > threshold {
                 changed += 1
-                if changed >= 2 { return true }
+                if changed >= required { return true }
             }
         }
         return false
@@ -70,9 +71,12 @@ struct ResponseMonitor {
         isolation: isolated (any Actor)? = #isolation,
         minimumMS: Int,
         rawFrame: () async throws -> CGImage,
+        validate: (CGImage) async throws -> Void = { _ in },
         perform: () async throws -> Void
     ) async throws -> (CGImage, VisualResponse) {
-        let baseline = try await ScreenSample(rawFrame())
+        let before = try await rawFrame()
+        let baseline = try ScreenSample(before)
+        try await validate(before)
         try Task.checkCancellation()
         try await perform()
         var monitor = Self(baseline: baseline, minimumMS: minimumMS)
@@ -114,5 +118,37 @@ struct ResponseMonitor {
             return nil
         }
         return VisualResponse(state: state, samples: count, elapsedMS: elapsedMS)
+    }
+}
+
+/// Remember only a small sample around the last verified hotspot. Changes in
+/// other windows (e.g. a clock) should not invalidate an otherwise safe click.
+struct ClickTarget: Sendable {
+    let display: DisplayDTO
+    let cursor: PointDTO
+    let processID: Int32?
+    private let bounds: CGRect
+    private let sample: ScreenSample
+
+    init(frame: CGImage, region: RectDTO, display: DisplayDTO, cursor: PointDTO, processID: Int32?) throws {
+        self.display = display
+        self.cursor = cursor
+        self.processID = processID
+        let capture = CGRect(x: region.x, y: region.y, width: region.width, height: region.height)
+        bounds = CGRect(x: cursor.x - 20, y: cursor.y - 20, width: 40, height: 40).intersection(capture)
+        guard ComputerController.contains(region, cursor), !bounds.isEmpty else {
+            throw VisualComputerUseError.invalidArgument("The virtual cursor is outside this screenshot.")
+        }
+        let pixels = bounds.offsetBy(dx: -region.x, dy: -region.y).applying(
+            CGAffineTransform(scaleX: Double(frame.width) / region.width, y: Double(frame.height) / region.height)
+        ).integral
+        guard let patch = frame.cropping(to: pixels) else { throw VisualComputerUseError.imageEncodingFailed }
+        sample = try ScreenSample(patch, maxSide: 20)
+    }
+
+    func matches(_ current: Self) -> Bool {
+        display == current.display && cursor == current.cursor && processID != nil && processID == current.processID
+            && bounds == current.bounds
+            && !sample.differs(from: current.sample, threshold: 28, minimumPixels: 4)
     }
 }

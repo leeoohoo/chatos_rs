@@ -84,7 +84,7 @@ actor MCPService {
                 duration: timing.duration,
                 steps: timing.steps
             )
-            return try await captureResult(arguments, defaultMaxWidth: 1400, settleMS: timing.settleMS)
+            return try await captureResult(arguments, toolName: name, defaultMaxWidth: 1400, settleMS: timing.settleMS)
 
         case "click":
             let settleMS = try Self.settleMilliseconds(arguments, default: 250)
@@ -207,7 +207,7 @@ actor MCPService {
         Tool(
             name: "click",
             title: "Click and observe",
-            description: "Post a real CoreGraphics click at the cyan center of the current AI orbit reticle, wait for the UI, and return a screenshot. It accepts no x/y: call move_mouse and visually verify first.",
+            description: "Post a real CoreGraphics click at the cyan center of the current AI orbit reticle, wait for the UI, and return a screenshot. Call move_mouse and visually verify before each click. Reuse the crop and image width. A missing or changed target blocks the click.",
             inputSchema: objectSchema(properties: mergedProperties([
                 "button": .object(["type": "string", "enum": ["left", "right", "middle"], "default": "left"]),
                 "count": .object(["type": "integer", "minimum": 1, "maximum": 3, "default": 1]),
@@ -331,6 +331,7 @@ actor MCPService {
 
     private func captureResult(
         _ arguments: [String: Value],
+        toolName: String = "observe_screen",
         defaultMaxWidth: Int = 1600,
         settleMS: Int = 0
     ) async throws -> CallTool.Result {
@@ -339,6 +340,7 @@ actor MCPService {
                 arguments,
                 defaultMaxWidth: defaultMaxWidth
             ),
+            toolName: toolName,
             settleMS: settleMS
         )
         return try Self.observationResult(observation)
@@ -356,7 +358,7 @@ actor MCPService {
             // If capture fails after input, never let a subsequent call retry it blindly.
             needsObservation = true
             let observation = try await controller.observe(
-                options: options, settleMS: settleMS, action: perform
+                options: options, toolName: action, settleMS: settleMS, action: perform
             )
             let result = try Self.observationResult(observation)
             needsObservation = observation.metadata.visualResponse?.state != .changedStable

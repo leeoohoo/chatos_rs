@@ -39,19 +39,28 @@ internal sealed class ResponseMonitor(byte[] baseline, int minimumMs)
         return null;
     }
 
-    private static bool Differs(byte[] current, byte[] previous)
+    internal static bool Differs(byte[] current, byte[] previous, int threshold = 12, int minimumPixels = 2)
     {
         if (current.Length != previous.Length) return true;
+        var required = Math.Min(minimumPixels, current.Length / 4);
         var changed = 0;
         for (var i = 0; i < current.Length; i += 4)
         {
-            if (Math.Abs(current[i] - previous[i]) > 12 ||
-                Math.Abs(current[i + 1] - previous[i + 1]) > 12 ||
-                Math.Abs(current[i + 2] - previous[i + 2]) > 12)
+            if (Math.Abs(current[i] - previous[i]) > threshold ||
+                Math.Abs(current[i + 1] - previous[i + 1]) > threshold ||
+                Math.Abs(current[i + 2] - previous[i + 2]) > threshold)
             {
-                if (++changed >= 2) return true;
+                if (++changed >= required) return true;
             }
         }
         return false;
     }
+}
+
+internal sealed record ClickTarget(
+    DisplayDto Display, PointDto Cursor, int? ProcessId, RectDto Bounds, byte[] Sample)
+{
+    internal bool Matches(ClickTarget current) =>
+        Display == current.Display && Cursor == current.Cursor && ProcessId is > 0 && ProcessId == current.ProcessId &&
+        Bounds == current.Bounds && !ResponseMonitor.Differs(Sample, current.Sample, 28, 4);
 }

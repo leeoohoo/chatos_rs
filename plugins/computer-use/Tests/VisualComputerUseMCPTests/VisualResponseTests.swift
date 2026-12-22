@@ -89,3 +89,47 @@ private func testFrame(_ gray: CGFloat) throws -> CGImage {
         }
     }
 }
+
+@Test func staleClickIsRejectedBeforeDispatchAndUnrelatedPixelsAreIgnored() async throws {
+    let display = DisplayDTO(
+        id: 1, isMain: false, frame: .init(x: -640, y: 50, width: 640, height: 400),
+        nativePixelWidth: 640, nativePixelHeight: 400, nativePixelsPerPointX: 1, nativePixelsPerPointY: 1
+    )
+    let original = try testFrame(0)
+    let changed = try testFrame(1)
+    let cursor = PointDTO(x: -340, y: 250)
+    func target(_ frame: CGImage, at point: PointDTO, pid: Int32? = 12) throws -> ClickTarget {
+        try ClickTarget(frame: frame, region: display.frame, display: display, cursor: point, processID: pid)
+    }
+    let verified = try target(original, at: cursor)
+    #expect(try verified.matches(target(original, at: cursor)))
+    #expect(try !verified.matches(target(original, at: cursor, pid: 13)))
+    let unknown = try target(original, at: cursor, pid: nil)
+    #expect(!unknown.matches(unknown))
+    let corner = PointDTO(x: -640, y: 50)
+    #expect(try !verified.matches(target(original, at: corner)))
+    #expect(try target(original, at: corner).matches(target(changed, at: corner)))
+    var dispatched = 0
+    do {
+        _ = try await ResponseMonitor.run(
+            minimumMS: 0,
+            rawFrame: { changed },
+            validate: { frame in
+                guard try verified.matches(target(frame, at: cursor)) else {
+                    throw VisualComputerUseError.invalidArgument("target changed")
+                }
+            },
+            perform: { dispatched += 1 }
+        )
+        Issue.record("A changed target must stop the click")
+    } catch VisualComputerUseError.invalidArgument {
+        #expect(dispatched == 0)
+    }
+}
+
+@Test func tinyCropsStillDetectChanges() throws {
+    let patch = CGRect(x: 300, y: 200, width: 1, height: 1)
+    let before = try ScreenSample(#require(testFrame(0).cropping(to: patch)))
+    let after = try ScreenSample(#require(testFrame(1).cropping(to: patch)))
+    #expect(before.differs(from: after, threshold: 28, minimumPixels: 4))
+}
