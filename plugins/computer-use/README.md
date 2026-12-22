@@ -320,6 +320,10 @@ macOS 和 Windows 的 `move_mouse` 与 `scroll` 默认使用 `speed: "fast"`。�
 
 `type_text` 不读取 DOM、Accessibility UI Tree 或应用内部编辑器，也不修改剪贴板。macOS 通过真实 CoreGraphics Unicode 键盘事件输入文字，换行与 Tab 使用对应的真实按键事件；因此可以在保留剪贴板正文的同时输入标题，不再需要等待剪贴板恢复。
 
+macOS 上，普通文字和快捷键使用独立的事件源。文字事件不会携带修饰键，也不使用字母 A 的键码。若硬件或当前会话仍有 Command、Shift、Option、Control 或 Fn 处于按下状态，插件会暂停键盘输入。松开后先用 `observe_screen` 核对焦点。
+
+插件在发送每段文字前和输入结束后都会复核目标窗口及桌面活动。若中途切换窗口、检测到额外输入或无法确认目标，插件会停止发送并要求重新观察。即使返回错误，部分文字也可能已写入，切勿直接重发。仍需从画面核实输入框内容。
+
 ## 快捷键目录
 
 内置目录只含少量通用 macOS、Finder、Safari 和 Chrome 快捷键。它不会读取应用菜单、DOM 或 Accessibility tree。

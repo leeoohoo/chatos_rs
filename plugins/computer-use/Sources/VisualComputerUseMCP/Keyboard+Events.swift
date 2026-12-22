@@ -1,0 +1,96 @@
+@preconcurrency import CoreGraphics
+import Foundation
+
+extension Keyboard {
+    struct TextInput: Sendable {
+        let commands: [ComputerController.TextInputCommand]
+        let lineHash: Int?
+
+        init(_ text: String) {
+            commands = ComputerController.textInputCommands(text)
+            lineHash = text.utf16.count <= 128 ? try? TextExpectation(text).hashValue : nil
+        }
+    }
+
+    struct EventPair {
+        let down: CGEvent
+        let up: CGEvent
+
+        func dispatch(
+            hardware: CGEventFlags = CGEventSource.flagsState(.hidSystemState),
+            session: CGEventFlags = CGEventSource.flagsState(.combinedSessionState),
+            post: (CGEvent, CGEvent) throws -> Void
+        ) throws {
+            let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+            guard hardware.union(session).intersection(modifiers).isEmpty else {
+                throw VisualComputerUseError.invalidArgument(
+                    "Keyboard input blocked by an active modifier. Wait for release and use observe_screen to verify focus."
+                )
+            }
+            try post(down, up)
+        }
+    }
+
+    static func events(for command: ComputerController.TextInputCommand) throws -> EventPair {
+        switch command {
+        case .unicode(let units):
+            // macOS key code 0 is ANSI A. Avoid presenting literal text as
+            // a physical letter to global shortcuts or key-code based handlers.
+            return try makePair(key: .max, flags: [], units: units)
+        case .key(let code):
+            return try makePair(key: code, flags: [])
+        }
+    }
+
+    static func events(for shortcut: ParsedShortcut) throws -> EventPair {
+        try makePair(key: shortcut.keyCode, flags: shortcut.flags)
+    }
+
+    // Never share a shortcut's event source with subsequent text or post
+    // synthetic modifier releases for keys the user may be holding.
+    private static func makePair(key: CGKeyCode, flags: CGEventFlags, units: [UniChar]? = nil) throws -> EventPair {
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else {
+            throw VisualComputerUseError.eventCreationFailed("keyboard")
+        }
+        if let units {
+            units.withUnsafeBufferPointer { buffer in
+                down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+        }
+        down.flags = flags
+        up.flags = []
+        return EventPair(down: down, up: up)
+    }
+
+    static func sendText(
+        _ commands: [ComputerController.TextInputCommand],
+        target: ObservedDesktop,
+        isolation: isolated (any Actor)? = #isolation,
+        current: () async throws -> ObservedDesktop,
+        send: (EventPair) throws -> Void
+    ) async throws {
+        for (posted, command) in commands.enumerated() {
+            do {
+                try Task.checkCancellation()
+                let desktop = try await current()
+                if posted == 0 {
+                    try target.validate(desktop)
+                } else if !target.canContinueTyping(at: desktop, postedKeys: posted) {
+                    throw VisualComputerUseError.invalidArgument("Desktop changed during text input.")
+                }
+                try send(events(for: command))
+            } catch let error as DisplayUnavailable {
+                // Preserve display invalidation and the no-retry rule for writes.
+                throw error
+            } catch {
+                guard posted > 0 else { throw error }
+                throw VisualComputerUseError.invalidArgument(
+                    "Text input interrupted. Some text may have been entered. Do not resend. Use observe_screen to verify the result."
+                )
+            }
+        }
+    }
+}

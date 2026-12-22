@@ -588,21 +588,18 @@ actor ComputerController {
         }
     }
 
-    func typeText(_ text: String) throws {
+    func typeText(_ text: Keyboard.TextInput, target: ObservedDesktop) async throws {
         clickTarget = nil
         navigationHistory = .init()
         try requireAccessibility()
         _ = try displays()
         clearVirtualCursorTrail()
-        typedLineHash = text.utf16.count <= 128 ? try? TextExpectation(text).hashValue : nil
-        for command in Self.textInputCommands(text) {
-            switch command {
-            case .unicode(let units):
-                try postUnicode(units)
-            case .key(let keyCode):
-                try postKey(keyCode)
-            }
-        }
+        typedLineHash = text.lineHash
+        try await Keyboard.sendText(
+            text.commands, target: target,
+            current: { try await self.currentDesktop(pointer: nil) },
+            send: { try $0.dispatch(post: self.postPair) }
+        )
     }
 
     static func textInputCommands(
@@ -642,47 +639,6 @@ actor ComputerController {
         return commands
     }
 
-    private func postUnicode(_ units: [UniChar]) throws {
-        guard !units.isEmpty else { return }
-        guard let down = CGEvent(
-            keyboardEventSource: eventSource,
-            virtualKey: 0,
-            keyDown: true
-        ), let up = CGEvent(
-            keyboardEventSource: eventSource,
-            virtualKey: 0,
-            keyDown: false
-        ) else {
-            throw VisualComputerUseError.eventCreationFailed("unicode-keyboard")
-        }
-        units.withUnsafeBufferPointer { buffer in
-            down.keyboardSetUnicodeString(
-                stringLength: buffer.count,
-                unicodeString: buffer.baseAddress
-            )
-            up.keyboardSetUnicodeString(
-                stringLength: buffer.count,
-                unicodeString: buffer.baseAddress
-            )
-        }
-        try postPair(down, up)
-    }
-
-    private func postKey(_ keyCode: CGKeyCode) throws {
-        guard let down = CGEvent(
-            keyboardEventSource: eventSource,
-            virtualKey: keyCode,
-            keyDown: true
-        ), let up = CGEvent(
-            keyboardEventSource: eventSource,
-            virtualKey: keyCode,
-            keyDown: false
-        ) else {
-            throw VisualComputerUseError.eventCreationFailed("text-control-key")
-        }
-        try postPair(down, up)
-    }
-
     func wait(milliseconds: Int) async throws {
         let safeMilliseconds = min(max(milliseconds, 0), 5_000)
         if safeMilliseconds > 0 {
@@ -699,20 +655,7 @@ actor ComputerController {
         _ = try displays()
         clearVirtualCursorTrail()
         let shortcut = try Keyboard.parseShortcut(keys)
-        guard let down = CGEvent(
-            keyboardEventSource: eventSource,
-            virtualKey: shortcut.keyCode,
-            keyDown: true
-        ), let up = CGEvent(
-            keyboardEventSource: eventSource,
-            virtualKey: shortcut.keyCode,
-            keyDown: false
-        ) else {
-            throw VisualComputerUseError.eventCreationFailed("keyboard-shortcut")
-        }
-        down.flags = shortcut.flags
-        up.flags = shortcut.flags
-        try postPair(down, up)
+        try Keyboard.events(for: shortcut).dispatch(post: postPair)
     }
 
     private func postPair(_ down: CGEvent, _ up: CGEvent) throws {
