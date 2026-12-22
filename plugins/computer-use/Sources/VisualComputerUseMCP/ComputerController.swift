@@ -423,6 +423,7 @@ actor ComputerController {
         if let action {
             let target = clickTarget
             clickTarget = nil
+            var receiptToWatch: PendingReceipt?
             (captured, response) = try await ResponseMonitor.run(
                 minimumMS: settleMS,
                 rawFrame: rawFrame,
@@ -444,13 +445,18 @@ actor ComputerController {
                         guard let pid else {
                             throw VisualComputerUseError.invalidArgument("Input not sent. Verify the foreground application.")
                         }
-                        self.pendingReceipt = try PendingReceipt(
+                        receiptToWatch = try PendingReceipt(
                             display: selected, region: captureRegion, width: targetWidth,
                             text: expected, pid: pid, baseline: ScreenSample(frame)
                         )
                     }
                 },
-                perform: { try await action(self) }
+                perform: {
+                    // A rejected key or click cannot produce a new receipt.
+                    // Arm before the first post-action capture, which can itself fail.
+                    try await action(self)
+                    self.pendingReceipt = receiptToWatch
+                }
             )
         } else if let expected {
             (captured, response) = try await TextResponseMonitor.poll(

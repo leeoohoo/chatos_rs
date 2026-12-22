@@ -98,13 +98,15 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
                     throw new VisualComputerUseException(
                         "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target.");
             }
+            PendingReceipt? receiptToWatch = null;
             if (expected is not null)
             {
                 var pid = activeApplication().ProcessIdentifier
                     ?? throw new VisualComputerUseException("Input not sent. Verify the foreground application.");
-                pendingReceipt = new(selected, region, expected, pid, baseline);
+                receiptToWatch = new(selected, region, expected, pid, baseline);
             }
             await action();
+            pendingReceipt = receiptToWatch;
         }
         if (recognition is not null)
         {
