@@ -69,9 +69,7 @@ actor MCPService {
             return try Self.jsonResult(value)
 
         case "observe_screen":
-            let result = try await captureResult(arguments)
-            needsObservation = false
-            return result
+            return try await captureResult(arguments)
 
         case "move_mouse":
             let x = try Self.number(arguments, "x")
@@ -187,7 +185,7 @@ actor MCPService {
         Tool(
             name: "observe_screen",
             title: "Observe screen",
-            description: "Capture a real display or global-point region. The first observation initializes and visibly renders the virtual cursor overlay. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
+            description: "Capture a real display or global-point region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
             inputSchema: objectSchema(properties: captureProperties()),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
@@ -335,15 +333,21 @@ actor MCPService {
         defaultMaxWidth: Int = 1600,
         settleMS: Int = 0
     ) async throws -> CallTool.Result {
+        let recheck = needsObservation && toolName == "observe_screen"
         let observation = try await controller.observe(
             options: try Self.captureOptions(
                 arguments,
                 defaultMaxWidth: defaultMaxWidth
             ),
             toolName: toolName,
+            recheck: recheck,
             settleMS: settleMS
         )
-        return try Self.observationResult(observation)
+        let result = try Self.observationResult(observation)
+        if recheck {
+            needsObservation = observation.metadata.visualResponse?.state != .observedStable
+        }
+        return result
     }
 
     private func actionResult(

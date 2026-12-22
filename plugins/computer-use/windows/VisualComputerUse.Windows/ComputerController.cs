@@ -25,7 +25,7 @@ internal sealed class ComputerController
     internal Task<PermissionDto> RequestPermissionsAsync() => permissions.PresentAsync();
 
     internal async Task<CapturedObservation> ObserveAsync(
-        ObservationOptions options, string name, int settleMs = 0, Func<Task>? action = null)
+        ObservationOptions options, string name, bool recheck, int settleMs = 0, Func<Task>? action = null)
     {
         if (action is not null) trail = [];
         var displays = DisplayService.GetDisplays();
@@ -36,7 +36,7 @@ internal sealed class ComputerController
             cursor,
             trail,
             displays,
-            ActiveApplication, name, settleMs, action).ConfigureAwait(false);
+            ActiveApplication, name, recheck, settleMs, action).ConfigureAwait(false);
     }
 
     internal async Task MoveVirtualCursorAsync(PointDto target, double duration, int steps)

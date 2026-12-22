@@ -30,6 +30,10 @@ Windows 的 `SendInput` 鼠标点击不能像 macOS `CGEvent` 一样独立携带
 
 移动和观察阶段不会移动真实鼠标。UAC 安全桌面、锁屏、断开的远程桌面会话和受保护/DRM 表面不能由该 MCP 控制或可靠截图。控制以管理员身份运行的应用时，MCP 宿主也必须以管理员身份运行，否则会被 Windows UIPI 拦截。
 
+## 操作反馈回归测试
+
+在插件根目录运行 `dotnet run --project windows/ResponseTests`。测试使用模拟画面和计数器检查 MCP 返回结果及输入拦截，不操作真实桌面。只需 .NET 8 SDK，可在 macOS、Windows 或 Linux 上运行。
+
 ## 开发构建
 
 需要 Windows 10 2004+ 或 Windows 11，以及 .NET 8 SDK：

@@ -38,6 +38,7 @@ struct ScreenSample: Sendable {
 struct VisualResponse: Codable, Sendable, Equatable {
     enum State: String, Codable, Sendable {
         case changedStable = "changed_stable"
+        case observedStable = "observed_stable"
         case unchanged, unstable
     }
 
@@ -49,23 +50,30 @@ struct VisualResponse: Codable, Sendable, Equatable {
         switch state {
         case .changedStable:
             return "Pixels changed and settled. Verify the intended outcome and focus in this image."
+        case .observedStable:
+            return "Recheck settled. This does not confirm the previous action. Verify its outcome and focus in this image. Do not repeat unconfirmed input."
         case .unchanged, .unstable:
-            return "UI response unconfirmed (\(state.rawValue)). Input was already sent. Do not repeat it. Call observe_screen and verify the outcome before further input."
+            return "UI response unconfirmed (\(state.rawValue)). Do not repeat the previous action. Call observe_screen and verify the outcome before further input."
         }
     }
 }
 
 struct ResponseMonitor {
-    private let baseline: ScreenSample
+    // A read-only recheck may use a different crop. It can establish stability,
+    // but cannot infer whether a preceding action changed the screen.
+    private let baseline: ScreenSample?
     private let minimumMS: Int
     private var anchor: ScreenSample?
+    private var anchorChanged = false
     private var quietSince = 0
     private var count = 0
 
-    init(baseline: ScreenSample, minimumMS: Int) {
+    init(baseline: ScreenSample?, minimumMS: Int) {
         self.baseline = baseline
         self.minimumMS = minimumMS
     }
+
+    static let recheck = Self(baseline: nil, minimumMS: 500)
 
     static func run(
         isolation: isolated (any Actor)? = #isolation,
@@ -79,7 +87,16 @@ struct ResponseMonitor {
         try await validate(before)
         try Task.checkCancellation()
         try await perform()
-        var monitor = Self(baseline: baseline, minimumMS: minimumMS)
+        return try await Self(baseline: baseline, minimumMS: minimumMS).poll(
+            isolation: isolation, rawFrame: rawFrame
+        )
+    }
+
+    func poll(
+        isolation: isolated (any Actor)? = #isolation,
+        rawFrame: () async throws -> CGImage
+    ) async throws -> (CGImage, VisualResponse) {
+        var monitor = self
         let start = ContinuousClock.now
         try await Task.sleep(for: .milliseconds(monitor.firstDelayMS))
         while true {
@@ -96,21 +113,26 @@ struct ResponseMonitor {
 
     // The first sample is taken near the end of the existing settle interval.
     // A change requires a second, later sample to establish a quiet window.
-    var firstDelayMS: Int { max(24, minimumMS - 100) }
+    var firstDelayMS: Int { baseline == nil ? 0 : max(24, minimumMS - 100) }
 
     mutating func observe(_ sample: ScreenSample, elapsedMS: Int) -> VisualResponse? {
         count += 1
-        if anchor.map({ sample.differs(from: $0) }) ?? true {
+        let changed = baseline.map { sample.differs(from: $0) } ?? false
+        // A gradual transition can cross the baseline threshold without a big
+        // jump between frames. Start the quiet window on the changed side.
+        if changed != anchorChanged || (anchor.map { sample.differs(from: $0) } ?? true) {
             anchor = sample
+            anchorChanged = changed
             quietSince = elapsedMS
         }
         guard elapsedMS >= minimumMS else { return nil }
-        let changed = sample.differs(from: baseline)
-        let quiet = elapsedMS - quietSince >= 100
+        let quiet = elapsedMS - quietSince >= (baseline == nil ? 200 : 100)
         let state: VisualResponse.State
-        if changed && quiet {
+        if baseline == nil && quiet && count >= 3 {
+            state = .observedStable
+        } else if changed && quiet {
             state = .changedStable
-        } else if !changed && quiet && elapsedMS >= max(650, minimumMS + 100) {
+        } else if baseline != nil && !changed && quiet && elapsedMS >= max(650, minimumMS + 100) {
             state = .unchanged
         } else if elapsedMS >= max(1200, minimumMS + 350) || count >= 28 {
             state = .unstable

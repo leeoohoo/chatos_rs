@@ -69,11 +69,7 @@ internal sealed class McpService(ComputerController controller)
             case "request_permissions":
                 return JsonResult(await controller.RequestPermissionsAsync().ConfigureAwait(false));
             case "observe_screen":
-            {
-                var result = await CaptureResultAsync(name, arguments, 1600).ConfigureAwait(false);
-                needsObservation = false;
-                return result;
-            }
+                return await CaptureResultAsync(name, arguments, 1600).ConfigureAwait(false);
             case "move_mouse":
             {
                 var target = new PointDto(Number(arguments, "x"), Number(arguments, "y"));
@@ -142,8 +138,9 @@ internal sealed class McpService(ComputerController controller)
         string name, JsonObject arguments, int defaultMaxWidth, int settleMs = 0, Func<Task>? action = null)
     {
         var options = CaptureOptions(arguments, defaultMaxWidth);
+        var recheck = needsObservation && name == "observe_screen";
         if (action is not null) needsObservation = true;
-        var observation = await controller.ObserveAsync(options, name, settleMs, action).ConfigureAwait(false);
+        var observation = await controller.ObserveAsync(options, name, recheck, settleMs, action).ConfigureAwait(false);
         var metadata = JsonSerializer.SerializeToNode(observation.Metadata, JsonOptions)
             ?? throw new VisualComputerUseException("Could not serialize observation metadata.");
         var cursor = observation.Metadata.VirtualCursorGlobal;
@@ -171,6 +168,7 @@ internal sealed class McpService(ComputerController controller)
             ["isError"] = false
         };
         if (action is not null) needsObservation = response?.State != "changed_stable";
+        if (recheck) needsObservation = response?.State != "observed_stable";
         return result;
     }
 
@@ -367,7 +365,7 @@ internal sealed class McpService(ComputerController controller)
     [
         Tool("check_permissions", "Check Windows capabilities", "Check interactive-desktop, capture, SendInput, elevation, and Windows platform limitations without prompting.", ObjectSchema(), true, false, true, false),
         Tool("request_permissions", "Show Windows capability guide", "Show a native Windows guide explaining interactive desktop availability, Administrator/UIPI boundaries, secure desktop limitations, and the exact executable in use.", ObjectSchema(), false, false, true, false),
-        Tool("observe_screen", "Observe screen", "Capture a real Windows display or global-pixel region. Every image contains the virtual cursor, global coordinate metadata, and an offscreen indicator when needed.", ObjectSchema(CaptureProperties(1600)), true, false, true, false),
+        Tool("observe_screen", "Observe screen", "Capture a real Windows display or global-pixel region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image contains the virtual cursor, global coordinate metadata, and an offscreen indicator when needed.", ObjectSchema(CaptureProperties(1600)), true, false, true, false),
         Tool("move_mouse", "Move mouse and observe", "Animate only the server-rendered, non-system AI orbit reticle to a Windows global pixel coordinate and return a screenshot. This does not move the physical Windows cursor.", ObjectSchema(Merge(
             new JsonObject
             {

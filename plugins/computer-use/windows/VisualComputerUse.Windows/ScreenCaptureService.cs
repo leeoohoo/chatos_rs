@@ -21,10 +21,11 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
         IReadOnlyList<DisplayDto> displays,
         Func<ActiveApplicationDto> activeApplication,
         string name,
+        bool recheck,
         int settleMs,
         Func<Task>? action) =>
         dispatcher.InvokeAsync(() => CaptureOnDispatcherAsync(
-            options, cursor, trail, displays, activeApplication, name, settleMs, action)).Task.Unwrap();
+            options, cursor, trail, displays, activeApplication, name, recheck, settleMs, action)).Task.Unwrap();
 
     private async Task<CapturedObservation> CaptureOnDispatcherAsync(
         ObservationOptions options,
@@ -33,6 +34,7 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
         IReadOnlyList<DisplayDto> displays,
         Func<ActiveApplicationDto> activeApplication,
         string name,
+        bool recheck,
         int settleMs,
         Func<Task>? action)
     {
@@ -54,13 +56,14 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
             CaptureBitmap((int)Math.Round(region.X), (int)Math.Round(region.Y), sourceWidth, sourceHeight);
 
         VisualResponse? response = null;
+        ResponseMonitor? monitor = recheck ? ResponseMonitor.Recheck() : null;
         BitmapSource source;
         if (action is not null)
         {
             var target = clickTarget;
             ClearClickTarget();
             var before = RawFrame();
-            var monitor = new ResponseMonitor(Sample(before), settleMs);
+            monitor = new ResponseMonitor(Sample(before), settleMs);
             if (name == "click")
             {
                 var current = TargetAt(before, selected, region, cursor, activeApplication().ProcessIdentifier);
@@ -69,6 +72,9 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
                         "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target.");
             }
             await action();
+        }
+        if (monitor is not null)
+        {
             var timer = Stopwatch.StartNew();
             await Task.Delay(monitor.FirstDelayMs);
             while (true)

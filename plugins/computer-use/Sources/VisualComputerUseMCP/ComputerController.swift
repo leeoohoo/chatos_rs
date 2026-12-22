@@ -272,6 +272,7 @@ actor ComputerController {
     func observe(
         options: ObservationOptions,
         toolName: String,
+        recheck: Bool = false,
         settleMS: Int = 0,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
@@ -417,6 +418,8 @@ actor ComputerController {
                 },
                 perform: { try await action(self) }
             )
+        } else if recheck {
+            (captured, response) = try await ResponseMonitor.recheck.poll(rawFrame: rawFrame)
         } else {
             captured = try await rawFrame()
             response = nil

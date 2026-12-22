@@ -133,3 +133,46 @@ private func testFrame(_ gray: CGFloat) throws -> CGImage {
     let after = try ScreenSample(#require(testFrame(1).cropping(to: patch)))
     #expect(before.differs(from: after, threshold: 28, minimumPixels: 4))
 }
+
+@Test func recheckWaitsThroughLateUpdatesAndNeverClaimsTheActionSucceeded() throws {
+    let old = try ScreenSample(testFrame(0))
+    let new = try ScreenSample(testFrame(1))
+    var monitor = ResponseMonitor.recheck
+    for ms in [0, 100, 200, 300, 400] {
+        #expect(monitor.observe(old, elapsedMS: ms) == nil)
+    }
+    for ms in [450, 500, 600, 649] {
+        #expect(monitor.observe(new, elapsedMS: ms) == nil)
+    }
+    let response = monitor.observe(new, elapsedMS: 650)
+    let result = try #require(response)
+    #expect(result.state == .observedStable)
+    #expect(result.guidance.contains("does not confirm"))
+}
+
+@Test func recheckRequiresSeveralFreshSamplesAndRejectsMotion() throws {
+    let a = try ScreenSample(testFrame(0))
+    let b = try ScreenSample(testFrame(1))
+    var slow = ResponseMonitor.recheck
+    #expect(slow.observe(a, elapsedMS: 500) == nil)
+    #expect(slow.observe(a, elapsedMS: 750) == nil)
+    #expect(slow.observe(a, elapsedMS: 800)?.state == .observedStable)
+    var moving = ResponseMonitor.recheck
+    for time in stride(from: 0, to: 1200, by: 50) {
+        #expect(moving.observe(time % 100 == 0 ? a : b, elapsedMS: time) == nil)
+    }
+    #expect(moving.observe(a, elapsedMS: 1200)?.state == .unstable)
+}
+
+@Test func gradualChangeDoesNotInheritQuietTimeFromTheOldFrame() throws {
+    let old = try ScreenSample(testFrame(0))
+    let faint = try ScreenSample(testFrame(0.03))
+    let changed = try ScreenSample(testFrame(0.06))
+    #expect(!old.differs(from: faint))
+    #expect(!faint.differs(from: changed))
+    #expect(old.differs(from: changed))
+    var monitor = ResponseMonitor(baseline: old, minimumMS: 0)
+    #expect(monitor.observe(faint, elapsedMS: 50) == nil)
+    #expect(monitor.observe(changed, elapsedMS: 150) == nil)
+    #expect(monitor.observe(changed, elapsedMS: 250)?.state == .changedStable)
+}

@@ -5,34 +5,44 @@ namespace VisualComputerUse.Windows;
 internal sealed record VisualResponse(string State, int Samples, int ElapsedMS)
 {
     [JsonIgnore]
-    internal string Guidance => State == "changed_stable"
-        ? "Pixels changed and settled. Verify the intended outcome and focus in this image."
-        : $"UI response unconfirmed ({State}). Input was already sent. Do not repeat it. Call observe_screen and verify the outcome before further input.";
+    internal string Guidance => State switch
+    {
+        "changed_stable" => "Pixels changed and settled. Verify the intended outcome and focus in this image.",
+        "observed_stable" => "Recheck settled. This does not confirm the previous action. Verify its outcome and focus in this image. Do not repeat unconfirmed input.",
+        _ => $"UI response unconfirmed ({State}). Do not repeat the previous action. Call observe_screen and verify the outcome before further input."
+    };
 }
 
 // Match the Swift monitor. A quiet window on the original screen is not a response.
-internal sealed class ResponseMonitor(byte[] baseline, int minimumMs)
+internal sealed class ResponseMonitor(byte[]? baseline, int minimumMs)
 {
     private byte[]? anchor;
+    private bool anchorChanged;
     private int quietSince;
     private int count;
 
-    internal int FirstDelayMs => Math.Max(24, minimumMs - 100);
+    // Rechecks may use a different crop. They can establish stability only.
+    internal static ResponseMonitor Recheck() => new(null, 500);
+
+    internal int FirstDelayMs => baseline is null ? 0 : Math.Max(24, minimumMs - 100);
 
     internal VisualResponse? Observe(byte[] sample, int elapsedMs)
     {
         count++;
-        if (anchor is null || Differs(sample, anchor))
+        var changed = baseline is not null && Differs(sample, baseline);
+        if (changed != anchorChanged || anchor is null || Differs(sample, anchor))
         {
             anchor = sample;
+            anchorChanged = changed;
             quietSince = elapsedMs;
         }
         if (elapsedMs < minimumMs) return null;
-        var changed = Differs(sample, baseline);
-        var quiet = elapsedMs - quietSince >= 100;
+        var quiet = elapsedMs - quietSince >= (baseline is null ? 200 : 100);
+        if (baseline is null && quiet && count >= 3)
+            return new("observed_stable", count, elapsedMs);
         if (changed && quiet)
             return new("changed_stable", count, elapsedMs);
-        if (!changed && quiet && elapsedMs >= Math.Max(650, minimumMs + 100))
+        if (baseline is not null && !changed && quiet && elapsedMs >= Math.Max(650, minimumMs + 100))
             return new("unchanged", count, elapsedMs);
         if (elapsedMs >= Math.Max(1200, minimumMs + 350) || count >= 28)
             return new("unstable", count, elapsedMs);

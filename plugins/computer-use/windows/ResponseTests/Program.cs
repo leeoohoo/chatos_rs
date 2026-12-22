@@ -1,0 +1,110 @@
+using System.Text.Json.Nodes;
+using VisualComputerUse.Windows;
+
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+
+static JsonNode Response(JsonObject result, string expected)
+{
+    Check(!result["isError"]!.GetValue<bool>(), "Unexpected tool error");
+    Check(result["content"]!.AsArray().Count == 2, "Expected one summary and one final image");
+    var response = result["structuredContent"]!["visualResponse"]!;
+    Check(response["state"]!.GetValue<string>() == expected, $"Expected {expected}, saw {response}");
+    return response;
+}
+
+var desktop = new ComputerController();
+var service = new McpService(desktop);
+foreach (var expected in new[] { "unchanged", "unstable", "changed_stable" })
+{
+    desktop.Frames = expected;
+    var before = desktop.Inputs;
+    var result = await service.CallToolAsync("click", new());
+    Response(result, expected);
+    Check(desktop.Inputs == before + 1, "Exactly one click must be sent");
+    if (expected != "changed_stable")
+    {
+        Check(result["content"]![0]!["text"]!.GetValue<string>().Contains("Do not repeat"), "Missing warning");
+        foreach (var name in new[] { "type_text", "click", "key_press", "scroll", "activate_application" })
+        {
+            var attempt = await service.CallToolAsync(name, new() { ["text"] = "test", ["capture_after"] = false });
+            Check(attempt["isError"]!.GetValue<bool>() &&
+                attempt["content"]![0]!["text"]!.GetValue<string>().Contains("observe_screen"), $"Guard failed for {name}");
+        }
+
+        desktop.Frames = "unstable";
+        Response(await service.CallToolAsync("observe_screen", new()), "unstable");
+        var denied = await service.CallToolAsync("click", new());
+        Check(denied["isError"]!.GetValue<bool>(), "An unstable recheck allowed another click");
+
+        desktop.Frames = "changed_stable";
+        var stable = Response(await service.CallToolAsync("observe_screen", new()), "observed_stable");
+        Check(stable["elapsedMS"]!.GetValue<int>() >= 700, "Recheck ignored a late update");
+        Check(desktop.Inputs == before + 1, "Recheck or blocked action sent input");
+    }
+    Console.WriteLine($"PASS {expected}");
+}
+
+var display = ComputerController.Display;
+var target = new ClickTarget(display, new(10, 10), 1, display.Frame, new byte[16]);
+Check(!target.Matches(target with { ProcessId = 2 }), "Changed foreground process");
+Check(!target.Matches(target with { Sample = Enumerable.Repeat((byte)100, 16).ToArray() }), "Changed hotspot");
+var fade = new ResponseMonitor(new byte[16], 0);
+var faint = Enumerable.Repeat((byte)8, 16).ToArray();
+var changed = Enumerable.Repeat((byte)16, 16).ToArray();
+Check(fade.Observe(faint, 50) is null && fade.Observe(changed, 150) is null &&
+    fade.Observe(changed, 250)?.State == "changed_stable", "Quiet time started on the old frame");
+Console.WriteLine("PASS target checks and gradual transition");
+
+namespace VisualComputerUse.Windows
+{
+    // Substitute only the OS boundary. Use the actual MCP service, monitor and result serialization.
+    internal sealed class ComputerController
+    {
+        internal int Inputs;
+        internal string Frames = "";
+        internal static readonly DisplayDto Display = new("01", true, "test", new(0, 0, 100, 100), 100, 100, 1, 1);
+
+        internal async Task<CapturedObservation> ObserveAsync(
+            ObservationOptions options, string name, bool recheck, int settleMs, Func<Task>? action)
+        {
+            VisualResponse? response = null;
+            if (action is not null || recheck)
+            {
+                var monitor = recheck ? ResponseMonitor.Recheck() : new ResponseMonitor(new byte[64], settleMs);
+                if (action is not null) await action();
+                for (var ms = monitor.FirstDelayMs; ms <= 1500 && response is null; ms += 50)
+                {
+                    var intensity = Frames switch
+                    {
+                        "unchanged" => 0,
+                        "unstable" => ms % 100 == 0 ? 255 : 0,
+                        _ => ms < 400 ? 0 : ms < 480 ? 80 : 255
+                    };
+                    response = monitor.Observe(Enumerable.Repeat((byte)intensity, 64).ToArray(), ms);
+                }
+            }
+            return new(new("test", ActiveApplication(), Display.Frame, Display, [Display], Display.Frame,
+                new(10, 10), new(10, 10), true, "", 100, 100, 1, 1, "jpeg", 2, true, "", response),
+                [0, 1], "image/jpeg");
+        }
+
+        internal Task ClickAsync(string button, int count, double interval)
+        {
+            Inputs++;
+            return Task.CompletedTask;
+        }
+
+        internal void TypeText(string text) => Inputs++;
+        internal void PressKeys(IReadOnlyList<string> keys) => Inputs++;
+        internal PointDto CurrentVirtualCursor() => new(10, 10);
+        internal ActiveApplicationDto ActiveApplication() => new("test", "test", 1, "test");
+        internal Task ScrollAsync(int x, int y, double duration, int steps) => throw new NotSupportedException();
+        internal Task ActivateApplicationAsync(string name) => throw new NotSupportedException();
+        internal Task MoveVirtualCursorAsync(PointDto target, double duration, int steps) => throw new NotSupportedException();
+        internal PermissionDto CheckPermissions() => throw new NotSupportedException();
+        internal Task<PermissionDto> RequestPermissionsAsync() => throw new NotSupportedException();
+    }
+}

@@ -208,15 +208,18 @@ globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY
 
 开启截图时，`click`、`scroll`、`type_text`、`key_press` 和 `activate_application` 先在本机采样操作前的画面，再执行一次动作。插件在同一显示器和区域内比较合成准星前的画面，只编码并回传最后一帧。中间帧不会发给模型。操作前采样失败时不执行动作。点击准星、选择焦点和核对实际结果仍由模型负责。
 
-`structuredContent.visualResponse` 给出 `state`、操作后的采样次数 `samples` 和耗时 `elapsedMS`。普通观察和虚拟移动不要求桌面发生变化。
+`structuredContent.visualResponse` 给出 `state`、本轮采样次数 `samples` 和耗时 `elapsedMS`。普通观察和虚拟移动不要求桌面发生变化。
 
 | state | 判断依据 | 后续动作 |
 | --- | --- | --- |
 | `changed_stable` | 和操作前相比发生了变化，且采样画面至少约 100 ms 无明显变化 | 核对预期控件、焦点和内容，加载指示器也可能暂时静止 |
 | `unchanged` | 到约 650 ms 或更长的显式等待后，仍与操作前一致 | 先用 `observe_screen` 复查，禁止盲目重试 |
 | `unstable` | 约 1.2 秒的采样预算内未确认稳定，长等待时预算相应延长 | 先用 `observe_screen` 复查，界面仍在变化时暂停输入 |
+| `observed_stable` | 只读复查得到了稳定画面 | 核对操作回执、内容或焦点，仍有疑问时停止操作 |
 
-输入后结果不确定时，当前 MCP 会话拦截后续真实输入，直到成功重新观察。等待上限按采样间隔检查，系统抓屏耗时可能使实际时间更长。尽量用 `region` 限定目标窗口，避免其他区域的视频、时钟或动画影响检测。屏幕像素无法单独证明网络请求已经完成。
+输入后结果不确定时，当前 MCP 会话拦截后续真实输入。此时 `observe_screen` 会在本机连续复查至少 500 ms，取得至少三帧，且最后 200 ms 画面无明显变化后才恢复输入。复查只读，不会重发上次操作。抓屏失败或画面仍为 `unstable` 时继续拦截。普通观察无需这段等待。
+
+复查可以更换截图范围，所以 `observed_stable` 只表示当前画面已稳定。即使页面长时间没有变化，也不能据此认定上一次操作失败并重新提交。等待上限按采样间隔检查，系统抓屏耗时可能使实际时间更长。尽量用 `region` 限定目标窗口，避免其他区域的视频、时钟或动画影响检测。屏幕像素无法单独证明网络请求已经完成。
 
 `key_press` 和 `type_text` 额外支持 `capture_after`，默认仍为 `true`。只有在前台应用与焦点刚刚确认、而且步骤是确定性的中间操作时才应设为 `false`，例如连续执行 `Command+A`、`Command+C`；导航、粘贴、提交、打开新界面和最终写入结果必须保留截图。`move_mouse`、`click`、`scroll` 始终返回截图，不提供跳过开关，因此点击精度与滚动观察不会被快速模式削弱。
 
