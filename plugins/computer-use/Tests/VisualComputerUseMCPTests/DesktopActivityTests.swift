@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import VisualComputerUseMCP
@@ -48,13 +49,30 @@ import Testing
     let center = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: .zero)
     #expect(DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: nil) == center)
     #expect(center.maxY < 800 - 38)
+    #expect(center.size == CGSize(width: 274, height: 48))
     #expect(center.midX == bounds.midX)
     for x in [center.minX, center.midX, center.maxX] {
         let cursor = CGPoint(x: x, y: center.midY)
-        let side = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: cursor)
-        #expect(bounds.contains(side))
-        #expect(!side.insetBy(dx: -30, dy: -30).contains(cursor))
+        let lower = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: cursor)
+        #expect(bounds.contains(lower))
+        #expect(lower.midX == center.midX)
+        #expect(lower.maxY < center.minY)
+        #expect(!lower.insetBy(dx: -30, dy: -30).contains(cursor))
     }
+}
+
+@Test @MainActor func activityPanelIsPassiveAndExcludedFromCapture() {
+    _ = NSApplication.shared
+    let panel = DesktopOverlayPanel(frame: CGRect(origin: .zero, size: DesktopActivity.badgeSize), floating: true)
+    defer { panel.close() }
+    #expect(panel.isFloatingPanel)
+    #expect(!panel.hidesOnDeactivate)
+    #expect(panel.styleMask.contains(.nonactivatingPanel))
+    #expect(!panel.canBecomeKey)
+    #expect(!panel.canBecomeMain)
+    #expect(panel.ignoresMouseEvents)
+    #expect(panel.sharingType == .none)
+    #expect(panel.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]))
 }
 
 @Test func unusedStreamsBackOffWithoutPostponingTheNextProbe() {

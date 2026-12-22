@@ -50,37 +50,108 @@ struct DesktopActivitySession {
 }
 
 extension DesktopActivity {
+    static let badgeSize = CGSize(width: 274, height: 48)
+
     static func badgeFrame(in bounds: CGRect, topInset: CGFloat, cursor: CGPoint?) -> CGRect {
-        var frame = CGRect(x: (bounds.midX - 79).rounded(), y: bounds.maxY - topInset - 40, width: 158, height: 32)
-        if let cursor, frame.insetBy(dx: -30, dy: -30).contains(cursor) {
-            frame.origin.x = cursor.x < bounds.midX ? bounds.maxX - frame.width - 12 : bounds.minX + 12
+        let size = badgeSize
+        var frame = CGRect(
+            x: (bounds.midX - size.width / 2).rounded(),
+            y: bounds.maxY - topInset - 24 - size.height,
+            width: size.width, height: size.height
+        )
+        // Keep the badge near the same landmark when the reticle approaches.
+        let clearance: CGFloat = 30
+        if let cursor, frame.insetBy(dx: -clearance, dy: -clearance).contains(cursor) {
+            frame.origin.y -= frame.height + 2 * clearance
         }
         return frame
     }
 
-    // Draw on the same non-interactive, excluded surface as the virtual cursor.
-    // Do not start or retain a capture stream just to display the status.
-    @MainActor func draw(in bounds: CGRect, topInset: CGFloat, cursor: CGPoint?) {
-        let rect = Self.badgeFrame(in: bounds, topInset: topInset, cursor: cursor)
-        let pill = NSBezierPath(roundedRect: rect, xRadius: 16, yRadius: 16)
-        NSColor(srgbRed: 0.07, green: 0.09, blue: 0.14, alpha: 0.96).setFill()
-        pill.fill()
-        NSColor.white.withAlphaComponent(0.22).setStroke()
-        pill.lineWidth = 1
-        pill.stroke()
-        let accent: NSColor = switch self {
-        case .observing: .init(srgbRed: 0.40, green: 0.78, blue: 1, alpha: 1)
-        case .operating: .init(srgbRed: 0.29, green: 0.94, blue: 0.77, alpha: 1)
-        case .waiting: .init(srgbRed: 1, green: 0.76, blue: 0.38, alpha: 1)
+    @MainActor var background: NSColor {
+        switch self {
+        case .observing: .init(srgbRed: 0.10, green: 0.29, blue: 0.83, alpha: 1)
+        case .operating: .init(srgbRed: 0.02, green: 0.43, blue: 0.28, alpha: 1)
+        case .waiting: .init(srgbRed: 1, green: 0.76, blue: 0.31, alpha: 1)
         }
-        accent.setFill()
-        let label = title(chinese: Locale.preferredLanguages.first?.hasPrefix("zh") == true)
-        let text = NSAttributedString(string: "ChatOS  ·  " + label, attributes: [
-            .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
-        ])
-        let size = text.size()
-        let left = (rect.midX - (size.width + 15) / 2).rounded()
-        NSBezierPath(ovalIn: CGRect(x: left, y: rect.midY - 4, width: 8, height: 8)).fill()
-        text.draw(at: CGPoint(x: left + 15, y: (rect.midY - size.height / 2).rounded()))
+    }
+}
+
+// Both panels stay passive and are excluded from the plugin's desktop capture.
+@MainActor
+final class DesktopOverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    convenience init(frame: NSRect, floating: Bool) {
+        self.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                  backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        isFloatingPanel = floating
+        isOpaque = false
+        backgroundColor = .clear
+        animationBehavior = .none
+        ignoresMouseEvents = true
+        acceptsMouseMovedEvents = false
+        hasShadow = floating
+        level = .screenSaver
+        collectionBehavior = [
+            .canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary, .ignoresCycle
+        ]
+        sharingType = .none
+    }
+}
+
+// The user relies on this panel even while the cursor surface is idle or redrawing.
+@MainActor
+final class DesktopActivityIndicator {
+    private let panel: DesktopOverlayPanel
+    private let label = NSTextField(labelWithString: "")
+    private var current: DesktopActivity?
+    private var screenFrame: CGRect = .zero
+    private var topInset: CGFloat = 0
+
+    init() {
+        let size = DesktopActivity.badgeSize
+        let view = NSView(frame: NSRect(origin: .zero, size: size))
+        view.wantsLayer = true
+        view.layer?.cornerRadius = size.height / 2
+        view.layer?.borderWidth = 1.5
+        view.layer?.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
+        label.font = .systemFont(ofSize: 18, weight: .semibold)
+        label.alignment = .center
+        label.frame = NSRect(x: 0, y: 11, width: size.width, height: 26)
+        view.addSubview(label)
+        panel = DesktopOverlayPanel(frame: view.frame, floating: true)
+        panel.contentView = view
+    }
+
+    func updateScreen(_ screen: NSScreen) {
+        screenFrame = screen.frame
+        topInset = max(26, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+    }
+
+    func position(avoiding cursor: CGPoint?) {
+        let local = DesktopActivity.badgeFrame(
+            in: CGRect(origin: .zero, size: screenFrame.size), topInset: topInset, cursor: cursor
+        )
+        let frame = local.offsetBy(dx: screenFrame.minX, dy: screenFrame.minY)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    func show(_ activity: DesktopActivity, avoiding cursor: CGPoint?, orderFront: Bool) {
+        if current != activity {
+            current = activity
+            let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+            label.stringValue = "ChatOS  ·  " + activity.title(chinese: chinese)
+            label.textColor = activity == .waiting ? .black : .white
+            panel.contentView?.layer?.backgroundColor = activity.background.cgColor
+        }
+        position(avoiding: cursor)
+        if orderFront || !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    func close() {
+        panel.close()
     }
 }

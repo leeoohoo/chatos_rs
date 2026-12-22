@@ -4,14 +4,7 @@ import Foundation
 
 @MainActor
 final class VirtualCursorOverlay: NSObject {
-    private final class OverlayWindow: NSPanel {
-        override var canBecomeKey: Bool { false }
-        override var canBecomeMain: Bool { false }
-    }
-
     private final class CursorView: NSView {
-        var activity: DesktopActivity?
-        var topInset: CGFloat = 30
         var cursor: CGPoint?
         var trail: [CGPoint] = []
 
@@ -21,7 +14,6 @@ final class VirtualCursorOverlay: NSObject {
             super.draw(dirtyRect)
             guard let context = NSGraphicsContext.current?.cgContext else { return }
             Self.drawTrail(trail, in: context)
-            activity?.draw(in: bounds, topInset: topInset, cursor: cursor)
             if let cursor {
                 Self.drawPointer(at: cursor, in: context)
             }
@@ -42,9 +34,15 @@ final class VirtualCursorOverlay: NSObject {
         }
     }
 
-    private struct Surface {
+    @MainActor private struct Surface {
         let window: NSWindow
         let view: CursorView
+        let indicator: DesktopActivityIndicator
+
+        func close() {
+            indicator.close()
+            window.close()
+        }
     }
 
     private var surfaces: [UInt32: Surface] = [:]
@@ -89,19 +87,16 @@ final class VirtualCursorOverlay: NSObject {
         waitingTransition?.cancel()
         waitingTransition = nil
         session.end()
-        for surface in surfaces.values { surface.window.close() }
+        for surface in surfaces.values { surface.close() }
         surfaces.removeAll()
     }
 
     private func refreshActivity(orderFront: Bool = false) {
         guard let activity = session.activity() else { return }
         for surface in surfaces.values {
-            surface.view.activity = activity
-            surface.view.needsDisplay = true
-            if orderFront || !surface.window.isVisible {
-                surface.view.displayIfNeeded()
-                surface.window.orderFrontRegardless()
-            }
+            // Register both windows before ScreenCaptureKit enumerates exclusions.
+            if orderFront || !surface.window.isVisible { surface.window.orderFrontRegardless() }
+            surface.indicator.show(activity, avoiding: surface.view.cursor, orderFront: orderFront)
         }
     }
 
@@ -123,6 +118,7 @@ final class VirtualCursorOverlay: NSObject {
         for display in displays {
             guard let surface = surfaces[display.id] else { continue }
             surface.view.cursor = localPoint(cursor, display: display)
+            surface.indicator.position(avoiding: surface.view.cursor)
             surface.view.trail = trail.compactMap {
                 localPoint($0, display: display)
             }
@@ -145,44 +141,22 @@ final class VirtualCursorOverlay: NSObject {
                 surface.view.cursor = nil
                 surface.view.trail = []
             }
-            surface.view.topInset = max(24, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+            surface.indicator.updateScreen(screen)
             surfaces[id] = surface
         }
         for id in surfaces.keys where !validIDs.contains(id) {
-            surfaces[id]?.window.close()
+            surfaces[id]?.close()
             surfaces.removeValue(forKey: id)
         }
     }
 
     private func makeSurface(on screen: NSScreen) -> Surface {
-        let window = OverlayWindow(
-            contentRect: screen.frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.hidesOnDeactivate = false
-        window.animationBehavior = .none
+        let window = DesktopOverlayPanel(frame: screen.frame, floating: false)
         let view = CursorView(frame: NSRect(origin: .zero, size: screen.frame.size))
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.clear.cgColor
         window.contentView = view
-        window.backgroundColor = .clear
-        window.isOpaque = false
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.acceptsMouseMovedEvents = false
-        window.level = .screenSaver
-        window.collectionBehavior = [
-            .canJoinAllSpaces,
-            .canJoinAllApplications,
-            .fullScreenAuxiliary,
-            .stationary,
-            .ignoresCycle
-        ]
-        window.sharingType = .none
-        return Surface(window: window, view: view)
+        return Surface(window: window, view: view, indicator: DesktopActivityIndicator())
     }
 
     private func localPoint(
