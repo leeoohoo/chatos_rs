@@ -34,6 +34,8 @@ actor MCPService {
                 Read captureRegionGlobal, globalDesktopBounds, display frames and globalPointsPerScreenshotPixelX/Y.
                 After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click.
                 move_mouse positions only the virtual AI reticle. click posts a real CoreGraphics click at its cyan center.
+                When navigationLabelReady=true, prefer click with navigation_label and observation_id for a unique,
+                clearly visible supported tab or sidebar label. Only for reversible navigation. Verify the returned image.
                 For repeated reversible navigation only, remember a verified click with remember_navigation=true.
                 On the latest clear image only, a listed navigationTargets point may be passed as navigation_target
                 for a locally repositioned and visually checked click. Never use for writes, sending or confirmations.
@@ -168,9 +170,12 @@ actor MCPService {
         case "click":
             let settleMS = try Self.settleMilliseconds(arguments, default: 250)
             let navigation = try NavigationClick.parse(arguments)
-            if case let .revisit(point) = navigation {
+            switch navigation {
+            case let .revisit(point):
                 try Self.requirePointInsideRequestedRegion(point, arguments: arguments)
-            } else {
+            case .label:
+                break // Local recognition determines the point inside the previous crop.
+            default:
                 try await requireCursorInsideRequestedRegion(arguments)
             }
             let button = Self.string(arguments, "button") ?? "left"

@@ -45,6 +45,7 @@ struct ObservationDTO: Codable, Sendable, Equatable {
     let frameCounts: FrameCounts
     let visualResponse: VisualResponse?
     var navigationTargets: [PointDTO]?
+    var navigationLabelReady: Bool?
 }
 
 struct PermissionDTO: Codable, Sendable, Equatable {

@@ -44,11 +44,15 @@ extension MCPService {
         Tool(
             name: "click",
             title: "Click and observe",
-            description: "Click the visually verified cyan hotspot and return a fresh screenshot. Use move_mouse first unless revisiting a listed navigation_target. Keep the crop and width. Never remember or revisit consequential actions.",
+            description: "Click a visually verified hotspot and return a fresh screenshot. Use move_mouse first except for a supported navigation_label or listed navigation_target. Never use navigation options for consequential actions.",
             inputSchema: objectSchema(properties: mergedProperties([
                 "button": .object(["type": "string", "enum": ["left", "right", "middle"], "default": "left"]),
                 "count": .object(["type": "integer", "minimum": 1, "maximum": 3, "default": 1]),
                 "interval": .object(["type": "number", "minimum": 0, "maximum": 1, "default": 0.10]),
+                "navigation_label": .object([
+                    "type": "string", "enum": .array(LabelNavigation.labels.map(Value.string)),
+                    "description": "Only when navigationLabelReady=true. Use an exact visible tab or sidebar label and observation_id. Omit crop and size to reuse the latest image geometry. Locally verifies and clicks once. Never for writes, submissions, approvals or confirmations."
+                ]),
                 "remember_navigation": .object([
                     "type": "boolean", "default": false,
                     "description": "Opt in after visually verifying move_mouse for repeated reversible navigation. Single left click with observation_id only. Never use for writes, sending, deletion or confirmation."

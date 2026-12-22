@@ -132,13 +132,16 @@ struct ResponseMonitor {
         try await Task.sleep(for: .milliseconds(monitor.firstDelayMS))
         while true {
             try Task.checkCancellation()
+            let scanStart = ContinuousClock.now
             let frame = try await rawFrame()
             let elapsed = start.duration(to: .now).components
             let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
             if let outcome = try monitor.observe(ScreenSample(frame), elapsedMS: ms, frameReady: frameReady()) {
                 return (frame, outcome)
             }
-            try await Task.sleep(for: .milliseconds(50))
+            // Capture and comparison count toward the sampling interval. Keep
+            // all wall-clock settle, quiet-window and freshness checks intact.
+            try await Task.sleep(until: scanStart + .milliseconds(50), clock: .continuous)
         }
     }
 

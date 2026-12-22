@@ -2,16 +2,18 @@ import CoreGraphics
 import Foundation
 import MCP
 
-/// Explicit opt-in for a single reversible navigation click. Coordinates select
-/// a previously offered target, never an arbitrary destination.
+/// Coordinates select a previously offered target. A label has no caller-supplied
+/// coordinates and must be located visually in the verified window.
 enum NavigationClick: Sendable, Equatable {
     case remember
     case revisit(PointDTO)
+    case label(String, observationID: String)
 
     static func parse(_ arguments: [String: Value]) throws -> Self? {
         let remember = arguments["remember_navigation"] ?? false
         let requested = arguments["navigation_target"]
-        guard remember != false || requested != nil else { return nil }
+        let label = arguments["navigation_label"]
+        guard remember != false || requested != nil || label != nil else { return nil }
         guard let id = arguments["observation_id"]?.stringValue, !id.isEmpty,
               (arguments["button"] ?? "left") == "left", (arguments["count"] ?? 1) == 1,
               arguments["wait_for_text"] == nil,
@@ -19,6 +21,16 @@ enum NavigationClick: Sendable, Equatable {
             throw VisualComputerUseError.invalidArgument(
                 "Navigation requires the latest observation_id, a single left click, no receipt and at least 250 ms settling."
             )
+        }
+        if let label {
+            guard remember == false, requested == nil,
+                  arguments["x"] == nil, arguments["y"] == nil, arguments["capture_after"] == nil,
+                  let text = label.stringValue, LabelNavigation.labels.contains(text) else {
+                throw VisualComputerUseError.invalidArgument(
+                    "Choose one supported navigation_label without other navigation options. Use move_mouse for ordinary clicks."
+                )
+            }
+            return .label(text, observationID: id)
         }
         if remember == true, requested == nil { return .remember }
         func coordinate(_ field: Value?) -> Double? {

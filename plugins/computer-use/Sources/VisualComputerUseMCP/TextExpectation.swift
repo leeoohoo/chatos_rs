@@ -126,7 +126,9 @@ final class RecognitionWorker: Sendable {
     static let shared = RecognitionWorker()
     private let busy = OSAllocatedUnfairLock(initialState: false)
 
-    func read(timeoutMS: Int = 1500, operation: @escaping @Sendable () async throws -> Bool) async throws -> Bool {
+    func read<Result: Sendable>(
+        timeoutMS: Int = 1500, operation: @escaping @Sendable () async throws -> Result
+    ) async throws -> Result {
         try Task.checkCancellation()
         let available = busy.withLock { inUse in
             guard !inUse else { return false }
@@ -136,7 +138,7 @@ final class RecognitionWorker: Sendable {
         guard available else {
             throw VisualComputerUseError.invalidArgument("Local recognition is still starting.")
         }
-        let (results, completion) = AsyncStream<Bool>.makeStream()
+        let (results, completion) = AsyncStream<Result>.makeStream()
         let work = Task.detached(priority: .userInitiated) { [busy] in
             let value = try? await operation()
             busy.withLock { $0 = false }

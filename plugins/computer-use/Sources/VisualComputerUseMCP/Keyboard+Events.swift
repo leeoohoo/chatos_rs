@@ -20,6 +20,15 @@ extension Keyboard {
             Self(hardware: CGEventSource.flagsState(.hidSystemState),
                  session: CGEventSource.flagsState(.combinedSessionState))
         }
+
+        func requireReleased() throws {
+            let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+            guard hardware.union(session).intersection(modifiers).isEmpty else {
+                throw VisualComputerUseError.invalidArgument(
+                    "Input blocked by an active modifier. Wait for release and use observe_screen to verify focus."
+                )
+            }
+        }
     }
 
     struct EventPair {
@@ -30,12 +39,7 @@ extension Keyboard {
             state: ModifierState = .current,
             post: (CGEvent, CGEvent) throws -> Void
         ) throws {
-            let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-            guard state.hardware.union(state.session).intersection(modifiers).isEmpty else {
-                throw VisualComputerUseError.invalidArgument(
-                    "Keyboard input blocked by an active modifier. Wait for release and use observe_screen to verify focus."
-                )
-            }
+            try state.requireReleased()
             try post(down, up)
         }
     }

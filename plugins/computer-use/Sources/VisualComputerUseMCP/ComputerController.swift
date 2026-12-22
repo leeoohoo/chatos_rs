@@ -40,6 +40,7 @@ actor ComputerController {
     private let eventSource = CGEventSource(stateID: .hidSystemState)
     private let iso8601 = ISO8601DateFormatter()
     private var clickTarget: ClickTarget?
+    private var labelReference: LabelNavigation?
     private var navigationHistory = NavigationHistory()
     private var streamPolicy = StreamPolicy()
     private struct PendingReceipt {
@@ -94,6 +95,7 @@ actor ComputerController {
     func invalidateDisplayTargets() {
         // Keep any pending receipt bound to its original display and region.
         clickTarget = nil
+        labelReference = nil
         navigationHistory = .init()
         streamPolicy = .init()
         virtualCursor = nil
@@ -119,6 +121,15 @@ actor ComputerController {
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
             throw VisualComputerUseError.screenCapturePermissionRequired
+        }
+        let reference = labelReference
+        labelReference = nil
+        var options = options
+        if case let .label(_, id) = navigation?.mode {
+            guard let reference else { throw LabelNavigation.unavailable }
+            options = try reference.options(for: options, observationID: id)
+            navigationHistory = .init()
+            clickTarget = nil
         }
         if navigation == nil && toolName != "move_mouse" { navigationHistory = .init() }
         if case let .revisit(point) = navigation?.mode {
@@ -151,7 +162,7 @@ actor ComputerController {
         try await wait(milliseconds: overlapMS)
         try Task.checkCancellation()
         let allDisplays = try readyDisplays ?? displays()
-        let cursor = try virtualCursorPosition(in: allDisplays)
+        var cursor = try virtualCursorPosition(in: allDisplays)
         let selected: DisplayDTO
         if let displayID = pending?.display.id ?? options.displayID {
             guard let match = allDisplays.first(where: { $0.id == displayID }) else {
@@ -264,7 +275,7 @@ actor ComputerController {
         }
 
         var revision = DesktopRevision.current()
-        func rawFrame() async throws -> CGImage {
+        let rawFrame: () async throws -> CGImage = {
             try Task.checkCancellation()
             revision = DesktopRevision.current()
             if let image = try await live?.nextImage() {
@@ -287,6 +298,19 @@ actor ComputerController {
         var response: VisualResponse?
         var verifiedNavigation: ClickTarget?
         if let action {
+            if let navigation, case let .label(label, _) = navigation.mode {
+                guard let reference else { throw LabelNavigation.unavailable }
+                try navigation.desktop.validate(try await currentDesktop(pointer: nil))
+                let frame = try await rawFrame()
+                let patch = try reference.verifiedWindow(in: frame, display: selected)
+                let matches = try await LabelNavigation.recognize(label, in: patch)
+                let point = try reference.point(for: matches)
+                let verified = try ClickTarget(frame: frame, region: captureRegion, display: selected,
+                                               cursor: point, processID: navigation.desktop.pid)
+                cursor = try await moveVirtualCursor(to: point, duration: 0, steps: 2)
+                try await wait(milliseconds: 60)
+                clickTarget = verified
+            }
             let target = clickTarget
             clickTarget = nil
             var receiptToWatch: PendingReceipt?
@@ -313,7 +337,12 @@ actor ComputerController {
                                 "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target."
                             )
                         }
-                        if navigation != nil {
+                        if case .label = navigation?.mode {
+                            // Re-capture after OCR and reticle movement. The full visible
+                            // window, not just the hotspot, must still match the last image.
+                            guard let reference else { throw LabelNavigation.unavailable }
+                            _ = try reference.verifiedWindow(in: frame, display: selected)
+                        } else if navigation != nil {
                             guard let target, target.matchesNavigation(current) else {
                                 throw VisualComputerUseError.invalidArgument(
                                     "Navigation context missing or changed. No click sent. Observe and verify with move_mouse."
@@ -428,6 +457,10 @@ actor ComputerController {
                 response: response?.state, frame: captured, region: captureRegion, display: selected
             )
         }
+        if toolName != "move_mouse", expected == nil, virtualCursorTrail.isEmpty, input.pending == nil {
+            labelReference = LabelNavigation(metadata: metadata, frame: captured)
+            if labelReference != nil { metadata.navigationLabelReady = true }
+        }
         return CapturedObservation(
             metadata: metadata,
             desktop: desktop,
@@ -529,6 +562,9 @@ actor ComputerController {
             }
             down.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
             up.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
+            try Keyboard.ModifierState.current.requireReleased()
+            down.flags = []
+            up.flags = []
             try postHIDPair(down, up)
 
             if clickIndex < safeCount && safeInterval > 0 {

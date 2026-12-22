@@ -67,6 +67,9 @@ extension ObservationDTO {
             lines.append("visualResponse.state=\(response.state.rawValue) \(response.guidance)")
         }
         lines.append("observationID: \(observationID)")
+        if navigationLabelReady == true {
+            lines.append("navigationLabelReady=true (visible supported tabs or sidebar links only)")
+        }
         if let navigationTargets, !navigationTargets.isEmpty {
             lines.append("navigationTargets=\(navigationTargets.map(point).joined(separator: " ")) " +
                 "Verify the intended destination in this image. Reversible navigation only.")
