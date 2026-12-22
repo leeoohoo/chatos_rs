@@ -76,6 +76,39 @@ private func receiptFrame(_ label: String) throws -> CGImage {
     }
 }
 
+@Test func receiptSurvivesDisplayLossAfterPostingButNotPreflightRejection() throws {
+    var input = InputDispatch<String>()
+    var posts = 0
+    func simulateClick(reject: Bool) throws {
+        try input.begin("Done")
+        defer { input.finish() }
+        if reject { throw VisualComputerUseError.accessibilityPermissionRequired }
+        posts += 1
+        input.didPost()
+        // Cursor redraw failed after the mouse-up.
+        throw DisplayUnavailable.asleep
+    }
+    #expect(throws: VisualComputerUseError.self) { try simulateClick(reject: true) }
+    #expect(!input.posted && input.pending == nil)
+    #expect(throws: DisplayUnavailable.asleep) { try simulateClick(reject: false) }
+    #expect(input.posted && input.pending == "Done")
+    #expect(throws: VisualComputerUseError.self) { try simulateClick(reject: false) }
+    #expect(posts == 1)
+    input.confirm()
+    try input.begin(nil)
+    #expect(input.pending == nil && !input.posted)
+}
+
+@Test func cancelledPartialTypingKeepsTheOriginalReceipt() throws {
+    var input = InputDispatch<String>()
+    try input.begin("Saved")
+    input.didPost()
+    input.didPost()
+    input.finish()
+    #expect(input.pending == "Saved")
+    #expect(throws: VisualComputerUseError.self) { try input.begin(nil) }
+}
+
 @Test func receiptWaitSurvivesLoadingAndRechecksAfterRecognition() async throws {
     let before = try receiptFrame("Submit")
     let loading = try receiptFrame("Loading")

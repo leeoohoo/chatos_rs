@@ -51,7 +51,7 @@ actor ComputerController {
         let baseline: ScreenSample
     }
 
-    private var pendingReceipt: PendingReceipt?
+    private var input = InputDispatch<PendingReceipt>()
     private var virtualCursor: PointDTO?
     private var virtualCursorTrail: [PointDTO] = []
     private var cursorOverlay: VirtualCursorOverlay?
@@ -286,7 +286,7 @@ actor ComputerController {
         guard CGPreflightScreenCaptureAccess() else {
             throw VisualComputerUseError.screenCapturePermissionRequired
         }
-        let pending = toolName == "observe_screen" ? pendingReceipt : nil
+        let pending = toolName == "observe_screen" ? input.pending : nil
         let expected = options.waitForText ?? pending?.text
         if let pending, (options.displayID != nil && options.displayID != pending.display.id)
             || (options.region != nil && options.region != pending.region) {
@@ -449,10 +449,12 @@ actor ComputerController {
                     }
                 },
                 perform: {
-                    // A rejected key or click cannot produce a new receipt.
-                    // Arm before the first post-action capture, which can itself fail.
+                    try input.begin(receiptToWatch)
+                    defer { input.finish() }
                     try await action(self)
-                    self.pendingReceipt = receiptToWatch
+                    if receiptToWatch != nil && !input.posted {
+                        throw VisualComputerUseError.invalidArgument("No input was posted. Check the requested action.")
+                    }
                 }
             )
         } else if let expected {
@@ -467,7 +469,7 @@ actor ComputerController {
         }
         let capturedAt = iso8601.string(from: Date())
         let foregroundApplication = await activeApplication()
-        if let pendingReceipt, let result = response, result.state == .textVisible,
+        if let pendingReceipt = input.pending, let result = response, result.state == .textVisible,
            pendingReceipt.pid != foregroundApplication.processIdentifier {
             response = VisualResponse(state: .textPending, samples: result.samples, elapsedMS: result.elapsedMS)
         }
@@ -494,7 +496,7 @@ actor ComputerController {
             throw VisualComputerUseError.invalidEncodedImage
         }
 
-        if response?.state == .textVisible { pendingReceipt = nil }
+        if response?.state == .textVisible { input.confirm() }
         if toolName == "move_mouse" {
             clickTarget = try ClickTarget(
                 frame: captured, region: captureRegion, display: selected,
@@ -626,8 +628,7 @@ actor ComputerController {
             }
             down.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
             up.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            try postPair(down, up)
 
             if clickIndex < safeCount && safeInterval > 0 {
                 try await Task.sleep(nanoseconds: UInt64(safeInterval * 1_000_000_000))
@@ -679,6 +680,7 @@ actor ComputerController {
                 }
                 event.location = CGPoint(x: point.x, y: point.y)
                 event.post(tap: .cghidEventTap)
+                input.didPost()
             }
         }
     }
@@ -758,8 +760,7 @@ actor ComputerController {
                 unicodeString: buffer.baseAddress
             )
         }
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        try postPair(down, up)
     }
 
     private func postKey(_ keyCode: CGKeyCode) throws {
@@ -774,8 +775,7 @@ actor ComputerController {
         ) else {
             throw VisualComputerUseError.eventCreationFailed("text-control-key")
         }
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        try postPair(down, up)
     }
 
     func wait(milliseconds: Int) async throws {
@@ -806,8 +806,15 @@ actor ComputerController {
         }
         down.flags = shortcut.flags
         up.flags = shortcut.flags
+        try postPair(down, up)
+    }
+
+    private func postPair(_ down: CGEvent, _ up: CGEvent) throws {
+        // No cancellation point or throwing work between down, up and commit.
+        try Task.checkCancellation()
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+        input.didPost()
     }
 
     private func requireAccessibility() throws {

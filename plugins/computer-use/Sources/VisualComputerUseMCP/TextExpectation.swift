@@ -4,6 +4,37 @@ import os
 import Vision
 import VisionKit
 
+/// Posting an input and finishing its UI bookkeeping are different events.
+/// Only the first post commits the prepared receipt, even for multi-part input.
+struct InputDispatch<Receipt> {
+    private var prepared: Receipt?
+    private(set) var pending: Receipt?
+    private(set) var posted = false
+
+    mutating func begin(_ receipt: Receipt?) throws {
+        guard pending == nil else {
+            throw VisualComputerUseError.invalidArgument("A previous receipt is pending. Use observe_screen.")
+        }
+        prepared = receipt
+        posted = false
+    }
+
+    mutating func didPost() {
+        guard !posted else { return }
+        posted = true
+        pending = prepared
+        prepared = nil
+    }
+
+    mutating func finish() {
+        prepared = nil
+    }
+
+    mutating func confirm() {
+        pending = nil
+    }
+}
+
 /// Local, literal receipt recognition. Never expose the OCR transcript to the model.
 struct TextExpectation: Sendable {
     // Lazily created on the first receipt check. VisionKit can reuse macOS's
