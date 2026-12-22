@@ -5,7 +5,7 @@ import Testing
 // Only inspect in-memory events. Never post to a system event tap in these tests.
 struct KeyboardEventTests {
     private func desktop(
-        pid: Int32 = 42, window: UInt32 = 77, session: UInt64 = 1,
+        pid: Int32? = 42, window: UInt32 = 77, session: UInt64 = 1,
         keys: UInt64 = 0, pointer: UInt64 = 0, hidden: Bool = false
     ) -> ObservedDesktop {
         ObservedDesktop(
@@ -26,24 +26,24 @@ struct KeyboardEventTests {
         let input = Keyboard.TextInput(path)
         #expect(input.commands.count > 1)
         var delivered = ""
-        var posted: UInt64 = 0
-        try await Keyboard.sendText(input.commands, target: desktop(), current: {
-            desktop(keys: posted)
-        }, send: { pair in
-            try pair.dispatch(hardware: [], session: []) { down, up in
-                #expect(down.type == .keyDown && up.type == .keyUp)
-                for event in [down, up] {
-                    #expect(event.flags.isEmpty)
-                    #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(CGKeyCode.max))
-                }
-                let native = try #require(NSEvent(cgEvent: down))
-                #expect(native.keyCode != 0)
-                delivered += try #require(native.characters)
-                posted += 1
+        var posted = 0
+        try await Keyboard.sendText(
+            input.commands, target: desktop(), current: { desktop() },
+            modifiers: { .init(hardware: [], session: []) }
+        ) { pid, down, up in
+            #expect(pid == 42)
+            #expect(down.type == .keyDown && up.type == .keyUp)
+            for event in [down, up] {
+                #expect(event.flags.isEmpty)
+                #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(CGKeyCode.max))
             }
-        })
+            let native = NSEvent(cgEvent: down)
+            #expect(native?.keyCode == CGKeyCode.max)
+            delivered += native?.characters ?? ""
+            posted += 1
+        }
         #expect(delivered == path)
-        #expect(posted == UInt64(input.commands.count))
+        #expect(posted == input.commands.count)
     }
 
     @Test func onlyAnExplicitShortcutCarriesCommandShiftA() throws {
@@ -73,15 +73,44 @@ struct KeyboardEventTests {
             var count = 0
             for flag in modifiers {
                 #expect(throws: VisualComputerUseError.self) {
-                    try pair.dispatch(hardware: flag, session: []) { _, _ in count += 1 }
+                    try pair.dispatch(state: .init(hardware: flag, session: [])) { _, _ in count += 1 }
                 }
                 #expect(throws: VisualComputerUseError.self) {
-                    try pair.dispatch(hardware: [], session: flag) { _, _ in count += 1 }
+                    try pair.dispatch(state: .init(hardware: [], session: flag)) { _, _ in count += 1 }
                 }
             }
             #expect(count == 0)
-            try pair.dispatch(hardware: .maskAlphaShift, session: .maskAlphaShift) { _, _ in count += 1 }
+            try pair.dispatch(state: .init(hardware: .maskAlphaShift, session: .maskAlphaShift)) { _, _ in count += 1 }
             #expect(count == 1)
+        }
+    }
+
+    @Test func invalidTargetNeverFallsBackToGlobalInput() async {
+        let commands = Keyboard.TextInput("never-post").commands
+        for pid: Int32? in [nil, 0, -1] {
+            let target = desktop(pid: pid)
+            await #expect(throws: VisualComputerUseError.self) {
+                try await Keyboard.sendText(commands, target: target, current: { target },
+                                            modifiers: { .init(hardware: [], session: []) }) { _, _, _ in
+                    Issue.record("No process can receive text without a valid observed PID")
+                }
+            }
+        }
+    }
+
+    @Test func textTabAndReturnStayBoundToOneObservedProcess() async throws {
+        let commands = Keyboard.TextInput("a\tb\n").commands
+        for pid: Int32 in [11, 99] {
+            let target = desktop(pid: pid)
+            var codes: [Int64] = []
+            try await Keyboard.sendText(commands, target: target, current: { target },
+                                        modifiers: { .init(hardware: [], session: []) }) { recipient, down, up in
+                #expect(recipient == pid)
+                #expect(down.flags.isEmpty && up.flags.isEmpty)
+                #expect(down.getIntegerValueField(.keyboardEventKeycode) == up.getIntegerValueField(.keyboardEventKeycode))
+                codes.append(down.getIntegerValueField(.keyboardEventKeycode))
+            }
+            #expect(codes == [Int64(CGKeyCode.max), 48, Int64(CGKeyCode.max), 36])
         }
     }
 
@@ -89,9 +118,9 @@ struct KeyboardEventTests {
         let commands = Keyboard.TextInput("private-text").commands
         for changed in [desktop(pid: 9), desktop(keys: 1), desktop(hidden: true)] {
             await #expect(throws: VisualComputerUseError.self) {
-                try await Keyboard.sendText(commands, target: desktop(), current: { changed }, send: { _ in
+                try await Keyboard.sendText(commands, target: desktop(), current: { changed }) { _, _, _ in
                     Issue.record("Should stop before the first chunk")
-                })
+                }
             }
         }
     }
@@ -99,17 +128,20 @@ struct KeyboardEventTests {
     @Test func interruptionStopsRemainingChunksWithoutReplayingOrExposingText() async {
         let commands = Keyboard.TextInput("private-text/private-text/private-text/private-text").commands
         #expect(commands.count >= 3)
-        for changed in [desktop(pid: 9), desktop(window: 8), desktop(session: 2), desktop(keys: 2),
+        for changed in [desktop(pid: 9), desktop(window: 8), desktop(session: 2), desktop(keys: 1),
                         desktop(pointer: 1), desktop(hidden: true), desktop()] {
             var posted = 0
             do {
                 try await Keyboard.sendText(commands, target: desktop(), current: {
                     posted == 0 ? desktop() : changed
-                }, send: { pair in
+                }, modifiers: {
                     // Only the unchanged desktop case simulates a modifier arriving mid-input.
                     let flags: CGEventFlags = posted > 0 && changed == desktop() ? [.maskCommand, .maskShift] : []
-                    try pair.dispatch(hardware: [], session: flags) { _, _ in posted += 1 }
-                })
+                    return .init(hardware: [], session: flags)
+                }) { pid, _, _ in
+                    #expect(pid == 42)
+                    posted += 1
+                }
                 Issue.record("Should stop before the second chunk")
             } catch {
                 #expect(error.localizedDescription.contains("Do not resend"))
@@ -127,18 +159,18 @@ struct KeyboardEventTests {
             try await Keyboard.sendText(commands, target: desktop(), current: {
                 guard posted == 0 else { throw DisplayUnavailable.inactive }
                 return desktop()
-            }, send: { _ in posted += 1 })
+            }, modifiers: { .init(hardware: [], session: []) }) { _, _, _ in posted += 1 }
         }
         #expect(posted == 1)
     }
 
     @Test func changedForegroundAfterLastChunkCannotConfirmTyping() throws {
         let original = desktop()
-        try MCPService.verifyTextDestination(original, after: desktop(keys: 1), postedKeys: 1)
+        try MCPService.verifyTextDestination(original, after: desktop())
         for changed in [desktop(pid: 123), desktop(window: 55), desktop(session: 2),
-                        desktop(keys: 2), desktop(pointer: 1)] {
+                        desktop(keys: 1), desktop(pointer: 1)] {
             #expect(throws: VisualComputerUseError.self) {
-                try MCPService.verifyTextDestination(original, after: changed, postedKeys: 1)
+                try MCPService.verifyTextDestination(original, after: changed)
             }
         }
     }

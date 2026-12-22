@@ -529,7 +529,7 @@ actor ComputerController {
             }
             down.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
             up.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
-            try postPair(down, up)
+            try postHIDPair(down, up)
 
             if clickIndex < safeCount && safeInterval > 0 {
                 try await Task.sleep(nanoseconds: UInt64(safeInterval * 1_000_000_000))
@@ -598,7 +598,13 @@ actor ComputerController {
         try await Keyboard.sendText(
             text.commands, target: target,
             current: { try await self.currentDesktop(pointer: nil) },
-            send: { try $0.dispatch(post: self.postPair) }
+            post: { pid, down, up in
+                // Only the process verified from the screenshot may receive text.
+                // Never retry via the global HID stream if delivery is uncertain.
+                down.postToPid(pid)
+                up.postToPid(pid)
+                self.input.didPost()
+            }
         )
     }
 
@@ -655,10 +661,10 @@ actor ComputerController {
         _ = try displays()
         clearVirtualCursorTrail()
         let shortcut = try Keyboard.parseShortcut(keys)
-        try Keyboard.events(for: shortcut).dispatch(post: postPair)
+        try Keyboard.events(for: shortcut).dispatch(post: postHIDPair)
     }
 
-    private func postPair(_ down: CGEvent, _ up: CGEvent) throws {
+    private func postHIDPair(_ down: CGEvent, _ up: CGEvent) throws {
         // No cancellation point or throwing work between down, up and commit.
         try Task.checkCancellation()
         down.post(tap: .cghidEventTap)

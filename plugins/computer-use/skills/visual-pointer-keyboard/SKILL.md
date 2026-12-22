@@ -17,6 +17,7 @@ For each pointer target, use a fresh screenshot to locate the control, move, vis
 - Use one left click by default. Double, right, or repeated clicks require visible justification.
 - Before typing or sending a key, verify the intended window and focus in a screenshot. The plugin requires the foreground process from the last image, even with `capture_after: false`. It cannot detect a focus shift within the same app. If a previous click is unconfirmed, use `observe_screen` first. Never type based only on a pixel change or repeat a click because the first frame looked unchanged.
 - `type_text` is a real write action and does not prove which field received text.
+- On macOS, `type_text` targets the verified foreground process. If typing is interrupted, some text may already be present. Use `observe_screen` to check focus and content. Never replay the text blindly or fall back to individual key presses, which can trigger global shortcuts.
 - Use `key_press` for one key or chord. `capture_after: false` is only for deterministic intermediate keyboard steps after focus was just verified; the next state-changing step must produce a screenshot.
 - Use platform-correct modifiers: macOS commonly uses `Command`, while Windows commonly uses `Control`. Prefer keys returned by `list_shortcuts`; do not blindly translate application-specific shortcuts.
 - Move the cursor over the intended scroll container. Use moderate 200–500 pixel deltas, verify direction and progress, and stop when the target appears or content no longer moves.

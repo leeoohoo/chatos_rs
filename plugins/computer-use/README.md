@@ -4,7 +4,7 @@ macOS 主实现使用 Swift；独立的 Windows 原生核心位于 [`windows/`](
 
 ## macOS（Swift）
 
-这是一个不读取 DOM、不读取 Accessibility UI tree、不调用目标软件内部 API 的 macOS Computer Use MCP。它把屏幕截图作为 UI 事实来源，并通过 CoreGraphics HID 级事件操作真实鼠标和键盘。
+这是一个不读取 DOM、不读取 Accessibility UI tree、不调用目标软件内部 API 的 macOS Computer Use MCP。它把屏幕截图作为 UI 事实来源，通过 CoreGraphics 操作鼠标和键盘。
 
 推荐的快速工作流：
 
@@ -320,7 +320,9 @@ macOS 和 Windows 的 `move_mouse` 与 `scroll` 默认使用 `speed: "fast"`。�
 
 `type_text` 不读取 DOM、Accessibility UI Tree 或应用内部编辑器，也不修改剪贴板。macOS 通过真实 CoreGraphics Unicode 键盘事件输入文字，换行与 Tab 使用对应的真实按键事件；因此可以在保留剪贴板正文的同时输入标题，不再需要等待剪贴板恢复。
 
-macOS 上，普通文字和快捷键使用独立的事件源。文字事件不会携带修饰键，也不使用字母 A 的键码。若硬件或当前会话仍有 Command、Shift、Option、Control 或 Fn 处于按下状态，插件会暂停键盘输入。松开后先用 `observe_screen` 核对焦点。
+macOS 上，`type_text` 使用 CoreGraphics 的 `postToPid`，只向最近截图确认且仍在前台的进程发送文字、换行和 Tab。若无法确认目标或应用未响应，插件不会改用全局键盘事件重发。进程匹配无法证明焦点仍在同一输入框，操作前后都要核对截图。
+
+普通文字和快捷键使用独立的事件源。文字事件不会携带修饰键，也不使用字母 A 的键码。若硬件或当前会话仍有 Command、Shift、Option、Control 或 Fn 处于按下状态，插件会阻止键盘输入。松开后先用 `observe_screen` 核对焦点。`key_press` 仍会通过系统键盘通道发送明确指定的按键组合，可能触发全局快捷键。
 
 插件在发送每段文字前和输入结束后都会复核目标窗口及桌面活动。若中途切换窗口、检测到额外输入或无法确认目标，插件会停止发送并要求重新观察。即使返回错误，部分文字也可能已写入，切勿直接重发。仍需从画面核实输入框内容。
 

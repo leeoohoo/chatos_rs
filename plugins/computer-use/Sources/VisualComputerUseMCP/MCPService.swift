@@ -206,7 +206,7 @@ actor MCPService {
                 throw VisualComputerUseError.invalidArgument("Call observe_screen and verify focus before typing.")
             }
             let input = Keyboard.TextInput(text)
-            return try await actionResult("type_text", arguments, settleMS, textKeys: input.commands.count) { controller in
+            return try await actionResult("type_text", arguments, settleMS) { controller in
                 try await controller.typeText(input, target: target)
             }
 
@@ -283,7 +283,6 @@ actor MCPService {
         _ arguments: [String: Value],
         _ settleMS: Int,
         navigation: NavigationClick? = nil,
-        textKeys: Int? = nil,
         perform: @escaping ComputerController.InputAction
     ) async throws -> CallTool.Result {
         let navigationContext = try navigation.map { mode in
@@ -322,8 +321,8 @@ actor MCPService {
             let observation = try await controller.observe(
                 options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, action: send
             )
-            if let textKeys {
-                try Self.verifyTextDestination(observedDesktop, after: observation.desktop, postedKeys: textKeys)
+            if action == "type_text" {
+                try Self.verifyTextDestination(observedDesktop, after: observation.desktop)
             }
             let result = try Self.observationResult(observation)
             observedDesktop = observation.desktop
@@ -345,8 +344,8 @@ actor MCPService {
         )
         let result = try Self.jsonResult(receipt)
         let current = try await ObservedDesktop(app: app, displays: controller.displays(), revision: .current())
-        if let textKeys {
-            try Self.verifyTextDestination(observedDesktop, after: current, postedKeys: textKeys)
+        if action == "type_text" {
+            try Self.verifyTextDestination(observedDesktop, after: current)
             needsObservation = false
         } else {
             needsObservation = observedDesktop?.canContinueTyping(at: current, postedKeys: 1) != true
@@ -355,8 +354,8 @@ actor MCPService {
         return result
     }
 
-    static func verifyTextDestination(_ target: ObservedDesktop?, after current: ObservedDesktop, postedKeys: Int) throws {
-        guard target?.canContinueTyping(at: current, postedKeys: postedKeys) == true else {
+    static func verifyTextDestination(_ target: ObservedDesktop?, after current: ObservedDesktop) throws {
+        guard let target, target.sameDestination(as: current), target.revision == current.revision else {
             throw VisualComputerUseError.invalidArgument(
                 "The target or input changed after typing. Text delivery is unconfirmed. Do not resend. Use observe_screen to verify focus and the result."
             )

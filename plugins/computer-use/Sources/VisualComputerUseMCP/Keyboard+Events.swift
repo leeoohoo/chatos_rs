@@ -12,17 +12,26 @@ extension Keyboard {
         }
     }
 
+    struct ModifierState {
+        let hardware: CGEventFlags
+        let session: CGEventFlags
+
+        static var current: Self {
+            Self(hardware: CGEventSource.flagsState(.hidSystemState),
+                 session: CGEventSource.flagsState(.combinedSessionState))
+        }
+    }
+
     struct EventPair {
         let down: CGEvent
         let up: CGEvent
 
         func dispatch(
-            hardware: CGEventFlags = CGEventSource.flagsState(.hidSystemState),
-            session: CGEventFlags = CGEventSource.flagsState(.combinedSessionState),
+            state: ModifierState = .current,
             post: (CGEvent, CGEvent) throws -> Void
         ) throws {
             let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-            guard hardware.union(session).intersection(modifiers).isEmpty else {
+            guard state.hardware.union(state.session).intersection(modifiers).isEmpty else {
                 throw VisualComputerUseError.invalidArgument(
                     "Keyboard input blocked by an active modifier. Wait for release and use observe_screen to verify focus."
                 )
@@ -70,18 +79,25 @@ extension Keyboard {
         target: ObservedDesktop,
         isolation: isolated (any Actor)? = #isolation,
         current: () async throws -> ObservedDesktop,
-        send: (EventPair) throws -> Void
+        modifiers: () -> ModifierState = { .current },
+        post: (pid_t, CGEvent, CGEvent) -> Void
     ) async throws {
+        guard let pid = target.pid, pid > 0 else {
+            throw VisualComputerUseError.invalidArgument(
+                "Text not sent. Use observe_screen to verify the foreground application."
+            )
+        }
         for (posted, command) in commands.enumerated() {
             do {
                 try Task.checkCancellation()
-                let desktop = try await current()
-                if posted == 0 {
-                    try target.validate(desktop)
-                } else if !target.canContinueTyping(at: desktop, postedKeys: posted) {
-                    throw VisualComputerUseError.invalidArgument("Desktop changed during text input.")
+                let pair = try events(for: command)
+                // Process-targeted events don't go through the HID tap. Treat any
+                // new physical key-down as interference, even after the first chunk.
+                try target.validate(try await current())
+                try pair.dispatch(state: modifiers()) { down, up in
+                    try Task.checkCancellation()
+                    post(pid, down, up)
                 }
-                try send(events(for: command))
             } catch let error as DisplayUnavailable {
                 // Preserve display invalidation and the no-retry rule for writes.
                 throw error
