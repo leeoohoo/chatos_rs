@@ -4,7 +4,8 @@ import MCP
 actor MCPService {
     private var busy = false
     private var needsObservation = false
-    private var observedProcessID: Int32?
+    private var observedDesktop: ObservedDesktop?
+    private var observationID: String?
     private let controller: ComputerController
     private let shortcuts: ShortcutCatalog
 
@@ -21,7 +22,7 @@ actor MCPService {
             name: "visual-computer-use",
             version: "0.9.0",
             title: "Visual Computer Use for macOS",
-            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. For a known in-app receipt use wait_for_text. If text_pending or text_unavailable, use observe_screen without replaying input. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
+            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID. Check windowSharingDisabled before acting. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. For a known in-app receipt use wait_for_text. For text_pending or text_unavailable, use observe_screen without arguments. For text_echo, verify delivery and error indicators with observe_screen. Never resend an echoed message. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
             capabilities: .init(tools: .init(listChanged: false)),
             configuration: .strict
         )
@@ -50,8 +51,17 @@ actor MCPService {
         }
         busy = true
         defer { busy = false }
-        return try await withDisplayRecovery(tool: name) {
-            try await dispatch(name: name, arguments: arguments)
+        do {
+            return try await withDisplayRecovery(tool: name) {
+                try await dispatch(name: name, arguments: arguments)
+            }
+        } catch {
+            if await controller.hasPendingReceipt {
+                throw VisualComputerUseError.invalidArgument(
+                    "Input was posted and its receipt remains unconfirmed. Do not repeat input. Use observe_screen without arguments. \(error.localizedDescription)"
+                )
+            }
+            throw error
         }
     }
 
@@ -75,7 +85,8 @@ actor MCPService {
     }
 
     private func invalidateObservation() async {
-        observedProcessID = nil
+        observedDesktop = nil
+        observationID = nil
         needsObservation = true
         await controller.invalidateDisplayTargets()
     }
@@ -86,6 +97,7 @@ actor MCPService {
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
             )
         }
+        try Self.requireCurrentObservation(arguments["observation_id"], current: observationID)
         if arguments["wait_for_text"] != nil {
             guard ["click", "type_text", "key_press", "observe_screen"].contains(name),
                   arguments["capture_after"] == nil || arguments["capture_after"] == .bool(true) else {
@@ -226,7 +238,7 @@ actor MCPService {
             name: "observe_screen",
             title: "Observe screen",
             description: "Capture a real display or global-point region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
-            inputSchema: objectSchema(properties: receiptProperties(defaultMaxWidth: 1600)),
+            inputSchema: objectSchema(properties: receiptProperties(defaultMaxWidth: 1600, acceptsObservation: false)),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
         Tool(
@@ -313,7 +325,7 @@ actor MCPService {
         Tool(
             name: "active_application",
             title: "Get active application",
-            description: "Return public process metadata and the first visible standard-window title for the frontmost application without inspecting its UI tree or internal state.",
+            description: "Return public foreground process metadata and the first visible standard window ID, frame, sharing status and available title without inspecting its UI tree or internal state.",
             inputSchema: objectSchema(),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
@@ -384,7 +396,8 @@ actor MCPService {
             settleMS: settleMS
         )
         let result = try Self.observationResult(observation)
-        observedProcessID = observation.metadata.activeApplication.processIdentifier
+        observedDesktop = observation.desktop
+        observationID = observation.metadata.observationID
         if recheck {
             let state = observation.metadata.visualResponse?.state
             needsObservation = state != .observedStable && state != .textVisible
@@ -399,41 +412,70 @@ actor MCPService {
         perform: @escaping ComputerController.InputAction
     ) async throws -> CallTool.Result {
         let keyboard = action == "type_text" || action == "key_press"
-        // Run after the baseline capture, as close to dispatch as possible.
-        let send: ComputerController.InputAction = { [observedProcessID] controller in
-            if keyboard {
-                try Self.requireKeyboardTarget(
-                    observed: observedProcessID,
-                    current: await controller.activeApplication().processIdentifier
-                )
+        // Revalidate after preflight OCR, as close as possible to dispatch.
+        let targeted = arguments["observation_id"] != nil
+        let send: ComputerController.InputAction = { [observedDesktop] controller in
+            if action == "activate_application" && !targeted {
+                try await perform(controller)
+                return
             }
+            // Read the verified point without reinitializing a lost cursor
+            // from the user's physical mouse after a display disconnect.
+            let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : nil
+            let current = try await controller.currentDesktop()
+            if keyboard {
+                try Self.requireKeyboardTarget(observed: observedDesktop?.pid, current: current.pid)
+            }
+            guard let observedDesktop else {
+                throw VisualComputerUseError.invalidArgument("Input not sent. Call observe_screen and verify the target.")
+            }
+            try observedDesktop.validate(current, pointer: pointer, activating: action == "activate_application")
+            try Task.checkCancellation()
             try await perform(controller)
         }
         if !keyboard || Self.bool(arguments, "capture_after", default: true) {
             let options = try Self.captureOptions(arguments, defaultMaxWidth: 1400)
             // If capture fails after input, never let a subsequent call retry it blindly.
             needsObservation = true
+            observationID = nil
             let observation = try await controller.observe(
                 options: options, toolName: action, settleMS: settleMS, action: send
             )
             let result = try Self.observationResult(observation)
-            observedProcessID = observation.metadata.activeApplication.processIdentifier
+            observedDesktop = observation.desktop
+            observationID = observation.metadata.observationID
             let state = observation.metadata.visualResponse?.state
             needsObservation = options.waitForText != nil ? state != .textVisible : state != .changedStable
             return result
         }
         needsObservation = true
+        observationID = nil
         try await send(controller)
         try await controller.wait(milliseconds: settleMS)
+        let app = await controller.activeApplication()
         let receipt = ActionReceiptDTO(
             action: action,
             screenshotReturned: false,
             virtualCursorGlobal: try await controller.currentVirtualCursor(),
-            activeApplication: await controller.activeApplication()
+            activeApplication: app
         )
         let result = try Self.jsonResult(receipt)
-        needsObservation = receipt.activeApplication.processIdentifier != observedProcessID
+        let current = try await ObservedDesktop(app: app, displays: controller.displays(), revision: .current())
+        let postedKeys = action == "type_text" ? ComputerController.textInputCommands(
+            Self.string(arguments, "text") ?? ""
+        ).count : 1
+        needsObservation = observedDesktop?.canContinueTyping(at: current, postedKeys: postedKeys) != true
+        if !needsObservation { observedDesktop = current }
         return result
+    }
+
+    static func requireCurrentObservation(_ requested: Value?, current: String?) throws {
+        guard let requested else { return }
+        guard let current, case .string(let id) = requested, id == current else {
+            throw VisualComputerUseError.invalidArgument(
+                "Stale observation_id. Nothing was sent. Call observe_screen and verify the latest target."
+            )
+        }
     }
 
     static func requireKeyboardTarget(observed: Int32?, current: Int32?) throws {
@@ -536,17 +578,18 @@ actor MCPService {
         return nil
     }
 
-    private static func receiptProperties(defaultMaxWidth: Int) -> [String: Value] {
+    private static func receiptProperties(defaultMaxWidth: Int, acceptsObservation: Bool = true) -> [String: Value] {
         mergedProperties(["wait_for_text": .object([
             "type": "string", "minLength": 2, "maxLength": 128,
             "description": "Optional exact new receipt line expected in this app and crop. Local OCR checks two frames. Input stops if already present. After timeout use observe_screen. Never guess a receipt or use a secret."
-        ])], captureProperties(defaultMaxWidth: defaultMaxWidth))
+        ])], captureProperties(defaultMaxWidth: defaultMaxWidth, acceptsObservation: acceptsObservation))
     }
 
     private static func captureProperties(
-        defaultMaxWidth: Int = 1600
+        defaultMaxWidth: Int = 1600,
+        acceptsObservation: Bool = true
     ) -> [String: Value] {
-        [
+        var properties: [String: Value] = [
             "display_id": .object([
                 "type": "integer",
                 "minimum": 0,
@@ -586,6 +629,13 @@ actor MCPService {
                 "description": "JPEG quality; ignored when image_format is png."
             ])
         ]
+        if acceptsObservation {
+            properties["observation_id"] = .object([
+                "type": "string",
+                "description": "Pass the observationID of the screenshot used for this decision. A stale or consumed observation blocks execution. Omit after capture_after=false."
+            ])
+        }
+        return properties
     }
 
     private static func mergedProperties(
@@ -703,7 +753,11 @@ actor MCPService {
         let application = observation.metadata.activeApplication
         let applicationName = application.name ?? "unknown"
         let bundleIdentifier = application.bundleIdentifier ?? "unknown"
-        let guidance = observation.metadata.visualResponse.map { $0.guidance + " " } ?? ""
+        let warning = application.windowSharingDisabled == true
+            ? "The foreground window disables sharing. Its area may show other windows or wallpaper. Do not act on pixels behind it. "
+            : ""
+        let guidance = warning + (observation.metadata.visualResponse.map { $0.guidance + " " } ?? "") +
+            "observationID: \(observation.metadata.observationID). "
         let summary = guidance + "Active application: \(applicationName) (\(bundleIdentifier)). Virtual mouse global coordinate: (\(cursor.x), \(cursor.y)). Cursor screenshot pixel: \(imagePixel). Screenshot global region: x=\(region.x), y=\(region.y), width=\(region.width), height=\(region.height). Global points per screenshot pixel: x=\(observation.metadata.globalPointsPerScreenshotPixelX), y=\(observation.metadata.globalPointsPerScreenshotPixelY). Cursor visualization: \(observation.metadata.cursorVisualization). Exact metadata is in structuredContent."
         return CallTool.Result(
             content: [

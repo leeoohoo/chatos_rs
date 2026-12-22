@@ -23,6 +23,7 @@ struct DisplayDTO: Codable, Sendable, Equatable {
 }
 
 struct ObservationDTO: Codable, Sendable, Equatable {
+    let observationID: String
     let coordinateSystem: String
     let activeApplication: ActiveApplicationDTO
     let globalDesktopBounds: RectDTO
@@ -76,6 +77,9 @@ struct ActiveApplicationDTO: Codable, Sendable, Equatable {
     let name: String?
     let bundleIdentifier: String?
     let processIdentifier: Int32?
+    let windowID: UInt32?
+    let windowFrame: RectDTO?
+    let windowSharingDisabled: Bool?
     let windowTitle: String?
 }
 

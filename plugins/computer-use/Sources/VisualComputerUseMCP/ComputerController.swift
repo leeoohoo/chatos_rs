@@ -35,6 +35,7 @@ actor ComputerController {
 
     struct CapturedObservation: Sendable {
         let metadata: ObservationDTO
+        let desktop: ObservedDesktop
         let imageData: Data
         let mimeType: String
     }
@@ -47,12 +48,15 @@ actor ComputerController {
         let region: RectDTO
         let width: Int
         let text: TextExpectation
-        let pid: Int32
+        let target: ReceiptTarget
         let baseline: ScreenSample
     }
 
     private var input = InputDispatch<PendingReceipt>()
-    private var virtualCursor: PointDTO?
+    // A process-local comparison only. Never retain the typed string.
+    private var typedLineHash: Int?
+    var hasPendingReceipt: Bool { input.pending != nil }
+    private(set) var virtualCursor: PointDTO?
     private var virtualCursorTrail: [PointDTO] = []
     private var cursorOverlay: VirtualCursorOverlay?
 
@@ -287,6 +291,7 @@ actor ComputerController {
             throw VisualComputerUseError.screenCapturePermissionRequired
         }
         let pending = toolName == "observe_screen" ? input.pending : nil
+        if toolName == "observe_screen" { clickTarget = nil }
         let expected = options.waitForText ?? pending?.text
         if let pending, (options.displayID != nil && options.displayID != pending.display.id)
             || (options.region != nil && options.region != pending.region) {
@@ -414,8 +419,10 @@ actor ComputerController {
         }
         defer { live?.close() }
 
+        var revision = DesktopRevision.current()
         func rawFrame() async throws -> CGImage {
             try Task.checkCancellation()
+            revision = DesktopRevision.current()
             if let image = try await live?.nextImage() {
                 counts.streamed += 1
                 return image
@@ -444,7 +451,8 @@ actor ComputerController {
                 recognize: expected.map { $0.isVisible(in:) },
                 validate: { frame in
                     guard toolName == "click" || expected != nil else { return }
-                    let pid = await self.activeApplication().processIdentifier
+                    let app = await self.activeApplication()
+                    let pid = app.processIdentifier
                     if toolName == "click" {
                         let current = try ClickTarget(
                             frame: frame, region: captureRegion, display: selected, cursor: cursor, processID: pid
@@ -461,7 +469,8 @@ actor ComputerController {
                         }
                         receiptToWatch = try PendingReceipt(
                             display: selected, region: captureRegion, width: targetWidth,
-                            text: expected, pid: pid, baseline: ScreenSample(frame)
+                            text: expected, target: ReceiptTarget(pid: pid, windowID: app.windowID, action: toolName),
+                            baseline: ScreenSample(frame)
                         )
                     }
                 },
@@ -486,9 +495,10 @@ actor ComputerController {
         }
         let capturedAt = iso8601.string(from: Date())
         let foregroundApplication = await activeApplication()
-        if let pendingReceipt = input.pending, let result = response, result.state == .textVisible,
-           pendingReceipt.pid != foregroundApplication.processIdentifier {
-            response = VisualResponse(state: .textPending, samples: result.samples, elapsedMS: result.elapsedMS)
+        if let receipt = input.pending, let result = response, let expected {
+            response = receipt.target.classify(
+                result, app: foregroundApplication, expected: expected, typedLineHash: typedLineHash
+            )
         }
         guard try displays().contains(selected) else {
             throw VisualComputerUseError.displayNotFound(selected.id)
@@ -513,7 +523,9 @@ actor ComputerController {
             throw VisualComputerUseError.invalidEncodedImage
         }
 
-        if response?.state == .textVisible { input.confirm() }
+        // An echo completes the OCR lookup, but the service keeps input
+        // locked until a separate read-only status check has settled.
+        if response?.state == .textVisible || response?.state == .textEcho { input.confirm() }
         if toolName == "move_mouse" {
             clickTarget = try ClickTarget(
                 frame: captured, region: captureRegion, display: selected,
@@ -521,6 +533,7 @@ actor ComputerController {
             )
         }
         let metadata = ObservationDTO(
+            observationID: UUID().uuidString,
             coordinateSystem: "Global macOS display points and screenshot pixels both use a top-left origin; x grows right and y grows down. Screenshot pixel (imageX,imageY) maps to globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. cursorScreenshotPixel is the cursor's direct image coordinate when visible. click uses virtualCursorGlobal.",
             activeApplication: foregroundApplication,
             globalDesktopBounds: Self.desktopBounds(allDisplays),
@@ -551,6 +564,7 @@ actor ComputerController {
         )
         return CapturedObservation(
             metadata: metadata,
+            desktop: ObservedDesktop(app: foregroundApplication, displays: allDisplays, revision: revision),
             imageData: imageData,
             mimeType: options.format.mimeType
         )
@@ -669,7 +683,9 @@ actor ComputerController {
     ) async throws {
         try requireAccessibility()
         let allDisplays = try displays()
-        let point = try virtualCursorPosition(in: allDisplays)
+        guard let point = virtualCursor, allDisplays.contains(where: { Self.contains($0.frame, point) }) else {
+            throw VisualComputerUseError.invalidArgument("Scroll not sent. Observe the display and move_mouse again.")
+        }
         virtualCursorTrail = []
         await showCursorOverlay(
             cursor: point,
@@ -708,6 +724,7 @@ actor ComputerController {
         try requireAccessibility()
         _ = try displays()
         virtualCursorTrail = []
+        typedLineHash = text.utf16.count <= 128 ? try? TextExpectation(text).hashValue : nil
         for command in Self.textInputCommands(text) {
             switch command {
             case .unicode(let units):

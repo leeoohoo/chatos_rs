@@ -36,7 +36,7 @@ struct InputDispatch<Receipt> {
 }
 
 /// Local, literal receipt recognition. Never expose the OCR transcript to the model.
-struct TextExpectation: Sendable {
+struct TextExpectation: Sendable, Hashable {
     // Lazily created on the first receipt check. VisionKit can reuse macOS's
     // local analysis service across short-lived MCP processes.
     private static let analyzer = ImageAnalyzer()
@@ -93,6 +93,30 @@ struct TextExpectation: Sendable {
                 })
             }
         }
+    }
+}
+
+/// Text on a different window can be unrelated. A chat bubble can also
+/// repeat the draft before the application knows whether delivery failed.
+struct ReceiptTarget: Sendable {
+    let pid: Int32
+    let windowID: UInt32?
+    let action: String
+
+    func classify(
+        _ response: VisualResponse, app: ActiveApplicationDTO,
+        expected: TextExpectation, typedLineHash: Int?
+    ) -> VisualResponse {
+        guard response.state == .textVisible else { return response }
+        let state: VisualResponse.State
+        if app.processIdentifier != pid || app.windowID != windowID || app.windowSharingDisabled == true {
+            state = .textPending
+        } else if (action == "click" || action == "key_press") && expected.hashValue == typedLineHash {
+            state = .textEcho
+        } else {
+            return response
+        }
+        return VisualResponse(state: state, samples: response.samples, elapsedMS: response.elapsedMS)
     }
 }
 

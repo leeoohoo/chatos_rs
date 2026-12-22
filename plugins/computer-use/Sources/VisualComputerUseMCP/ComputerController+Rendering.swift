@@ -378,45 +378,51 @@ extension ComputerController {
         _ application: NSRunningApplication?
     ) -> ActiveApplicationDTO {
         let processIdentifier = application?.processIdentifier
-        return ActiveApplicationDTO(
-            name: application?.localizedName,
-            bundleIdentifier: application?.bundleIdentifier,
-            processIdentifier: processIdentifier,
-            windowTitle: processIdentifier.flatMap(frontmostWindowTitle)
+        let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], CGWindowID(0)
+        ) as? [[String: Any]] ?? []
+        return applicationDTO(
+            name: application?.localizedName, bundle: application?.bundleIdentifier,
+            pid: processIdentifier, windows: windows
         )
     }
 
-    static func frontmostWindowTitle(processIdentifier: Int32) -> String? {
-        guard let raw = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            CGWindowID(0)
-        ) as? [[String: Any]] else {
-            return nil
-        }
-        return frontmostWindowTitle(
-            processIdentifier: processIdentifier,
-            windowInfo: raw
+    static func applicationDTO(
+        name: String?, bundle: String?, pid: Int32?, windows: [[String: Any]]
+    ) -> ActiveApplicationDTO {
+        let window = pid.flatMap { frontmostWindow(processIdentifier: $0, windowInfo: windows) }
+        let frame = (window?[kCGWindowBounds as String] as? NSDictionary)
+            .flatMap { CGRect(dictionaryRepresentation: $0) }
+            .map { RectDTO(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+        let restricted = (window?[kCGWindowSharingState as String] as? NSNumber)
+            .map { $0.uint32Value == CGWindowSharingType.none.rawValue }
+        return ActiveApplicationDTO(
+            name: name, bundleIdentifier: bundle, processIdentifier: pid,
+            windowID: (window?[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+            windowFrame: frame, windowSharingDisabled: restricted,
+            windowTitle: restricted == true ? nil : title(of: window)
         )
+    }
+
+    private static func frontmostWindow(processIdentifier: Int32, windowInfo: [[String: Any]]) -> [String: Any]? {
+        // Untitled sheets are separate targets. Never borrow a title from behind them.
+        windowInfo.first {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == processIdentifier &&
+                ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+        }
+    }
+
+    private static func title(of window: [String: Any]?) -> String? {
+        guard let title = window?[kCGWindowName as String] as? String else { return nil }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     static func frontmostWindowTitle(
         processIdentifier: Int32,
         windowInfo: [[String: Any]]
     ) -> String? {
-        for window in windowInfo {
-            guard let ownerPID = window[kCGWindowOwnerPID as String] as? NSNumber,
-                  ownerPID.int32Value == processIdentifier,
-                  let layer = window[kCGWindowLayer as String] as? NSNumber,
-                  layer.intValue == 0,
-                  let title = window[kCGWindowName as String] as? String else {
-                continue
-            }
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return trimmed
-            }
-        }
-        return nil
+        title(of: frontmostWindow(processIdentifier: processIdentifier, windowInfo: windowInfo))
     }
 
     static func mouseButton(

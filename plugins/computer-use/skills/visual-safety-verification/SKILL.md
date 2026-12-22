@@ -19,6 +19,8 @@ Before sending or publishing content, purchase, deletion, permission change, cre
 
 A stable loading screen does not establish completion. If the receipt is pending or recognition fails after input, use `observe_screen` without arguments to check again. If another terminal outcome such as an explicit failure appears, verify that exact line with `observe_screen` and `wait_for_text`. Stop if the outcome remains ambiguous.
 
+A message bubble can show your text even when sending failed. On macOS, `text_echo` requires a read-only `observe_screen` check. Inspect the recipient, the status beside the bubble, errors, red exclamation marks and sign-in prompts. Never infer delivery from a cleared draft or repeated text. Do not resend automatically.
+
 Do not expose screenshot contents, credentials, tokens, personal data, or clipboard data beyond the task. If the visible UI cannot support a reliable next action, stop with the last confirmed state and the smallest needed user intervention.
 
 Read [verification examples](references/examples.md) before consequential actions.

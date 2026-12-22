@@ -34,6 +34,7 @@ enum VisualComputerUseMCPMain {
 
             let application = NSApplication.shared
             application.setActivationPolicy(.accessory)
+            DesktopRevision.startMonitoring()
             Task.detached {
                 await runMCPServer()
             }

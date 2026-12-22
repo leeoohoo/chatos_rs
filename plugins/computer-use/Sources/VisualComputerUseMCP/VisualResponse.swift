@@ -40,6 +40,7 @@ struct VisualResponse: Codable, Sendable, Equatable {
         case changedStable = "changed_stable"
         case observedStable = "observed_stable"
         case textVisible = "text_visible"
+        case textEcho = "text_echo"
         case textPending = "text_pending"
         case textUnavailable = "text_unavailable"
         case unchanged, unstable
@@ -52,7 +53,9 @@ struct VisualResponse: Codable, Sendable, Equatable {
     var guidance: String {
         switch state {
         case .textVisible:
-            return "The requested line is visible. Verify its context and the actual outcome in this image."
+            return "The requested line is visible. Check context, warnings and actual status. Visible text alone cannot establish delivery."
+        case .textEcho:
+            return "The UI repeated the last typed line. Delivery is unconfirmed. Check for pending indicators, errors or red warning icons. Use observe_screen to verify status before further input. Do not resend."
         case .textPending, .textUnavailable:
             return "Requested evidence unconfirmed (\(state.rawValue)). Do not repeat input. Use observe_screen to continue the read-only check. If a different final receipt is visible, verify its exact line with wait_for_text."
         case .changedStable:
