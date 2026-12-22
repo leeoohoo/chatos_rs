@@ -5,7 +5,7 @@ import Testing
 @Test func motionPresetsAndSchemaAgree() throws {
     for (name, motion, fast, smooth) in [
         ("move_mouse", MCPService.Motion.move,
-         MCPService.MotionTiming(duration: 0.09, steps: 6, settleMS: 60),
+         MCPService.MotionTiming(duration: 0, steps: 6, settleMS: 60),
          MCPService.MotionTiming(duration: 1.2, steps: 60, settleMS: 60)),
         ("scroll", .scroll,
          .init(duration: 0.12, steps: 8, settleMS: 180),
@@ -25,6 +25,8 @@ import Testing
 }
 
 @Test func explicitMotionParametersOverrideOnlyTheSpecifiedSettings() throws {
+    let animated = try MCPService.motionTiming(.move, ["duration": 0.09])
+    #expect(animated == .init(duration: 0.09, steps: 6, settleMS: 60))
     let move = try MCPService.motionTiming(.move, ["speed": "smooth", "duration": 0])
     #expect(move == .init(duration: 0, steps: 60, settleMS: 60))
     let scroll = try MCPService.motionTiming(.scroll, ["steps": 2, "settle_ms": 0])

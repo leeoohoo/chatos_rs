@@ -181,6 +181,7 @@ managed App 的原生权限引导窗口。
 - `captureRegionGlobal` 是当前截图在全局点坐标中的范围；完整显示器截图时它等于 `selectedDisplay.frame`。
 - `virtualCursorGlobal` 是虚拟鼠标青色热点的全局坐标，每次截图都会返回。
 - `activeApplication` 是截图时刻的前台应用公开进程信息，因此通常不需要再单独调用 `active_application`。
+- macOS 截图的首段文字也包含进程号、窗口编号、窗口范围、共享状态和坐标映射。动作后的画面判定会显示为 `visualResponse.state`。模型可以直接结合当前截图核对这些信息。若焦点不清、界面仍在变化或需要复查，先重新观察。
 - `cursorScreenshotPixel` 是热点在当前图片中的像素坐标，原点同样位于图片左上角；鼠标在截图区域外时为 `null`。
 - `globalDesktopBounds` 是所有显示器合并后的全局桌面范围。
 - 从截图像素换算全局坐标：
@@ -255,6 +256,11 @@ macOS 在动作及未确认结果的只读复查期间，用 ScreenCaptureKit �
 
 macOS 在第一组按下和抬起事件发出时记录待查回执。之后即使输入中断、显示器断开或截图失败，恢复时也要继续核对原来的回执。仅在发送前被拒绝时，插件会丢弃尚未启用的回执条件。
 
+macOS 插件在已受理的 MCP 工具结果中返回 `_meta["chatos/timing"]`。统计使用单调时钟，字段只包含毫秒数。
+
+- `processingMS` 从插件受理请求算到工具结果准备完毕，包含动作、画面监测、图像编码等实际执行的步骤。最终的 JSON-RPC 序列化和传输在此范围之外。
+- `previousCallGapMS` 从同一插件进程上次受理的调用完成算到本次调用开始。首次调用省略。间隔包含传输、客户端调度、模型判断及人工停顿等因素，不能单独用来推算模型耗时。并发时被忙碌检查拒绝的请求不参与计时。
+
 `structuredContent.visualResponse` 给出 `state`、本轮采样次数 `samples` 和耗时 `elapsedMS`。普通观察和虚拟移动不要求桌面发生变化。使用 `wait_for_text` 时采用上面的回执状态，其他操作使用下表。
 
 | state | 判断依据 | 后续动作 |
@@ -276,12 +282,13 @@ macOS 和 Windows 的 `move_mouse` 与 `scroll` 默认使用 `speed: "fast"`。�
 
 | 操作 | fast 动画 | smooth 动画 | 动画后等待 |
 | --- | --- | --- | --- |
-| 移动准星 | 90 ms，6 个采样点 | 1200 ms，60 个采样点 | 60 ms |
+| macOS 移动准星 | 直接定位，省略动画轨迹 | 1200 ms，60 个采样点 | 60 ms |
+| Windows 移动准星 | 90 ms，6 个采样点 | 1200 ms，60 个采样点 | 60 ms |
 | 滚动 | 120 ms，8 段 | 550 ms，18 段 | 180 ms |
 
 两端根据动画开始时刻安排每一步，减少逐帧绘制与系统唤醒造成的累计延迟。已经落后的准星画面可以跳过，最终热点和全部滚动增量仍会保留。
 
-在 macOS 的插件目录运行 `COMPUTER_USE_BENCHMARK=1 swift test --filter benchmarkMotionSchedule`，可分别测量两档动画调度和动作后等待，每组 30 次。目标为快速档移动中位数 ≤ 180 ms，滚动中位数 ≤ 350 ms。测试不操作桌面，未计入浮层、实际输入、截图及模型调用。
+在 macOS 的插件目录运行 `COMPUTER_USE_BENCHMARK=1 swift test --filter benchmarkMotionSchedule`，可分别测量两档动画调度和动作后等待，每组 30 次。目标为快速档移动中位数 ≤ 100 ms，滚动中位数 ≤ 350 ms。测试不操作桌面，未计入浮层、实际输入、截图及模型调用。
 
 `scroll` 使用像素作为滚动单位，按缓入缓出曲线分段发送。`delta_y` 的正值向上、负值向下，建议每次使用 200–500 像素；水平和垂直滚动量均限制在 -1200…1200 像素。拆分前后的累计滚动量保持一致，可用现有工具的 `duration` 和 `steps` 参数调整节奏。查看聊天历史时，应先把虚拟鼠标放在聊天内容区，再反复执行“中等距离滚动 → 截图 → 阅读”，不要尝试一次滚动到底。
 

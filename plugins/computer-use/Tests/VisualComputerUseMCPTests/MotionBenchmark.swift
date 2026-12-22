@@ -23,7 +23,7 @@ func benchmarkMotionSchedule() async throws {
             let median = (samples[14] + samples[15]) / 2
             print("\(motion) \(speed) n=30 median=\(median) ms p95=\(samples[28]) ms")
             if speed == "fast" {
-                let target = motion == .move ? 180.0 : 350.0
+                let target = motion == .move ? 100.0 : 350.0
                 #expect(median <= target)
             }
         }

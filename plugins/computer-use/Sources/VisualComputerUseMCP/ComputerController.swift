@@ -441,7 +441,9 @@ actor ComputerController {
                 continue
             }
             virtualCursor = point
-            virtualCursorTrail = Array(trajectory.prefix(index + 1))
+            // An instant move has no visible path. A synthetic trail can cover
+            // neighboring controls in the verification image.
+            virtualCursorTrail = duration > 0 ? Array(trajectory.prefix(index + 1)) : []
             await showCursorOverlay(
                 cursor: point,
                 trail: virtualCursorTrail,

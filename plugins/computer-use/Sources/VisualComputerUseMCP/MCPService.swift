@@ -3,6 +3,7 @@ import MCP
 
 actor MCPService {
     private var busy = false
+    private var previousCallEnd: ContinuousClock.Instant?
     private var needsObservation = false
     private var observedDesktop: ObservedDesktop?
     private var observationID: String?
@@ -22,7 +23,24 @@ actor MCPService {
             name: "visual-computer-use",
             version: "0.9.0",
             title: "Visual Computer Use for macOS",
-            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID. Check windowSharingDisabled before acting. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. For a known in-app receipt use wait_for_text. For text_pending or text_unavailable, use observe_screen without arguments. For text_echo, verify delivery and error indicators with observe_screen. Never resend an echoed message. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
+            instructions: """
+                Treat screenshots as the source of UI truth. Do not infer DOM or application internals.
+                Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID.
+                Check windowSharingDisabled before acting. Use the fresh image and activeApplication for foreground checks.
+                Avoid redundant active_application or observe_screen calls when the result is clear and no recheck is required.
+                Read captureRegionGlobal, globalDesktopBounds, display frames and globalPointsPerScreenshotPixelX/Y.
+                After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click.
+                move_mouse positions only the virtual AI reticle. click posts a real CoreGraphics click at its cyan center.
+                Every image shows the reticle or an edge indicator and reports virtualCursorGlobal. cursorScreenshotPixel
+                locates the hotspot in the image from the top left when visible. Always verify the move_mouse and click images.
+                Pixel changes alone do not prove success. Never replay unconfirmed input. For unchanged or unstable,
+                call observe_screen and verify the outcome before more input. For a known in-app receipt use wait_for_text.
+                For text_pending or text_unavailable, use observe_screen without arguments. For text_echo, check delivery
+                and error indicators with observe_screen. Never resend an echoed message.
+                Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process
+                is unchanged. Use capture_after=false only on deterministic intermediate key_press or type_text steps after
+                the app and focus were verified. Observe the next visible state change.
+                """,
             capabilities: .init(tools: .init(listChanged: false)),
             configuration: .strict
         )
@@ -32,37 +50,39 @@ actor MCPService {
         }
 
         await server.withMethodHandler(CallTool.self) { params in
-            do {
-                return try await self.call(
-                    name: params.name,
-                    arguments: params.arguments ?? [:]
-                )
-            } catch {
-                return Self.failure(error)
-            }
+            await self.call(name: params.name, arguments: params.arguments ?? [:])
         }
         return server
     }
 
-    private func call(name: String, arguments: [String: Value]) async throws -> CallTool.Result {
+    func call(name: String, arguments: [String: Value]) async -> CallTool.Result {
         // Actor calls can interleave at every await, including during a capture.
         guard !busy else {
-            throw VisualComputerUseError.invalidArgument("A desktop action is still in progress. Wait for its result.")
+            return Self.failure(VisualComputerUseError.invalidArgument(
+                "A desktop action is still in progress. Wait for its result."
+            ))
         }
         busy = true
         defer { busy = false }
+        let start = ContinuousClock.now
+        let result: CallTool.Result
         do {
-            return try await withDisplayRecovery(tool: name) {
+            result = try await withDisplayRecovery(tool: name) {
                 try await dispatch(name: name, arguments: arguments)
             }
         } catch {
             if await controller.hasPendingReceipt {
-                throw VisualComputerUseError.invalidArgument(
+                result = Self.failure(VisualComputerUseError.invalidArgument(
                     "Input was posted and its receipt remains unconfirmed. Do not repeat input. Use observe_screen without arguments. \(error.localizedDescription)"
-                )
+                ))
+            } else {
+                result = Self.failure(error)
             }
-            throw error
         }
+        let end = ContinuousClock.now
+        let timed = Self.timedResult(result, previousEnd: previousCallEnd, start: start, end: end)
+        previousCallEnd = end
+        return timed
     }
 
     func withDisplayRecovery(
@@ -419,7 +439,8 @@ actor MCPService {
         func timing(smooth: Bool) -> MotionTiming {
             switch self {
             case .move:
-                return MotionTiming(duration: smooth ? 1.2 : 0.09, steps: smooth ? 60 : 6, settleMS: 60)
+                // The reticle is virtual. Keep the fresh capture and settle interval.
+                return MotionTiming(duration: smooth ? 1.2 : 0, steps: smooth ? 60 : 6, settleMS: 60)
             case .scroll:
                 return MotionTiming(duration: smooth ? 0.55 : 0.12, steps: smooth ? 18 : 8, settleMS: 180)
             }
@@ -474,42 +495,6 @@ actor MCPService {
             )
         }
         return value
-    }
-
-    private static func observationResult(
-        _ observation: ComputerController.CapturedObservation
-    ) throws -> CallTool.Result {
-        let cursor = observation.metadata.virtualCursorGlobal
-        let region = observation.metadata.captureRegionGlobal
-        let imagePixel = observation.metadata.cursorScreenshotPixel.map {
-            "(\($0.x), \($0.y))"
-        } ?? "outside capture"
-        let application = observation.metadata.activeApplication
-        let applicationName = application.name ?? "unknown"
-        let bundleIdentifier = application.bundleIdentifier ?? "unknown"
-        let warning = application.windowSharingDisabled == true
-            ? "The foreground window disables sharing. Its area may show other windows or wallpaper. Do not act on pixels behind it. "
-            : ""
-        let guidance = warning + (observation.metadata.visualResponse.map { $0.guidance + " " } ?? "") +
-            "observationID: \(observation.metadata.observationID). "
-        let summary = guidance + "Active application: \(applicationName) (\(bundleIdentifier)). Virtual mouse global coordinate: (\(cursor.x), \(cursor.y)). Cursor screenshot pixel: \(imagePixel). Screenshot global region: x=\(region.x), y=\(region.y), width=\(region.width), height=\(region.height). Global points per screenshot pixel: x=\(observation.metadata.globalPointsPerScreenshotPixelX), y=\(observation.metadata.globalPointsPerScreenshotPixelY). Cursor visualization: \(observation.metadata.cursorVisualization). Exact metadata is in structuredContent."
-        return CallTool.Result(
-            content: [
-                .text(
-                    text: summary,
-                    annotations: nil,
-                    _meta: nil
-                ),
-                .image(
-                    data: observation.imageData.base64EncodedString(),
-                    mimeType: observation.mimeType,
-                    annotations: nil,
-                    _meta: nil
-                )
-            ],
-            structuredContent: Optional.some(try Value(observation.metadata)),
-            isError: false
-        )
     }
 
     private static func bool(_ arguments: [String: Value], _ key: String, default fallback: Bool) -> Bool {

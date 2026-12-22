@@ -31,7 +31,7 @@ extension MCPService {
         Tool(
             name: "move_mouse",
             title: "Move mouse and observe",
-            description: "Move only the server-rendered, non-system AI orbit reticle to a global point and return a screenshot. If region is provided, the target must be inside it so the returned crop contains the cyan center hotspot. This does not move the physical macOS cursor.",
+            description: "Position the AI reticle at a global point and return a fresh screenshot. Fast mode skips animation. If region is provided, the target must be inside it. Verify the cyan hotspot in the returned image. The physical macOS cursor stays put.",
             inputSchema: objectSchema(
                 properties: mergedProperties([
                     "x": .object(["type": "number"]),
@@ -112,7 +112,7 @@ extension MCPService {
         Tool(
             name: "active_application",
             title: "Get active application",
-            description: "Return public foreground process metadata and the first visible standard window ID, frame, sharing status and available title without inspecting its UI tree or internal state.",
+            description: "Read foreground identity without a screenshot, or get the available window title. Fresh screenshots already report the process, window ID, frame and sharing status. This query cannot verify focus or refresh an observation.",
             inputSchema: objectSchema(),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
