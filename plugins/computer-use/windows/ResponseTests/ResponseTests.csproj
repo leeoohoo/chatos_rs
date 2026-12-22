@@ -10,5 +10,6 @@
     <Compile Include="../VisualComputerUse.Windows/Models.cs" />
     <Compile Include="../VisualComputerUse.Windows/ShortcutCatalog.cs" />
     <Compile Include="../VisualComputerUse.Windows/VisualResponse.cs" />
+    <Compile Include="../VisualComputerUse.Windows/TextExpectation.cs" />
   </ItemGroup>
 </Project>

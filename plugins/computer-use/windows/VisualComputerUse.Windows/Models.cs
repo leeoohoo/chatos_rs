@@ -98,6 +98,7 @@ internal sealed record ObservationOptions(
     RectDto? Region,
     int MaxImageWidth,
     ScreenshotFormat Format,
-    double JpegQuality);
+    double JpegQuality,
+    TextExpectation? WaitForText);
 
 internal sealed class VisualComputerUseException(string message) : Exception(message);

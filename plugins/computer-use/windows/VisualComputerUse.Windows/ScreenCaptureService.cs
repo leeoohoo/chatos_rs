@@ -11,6 +11,8 @@ namespace VisualComputerUse.Windows;
 internal sealed class ScreenCaptureService(Dispatcher dispatcher)
 {
     private ClickTarget? clickTarget;
+    private sealed record PendingReceipt(DisplayDto Display, RectDto Region, TextExpectation Text, int ProcessId, byte[] Baseline);
+    private PendingReceipt? pendingReceipt;
 
     internal void ClearClickTarget() => clickTarget = null;
 
@@ -38,6 +40,18 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
         int settleMs,
         Func<Task>? action)
     {
+        var pending = name == "observe_screen" ? pendingReceipt : null;
+        var expected = options.WaitForText ?? pending?.Text;
+        var recognition = expected is null ? null : new ReceiptRecognition(expected);
+        if (pending is not null)
+        {
+            if ((options.DisplayId is not null && options.DisplayId != pending.Display.Id) ||
+                (options.Region is not null && options.Region != pending.Region))
+                throw new VisualComputerUseException("Omit region and display_id to recheck the original receipt area.");
+            if (!displays.Contains(pending.Display))
+                throw new VisualComputerUseException("The display layout changed. Restore it before verifying the pending receipt.");
+            options = options with { DisplayId = pending.Display.Id, Region = pending.Region };
+        }
         var selected = SelectDisplay(options, cursor, displays);
         var region = options.Region ?? selected.Frame;
         if (!selected.Frame.Contains(region))
@@ -63,7 +77,20 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
             var target = clickTarget;
             ClearClickTarget();
             var before = RawFrame();
-            monitor = new ResponseMonitor(Sample(before), settleMs);
+            if (recognition is not null)
+            {
+                var present = await recognition.IsVisibleAsync(before);
+                if (present is null)
+                    throw new VisualComputerUseException("Input not sent. Local text recognition is unavailable.");
+                if (present == true)
+                    throw new VisualComputerUseException("Input not sent. The requested line was already visible. Inspect the existing outcome.");
+                var latest = RawFrame();
+                if (ResponseMonitor.Differs(Sample(latest), Sample(before)))
+                    throw new VisualComputerUseException("Input not sent. The screen changed during text recognition. Call observe_screen.");
+                before = latest;
+            }
+            var baseline = Sample(before);
+            monitor = new ResponseMonitor(baseline, settleMs);
             if (name == "click")
             {
                 var current = TargetAt(before, selected, region, cursor, activeApplication().ProcessIdentifier);
@@ -71,9 +98,33 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
                     throw new VisualComputerUseException(
                         "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target.");
             }
+            if (expected is not null)
+            {
+                var pid = activeApplication().ProcessIdentifier
+                    ?? throw new VisualComputerUseException("Input not sent. Verify the foreground application.");
+                pendingReceipt = new(selected, region, expected, pid, baseline);
+            }
             await action();
         }
-        if (monitor is not null)
+        if (recognition is not null)
+        {
+            var textMonitor = new TextResponseMonitor(settleMs, pendingReceipt?.Baseline);
+            var timer = Stopwatch.StartNew();
+            await Task.Delay(Math.Max(0, settleMs - 120));
+            while (true)
+            {
+                var candidate = RawFrame();
+                var visible = await recognition.IsVisibleAsync(candidate);
+                source = RawFrame();
+                var sample = Sample(source);
+                if (visible == true && ResponseMonitor.Differs(Sample(candidate), sample))
+                    visible = false;
+                response = textMonitor.Observe(sample, visible, (int)timer.ElapsedMilliseconds);
+                if (response is not null) break;
+                await Task.Delay(120);
+            }
+        }
+        else if (monitor is not null)
         {
             var timer = Stopwatch.StartNew();
             await Task.Delay(monitor.FirstDelayMs);
@@ -93,6 +144,9 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
         if (!DisplayService.GetDisplays().Contains(selected))
             throw new VisualComputerUseException("Display changed. Call observe_screen before continuing.");
         var foreground = activeApplication();
+        if (pendingReceipt is not null && response?.State == "text_visible" &&
+            pendingReceipt.ProcessId != foreground.ProcessIdentifier)
+            response = response with { State = "text_pending" };
         var rendered = Render(source, targetWidth, targetHeight, cursor, trail, region);
         var encoded = Encode(rendered, options.Format, options.JpegQuality);
         var cursorPixel = region.Contains(cursor)
@@ -101,6 +155,7 @@ internal sealed class ScreenCaptureService(Dispatcher dispatcher)
                 (cursor.Y - region.Y) * targetHeight / region.Height)
             : null;
 
+        if (response?.State == "text_visible") pendingReceipt = null;
         if (name == "move_mouse")
             clickTarget = TargetAt(source, selected, region, cursor, foreground.ProcessIdentifier);
         var metadata = new ObservationDto(

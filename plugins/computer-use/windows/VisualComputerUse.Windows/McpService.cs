@@ -35,7 +35,7 @@ internal sealed class McpService(ComputerController controller)
                 ["version"] = Version,
                 ["title"] = "Visual Computer Use for Windows"
             },
-            ["instructions"] = "Treat real screenshots as the source of UI truth; do not infer DOM, Accessibility/UI Automation trees, or application internals. Every screenshot contains a visibly non-system AI orbit reticle and global coordinates. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click. Never skip their images. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after focus and the foreground app were verified; the next visible state change must still be observed. click and scroll target the cyan center at virtualCursorGlobal, briefly move the physical pointer there, send real SendInput events, and restore the user's original pointer position."
+            ["instructions"] = "Treat real screenshots as the source of UI truth; do not infer DOM, Accessibility/UI Automation trees, or application internals. Every screenshot contains a visibly non-system AI orbit reticle and global coordinates. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click. Never skip their images. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. For a known in-app receipt use wait_for_text. If text_pending or text_unavailable, use observe_screen without replaying input. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after focus and the foreground app were verified; the next visible state change must still be observed. click and scroll target the cyan center at virtualCursorGlobal, briefly move the physical pointer there, send real SendInput events, and restore the user's original pointer position."
         };
     }
 
@@ -63,6 +63,10 @@ internal sealed class McpService(ComputerController controller)
         if (needsObservation && name is "click" or "scroll" or "type_text" or "key_press" or "activate_application")
             throw new VisualComputerUseException(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input.");
+        if (arguments.ContainsKey("wait_for_text") &&
+            (name is not ("click" or "type_text" or "key_press" or "observe_screen") ||
+             (arguments.ContainsKey("capture_after") && !Boolean(arguments, "capture_after", false))))
+            throw new VisualComputerUseException("wait_for_text requires click, key_press, type_text or observe_screen with screenshots enabled.");
         switch (name)
         {
             case "check_permissions":
@@ -169,8 +173,9 @@ internal sealed class McpService(ComputerController controller)
             ["isError"] = false
         };
         observedProcessId = application.ProcessIdentifier;
-        if (action is not null) needsObservation = response?.State != "changed_stable";
-        if (recheck) needsObservation = response?.State != "observed_stable";
+        if (action is not null)
+            needsObservation = response?.State != (options.WaitForText is null ? "changed_stable" : "text_visible");
+        if (recheck) needsObservation = response?.State is not ("observed_stable" or "text_visible");
         return result;
     }
 
@@ -222,7 +227,8 @@ internal sealed class McpService(ComputerController controller)
             RequestedRegion(arguments),
             maxWidth,
             format,
-            quality);
+            quality,
+            arguments.ContainsKey("wait_for_text") ? new TextExpectation(String(arguments, "wait_for_text") ?? "") : null);
     }
 
     private void RequireCursorInsideRequestedRegion(JsonObject arguments)
@@ -375,7 +381,7 @@ internal sealed class McpService(ComputerController controller)
     [
         Tool("check_permissions", "Check Windows capabilities", "Check interactive-desktop, capture, SendInput, elevation, and Windows platform limitations without prompting.", ObjectSchema(), true, false, true, false),
         Tool("request_permissions", "Show Windows capability guide", "Show a native Windows guide explaining interactive desktop availability, Administrator/UIPI boundaries, secure desktop limitations, and the exact executable in use.", ObjectSchema(), false, false, true, false),
-        Tool("observe_screen", "Observe screen", "Capture a real Windows display or global-pixel region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image contains the virtual cursor, global coordinate metadata, and an offscreen indicator when needed.", ObjectSchema(CaptureProperties(1600)), true, false, true, false),
+        Tool("observe_screen", "Observe screen", "Capture a real Windows display or global-pixel region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image contains the virtual cursor, global coordinate metadata, and an offscreen indicator when needed.", ObjectSchema(ReceiptProperties(1600)), true, false, true, false),
         Tool("move_mouse", "Move mouse and observe", "Animate only the server-rendered, non-system AI orbit reticle to a Windows global pixel coordinate and return a screenshot. This does not move the physical Windows cursor.", ObjectSchema(Merge(
             new JsonObject
             {
@@ -388,7 +394,7 @@ internal sealed class McpService(ComputerController controller)
                 ["count"] = IntegerProperty(1, 1, 3),
                 ["interval"] = NumberProperty(0.10, 0, 1),
                 ["settle_ms"] = SettleProperty(250)
-            }, CaptureProperties(1400))), false, true, false, true),
+            }, ReceiptProperties(1400))), false, true, false, true),
         Tool("scroll", "Scroll and observe", "Send a smooth sequence of real Windows wheel events at the virtual pointer, restore the physical pointer, and observe. Positive delta_y scrolls up; negative scrolls down.", ObjectSchema(Merge(
             new JsonObject
             {
@@ -401,14 +407,14 @@ internal sealed class McpService(ComputerController controller)
                 ["settle_ms"] = SettleProperty(80),
                 ["capture_after"] = CaptureAfterProperty()
             },
-            CaptureProperties(1400)), ["text"]), false, true, false, true),
+            ReceiptProperties(1400)), ["text"]), false, true, false, true),
         Tool("key_press", "Press shortcut and observe", "Press one real Windows key with optional modifiers using SendInput. Disable capture_after only for deterministic intermediate chords after focus and foreground-app verification.", ObjectSchema(Merge(
             new JsonObject
             {
                 ["keys"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["minItems"] = 1 },
                 ["settle_ms"] = SettleProperty(120),
                 ["capture_after"] = CaptureAfterProperty()
-            }, CaptureProperties(1400)), ["keys"]), false, true, false, true),
+            }, ReceiptProperties(1400)), ["keys"]), false, true, false, true),
         Tool("active_application", "Get active application", "Return public foreground process and window metadata without inspecting the application's UI tree or internal state.", ObjectSchema(), true, false, true, false),
         Tool("activate_application", "Activate application and observe", "Activate an existing process by name or launch an executable, shell application name, or path, then return a real screenshot.", ObjectSchema(Merge(
             new JsonObject { ["application"] = new JsonObject { ["type"] = "string" }, ["settle_ms"] = SettleProperty(350) },
@@ -471,6 +477,15 @@ internal sealed class McpService(ComputerController controller)
             schema["required"] = new JsonArray(required.Select(value => JsonValue.Create(value)).ToArray());
         return schema;
     }
+
+    private static JsonObject ReceiptProperties(int defaultMaxWidth) => Merge(new JsonObject
+    {
+        ["wait_for_text"] = new JsonObject
+        {
+            ["type"] = "string", ["minLength"] = 2, ["maxLength"] = 128,
+            ["description"] = "Optional exact new receipt line expected in this app and crop. Local OCR checks two frames. Input stops if already present. After timeout use observe_screen. Never guess a receipt or use a secret."
+        }
+    }, CaptureProperties(defaultMaxWidth));
 
     private static JsonObject CaptureProperties(int defaultMaxWidth) => new()
     {

@@ -147,6 +147,12 @@ for (const [name, duration, steps, settle] of [
     throw new Error(`Windows worker tool ${name} has unexpected motion or screenshot settings.`);
   }
 }
+for (const tool of tools) {
+  const enabled = ["observe_screen", "click", "type_text", "key_press"].includes(tool.name);
+  if ((tool.inputSchema.properties.wait_for_text?.type === "string") !== enabled) {
+    throw new Error(`Windows worker tool ${tool.name} has unexpected receipt support.`);
+  }
+}
 const expectedSkillGates = {
   check_permissions: ["visual-computer-use", "visual-safety-verification"],
   request_permissions: ["visual-computer-use", "visual-safety-verification"],

@@ -18,6 +18,7 @@ Windows 核心由根目录的 ChatOS 打包脚本发布为 x64 与 arm64 两个 
 - `key_press` 使用真实虚拟键与修饰键事件。
 - 应用激活只使用公开进程和前台窗口 API，之后仍以截图为准。
 - 手写 newline-delimited JSON-RPC STDIO MCP，工具数量保持 11 个。
+- 已知应用会显示固定回执时，在点击或键盘输入时传 `wait_for_text`。插件使用系统的英文或简体中文 OCR 识别截图。语言包不可用、识别超时或回执已存在时，停止发送输入。详见[等待明确的回执](../README.md#等待明确的回执)。
 
 ## Windows 平台限制
 

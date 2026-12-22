@@ -7,6 +7,8 @@ internal sealed record VisualResponse(string State, int Samples, int ElapsedMS)
     [JsonIgnore]
     internal string Guidance => State switch
     {
+        "text_visible" => "The requested line is visible. Verify its context and the actual outcome in this image.",
+        "text_pending" or "text_unavailable" => $"Requested evidence unconfirmed ({State}). Do not repeat input. Use observe_screen to continue the read-only check. If a different final receipt is visible, verify its exact line with wait_for_text.",
         "changed_stable" => "Pixels changed and settled. Verify the intended outcome and focus in this image.",
         "observed_stable" => "Recheck settled. This does not confirm the previous action. Verify its outcome and focus in this image. Do not repeat unconfirmed input.",
         _ => $"UI response unconfirmed ({State}). Do not repeat the previous action. Call observe_screen and verify the outcome before further input."

@@ -21,7 +21,7 @@ actor MCPService {
             name: "visual-computer-use",
             version: "0.9.0",
             title: "Visual Computer Use for macOS",
-            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
+            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. For a known in-app receipt use wait_for_text. If text_pending or text_unavailable, use observe_screen without replaying input. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
             capabilities: .init(tools: .init(listChanged: false)),
             configuration: .strict
         )
@@ -54,6 +54,12 @@ actor MCPService {
             throw VisualComputerUseError.invalidArgument(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
             )
+        }
+        if arguments["wait_for_text"] != nil {
+            guard ["click", "type_text", "key_press", "observe_screen"].contains(name),
+                  arguments["capture_after"] == nil || arguments["capture_after"] == .bool(true) else {
+                throw VisualComputerUseError.invalidArgument("wait_for_text requires click, key_press, type_text or observe_screen with screenshots enabled.")
+            }
         }
         switch name {
         case "check_permissions":
@@ -187,7 +193,7 @@ actor MCPService {
             name: "observe_screen",
             title: "Observe screen",
             description: "Capture a real display or global-point region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
-            inputSchema: objectSchema(properties: captureProperties()),
+            inputSchema: objectSchema(properties: receiptProperties(defaultMaxWidth: 1600)),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
         Tool(
@@ -212,7 +218,7 @@ actor MCPService {
                 "count": .object(["type": "integer", "minimum": 1, "maximum": 3, "default": 1]),
                 "interval": .object(["type": "number", "minimum": 0, "maximum": 1, "default": 0.10]),
                 "settle_ms": settleProperty(default: 250)
-            ], captureProperties(defaultMaxWidth: 1400))),
+            ], receiptProperties(defaultMaxWidth: 1400))),
             annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
         ),
         Tool(
@@ -248,7 +254,7 @@ actor MCPService {
                     "text": .object(["type": "string"]),
                     "settle_ms": settleProperty(default: 80),
                     "capture_after": captureAfterProperty()
-                ], captureProperties(defaultMaxWidth: 1400)),
+                ], receiptProperties(defaultMaxWidth: 1400)),
                 required: ["text"]
             ),
             annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
@@ -266,7 +272,7 @@ actor MCPService {
                     ]),
                     "settle_ms": settleProperty(default: 120),
                     "capture_after": captureAfterProperty()
-                ], captureProperties(defaultMaxWidth: 1400)),
+                ], receiptProperties(defaultMaxWidth: 1400)),
                 required: ["keys"]
             ),
             annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
@@ -347,7 +353,8 @@ actor MCPService {
         let result = try Self.observationResult(observation)
         observedProcessID = observation.metadata.activeApplication.processIdentifier
         if recheck {
-            needsObservation = observation.metadata.visualResponse?.state != .observedStable
+            let state = observation.metadata.visualResponse?.state
+            needsObservation = state != .observedStable && state != .textVisible
         }
         return result
     }
@@ -378,7 +385,8 @@ actor MCPService {
             )
             let result = try Self.observationResult(observation)
             observedProcessID = observation.metadata.activeApplication.processIdentifier
-            needsObservation = observation.metadata.visualResponse?.state != .changedStable
+            let state = observation.metadata.visualResponse?.state
+            needsObservation = options.waitForText != nil ? state != .textVisible : state != .changedStable
             return result
         }
         needsObservation = true
@@ -461,12 +469,14 @@ actor MCPService {
 
         let region = try requestedRegion(arguments)
 
+        let expected = try arguments["wait_for_text"].map { try TextExpectation($0.stringValue ?? "") }
         return ComputerController.ObservationOptions(
             displayID: displayID,
             region: region,
             maxImageWidth: maxImageWidth,
             format: format,
-            jpegQuality: jpegQuality
+            jpegQuality: jpegQuality,
+            waitForText: expected
         )
     }
 
@@ -491,6 +501,13 @@ actor MCPService {
             )
         }
         return nil
+    }
+
+    private static func receiptProperties(defaultMaxWidth: Int) -> [String: Value] {
+        mergedProperties(["wait_for_text": .object([
+            "type": "string", "minLength": 2, "maxLength": 128,
+            "description": "Optional exact new receipt line expected in this app and crop. Local OCR checks two frames. Input stops if already present. After timeout use observe_screen. Never guess a receipt or use a secret."
+        ])], captureProperties(defaultMaxWidth: defaultMaxWidth))
     }
 
     private static func captureProperties(

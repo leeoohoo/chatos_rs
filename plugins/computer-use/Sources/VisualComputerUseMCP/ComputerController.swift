@@ -30,6 +30,7 @@ actor ComputerController {
         let maxImageWidth: Int
         let format: ScreenshotFormat
         let jpegQuality: Double
+        let waitForText: TextExpectation?
     }
 
     struct CapturedObservation: Sendable {
@@ -41,6 +42,16 @@ actor ComputerController {
     private let eventSource = CGEventSource(stateID: .hidSystemState)
     private let iso8601 = ISO8601DateFormatter()
     private var clickTarget: ClickTarget?
+    private struct PendingReceipt {
+        let display: DisplayDTO
+        let region: RectDTO
+        let width: Int
+        let text: TextExpectation
+        let pid: Int32
+        let baseline: ScreenSample
+    }
+
+    private var pendingReceipt: PendingReceipt?
     private var virtualCursor: PointDTO?
     private var virtualCursorTrail: [PointDTO] = []
     private var cursorOverlay: VirtualCursorOverlay?
@@ -279,6 +290,12 @@ actor ComputerController {
         guard CGPreflightScreenCaptureAccess() else {
             throw VisualComputerUseError.screenCapturePermissionRequired
         }
+        let pending = toolName == "observe_screen" ? pendingReceipt : nil
+        let expected = options.waitForText ?? pending?.text
+        if let pending, (options.displayID != nil && options.displayID != pending.display.id)
+            || (options.region != nil && options.region != pending.region) {
+            throw VisualComputerUseError.invalidArgument("Omit region and display_id to recheck the original receipt area.")
+        }
 
         // Prepare the display list while the app settles. Do not sample pixels
         // until the delay has elapsed and the current display bounds are known.
@@ -295,7 +312,7 @@ actor ComputerController {
         let allDisplays = try displays()
         let cursor = try virtualCursorPosition(in: allDisplays)
         let selected: DisplayDTO
-        if let displayID = options.displayID {
+        if let displayID = pending?.display.id ?? options.displayID {
             guard let match = allDisplays.first(where: { $0.id == displayID }) else {
                 throw VisualComputerUseError.displayNotFound(displayID)
             }
@@ -313,7 +330,10 @@ actor ComputerController {
             throw VisualComputerUseError.invalidArgument("No active display is available.")
         }
 
-        let captureRegion = options.region ?? selected.frame
+        let captureRegion = pending?.region ?? options.region ?? selected.frame
+        if let pending, pending.display != selected {
+            throw VisualComputerUseError.invalidArgument("The display layout changed. Restore it before verifying the pending receipt.")
+        }
         guard captureRegion.width > 0, captureRegion.height > 0 else {
             throw VisualComputerUseError.invalidArgument(
                 "region width and height must be greater than zero."
@@ -342,7 +362,9 @@ actor ComputerController {
             Int((captureRegion.width * selected.nativePixelsPerPointX).rounded())
         )
         let targetWidth: Int
-        if options.maxImageWidth > 0 {
+        if let pending {
+            targetWidth = pending.width
+        } else if options.maxImageWidth > 0 {
             targetWidth = min(options.maxImageWidth, nativeWidth)
         } else {
             targetWidth = nativeWidth
@@ -397,26 +419,42 @@ actor ComputerController {
         }
 
         let captured: CGImage
-        let response: VisualResponse?
+        var response: VisualResponse?
         if let action {
             let target = clickTarget
             clickTarget = nil
             (captured, response) = try await ResponseMonitor.run(
                 minimumMS: settleMS,
                 rawFrame: rawFrame,
+                recognize: expected.map { $0.isVisible(in:) },
                 validate: { frame in
-                    guard toolName == "click" else { return }
-                    let current = try await ClickTarget(
-                        frame: frame, region: captureRegion, display: selected, cursor: cursor,
-                        processID: self.activeApplication().processIdentifier
-                    )
-                    guard target?.matches(current) == true, try displays().contains(selected) else {
-                        throw VisualComputerUseError.invalidArgument(
-                            "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target."
+                    guard toolName == "click" || expected != nil else { return }
+                    let pid = await self.activeApplication().processIdentifier
+                    if toolName == "click" {
+                        let current = try ClickTarget(
+                            frame: frame, region: captureRegion, display: selected, cursor: cursor, processID: pid
+                        )
+                        guard target?.matches(current) == true, try displays().contains(selected) else {
+                            throw VisualComputerUseError.invalidArgument(
+                                "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target."
+                            )
+                        }
+                    }
+                    if let expected {
+                        guard let pid else {
+                            throw VisualComputerUseError.invalidArgument("Input not sent. Verify the foreground application.")
+                        }
+                        self.pendingReceipt = try PendingReceipt(
+                            display: selected, region: captureRegion, width: targetWidth,
+                            text: expected, pid: pid, baseline: ScreenSample(frame)
                         )
                     }
                 },
                 perform: { try await action(self) }
+            )
+        } else if let expected {
+            (captured, response) = try await TextResponseMonitor.poll(
+                minimumMS: 0, baseline: pending?.baseline, rawFrame: rawFrame, recognize: expected.isVisible(in:)
             )
         } else if recheck {
             (captured, response) = try await ResponseMonitor.recheck.poll(rawFrame: rawFrame)
@@ -426,6 +464,10 @@ actor ComputerController {
         }
         let capturedAt = iso8601.string(from: Date())
         let foregroundApplication = await activeApplication()
+        if let pendingReceipt, let result = response, result.state == .textVisible,
+           pendingReceipt.pid != foregroundApplication.processIdentifier {
+            response = VisualResponse(state: .textPending, samples: result.samples, elapsedMS: result.elapsedMS)
+        }
         guard try displays().contains(selected) else {
             throw VisualComputerUseError.displayNotFound(selected.id)
         }
@@ -449,6 +491,7 @@ actor ComputerController {
             throw VisualComputerUseError.invalidEncodedImage
         }
 
+        if response?.state == .textVisible { pendingReceipt = nil }
         if toolName == "move_mouse" {
             clickTarget = try ClickTarget(
                 frame: captured, region: captureRegion, display: selected,

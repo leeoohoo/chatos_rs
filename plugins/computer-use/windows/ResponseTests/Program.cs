@@ -80,6 +80,38 @@ foreach (var capture in new[] { false, true })
     Console.WriteLine($"PASS keyboard foreground check with capture_after={capture}");
 }
 
+var expectedLine = new TextExpectation("提交成功");
+Check(expectedLine.Matches(" 提交成功 ") && !expectedLine.Matches("未提交成功"), "Require an exact line");
+var text = new TextResponseMonitor(250, faint);
+Check(text.Observe(faint, true, 150) is null && text.Observe(faint, true, 400) is null, "Unchanged image");
+var receipt = Enumerable.Repeat((byte)255, 16).ToArray();
+Check(text.Observe(changed, false, 900) is null && text.Observe(receipt, true, 1200) is null &&
+    text.Observe(changed, false, 1400) is null && text.Observe(receipt, true, 1600) is null &&
+    text.Observe(receipt, true, 1800)?.State == "text_visible", "Wait through a static loader and a flash");
+Check(new TextResponseMonitor(0).Observe(receipt, null, 200)?.State == "text_unavailable", "OCR failure");
+var desk = new ComputerController { Frames = "text_pending" };
+var receipts = new McpService(desk);
+foreach (var argsForClick in new JsonObject[] { new() { ["wait_for_text"] = " " }, new() { ["wait_for_text"] = 12 } })
+{
+    var invalid = await receipts.CallToolAsync("click", argsForClick);
+    Check(invalid["isError"]!.GetValue<bool>() && desk.Inputs == 0, "Invalid receipt sent input");
+}
+var skipped = await receipts.CallToolAsync("type_text", new()
+{
+    ["capture_after"] = false, ["wait_for_text"] = "Done", ["text"] = "test"
+});
+Check(skipped["isError"]!.GetValue<bool>() && desk.Inputs == 0, "Receipt wait bypassed by capture_after");
+Response(await receipts.CallToolAsync("click", new() { ["wait_for_text"] = "Done" }), "text_pending");
+Response(await receipts.CallToolAsync("observe_screen", new()), "text_pending");
+var blocked = await receipts.CallToolAsync("click", new());
+Check(blocked["isError"]!.GetValue<bool>() && desk.Inputs == 1, "Missing receipt did not block another input");
+desk.Frames = "text_visible";
+Response(await receipts.CallToolAsync("observe_screen", new()), "text_visible");
+Check(desk.Inputs == 1, "Read-only receipt check repeated the click");
+desk.Frames = "changed_stable";
+Response(await receipts.CallToolAsync("click", new()), "changed_stable");
+Console.WriteLine("PASS receipt wait, invalid arguments, timeout and recovery");
+
 namespace VisualComputerUse.Windows
 {
     // Substitute only the OS boundary. Use the actual MCP service, monitor and result serialization.
@@ -94,7 +126,14 @@ namespace VisualComputerUse.Windows
             ObservationOptions options, string name, bool recheck, int settleMs, Func<Task>? action)
         {
             VisualResponse? response = null;
-            if (action is not null || recheck)
+            if (Frames.StartsWith("text_"))
+            {
+                if (action is not null) await action();
+                var textMonitor = new TextResponseMonitor(settleMs);
+                for (var t = 0; t <= 3000 && response is null; t += 150)
+                    response = textMonitor.Observe(new byte[64], Frames == "text_visible", t);
+            }
+            else if (action is not null || recheck)
             {
                 var monitor = recheck ? ResponseMonitor.Recheck() : new ResponseMonitor(new byte[64], settleMs);
                 if (action is not null) await action();

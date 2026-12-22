@@ -1,0 +1,135 @@
+@preconcurrency import CoreGraphics
+import Foundation
+import os
+import Vision
+
+/// Local, literal receipt recognition. Never expose the OCR transcript to the model.
+struct TextExpectation: Sendable {
+    private let line: String
+
+    init(_ text: String) throws {
+        line = Self.normalize(text)
+        guard (2...128).contains(text.utf16.count), line.utf16.count >= 2,
+              !text.contains(where: \.isNewline) else {
+            throw VisualComputerUseError.invalidArgument("wait_for_text requires a single non-empty line of 2–128 characters.")
+        }
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    func matches(_ candidate: String) -> Bool { Self.normalize(candidate) == line }
+
+    func isVisible(in image: CGImage) async throws -> Bool {
+        try await RecognitionWorker.shared.read { try recognize(image) }
+    }
+
+    func recognize(_ image: CGImage) throws -> Bool {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        let chinese = line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
+        request.recognitionLanguages = chinese ? ["zh-Hans", "en-US"] : ["en-US"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return request.results?.contains { observation in
+            guard let candidate = observation.topCandidates(1).first else { return false }
+            return matches(candidate.string)
+        } == true
+    }
+}
+
+/// The initial OS model load may take seconds. A timed-out request can finish
+/// in the background but must never queue more screenshots or send input.
+final class RecognitionWorker: Sendable {
+    static let shared = RecognitionWorker()
+    private let busy = OSAllocatedUnfairLock(initialState: false)
+
+    func read(timeoutMS: Int = 1500, operation: @escaping @Sendable () throws -> Bool) async throws -> Bool {
+        try Task.checkCancellation()
+        let available = busy.withLock { inUse in
+            guard !inUse else { return false }
+            inUse = true
+            return true
+        }
+        guard available else {
+            throw VisualComputerUseError.invalidArgument("Local recognition is still starting.")
+        }
+        let (results, completion) = AsyncStream<Bool>.makeStream()
+        DispatchQueue.global(qos: .userInitiated).async { [busy] in
+            let value = try? operation()
+            busy.withLock { $0 = false }
+            if let value { completion.yield(value) }
+            completion.finish()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMS)) {
+            completion.finish()
+        }
+        for await value in results {
+            try Task.checkCancellation()
+            return value
+        }
+        try Task.checkCancellation()
+        throw VisualComputerUseError.invalidArgument("Local recognition did not return a result in time.")
+    }
+}
+
+struct TextResponseMonitor {
+    private var previousMatch: ScreenSample?
+    private var matchTime = 0
+    private var count = 0
+    let minimumMS: Int
+    let baseline: ScreenSample?
+
+    init(minimumMS: Int, baseline: ScreenSample? = nil) {
+        self.minimumMS = minimumMS
+        self.baseline = baseline
+    }
+
+    mutating func observe(_ sample: ScreenSample, visible: Bool?, elapsedMS: Int) -> VisualResponse? {
+        count += 1
+        let matched = visible == true && (baseline.map { sample.differs(from: $0) } ?? true)
+        let state: VisualResponse.State
+        if visible == nil {
+            state = .textUnavailable
+        } else if matched, let previousMatch, !sample.differs(from: previousMatch),
+                  elapsedMS - matchTime >= 100, elapsedMS >= minimumMS {
+            state = .textVisible
+        } else if elapsedMS >= max(3000, minimumMS + 1000) || count >= 28 {
+            state = .textPending
+        } else {
+            previousMatch = matched ? sample : nil
+            matchTime = elapsedMS
+            return nil
+        }
+        return VisualResponse(state: state, samples: count, elapsedMS: elapsedMS)
+    }
+
+    static func poll(
+        isolation: isolated (any Actor)? = #isolation,
+        minimumMS: Int,
+        baseline: ScreenSample?,
+        rawFrame: () async throws -> CGImage,
+        recognize: (CGImage) async throws -> Bool
+    ) async throws -> (CGImage, VisualResponse) {
+        let start = ContinuousClock.now
+        var monitor = Self(minimumMS: minimumMS, baseline: baseline)
+        try await Task.sleep(for: .milliseconds(max(0, minimumMS - 120)))
+        while true {
+            try Task.checkCancellation()
+            let candidate = try await rawFrame()
+            let visible = try? await recognize(candidate)
+            // OCR can take longer than a UI transition. Return a fresh image and
+            // discard the reading if its pixels have since changed.
+            let frame = try await rawFrame()
+            let sample = try ScreenSample(frame)
+            let fresh = try !sample.differs(from: ScreenSample(candidate))
+            let elapsed = start.duration(to: .now).components
+            let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+            if let response = monitor.observe(sample, visible: visible.map { $0 && fresh }, elapsedMS: ms) {
+                return (frame, response)
+            }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+    }
+}

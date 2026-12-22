@@ -39,6 +39,9 @@ struct VisualResponse: Codable, Sendable, Equatable {
     enum State: String, Codable, Sendable {
         case changedStable = "changed_stable"
         case observedStable = "observed_stable"
+        case textVisible = "text_visible"
+        case textPending = "text_pending"
+        case textUnavailable = "text_unavailable"
         case unchanged, unstable
     }
 
@@ -48,6 +51,10 @@ struct VisualResponse: Codable, Sendable, Equatable {
 
     var guidance: String {
         switch state {
+        case .textVisible:
+            return "The requested line is visible. Verify its context and the actual outcome in this image."
+        case .textPending, .textUnavailable:
+            return "Requested evidence unconfirmed (\(state.rawValue)). Do not repeat input. Use observe_screen to continue the read-only check. If a different final receipt is visible, verify its exact line with wait_for_text."
         case .changedStable:
             return "Pixels changed and settled. Verify the intended outcome and focus in this image."
         case .observedStable:
@@ -79,14 +86,33 @@ struct ResponseMonitor {
         isolation: isolated (any Actor)? = #isolation,
         minimumMS: Int,
         rawFrame: () async throws -> CGImage,
+        recognize: ((CGImage) async throws -> Bool)? = nil,
         validate: (CGImage) async throws -> Void = { _ in },
         perform: () async throws -> Void
     ) async throws -> (CGImage, VisualResponse) {
-        let before = try await rawFrame()
+        var before = try await rawFrame()
+        if let recognize {
+            guard let present = try? await recognize(before) else {
+                throw VisualComputerUseError.invalidArgument("Input not sent. Local text recognition is unavailable.")
+            }
+            guard !present else {
+                throw VisualComputerUseError.invalidArgument("Input not sent. The requested line was already visible. Inspect the existing outcome.")
+            }
+            let latest = try await rawFrame()
+            guard try !ScreenSample(latest).differs(from: ScreenSample(before)) else {
+                throw VisualComputerUseError.invalidArgument("Input not sent. The screen changed during text recognition. Call observe_screen.")
+            }
+            before = latest
+        }
         let baseline = try ScreenSample(before)
         try await validate(before)
         try Task.checkCancellation()
         try await perform()
+        if let recognize {
+            return try await TextResponseMonitor.poll(
+                isolation: isolation, minimumMS: minimumMS, baseline: baseline, rawFrame: rawFrame, recognize: recognize
+            )
+        }
         return try await Self(baseline: baseline, minimumMS: minimumMS).poll(
             isolation: isolation, rawFrame: rawFrame
         )
