@@ -40,6 +40,8 @@ actor ComputerController {
     private let eventSource = CGEventSource(stateID: .hidSystemState)
     private let iso8601 = ISO8601DateFormatter()
     private var clickTarget: ClickTarget?
+    private var navigationHistory = NavigationHistory()
+    private var streamPolicy = StreamPolicy()
     private struct PendingReceipt {
         let display: DisplayDTO
         let region: RectDTO
@@ -56,6 +58,10 @@ actor ComputerController {
     private(set) var virtualCursor: PointDTO?
     private var virtualCursorTrail: [PointDTO] = []
     private var cursorOverlay: VirtualCursorOverlay?
+
+    init(cursorOverlay: VirtualCursorOverlay? = nil) {
+        self.cursorOverlay = cursorOverlay
+    }
 
     func permissions(onboardingPresented: Bool = false) -> PermissionDTO {
         PermissionSupport.diagnostics(
@@ -88,6 +94,8 @@ actor ComputerController {
     func invalidateDisplayTargets() {
         // Keep any pending receipt bound to its original display and region.
         clickTarget = nil
+        navigationHistory = .init()
+        streamPolicy = .init()
         virtualCursor = nil
         clearVirtualCursorTrail()
     }
@@ -106,10 +114,20 @@ actor ComputerController {
         toolName: String,
         recheck: Bool = false,
         settleMS: Int = 0,
+        navigation: (mode: NavigationClick, desktop: ObservedDesktop)? = nil,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
             throw VisualComputerUseError.screenCapturePermissionRequired
+        }
+        if navigation == nil && toolName != "move_mouse" { navigationHistory = .init() }
+        if case let .revisit(point) = navigation?.mode {
+            let verified = try navigationHistory.take(point)
+            _ = try await moveVirtualCursor(to: point, duration: 0, steps: 2)
+            try await wait(milliseconds: 60)
+            // The fresh pre-dispatch frame below must match both the verified
+            // hotspot and its wider context before a real event is posted.
+            clickTarget = verified
         }
         let pending = toolName == "observe_screen" ? input.pending : nil
         if toolName == "observe_screen" { clickTarget = nil }
@@ -230,7 +248,9 @@ actor ComputerController {
         var counts = FrameCounts()
         let live: LiveCapture?
         if (action != nil || recheck),
-           ProcessInfo.processInfo.environment["COMPUTER_USE_DISABLE_STREAM"] != "1" {
+           ProcessInfo.processInfo.environment["COMPUTER_USE_DISABLE_STREAM"] != "1",
+           streamPolicy.shouldTry(display: selected, region: captureRegion) {
+            counts.streamAttempted = true
             configuration.queueDepth = 3
             configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
             configuration.pixelFormat = kCVPixelFormatType_32BGRA
@@ -238,7 +258,10 @@ actor ComputerController {
         } else {
             live = nil
         }
-        defer { live?.close() }
+        defer {
+            live?.close()
+            streamPolicy.record(counts)
+        }
 
         var revision = DesktopRevision.current()
         func rawFrame() async throws -> CGImage {
@@ -262,6 +285,7 @@ actor ComputerController {
 
         let captured: CGImage
         var response: VisualResponse?
+        var verifiedNavigation: ClickTarget?
         if let action {
             let target = clickTarget
             clickTarget = nil
@@ -270,6 +294,12 @@ actor ComputerController {
                 minimumMS: settleMS,
                 rawFrame: rawFrame,
                 recognize: expected.map { $0.isVisible(in:) },
+                frameReady: {
+                    // HID counters may lag the first painted response. Never
+                    // relabel an old frame or forgive a later pointer event.
+                    guard let navigation else { return true }
+                    return revision.followsSingleClick(from: navigation.desktop.revision)
+                },
                 validate: { frame in
                     guard toolName == "click" || expected != nil else { return }
                     let app = await self.activeApplication()
@@ -282,6 +312,14 @@ actor ComputerController {
                             throw VisualComputerUseError.invalidArgument(
                                 "Click not sent. The verified target is missing or changed. Call observe_screen, then move_mouse and verify the new target."
                             )
+                        }
+                        if navigation != nil {
+                            guard let target, target.matchesNavigation(current) else {
+                                throw VisualComputerUseError.invalidArgument(
+                                    "Navigation context missing or changed. No click sent. Observe and verify with move_mouse."
+                                )
+                            }
+                            verifiedNavigation = target
                         }
                     }
                     if let expected {
@@ -353,7 +391,8 @@ actor ComputerController {
                 cursor: cursor, processID: foregroundApplication.processIdentifier
             )
         }
-        let metadata = ObservationDTO(
+        let desktop = ObservedDesktop(app: foregroundApplication, displays: allDisplays, revision: revision)
+        var metadata = ObservationDTO(
             observationID: UUID().uuidString,
             coordinateSystem: "Global macOS display points and screenshot pixels both use a top-left origin; x grows right and y grows down. Screenshot pixel (imageX,imageY) maps to globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. cursorScreenshotPixel is the cursor's direct image coordinate when visible. click uses virtualCursorGlobal.",
             activeApplication: foregroundApplication,
@@ -383,9 +422,15 @@ actor ComputerController {
             frameCounts: counts,
             visualResponse: response
         )
+        if let navigation, let verifiedNavigation {
+            metadata.navigationTargets = navigationHistory.finish(
+                mode: navigation.mode, target: verifiedNavigation, original: navigation.desktop, current: desktop,
+                response: response?.state, frame: captured, region: captureRegion, display: selected
+            )
+        }
         return CapturedObservation(
             metadata: metadata,
-            desktop: ObservedDesktop(app: foregroundApplication, displays: allDisplays, revision: revision),
+            desktop: desktop,
             imageData: imageData,
             mimeType: options.format.mimeType
         )
@@ -423,6 +468,7 @@ actor ComputerController {
         steps: Int
     ) async throws -> PointDTO {
         clickTarget = nil
+        navigationHistory.clearOffers()
         let allDisplays = try displays()
         guard allDisplays.contains(where: { Self.contains($0.frame, target) }) else {
             throw VisualComputerUseError.pointOutsideDisplays(target.x, target.y)
@@ -544,6 +590,7 @@ actor ComputerController {
 
     func typeText(_ text: String) throws {
         clickTarget = nil
+        navigationHistory = .init()
         try requireAccessibility()
         _ = try displays()
         clearVirtualCursorTrail()
@@ -647,6 +694,7 @@ actor ComputerController {
 
     func pressKeys(_ keys: [String]) throws {
         clickTarget = nil
+        navigationHistory = .init()
         try requireAccessibility()
         _ = try displays()
         clearVirtualCursorTrail()

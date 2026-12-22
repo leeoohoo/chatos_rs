@@ -33,6 +33,39 @@ struct FrameSlot<Buffer> {
 struct FrameCounts: Codable, Sendable, Equatable {
     var streamed = 0
     var snapshots = 0
+    var streamAttempted = false
+}
+
+/// When the screen is quiet, repeated start/stop cycles can flash the system
+/// recording indicator without contributing a single usable frame. Keep doing
+/// all the same fresh samples, using snapshots until the next bounded probe.
+struct StreamPolicy {
+    private var display: DisplayDTO?
+    private var region: RectDTO?
+    private var misses = 0
+    private var retryAt: ContinuousClock.Instant?
+
+    mutating func shouldTry(
+        display: DisplayDTO, region: RectDTO, now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        if self.display != display || self.region != region {
+            self = Self()
+            self.display = display
+            self.region = region
+        }
+        return retryAt.map { now >= $0 } ?? true
+    }
+
+    mutating func record(_ frames: FrameCounts, now: ContinuousClock.Instant = .now) {
+        guard frames.streamAttempted else { return }
+        if frames.streamed > 0 {
+            misses = 0
+            retryAt = nil
+        } else {
+            misses = min(2, misses + 1)
+            if misses == 2 { retryAt = now + .seconds(15) }
+        }
+    }
 }
 
 /// One stream per multi-sample observation. Its display, crop, exclusions

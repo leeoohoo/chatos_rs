@@ -1,0 +1,55 @@
+import Foundation
+import Testing
+@testable import VisualComputerUseMCP
+
+@Test func onlyVisualAndInputToolsShowActivity() {
+    #expect(DesktopActivity(tool: "observe_screen") == .observing)
+    for tool in ["move_mouse", "click", "scroll", "type_text", "key_press", "activate_application"] {
+        #expect(DesktopActivity(tool: tool) == .operating)
+    }
+    for tool in ["active_application", "list_shortcuts", "check_permissions", "request_permissions"] {
+        #expect(DesktopActivity(tool: tool) == nil)
+    }
+    #expect(DesktopActivity.waiting.title(chinese: true) == "AI 等待中")
+}
+
+@Test func badgeRespectsMenuBarAndStepsAwayFromTheHotspot() {
+    let bounds = CGRect(x: 0, y: 0, width: 1280, height: 800)
+    let center = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: .zero)
+    #expect(center.maxY < 800 - 38)
+    #expect(center.midX == bounds.midX)
+    for x in [center.minX, center.midX, center.maxX] {
+        let cursor = CGPoint(x: x, y: center.midY)
+        let side = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: cursor)
+        #expect(bounds.contains(side))
+        #expect(!side.insetBy(dx: -30, dy: -30).contains(cursor))
+    }
+}
+
+@Test func unusedStreamsBackOffWithoutPostponingTheNextProbe() {
+    let rect = RectDTO(x: 0, y: 0, width: 1280, height: 720)
+    let display = DisplayDTO(id: 1, isMain: true, frame: rect, nativePixelWidth: 1280,
+        nativePixelHeight: 720, nativePixelsPerPointX: 1, nativePixelsPerPointY: 1)
+    var policy = StreamPolicy()
+    let start = ContinuousClock.now
+    func shouldTry(_ region: RectDTO, _ elapsed: Int) -> Bool {
+        policy.shouldTry(display: display, region: region, now: start + .seconds(elapsed))
+    }
+    let missed = FrameCounts(snapshots: 3, streamAttempted: true)
+    let used = FrameCounts(streamed: 2, streamAttempted: true)
+    for _ in 0..<2 {
+        #expect(shouldTry(rect, 0))
+        policy.record(missed, now: start)
+    }
+    for seconds in 1...14 {
+        #expect(!shouldTry(rect, seconds))
+        policy.record(FrameCounts(snapshots: 3), now: start + .seconds(seconds))
+    }
+    #expect(shouldTry(rect, 15))
+    policy.record(used, now: start + .seconds(15))
+    policy.record(missed, now: start + .seconds(16))
+    #expect(shouldTry(rect, 17))
+    policy.record(missed, now: start + .seconds(17))
+    let crop = RectDTO(x: 0, y: 0, width: 300, height: 200)
+    #expect(shouldTry(crop, 18))
+}

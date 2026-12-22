@@ -44,6 +44,7 @@ struct ObservationDTO: Codable, Sendable, Equatable {
     let capturedAt: String
     let frameCounts: FrameCounts
     let visualResponse: VisualResponse?
+    var navigationTargets: [PointDTO]?
 }
 
 struct PermissionDTO: Codable, Sendable, Equatable {

@@ -44,11 +44,21 @@ extension MCPService {
         Tool(
             name: "click",
             title: "Click and observe",
-            description: "Post a real CoreGraphics click at the cyan center of the current AI orbit reticle, wait for the UI, and return a screenshot. Call move_mouse and visually verify before each click. Reuse the crop and image width. A missing or changed target blocks the click.",
+            description: "Click the visually verified cyan hotspot and return a fresh screenshot. Use move_mouse first unless revisiting a listed navigation_target. Keep the crop and width. Never remember or revisit consequential actions.",
             inputSchema: objectSchema(properties: mergedProperties([
                 "button": .object(["type": "string", "enum": ["left", "right", "middle"], "default": "left"]),
                 "count": .object(["type": "integer", "minimum": 1, "maximum": 3, "default": 1]),
                 "interval": .object(["type": "number", "minimum": 0, "maximum": 1, "default": 0.10]),
+                "remember_navigation": .object([
+                    "type": "boolean", "default": false,
+                    "description": "Opt in after visually verifying move_mouse for repeated reversible navigation. Single left click with observation_id only. Never use for writes, sending, deletion or confirmation."
+                ]),
+                "navigation_target": .object([
+                    "type": "object", "additionalProperties": false,
+                    "properties": .object(["x": .object(["type": "number"]), "y": .object(["type": "number"])]),
+                    "required": .array(["x", "y"]),
+                    "description": "One point from navigationTargets in the latest verified screenshot. Requires observation_id. Repositions and locally verifies before a single reversible navigation click. Mutually exclusive with remember_navigation."
+                ]),
                 "settle_ms": settleProperty(default: 250)
             ], receiptProperties(defaultMaxWidth: 1400))),
             annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)

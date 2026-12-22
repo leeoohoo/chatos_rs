@@ -40,7 +40,7 @@ Do not substitute one tool for another: `move_mouse` never clicks, an input even
 
 ## Invariants
 
-- Move and visually verify the AI cursor before every click.
+- Move and visually verify the AI cursor before every click. For repeated reversible navigation on macOS, follow the pointer skill's opt-in workflow. The plugin can move and recheck a previously verified target locally only when the latest screenshot offers it in `navigationTargets`. Never use this shortcut for consequential actions.
 - The cyan center of the blue-purple orbit reticle is the click hotspot; the physical system pointer is unrelated.
 - Every action that can change layout or focus requires a fresh screenshot before the next target is chosen. Use the action's returned screenshot when it already shows the new state clearly. Call `observe_screen` again if the image is absent, stale, still loading, ambiguous, or too tightly cropped.
 - Check `visualResponse.state` when present. `changed_stable` means only that pixels changed and settled. Confirm the actual target, focus and outcome. A loading indicator, caret or unrelated animation can also change pixels.

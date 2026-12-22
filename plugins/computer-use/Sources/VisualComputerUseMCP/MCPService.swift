@@ -2,6 +2,7 @@ import Foundation
 import MCP
 
 actor MCPService {
+    private let indicator: VirtualCursorOverlay?
     private var busy = false
     private var previousCallEnd: ContinuousClock.Instant?
     private var needsObservation = false
@@ -12,10 +13,12 @@ actor MCPService {
 
     init(
         controller: ComputerController = ComputerController(),
-        shortcuts: ShortcutCatalog = ShortcutCatalog()
+        shortcuts: ShortcutCatalog = ShortcutCatalog(),
+        indicator: VirtualCursorOverlay? = nil
     ) {
         self.controller = controller
         self.shortcuts = shortcuts
+        self.indicator = indicator
     }
 
     func makeServer() async -> Server {
@@ -31,6 +34,9 @@ actor MCPService {
                 Read captureRegionGlobal, globalDesktopBounds, display frames and globalPointsPerScreenshotPixelX/Y.
                 After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click.
                 move_mouse positions only the virtual AI reticle. click posts a real CoreGraphics click at its cyan center.
+                For repeated reversible navigation only, remember a verified click with remember_navigation=true.
+                On the latest clear image only, a listed navigationTargets point may be passed as navigation_target
+                for a locally repositioned and visually checked click. Never use for writes, sending or confirmations.
                 Every image shows the reticle or an edge indicator and reports virtualCursorGlobal. cursorScreenshotPixel
                 locates the hotspot in the image from the top left when visible. Always verify the move_mouse and click images.
                 Pixel changes alone do not prove success. Never replay unconfirmed input. For unchanged or unstable,
@@ -65,6 +71,8 @@ actor MCPService {
         busy = true
         defer { busy = false }
         let start = ContinuousClock.now
+        let activity = DesktopActivity(tool: name)
+        if let activity { await indicator?.begin(activity) }
         let result: CallTool.Result
         do {
             result = try await withDisplayRecovery(tool: name) {
@@ -79,6 +87,7 @@ actor MCPService {
                 result = Self.failure(error)
             }
         }
+        if activity != nil { await indicator?.finish() }
         let end = ContinuousClock.now
         let timed = Self.timedResult(result, previousEnd: previousCallEnd, start: start, end: end)
         previousCallEnd = end
@@ -158,11 +167,16 @@ actor MCPService {
 
         case "click":
             let settleMS = try Self.settleMilliseconds(arguments, default: 250)
-            try await requireCursorInsideRequestedRegion(arguments)
+            let navigation = try NavigationClick.parse(arguments)
+            if case let .revisit(point) = navigation {
+                try Self.requirePointInsideRequestedRegion(point, arguments: arguments)
+            } else {
+                try await requireCursorInsideRequestedRegion(arguments)
+            }
             let button = Self.string(arguments, "button") ?? "left"
             let count = try Self.int(arguments, "count", default: 1)
             let interval = try Self.number(arguments, "interval", default: 0.10)
-            return try await actionResult("click", arguments, settleMS) { controller in
+            return try await actionResult("click", arguments, settleMS, navigation: navigation) { controller in
                 _ = try await controller.click(button: button, count: count, interval: interval)
             }
 
@@ -264,8 +278,15 @@ actor MCPService {
         _ action: String,
         _ arguments: [String: Value],
         _ settleMS: Int,
+        navigation: NavigationClick? = nil,
         perform: @escaping ComputerController.InputAction
     ) async throws -> CallTool.Result {
+        let navigationContext = try navigation.map { mode in
+            guard let observedDesktop else {
+                throw VisualComputerUseError.invalidArgument("Observe the navigation target before clicking.")
+            }
+            return (mode: mode, desktop: observedDesktop)
+        }
         let keyboard = action == "type_text" || action == "key_press"
         // Revalidate after preflight OCR, as close as possible to dispatch.
         let targeted = arguments["observation_id"] != nil
@@ -277,7 +298,7 @@ actor MCPService {
             // Read the verified point without reinitializing a lost cursor
             // from the user's physical mouse after a display disconnect.
             let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : nil
-            let current = try await controller.currentDesktop(pointer: pointer)
+            let current = try await controller.currentDesktop(pointer: pointer, navigation: navigation != nil)
             if keyboard {
                 try Self.requireKeyboardTarget(observed: observedDesktop?.pid, current: current.pid)
             }
@@ -294,7 +315,7 @@ actor MCPService {
             needsObservation = true
             observationID = nil
             let observation = try await controller.observe(
-                options: options, toolName: action, settleMS: settleMS, action: send
+                options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, action: send
             )
             let result = try Self.observationResult(observation)
             observedDesktop = observation.desktop

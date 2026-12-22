@@ -67,6 +67,10 @@ extension ObservationDTO {
             lines.append("visualResponse.state=\(response.state.rawValue) \(response.guidance)")
         }
         lines.append("observationID: \(observationID)")
+        if let navigationTargets, !navigationTargets.isEmpty {
+            lines.append("navigationTargets=\(navigationTargets.map(point).joined(separator: " ")) " +
+                "Verify the intended destination in this image. Reversible navigation only.")
+        }
         lines.append("activeApplication=\(app.name ?? unknown) (\(app.bundleIdentifier ?? unknown)) " +
             "pid=\(app.processIdentifier.map(String.init) ?? unknown) windowID=\(app.windowID.map(String.init) ?? unknown) " +
             "windowSharingDisabled=\(app.windowSharingDisabled.map(String.init) ?? unknown)")

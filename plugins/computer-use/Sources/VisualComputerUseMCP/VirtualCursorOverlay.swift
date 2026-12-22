@@ -10,6 +10,8 @@ final class VirtualCursorOverlay: @unchecked Sendable {
     }
 
     private final class CursorView: NSView {
+        var activity: DesktopActivity?
+        var topInset: CGFloat = 30
         var cursor: CGPoint?
         var trail: [CGPoint] = []
 
@@ -20,6 +22,7 @@ final class VirtualCursorOverlay: @unchecked Sendable {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
             Self.drawTrail(trail, in: context)
             if let cursor {
+                activity?.draw(in: bounds, topInset: topInset, cursor: cursor)
                 Self.drawPointer(at: cursor, in: context)
             }
         }
@@ -45,6 +48,44 @@ final class VirtualCursorOverlay: @unchecked Sendable {
     }
 
     private var surfaces: [UInt32: Surface] = [:]
+    private var activity: DesktopActivity?
+    private var dismissal: Task<Void, Never>?
+
+    func begin(_ next: DesktopActivity) {
+        dismissal?.cancel()
+        dismissal = nil
+        updateActivity(next)
+    }
+
+    func finish() {
+        dismissal?.cancel()
+        dismissal = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(1200))
+                try Task.checkCancellation()
+                self?.updateActivity(.waiting)
+                try await Task.sleep(for: .milliseconds(28_800))
+                try Task.checkCancellation()
+                self?.remove()
+            } catch { /* A later action superseded this timer. */ }
+        }
+    }
+
+    func remove() {
+        dismissal?.cancel()
+        dismissal = nil
+        activity = nil
+        hide()
+    }
+
+    private func updateActivity(_ next: DesktopActivity) {
+        guard activity != next else { return }
+        activity = next
+        for surface in surfaces.values {
+            surface.view.activity = next
+            surface.view.needsDisplay = true
+        }
+    }
 
     init() {
         _ = NSApplication.shared
@@ -58,6 +99,7 @@ final class VirtualCursorOverlay: @unchecked Sendable {
         synchronizeSurfaces(displays: displays)
         for display in displays {
             guard let surface = surfaces[display.id] else { continue }
+            surface.view.activity = activity
             surface.view.cursor = localPoint(cursor, display: display)
             surface.view.trail = trail.compactMap {
                 localPoint($0, display: display)
@@ -96,6 +138,7 @@ final class VirtualCursorOverlay: @unchecked Sendable {
                 screen: screen
             )
             let view = CursorView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            view.topInset = max(24, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
             view.wantsLayer = true
             view.layer?.backgroundColor = NSColor.clear.cgColor
             window.contentView = view

@@ -35,6 +35,10 @@ struct DesktopRevision: Equatable, Sendable {
             pointer: count
         )
     }
+
+    func followsSingleClick(from before: Self) -> Bool {
+        session == before.session && input == before.input && pointer == before.pointer &+ 1
+    }
 }
 
 struct ObservedDesktop: Equatable, Sendable {
@@ -88,11 +92,33 @@ struct ObservedDesktop: Equatable, Sendable {
 }
 
 extension ComputerController {
-    func currentDesktop(pointer: PointDTO?) async throws -> ObservedDesktop {
+    static func navigationHit(
+        _ point: PointDTO, app: ActiveApplicationDTO, primaryHeight: Double,
+        windowAt: (NSPoint) -> Int
+    ) -> Bool {
+        // AppKit hit testing excludes transparent, non-interactive surfaces
+        // (including the full-display Dock surface) and uses bottom-left coordinates.
+        guard let id = app.windowID, id > 0, app.windowSharingDisabled == false,
+              let frame = app.windowFrame, contains(frame, point) else { return false }
+        return windowAt(NSPoint(x: point.x, y: primaryHeight - point.y)) == Int(id)
+    }
+
+    func currentDesktop(pointer: PointDTO?, navigation: Bool = false) async throws -> ObservedDesktop {
         let app = try await MainActor.run {
             let windows = Self.onScreenWindows()
             if let pointer { try Self.validatePointer(pointer, windows: windows) }
-            return Self.applicationDTO(NSWorkspace.shared.frontmostApplication, windows: windows)
+            let app = Self.applicationDTO(NSWorkspace.shared.frontmostApplication, windows: windows)
+            if navigation {
+                guard let pointer, Self.navigationHit(
+                    pointer, app: app, primaryHeight: CGDisplayBounds(CGMainDisplayID()).height,
+                    windowAt: { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) }
+                ) else {
+                    throw VisualComputerUseError.invalidArgument(
+                        "Navigation requires an unobscured foreground window. No click sent. Call observe_screen."
+                    )
+                }
+            }
+            return app
         }
         return try ObservedDesktop(app: app, displays: displays(), revision: .current())
     }

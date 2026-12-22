@@ -90,6 +90,7 @@ struct ResponseMonitor {
         minimumMS: Int,
         rawFrame: () async throws -> CGImage,
         recognize: ((CGImage) async throws -> Bool)? = nil,
+        frameReady: () -> Bool = { true },
         validate: (CGImage) async throws -> Void = { _ in },
         perform: () async throws -> Void
     ) async throws -> (CGImage, VisualResponse) {
@@ -117,12 +118,13 @@ struct ResponseMonitor {
             )
         }
         return try await Self(baseline: baseline, minimumMS: minimumMS).poll(
-            isolation: isolation, rawFrame: rawFrame
+            isolation: isolation, frameReady: frameReady, rawFrame: rawFrame
         )
     }
 
     func poll(
         isolation: isolated (any Actor)? = #isolation,
+        frameReady: () -> Bool = { true },
         rawFrame: () async throws -> CGImage
     ) async throws -> (CGImage, VisualResponse) {
         var monitor = self
@@ -133,7 +135,7 @@ struct ResponseMonitor {
             let frame = try await rawFrame()
             let elapsed = start.duration(to: .now).components
             let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
-            if let outcome = try monitor.observe(ScreenSample(frame), elapsedMS: ms) {
+            if let outcome = try monitor.observe(ScreenSample(frame), elapsedMS: ms, frameReady: frameReady()) {
                 return (frame, outcome)
             }
             try await Task.sleep(for: .milliseconds(50))
@@ -144,7 +146,7 @@ struct ResponseMonitor {
     // A change requires a second, later sample to establish a quiet window.
     var firstDelayMS: Int { baseline == nil ? 0 : max(24, minimumMS - 100) }
 
-    mutating func observe(_ sample: ScreenSample, elapsedMS: Int) -> VisualResponse? {
+    mutating func observe(_ sample: ScreenSample, elapsedMS: Int, frameReady: Bool = true) -> VisualResponse? {
         count += 1
         let changed = baseline.map { sample.differs(from: $0) } ?? false
         // A gradual transition can cross the baseline threshold without a big
@@ -159,8 +161,10 @@ struct ResponseMonitor {
         let state: VisualResponse.State
         if baseline == nil && quiet && count >= 3 {
             state = .observedStable
-        } else if changed && quiet {
+        } else if changed && quiet && frameReady {
             state = .changedStable
+        } else if !frameReady && elapsedMS >= max(650, minimumMS + 100) {
+            state = .unstable
         } else if baseline != nil && !changed && quiet && elapsedMS >= max(650, minimumMS + 100) {
             state = .unchanged
         } else if elapsedMS >= max(1200, minimumMS + 350) || count >= 28 {
@@ -178,6 +182,7 @@ struct ClickTarget: Sendable {
     let display: DisplayDTO
     let cursor: PointDTO
     let processID: Int32?
+    let signature: NavigationSignature?
     private let bounds: CGRect
     private let sample: ScreenSample
 
@@ -195,6 +200,7 @@ struct ClickTarget: Sendable {
         ).integral
         guard let patch = frame.cropping(to: pixels) else { throw VisualComputerUseError.imageEncodingFailed }
         sample = try ScreenSample(patch, maxSide: 20)
+        signature = NavigationSignature(frame: frame, region: region, cursor: cursor)
     }
 
     func matches(_ current: Self) -> Bool {

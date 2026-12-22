@@ -52,12 +52,14 @@ enum VisualComputerUseMCPMain {
 
     private nonisolated static func runMCPServer() async {
         do {
-            let service = MCPService()
+            let indicator = await VirtualCursorOverlay()
+            let service = MCPService(controller: ComputerController(cursorOverlay: indicator), indicator: indicator)
             let server = await service.makeServer()
             let transport = StdioTransport()
             try await server.start(transport: transport)
             await server.waitUntilCompleted()
             await MainActor.run {
+                indicator.remove()
                 NSApp.terminate(nil)
             }
         } catch {
