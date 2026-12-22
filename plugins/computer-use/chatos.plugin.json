@@ -44,7 +44,7 @@
     "defaultPrompt": [
       "Call observe_screen before acting and treat the latest screenshot as the UI source of truth",
       "Use activate_application to bring the requested application forward instead of asking the user to switch it manually",
-      "Call move_mouse and visually verify the virtual cursor hotspot before every click",
+      "Use move_mouse and verify the hotspot for ordinary clicks. For reversible tabs and sidebars only, use a supported navigation_label or a listed navigation_target when offered",
       "Verify the fresh screenshot returned after every action before continuing"
     ],
     "brandColor": "#5965F2",

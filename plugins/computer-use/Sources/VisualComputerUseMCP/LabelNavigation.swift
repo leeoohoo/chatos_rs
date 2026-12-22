@@ -22,6 +22,7 @@ struct LabelNavigation: Sendable {
     private let created: ContinuousClock.Instant
     private let display: DisplayDTO
     private let region: RectDTO
+    private let windowFrame: RectDTO
     private let width: Int
     private let height: Int
     private let crop: CGRect
@@ -46,6 +47,7 @@ struct LabelNavigation: Sendable {
         id = metadata.observationID
         created = now
         display = metadata.selectedDisplay
+        windowFrame = window
         region = metadata.captureRegionGlobal
         width = frame.width
         height = frame.height
@@ -108,23 +110,59 @@ struct LabelNavigation: Sendable {
                             width: box.width * crop.width, height: box.height * crop.height)
         guard pixels.width >= 10, pixels.height >= 9, crop.insetBy(dx: 4, dy: 4).contains(pixels),
               !pixels.intersects(marker) else { throw Self.unavailable }
-        return PointDTO(x: region.x + pixels.midX * region.width / Double(width),
-                        y: region.y + pixels.midY * region.height / Double(height))
+        let point = PointDTO(x: region.x + pixels.midX * region.width / Double(width),
+                             y: region.y + pixels.midY * region.height / Double(height))
+        // Restrict shortcuts to a sidebar or top navigation area. A matching
+        // word in the document body is not a safe substitute for a tab.
+        guard ComputerController.contains(windowFrame, point),
+              point.x - windowFrame.x <= min(320, windowFrame.width * 0.35) ||
+              point.y - windowFrame.y <= min(200, windowFrame.height * 0.30) else {
+            throw Self.unavailable
+        }
+        return point
     }
 
     static func recognize(_ label: String, in patch: CGImage) async throws -> [Match] {
         guard labels.contains(label) else { throw unavailable }
         return try await RecognitionWorker.shared.read {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = label.utf8.allSatisfy { $0 < 128 } ? ["en-US"] : ["zh-Hans", "en-US"]
-            request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: patch).perform([request])
-            return (request.results ?? []).compactMap { observation -> Match? in
-                guard let candidate = observation.topCandidates(1).first,
-                      candidate.string.trimmingCharacters(in: .whitespacesAndNewlines) == label else { return nil }
-                return Match(box: observation.boundingBox, confidence: candidate.confidence)
-            }
+            let original = try scan(label, in: patch)
+            guard original.count == 1, let match = original.first,
+                  match.confidence >= 0.5, match.confidence < 0.90 else { return original }
+            // Some Retina fonts are recognized more reliably at a smaller size.
+            // A second pass may corroborate the original, never choose another target.
+            try Task.checkCancellation()
+            let height = match.box.height * Double(patch.height)
+            let scale = height >= 28 ? 0.5 : (height >= 20 ? 0.66 : 1.5)
+            let w = Int(Double(patch.width) * scale), h = Int(Double(patch.height) * scale)
+            guard w * h <= 4_194_304, let context = CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return [] }
+            context.interpolationQuality = .high
+            context.draw(patch, in: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let image = context.makeImage() else { return [] }
+            return corroborate(match, with: try scan(label, in: image))
+        }
+    }
+
+    static func corroborate(_ first: Match, with others: [Match]) -> [Match] {
+        guard others.count == 1, let second = others.first, second.confidence >= 0.90 else { return [] }
+        let overlap = first.box.intersection(second.box)
+        guard !overlap.isNull, overlap.width >= max(first.box.width, second.box.width) * 0.75,
+              overlap.height >= max(first.box.height, second.box.height) * 0.75 else { return [] }
+        return [Match(box: overlap, confidence: second.confidence)]
+    }
+
+    private static func scan(_ label: String, in patch: CGImage) throws -> [Match] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = label.utf8.allSatisfy { $0 < 128 } ? ["en-US"] : ["zh-Hans", "en-US"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: patch).perform([request])
+        return (request.results ?? []).compactMap { observation -> Match? in
+            guard let candidate = observation.topCandidates(1).first,
+                  candidate.string.trimmingCharacters(in: .whitespacesAndNewlines) == label else { return nil }
+            return Match(box: observation.boundingBox, confidence: candidate.confidence)
         }
     }
 }

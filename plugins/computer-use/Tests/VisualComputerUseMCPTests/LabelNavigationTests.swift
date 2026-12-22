@@ -96,11 +96,23 @@ private func fixture(_ label: String = "Plugins", changeAt: Int? = nil) throws -
     #expect(point == PointDTO(x: -680, y: -125))
     let weak = LabelNavigation.Match(box: match.box, confidence: 0.89)
     let clipped = LabelNavigation.Match(box: CGRect(x: 0, y: 0.5, width: 0.1, height: 0.1), confidence: 1)
-    for bad in [[], [match, match], [match, weak], [weak], [clipped]] {
+    let body = LabelNavigation.Match(box: CGRect(x: 0.5, y: 0.5, width: 0.1, height: 0.1), confidence: 1)
+    for bad in [[], [match, match], [match, weak], [weak], [clipped], [body]] {
         #expect(throws: VisualComputerUseError.self) { try reference.point(for: bad) }
     }
     let covered = try #require(LabelNavigation(metadata: metadata(cursor: .init(x: 240, y: 150)), frame: frame))
     #expect(throws: VisualComputerUseError.self) { try covered.point(for: [match]) }
+}
+
+@Test func secondScaleCannotSubstituteAnotherLabelOrResolveDuplicates() {
+    let box = CGRect(x: 0.10, y: 0.80, width: 0.12, height: 0.05)
+    let weak = LabelNavigation.Match(box: box, confidence: 0.5)
+    let strong = LabelNavigation.Match(box: box.offsetBy(dx: 0.005, dy: 0), confidence: 1)
+    let shifted = LabelNavigation.Match(box: box.offsetBy(dx: 0, dy: -0.05), confidence: 1)
+    #expect(LabelNavigation.corroborate(weak, with: [strong]).count == 1)
+    for matches in [[], [strong, weak], [strong, shifted], [weak], [shifted]] {
+        #expect(LabelNavigation.corroborate(weak, with: matches).isEmpty)
+    }
 }
 
 @Test func changedWindowDuringLabelRecognitionNeverPostsAClick() async throws {

@@ -7,11 +7,13 @@ metadata:
 
 # Visual observation and targeting
 
-Begin with a full-display `observe_screen` when the target, active display, or foreground app is uncertain. Once a stable work area is located, use the smallest useful global region while retaining enough surrounding UI to recognize the target and result.
+Begin with a full-display `observe_screen` when the target, active display, or foreground app is uncertain. Once a stable work area is located, keep both the target and the expected result in the crop. For example, include the sidebar and the page it opens. Reuse a clear action image directly. Re-observe if the image is missing, stale, insufficient, or the result is unconfirmed.
 
 The AI cursor is a blue-purple orbit reticle. Its cyan center is the only hotspot. Decorative rings, ticks, glow, trail, edge indicators, and the physical system pointer are not clickable locations.
 
 ## Coordinate workflow
+
+For reversible macOS navigation, check the pointer skill's locally verified label and repeat-visit options first. Use the following steps for ordinary targets.
 
 1. Read screenshot pixel dimensions and returned display bounds.
 2. Identify the target center in screenshot pixels.
