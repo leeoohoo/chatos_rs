@@ -59,7 +59,7 @@ enum VisualComputerUseMCPMain {
             try await server.start(transport: transport)
             await server.waitUntilCompleted()
             await MainActor.run {
-                indicator.remove()
+                indicator.endSession()
                 NSApp.terminate(nil)
             }
         } catch {

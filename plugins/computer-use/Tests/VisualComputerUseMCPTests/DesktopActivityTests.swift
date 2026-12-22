@@ -13,9 +13,40 @@ import Testing
     #expect(DesktopActivity.waiting.title(chinese: true) == "AI 等待中")
 }
 
+@Test func desktopStaysOccupiedBetweenCallsUntilSessionEnds() {
+    let start = ContinuousClock.now
+    var session = DesktopActivitySession()
+    #expect(session.activity(at: start) == nil)
+    session.begin(.observing)
+    #expect(session.activity(at: start) == .observing)
+    let waiting = session.finishTool(at: start)
+    #expect(waiting == start + .milliseconds(1200))
+    #expect(session.activity(at: waiting - .milliseconds(1)) == .observing)
+    for instant in [waiting, start + .seconds(30), start + .seconds(180)] {
+        #expect(session.activity(at: instant) == .waiting)
+    }
+    session.begin(.operating)
+    #expect(session.activity(at: start + .seconds(181)) == .operating)
+    session.end()
+    #expect(session.activity(at: start + .seconds(181)) == nil)
+}
+
+@Test func previousWaitingDeadlineCannotReplaceANewActionOrReviveAnEndedSession() {
+    let start = ContinuousClock.now
+    var session = DesktopActivitySession()
+    session.begin(.observing)
+    let first = session.finishTool(at: start)
+    session.begin(.operating)
+    #expect(session.activity(at: first) == .operating)
+    let second = session.finishTool(at: first)
+    session.end()
+    #expect(session.activity(at: second) == nil)
+}
+
 @Test func badgeRespectsMenuBarAndStepsAwayFromTheHotspot() {
     let bounds = CGRect(x: 0, y: 0, width: 1280, height: 800)
     let center = DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: .zero)
+    #expect(DesktopActivity.badgeFrame(in: bounds, topInset: 38, cursor: nil) == center)
     #expect(center.maxY < 800 - 38)
     #expect(center.midX == bounds.midX)
     for x in [center.minX, center.midX, center.maxX] {

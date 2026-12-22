@@ -87,7 +87,7 @@ actor MCPService {
                 result = Self.failure(error)
             }
         }
-        if activity != nil { await indicator?.finish() }
+        if activity != nil { await indicator?.finishTool() }
         let end = ContinuousClock.now
         let timed = Self.timedResult(result, previousEnd: previousCallEnd, start: start, end: end)
         previousCallEnd = end

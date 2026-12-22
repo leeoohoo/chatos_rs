@@ -3,8 +3,8 @@
 import Foundation
 
 @MainActor
-final class VirtualCursorOverlay: @unchecked Sendable {
-    private final class OverlayWindow: NSWindow {
+final class VirtualCursorOverlay: NSObject {
+    private final class OverlayWindow: NSPanel {
         override var canBecomeKey: Bool { false }
         override var canBecomeMain: Bool { false }
     }
@@ -21,8 +21,8 @@ final class VirtualCursorOverlay: @unchecked Sendable {
             super.draw(dirtyRect)
             guard let context = NSGraphicsContext.current?.cgContext else { return }
             Self.drawTrail(trail, in: context)
+            activity?.draw(in: bounds, topInset: topInset, cursor: cursor)
             if let cursor {
-                activity?.draw(in: bounds, topInset: topInset, cursor: cursor)
                 Self.drawPointer(at: cursor, in: context)
             }
         }
@@ -48,47 +48,67 @@ final class VirtualCursorOverlay: @unchecked Sendable {
     }
 
     private var surfaces: [UInt32: Surface] = [:]
-    private var activity: DesktopActivity?
-    private var dismissal: Task<Void, Never>?
+    private var session = DesktopActivitySession()
+    private var waitingTransition: Task<Void, Never>?
 
-    func begin(_ next: DesktopActivity) {
-        dismissal?.cancel()
-        dismissal = nil
-        updateActivity(next)
+    override init() {
+        super.init()
+        _ = NSApplication.shared
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(screensChanged(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
     }
 
-    func finish() {
-        dismissal?.cancel()
-        dismissal = Task { [weak self] in
+    func begin(_ next: DesktopActivity) {
+        waitingTransition?.cancel()
+        waitingTransition = nil
+        session.begin(next)
+        // Show the badge before the first capture or input, even without a reticle.
+        if surfaces.isEmpty { synchronizeSurfaces() }
+        refreshActivity()
+    }
+
+    func finishTool() {
+        waitingTransition?.cancel()
+        let deadline = session.finishTool()
+        waitingTransition = Task { [weak self] in
             do {
-                try await Task.sleep(for: .milliseconds(1200))
+                try await Task.sleep(until: deadline, clock: .continuous)
                 try Task.checkCancellation()
-                self?.updateActivity(.waiting)
-                try await Task.sleep(for: .milliseconds(28_800))
-                try Task.checkCancellation()
-                self?.remove()
+                self?.refreshActivity()
             } catch { /* A later action superseded this timer. */ }
         }
     }
 
-    func remove() {
-        dismissal?.cancel()
-        dismissal = nil
-        activity = nil
-        hide()
+    func endSession() {
+        waitingTransition?.cancel()
+        waitingTransition = nil
+        session.end()
+        for surface in surfaces.values { surface.window.close() }
+        surfaces.removeAll()
     }
 
-    private func updateActivity(_ next: DesktopActivity) {
-        guard activity != next else { return }
-        activity = next
+    private func refreshActivity(orderFront: Bool = false) {
+        guard let activity = session.activity() else { return }
         for surface in surfaces.values {
-            surface.view.activity = next
+            surface.view.activity = activity
             surface.view.needsDisplay = true
+            if orderFront || !surface.window.isVisible {
+                surface.view.displayIfNeeded()
+                surface.window.orderFrontRegardless()
+            }
         }
     }
 
-    init() {
-        _ = NSApplication.shared
+    @objc private func screensChanged(_ notification: Notification) {
+        guard session.activity() != nil else { return }
+        synchronizeSurfaces()
+        refreshActivity(orderFront: true)
     }
 
     func show(
@@ -96,10 +116,12 @@ final class VirtualCursorOverlay: @unchecked Sendable {
         trail: [PointDTO],
         displays: [DisplayDTO]
     ) {
-        synchronizeSurfaces(displays: displays)
+        if displays.contains(where: { surfaces[$0.id] == nil }) {
+            synchronizeSurfaces()
+            refreshActivity()
+        }
         for display in displays {
             guard let surface = surfaces[display.id] else { continue }
-            surface.view.activity = activity
             surface.view.cursor = localPoint(cursor, display: display)
             surface.view.trail = trail.compactMap {
                 localPoint($0, display: display)
@@ -110,53 +132,57 @@ final class VirtualCursorOverlay: @unchecked Sendable {
         }
     }
 
-    func hide() {
-        for surface in surfaces.values {
-            surface.window.orderOut(nil)
+    private func synchronizeSurfaces() {
+        var validIDs = Set<UInt32>()
+        for screen in NSScreen.screens {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            else { continue }
+            let id = number.uint32Value
+            validIDs.insert(id)
+            let surface = surfaces[id] ?? makeSurface(on: screen)
+            if surface.window.frame != screen.frame {
+                surface.window.setFrame(screen.frame, display: false)
+                surface.view.cursor = nil
+                surface.view.trail = []
+            }
+            surface.view.topInset = max(24, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+            surfaces[id] = surface
         }
-    }
-
-    private func synchronizeSurfaces(displays: [DisplayDTO]) {
-        let validIDs = Set(displays.map(\.id))
         for id in surfaces.keys where !validIDs.contains(id) {
             surfaces[id]?.window.close()
             surfaces.removeValue(forKey: id)
         }
+    }
 
-        for display in displays where surfaces[display.id] == nil {
-            guard let screen = NSScreen.screens.first(where: {
-                ($0.deviceDescription[
-                    NSDeviceDescriptionKey("NSScreenNumber")
-                ] as? NSNumber)?.uint32Value == display.id
-            }) else { continue }
-
-            let window = OverlayWindow(
-                contentRect: screen.frame,
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false,
-                screen: screen
-            )
-            let view = CursorView(frame: NSRect(origin: .zero, size: screen.frame.size))
-            view.topInset = max(24, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
-            view.wantsLayer = true
-            view.layer?.backgroundColor = NSColor.clear.cgColor
-            window.contentView = view
-            window.backgroundColor = .clear
-            window.isOpaque = false
-            window.hasShadow = false
-            window.ignoresMouseEvents = true
-            window.acceptsMouseMovedEvents = false
-            window.level = .screenSaver
-            window.collectionBehavior = [
-                .canJoinAllSpaces,
-                .fullScreenAuxiliary,
-                .stationary,
-                .ignoresCycle
-            ]
-            window.sharingType = .none
-            surfaces[display.id] = Surface(window: window, view: view)
-        }
+    private func makeSurface(on screen: NSScreen) -> Surface {
+        let window = OverlayWindow(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.animationBehavior = .none
+        let view = CursorView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.clear.cgColor
+        window.contentView = view
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.acceptsMouseMovedEvents = false
+        window.level = .screenSaver
+        window.collectionBehavior = [
+            .canJoinAllSpaces,
+            .canJoinAllApplications,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle
+        ]
+        window.sharingType = .none
+        return Surface(window: window, view: view)
     }
 
     private func localPoint(
