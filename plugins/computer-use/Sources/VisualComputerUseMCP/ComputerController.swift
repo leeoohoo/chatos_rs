@@ -257,18 +257,14 @@ actor ComputerController {
     }
 
     func displays() throws -> [DisplayDTO] {
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success else {
-            throw VisualComputerUseError.invalidArgument("Could not enumerate active displays.")
-        }
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        let result = ids.withUnsafeMutableBufferPointer { buffer in
-            CGGetActiveDisplayList(count, buffer.baseAddress, &count)
-        }
-        guard result == .success else {
-            throw VisualComputerUseError.invalidArgument("Could not enumerate active displays.")
-        }
-        return ids.prefix(Int(count)).map(Self.displayDTO)
+        try Self.activeDisplays()
+    }
+
+    func invalidateDisplayTargets() {
+        // Keep any pending receipt bound to its original display and region.
+        clickTarget = nil
+        virtualCursor = nil
+        virtualCursorTrail = []
     }
 
     func mousePosition() throws -> PointDTO {
@@ -303,13 +299,14 @@ actor ComputerController {
         let delay = action == nil ? settleMS : 0
         let overlapMS = min(delay, 250)
         try await wait(milliseconds: delay - overlapMS)
+        let readyDisplays = overlapMS == 0 ? try displays() : nil
         async let shareable = SCShareableContent.excludingDesktopWindows(
             false,
             onScreenWindowsOnly: true
         )
         try await wait(milliseconds: overlapMS)
         try Task.checkCancellation()
-        let allDisplays = try displays()
+        let allDisplays = try readyDisplays ?? displays()
         let cursor = try virtualCursorPosition(in: allDisplays)
         let selected: DisplayDTO
         if let displayID = pending?.display.id ?? options.displayID {
@@ -327,7 +324,7 @@ actor ComputerController {
         } else if let main = allDisplays.first(where: \.isMain) ?? allDisplays.first {
             selected = main
         } else {
-            throw VisualComputerUseError.invalidArgument("No active display is available.")
+            throw DisplayUnavailable.inactive
         }
 
         let captureRegion = pending?.region ?? options.region ?? selected.frame
@@ -390,7 +387,7 @@ actor ComputerController {
             throw VisualComputerUseError.screenCaptureFailed(selected.id)
         }
         guard let display = content.displays.first(where: { $0.displayID == selected.id }) else {
-            throw VisualComputerUseError.displayNotFound(selected.id)
+            throw DisplayUnavailable.captureNotReady
         }
         // Exclude our own overlay even on systems that ignore NSWindow.sharingType.
         let ownWindows = content.windows.filter {
@@ -689,6 +686,7 @@ actor ComputerController {
     func typeText(_ text: String) throws {
         clickTarget = nil
         try requireAccessibility()
+        _ = try displays()
         virtualCursorTrail = []
         for command in Self.textInputCommands(text) {
             switch command {
@@ -792,6 +790,7 @@ actor ComputerController {
     func pressKeys(_ keys: [String]) throws {
         clickTarget = nil
         try requireAccessibility()
+        _ = try displays()
         virtualCursorTrail = []
         let shortcut = try Keyboard.parseShortcut(keys)
         guard let down = CGEvent(
@@ -830,9 +829,7 @@ actor ComputerController {
             return physical
         }
         guard let display = allDisplays.first(where: \.isMain) ?? allDisplays.first else {
-            throw VisualComputerUseError.invalidArgument(
-                "No active display is available."
-            )
+            throw DisplayUnavailable.inactive
         }
         let center = PointDTO(
             x: display.frame.x + display.frame.width / 2,

@@ -50,6 +50,37 @@ actor MCPService {
         }
         busy = true
         defer { busy = false }
+        return try await withDisplayRecovery(tool: name) {
+            try await dispatch(name: name, arguments: arguments)
+        }
+    }
+
+    func withDisplayRecovery(
+        tool: String,
+        operation: () async throws -> CallTool.Result
+    ) async throws -> CallTool.Result {
+        // CoreGraphics and ScreenCaptureKit can become ready at different times
+        // on wake. Only a read-only observation may be run again.
+        var delays = [100, 300, 600].makeIterator()
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await operation()
+            } catch let error as DisplayUnavailable {
+                await invalidateObservation()
+                guard tool == "observe_screen", let delay = delays.next() else { throw error }
+                try await Task.sleep(for: .milliseconds(delay))
+            }
+        }
+    }
+
+    private func invalidateObservation() async {
+        observedProcessID = nil
+        needsObservation = true
+        await controller.invalidateDisplayTargets()
+    }
+
+    private func dispatch(name: String, arguments: [String: Value]) async throws -> CallTool.Result {
         if needsObservation && ["click", "scroll", "key_press", "type_text", "activate_application"].contains(name) {
             throw VisualComputerUseError.invalidArgument(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
@@ -64,6 +95,7 @@ actor MCPService {
         switch name {
         case "check_permissions":
             let value = await controller.permissions()
+            if value.displayStatus != "active" { await invalidateObservation() }
             return try Self.jsonResult(value)
 
         case "request_permissions":
@@ -73,6 +105,7 @@ actor MCPService {
                 screenRecording: screenRecording,
                 accessibility: accessibility
             )
+            if value.displayStatus != "active" { await invalidateObservation() }
             return try Self.jsonResult(value)
 
         case "observe_screen":
@@ -175,7 +208,7 @@ actor MCPService {
         Tool(
             name: "check_permissions",
             title: "Check macOS permissions",
-            description: "Check Screen Recording and Accessibility without prompting. Returns each permission's purpose, System Settings deep link, the exact app or executable macOS must authorize, whether a stable app-bundle identity is in use, and restart guidance.",
+            description: "Check Screen Recording, Accessibility and displayStatus without prompting. Returns each permission's purpose, System Settings deep link, the exact app or executable macOS must authorize, whether a stable app-bundle identity is in use, and restart guidance.",
             inputSchema: objectSchema(),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),

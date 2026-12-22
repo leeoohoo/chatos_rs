@@ -83,6 +83,20 @@ open "dist/Visual Computer Use.app" --args --onboarding
 
 在系统设置列表中添加或启用 `check_permissions.authorizationTarget` 返回的目标。屏幕录制授权后，macOS 通常需要重启或重新连接 MCP 才会应用到当前进程。
 
+### macOS 显示器诊断
+
+`check_permissions` 和 `--doctor` 的 `allGranted` 仅表示权限状态。另看 `displayStatus` 判断当前桌面是否可用。
+
+| displayStatus | 含义与处理 |
+| --- | --- |
+| `active` | 系统报告有活动显示器。用 `observe_screen` 确认当前画面。 |
+| `asleep` | 系统报告屏幕正在休眠。亮屏并按需解锁后重新观察。 |
+| `offline` | macOS 未列出在线显示器。检查显示器连接和桌面会话。 |
+| `inactive` | 检测到已连接的显示器，当前没有可绘制的桌面。等显示器切换完成后重新观察。 |
+| `enumeration_failed` | CoreGraphics 枚举失败。检查当前进程是否在图形桌面会话中运行。 |
+
+休眠期间插件不会模拟按键唤醒屏幕。若显示器或对应的抓屏服务尚未就绪，只有 `observe_screen` 会依次等待 100、300、600 ms 重新探测。检测到显示器不可用时会清除旧目标，保留待确认的回执。恢复后先用 `observe_screen` 核对新画面，再用 `move_mouse` 重新定位。不要重发结果未确认的操作。
+
 ## 接入 Codex
 
 官方 OpenAI 文档说明，本地 Codex 客户端支持 STDIO MCP，并共享 `config.toml` 配置。构建后运行：

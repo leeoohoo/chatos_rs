@@ -122,11 +122,20 @@ enum PermissionSupport {
 
         var guidance: [String] = []
         if allGranted {
-            guidance.append("权限已完整，可以进行截图和真实输入。")
+            guidance.append("屏幕录制和辅助功能已授权。")
         } else {
             guidance.append("调用 request_permissions 显示原生 macOS 权限引导窗口。")
             guidance.append("在系统设置中添加或启用：\(authorizationTargetURL.path)")
             guidance.append("授权屏幕录制后，macOS 可能要求重新连接或重启 MCP。")
+        }
+        let displayStatus: String
+        do {
+            _ = try ComputerController.activeDisplays()
+            displayStatus = "active"
+        } catch {
+            let reason = (error as? DisplayUnavailable) ?? .enumerationFailed
+            displayStatus = reason.rawValue
+            guidance.append(reason.localizedDescription)
         }
         if !runningFromAppBundle {
             guidance.append(
@@ -138,6 +147,7 @@ enum PermissionSupport {
             screenRecording: screenRecording,
             accessibility: accessibility,
             allGranted: allGranted,
+            displayStatus: displayStatus,
             missingPermissions: items.filter { !$0.granted }.map(\.kind),
             applicationName: applicationName,
             bundleIdentifier: Bundle.main.bundleIdentifier,

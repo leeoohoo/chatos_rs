@@ -48,6 +48,7 @@ struct PermissionDTO: Codable, Sendable, Equatable {
     let screenRecording: Bool
     let accessibility: Bool
     let allGranted: Bool
+    let displayStatus: String
     let missingPermissions: [String]
     let applicationName: String
     let bundleIdentifier: String?
