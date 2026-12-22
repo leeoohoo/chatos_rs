@@ -23,13 +23,18 @@ impl PostgresClientStorage {
         .await;
         let expired = Self::finish_write(&mut connection, result).await?;
         drop(connection);
-        cleanup_expired_blobs(&self.hook_output_root, &expired).await;
+        self.cleanup_expired_blobs(&expired).await;
         let retained: Vec<String> =
             sqlx::query_scalar("SELECT storage_ref FROM local_hook_output_blobs")
                 .fetch_all(&self.pool)
                 .await
                 .db()?;
-        cleanup_unreferenced_output_files(self.hook_output_root.clone(), retained).await
+        cleanup_unreferenced_output_files(
+            self.hook_output_root.clone(),
+            self.hook_output_prefix.clone(),
+            retained,
+        )
+        .await
     }
 }
 

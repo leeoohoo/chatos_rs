@@ -55,7 +55,9 @@ extension NativeLocalConnectorService {
             }
             let relative = parts.dropFirst(2).joined(separator: "/")
             guard let workspace = state.workspaces.first(where: { $0.id == workspaceID }) else {
-                return try resolveReauthorizedProjectPath(relativePath: relative)
+                // A bare URI carries no proof of the original directory. The project
+                // service can issue a new URI after verifying its persisted binding.
+                throw NativeConnectorError.workspaceUnavailable
             }
             let filesystem = NativeWorkspaceFilesystem(workspace: workspace)
             let absoluteURL = try filesystem.resolveExistingURL(relative.isEmpty ? "." : relative)
@@ -87,36 +89,14 @@ extension NativeLocalConnectorService {
         )
     }
 
-    /// Recovers a client-owned project after Local Connector re-pairing replaced the
-    /// workspace grant ID. Every candidate is resolved through a current grant and an
-    /// existing directory. Distinct physical matches fail closed instead of guessing.
-    func resolveReauthorizedProjectPath(relativePath: String) throws -> NativeResolvedProjectPath {
-        guard let deviceID = state.deviceID else { throw NativeConnectorError.workspaceUnavailable }
-        var candidatesByPath: [String: [NativeResolvedProjectPath]] = [:]
-        for workspace in state.workspaces where
-            URL(fileURLWithPath: workspace.absoluteRoot).standardizedFileURL.resolvingSymlinksInPath().path == "/" {
-            let filesystem = NativeWorkspaceFilesystem(workspace: workspace)
-            guard let url = try? filesystem.resolveExistingURL(relativePath.isEmpty ? "." : relativePath),
-                  (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-                continue
-            }
-            let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
-            let prefix = "local://connector/\(deviceID)/\(workspace.id)"
-            candidatesByPath[canonical.path, default: []].append(.init(
-                workspace: workspace,
-                relativePath: relativePath.isEmpty ? "." : relativePath,
-                absoluteURL: canonical,
-                logicalPrefix: prefix
-            ))
-        }
-        guard candidatesByPath.count == 1, let matches = candidatesByPath.values.first else {
-            throw NativeConnectorError.workspaceUnavailable
-        }
-        return matches.sorted {
-            if $0.workspace.absoluteRoot.count != $1.workspace.absoluteRoot.count {
-                return $0.workspace.absoluteRoot.count > $1.workspace.absoluteRoot.count
-            }
-            return $0.workspace.id < $1.workspace.id
-        }[0]
+    func reauthorizedRootWorkspace(
+        ownerUserID: String, relativePath: String, expectedIdentity: String
+    ) throws -> LocalConnectorWorkspace {
+        guard try localProjectDeviceID(ownerUserID: ownerUserID) != nil, !relativePath.isEmpty,
+              let workspace = state.workspaces.filter({ $0.absoluteRoot == "/" }).min(by: { $0.id < $1.id }),
+              let url = try? NativeWorkspaceFilesystem(workspace: workspace).resolveExistingURL(relativePath),
+              RootProjectIdentity(workspaceRoot: workspace.absoluteRoot, directory: url)?.digest == expectedIdentity
+        else { throw NativeConnectorError.workspaceUnavailable }
+        return workspace
     }
 }

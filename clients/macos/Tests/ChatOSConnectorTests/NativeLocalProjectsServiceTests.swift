@@ -357,30 +357,25 @@ final class NativeLocalProjectsServiceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: context.root.appendingPathComponent("repo").path))
     }
 
-    func testRetiredWorkspaceIDRebindsThroughCurrentAuthorizationAndUpdatesRegistry() async throws {
+    func testRetiredWorkspaceWithoutOriginalDirectoryProofRequiresConfirmation() async throws {
         let context = try context()
         defer { try? FileManager.default.removeItem(at: context.root) }
         let registry = try await context.service.registry()
         let relativeRoot = context.root.appendingPathComponent("repo").path.dropFirst().description
         let record = try await registry.create(
             ownerUserID: "alice",
-            draft: .init(name: "Rebound", workspaceID: "retired-workspace", relativeRoot: relativeRoot)
+            draft: .init(name: "Unverified", workspaceID: "retired-workspace", relativeRoot: relativeRoot)
         )
-
-        let resolved = try await context.connector.resolveProjectPath(
-            "local://connector/device/retired-workspace/\(relativeRoot)"
-        )
-        XCTAssertEqual(resolved.workspace.id, "root-ws")
-        XCTAssertEqual(resolved.absoluteURL.path, context.root.appendingPathComponent("repo").path)
+        do {
+            _ = try await context.connector.resolveProjectPath(
+                "local://connector/device/retired-workspace/\(relativeRoot)"
+            )
+            XCTFail("Stale URI was resolved without a verified project")
+        } catch { XCTAssertEqual(error as? NativeConnectorError, .workspaceUnavailable) }
 
         try await context.service.repairRootWorkspaceBindings(ownerUserID: "alice")
-        let snapshot = try await context.service.projectContext(ownerUserID: "alice", projectID: record.id)
-        XCTAssertEqual(snapshot.executionTarget.workspaceId, "root-ws")
-        XCTAssertEqual(snapshot.executionTarget.relativeRoot, relativeRoot)
-        XCTAssertEqual(snapshot.projectRevision, 2)
-        let repaired = try await registry.get(ownerUserID: "alice", id: record.id)
-        XCTAssertEqual(repaired?.draft.workspaceID, "root-ws")
-        XCTAssertEqual(repaired?.revision, 2)
+        let unchanged = try await registry.get(ownerUserID: "alice", id: record.id)
+        XCTAssertEqual(unchanged, record)
     }
 
     func testRetiredWorkspaceIDDoesNotGuessThroughProjectSpecificWorkspaces() async throws {

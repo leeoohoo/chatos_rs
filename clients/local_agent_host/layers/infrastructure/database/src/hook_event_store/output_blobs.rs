@@ -7,6 +7,7 @@ struct PreparedOutputBlob {
 
 async fn prepare_output_blobs(
     root: std::path::PathBuf,
+    prefix: String,
     invocation_id: String,
     attempt: u32,
     completion: LocalHookInvocationCompletion,
@@ -26,8 +27,8 @@ async fn prepare_output_blobs(
                         ClientStorageError::InvalidState("Hook output expiry overflow".to_string())
                     })?;
             let blob_id = hook_output_blob_id(&invocation_id, attempt, stream, spill.as_bytes());
-            let storage_ref = format!("{blob_id}.hook-output");
-            let path = safe_output_path(&root, &storage_ref)?;
+            let storage_ref = format!("{prefix}{blob_id}.hook-output");
+            let path = owned_output_path(&root, &prefix, &storage_ref)?;
             let created = write_output_file(&path, spill.as_bytes())?;
             prepared.push(PreparedOutputBlob {
                 record: LocalHookOutputBlobRecord {
@@ -66,11 +67,17 @@ fn hook_output_blob_id(invocation_id: &str, attempt: u32, stream: &str, bytes: &
     format!("{:x}", digest.finalize())
 }
 
-fn safe_output_path(
+// Legacy names remain readable through their original storage_ref, but a
+// reference in one database cannot prove exclusive ownership of a shared file.
+fn owned_output_path(
     root: &Path,
+    prefix: &str,
     storage_ref: &str,
 ) -> Result<std::path::PathBuf, ClientStorageError> {
-    let Some(blob_id) = storage_ref.strip_suffix(".hook-output") else {
+    let Some(blob_id) = storage_ref
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(".hook-output"))
+    else {
         return Err(ClientStorageError::InvalidState(
             "invalid Hook output storage reference".to_string(),
         ));
@@ -123,17 +130,23 @@ async fn cleanup_created_blobs(prepared: &[PreparedOutputBlob]) {
     }
 }
 
-async fn cleanup_expired_blobs(root: &Path, storage_refs: &[String]) {
-    for storage_ref in storage_refs {
-        let Ok(path) = safe_output_path(root, storage_ref) else {
-            continue;
-        };
-        let _ = tokio::fs::remove_file(path).await;
+impl PostgresClientStorage {
+    async fn cleanup_expired_blobs(&self, storage_refs: &[String]) {
+        for storage_ref in storage_refs {
+            if let Ok(path) = owned_output_path(
+                &self.hook_output_root,
+                &self.hook_output_prefix,
+                storage_ref,
+            ) {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
     }
 }
 
 async fn cleanup_unreferenced_output_files(
     root: std::path::PathBuf,
+    prefix: String,
     retained: Vec<String>,
 ) -> Result<(), ClientStorageError> {
     tokio::task::spawn_blocking(move || {
@@ -145,12 +158,22 @@ async fn cleanup_unreferenced_output_files(
             let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
                 continue;
             };
-            if retained.contains(&name) || safe_output_path(&root, &name).is_err() {
+            if retained.contains(&name) || owned_output_path(&root, &prefix, &name).is_err() {
                 continue;
             }
-            let metadata =
-                std::fs::symlink_metadata(entry.path()).map_err(ClientStorageError::database)?;
-            if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+            // A writer creates its file before committing the reference. An
+            // overlapping startup must not sweep that file as an orphan.
+            let metadata = match std::fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(ClientStorageError::database(error)),
+            };
+            let old_enough = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age.as_millis() >= OUTPUT_RETENTION_MS as u128);
+            if metadata.file_type().is_file() && old_enough {
                 let _ = std::fs::remove_file(entry.path());
             }
         }

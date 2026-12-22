@@ -358,6 +358,7 @@ impl LocalHookEventStore for PostgresClientStorage {
         validate_completion(completion)?;
         let prepared_blobs = prepare_output_blobs(
             self.hook_output_root.clone(),
+            self.hook_output_prefix.clone(),
             invocation_id.to_string(),
             expected_attempt,
             completion.clone(),
@@ -460,7 +461,7 @@ impl LocalHookEventStore for PostgresClientStorage {
         if result.is_err() || !blobs_committed {
             cleanup_created_blobs(&prepared_blobs).await;
         } else {
-            cleanup_expired_blobs(&self.hook_output_root, &expired_storage_refs).await;
+            self.cleanup_expired_blobs(&expired_storage_refs).await;
         }
         result
     }

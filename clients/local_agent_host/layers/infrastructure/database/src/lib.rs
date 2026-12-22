@@ -128,6 +128,7 @@ pub struct PostgresClientStorage {
     pub(crate) artifact_root: std::path::PathBuf,
     pub(crate) artifact_staging_root: std::path::PathBuf,
     pub(crate) hook_output_root: std::path::PathBuf,
+    hook_output_prefix: String,
     pub(crate) memory_outbox_activity: watch::Sender<u64>,
     _temporary_root: Option<std::sync::Arc<tempfile::TempDir>>,
     isolated_project_terminals: bool,
@@ -272,6 +273,28 @@ impl PostgresClientStorage {
                 "unsupported Host database version {version}"
             )));
         }
+        // An artifact directory can survive a cluster replacement and can also be
+        // shared with SQLite or a different schema. Keep ownership in PostgreSQL,
+        // independently of the path-derived schema name. The startup lock above
+        // serializes installation for both fresh and existing v1 stores.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS local_hook_output_namespace (
+                singleton BOOLEAN PRIMARY KEY CHECK (singleton),
+                namespace UUID NOT NULL DEFAULT gen_random_uuid()
+            )",
+        )
+        .execute(&mut *tx)
+        .await
+        .db()?;
+        sqlx::query("INSERT INTO local_hook_output_namespace(singleton) VALUES (true) ON CONFLICT DO NOTHING")
+            .execute(&mut *tx)
+            .await
+            .db()?;
+        let namespace: String =
+            sqlx::query_scalar("SELECT namespace::text FROM local_hook_output_namespace")
+                .fetch_one(&mut *tx)
+                .await
+                .db()?;
         tx.commit().await.db()?;
         let artifact_root = path.with_extension("artifacts");
         let artifact_staging_root = path.with_extension("artifact-staging");
@@ -290,6 +313,7 @@ impl PostgresClientStorage {
             artifact_root,
             artifact_staging_root,
             hook_output_root,
+            hook_output_prefix: format!("pg-{namespace}-"),
             memory_outbox_activity: watch::channel(0).0,
             _temporary_root: temporary_root,
             isolated_project_terminals: false,

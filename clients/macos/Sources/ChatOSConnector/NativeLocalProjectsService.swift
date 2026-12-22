@@ -106,7 +106,9 @@ public actor NativeLocalProjectsService:
                     ownerUserID: ownerUserID,
                     projectID: record.id
                 )
-            } catch NativeConnectorError.workspaceUnavailable {
+            } catch NativeConnectorError.workspaceUnavailable, NativeWorkspaceFilesystemError.notFound,
+                    NativeWorkspaceFilesystemError.notDirectory {
+                // A missing or disconnected project must not block repair of other projects.
                 continue
             } catch ProjectRegistryError.revisionConflict, ProjectRegistryError.duplicateDirectory {
                 continue
@@ -117,7 +119,9 @@ public actor NativeLocalProjectsService:
     public func create(ownerUserID: String, draft: LocalProjectDraft) async throws -> WorkspaceProject {
         let binding = try await connector.projectDirectoryWithAliases(ownerUserID: ownerUserID, draft: draft)
         try Task.checkCancellation()
-        let record = try await registry().create(ownerUserID: ownerUserID, draft: draft, aliases: binding.aliases)
+        let record = try await registry().create(
+            ownerUserID: ownerUserID, draft: draft, aliases: binding.aliases, rootIdentity: binding.rootIdentity
+        )
         // Do not turn a successful write into an apparent failure if pairing changes after commit.
         let deviceID = try? await connector.localProjectDeviceID(ownerUserID: ownerUserID)
         return WorkspaceProject(id: record.id, name: draft.name,
@@ -331,31 +335,23 @@ public actor NativeLocalProjectsService:
               record.status == .active else {
             throw ProjectRegistryError.notFound
         }
+        let binding: ProjectDirectoryBinding
         do {
-            _ = try await connector.validateLocalProjectDirectory(
-                ownerUserID: ownerUserID,
-                draft: record.draft
-            )
-            return record
+            binding = try await connector.validateLocalProjectDirectory(ownerUserID: ownerUserID, draft: record.draft)
         } catch NativeConnectorError.workspaceUnavailable {
-            _ = try await connector.localProjectDeviceID(ownerUserID: ownerUserID)
-            let resolved = try await connector.resolveReauthorizedProjectPath(
-                relativePath: record.draft.relativeRoot
+            guard let identity = try await registry.rootIdentity(for: record) else {
+                throw NativeConnectorError.workspaceUnavailable
+            }
+            let workspace = try await connector.reauthorizedRootWorkspace(
+                ownerUserID: ownerUserID, relativePath: record.draft.relativeRoot, expectedIdentity: identity
             )
-            let draft = LocalProjectDraft(
-                name: record.draft.name,
-                description: record.draft.description,
-                workspaceID: resolved.workspace.id,
-                relativeRoot: resolved.relativePath == "." ? "" : resolved.relativePath
-            )
-            return try await registry.update(
-                ownerUserID: ownerUserID,
-                id: projectID,
-                expectedRevision: record.revision,
-                draft: draft,
-                status: record.status
-            )
+            return try await registry.rebindRootProject(record, to: workspace.id, expectedIdentity: identity)
         }
+        // Older registrations may acquire proof only while their original grant is still valid.
+        if let identity = await connector.rootProjectIdentity(for: binding) {
+            try await registry.rememberRootIdentity(identity, for: record)
+        }
+        return record
     }
 
     private static func safeProjectDirectoryName(_ name: String) -> String {
@@ -428,7 +424,7 @@ extension NativeLocalConnectorService {
 
     func projectDirectoryWithAliases(
         ownerUserID: String, draft: LocalProjectDraft
-    ) throws -> (absolutePath: String, aliases: [String: String]) {
+    ) throws -> (absolutePath: String, aliases: [String: String], rootIdentity: RootProjectIdentity?) {
         let binding = try validateLocalProjectDirectory(ownerUserID: ownerUserID, draft: draft)
         var aliases: [String: String] = [:]
         let url = URL(fileURLWithPath: binding.absolutePath, isDirectory: true)
@@ -437,7 +433,17 @@ extension NativeLocalConnectorService {
             let root = path == "." ? "" : path
             if workspace.id != draft.workspaceID || root != draft.relativeRoot { aliases[workspace.id] = root }
         }
-        return (binding.absolutePath, aliases)
+        return (binding.absolutePath, aliases, rootProjectIdentity(for: binding))
+    }
+
+    func rootProjectIdentity(for binding: ProjectDirectoryBinding) -> RootProjectIdentity? {
+        guard !binding.relativeRoot.isEmpty,
+              let workspace = state.workspaces.first(where: {
+                  $0.id == binding.workspaceID && $0.fingerprint == binding.workspaceFingerprint
+              }) else { return nil }
+        return RootProjectIdentity(
+            workspaceRoot: workspace.absoluteRoot, directory: URL(fileURLWithPath: binding.absolutePath)
+        )
     }
 
     func validateLocalProjectDirectory(ownerUserID: String, draft: LocalProjectDraft) throws -> ProjectDirectoryBinding {

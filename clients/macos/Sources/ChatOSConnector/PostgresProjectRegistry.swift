@@ -10,6 +10,18 @@ public actor PostgresProjectRegistry: ProjectRegistry {
         do {
             database = try DesktopPostgres(at: databaseURL, component: "projects",
                 schema: ProjectRegistryValidation.schema())
+            // Mac-only evidence, including for v1 registries shared with older clients.
+            let store = database
+            _ = try store.transaction {
+                try store.run("""
+                    CREATE TABLE IF NOT EXISTS local_project_root_identities (
+                        owner_user_id TEXT NOT NULL, project_id TEXT NOT NULL, digest TEXT NOT NULL,
+                        PRIMARY KEY(owner_user_id, project_id),
+                        FOREIGN KEY(owner_user_id, project_id) REFERENCES local_project_records(owner_user_id, id)
+                            ON DELETE CASCADE
+                    )
+                    """)
+            }
         } catch {
             throw ProjectRegistryError.storage(error.localizedDescription)
         }
@@ -54,7 +66,9 @@ public actor PostgresProjectRegistry: ProjectRegistry {
         try create(ownerUserID: ownerUserID, draft: draft, aliases: [:])
     }
 
-    func create(ownerUserID: String, draft: LocalProjectDraft, aliases: [String: String]) throws -> LocalProjectRecord {
+    func create(
+        ownerUserID: String, draft: LocalProjectDraft, aliases: [String: String], rootIdentity: RootProjectIdentity? = nil
+    ) throws -> LocalProjectRecord {
         let now = Self.now()
         let record = LocalProjectRecord(
             id: UUID().uuidString.lowercased(), ownerUserID: ownerUserID, draft: draft,
@@ -70,6 +84,7 @@ public actor PostgresProjectRegistry: ProjectRegistry {
                 guard exists.isEmpty else { throw ProjectRegistryError.duplicateDirectory }
             }
             try insert(record)
+            if let rootIdentity { try insertIdentity(rootIdentity.digest, for: record) }
             return record
         }
     }
@@ -78,10 +93,54 @@ public actor PostgresProjectRegistry: ProjectRegistry {
         ownerUserID: String, id: String, expectedRevision: Int64,
         draft: LocalProjectDraft, status: LocalProjectStatus
     ) throws -> LocalProjectRecord {
+        try update(ownerUserID: ownerUserID, id: id, expectedRevision: expectedRevision, draft: draft,
+                   status: status, verifiedRootIdentity: nil)
+    }
+
+    func rootIdentity(for record: LocalProjectRecord) throws -> String? {
+        try query("""
+            SELECT digest FROM local_project_root_identities WHERE owner_user_id = ? AND project_id = ?
+            """, [.text(record.ownerUserID), .text(record.id)]) { $0.text(0) }.first ?? nil
+    }
+
+    private func insertIdentity(_ digest: String, for record: LocalProjectRecord) throws {
+        try execute("""
+            INSERT INTO local_project_root_identities (owner_user_id, project_id, digest)
+            SELECT owner_user_id, id, ? FROM local_project_records
+            WHERE owner_user_id = ? AND id = ? AND revision = ? AND status = 'active'
+            ON CONFLICT DO NOTHING
+            """, [.text(digest), .text(record.ownerUserID), .text(record.id), .integer(record.revision)])
+    }
+
+    func rememberRootIdentity(_ identity: RootProjectIdentity, for record: LocalProjectRecord) throws {
+        guard try rootIdentity(for: record) == nil else { return }
+        try transaction { try insertIdentity(identity.digest, for: record) }
+    }
+
+    func rebindRootProject(
+        _ record: LocalProjectRecord, to workspaceID: String, expectedIdentity: String
+    ) throws -> LocalProjectRecord {
+        let draft = LocalProjectDraft(name: record.draft.name, description: record.draft.description,
+                                      workspaceID: workspaceID, relativeRoot: record.draft.relativeRoot)
+        return try update(ownerUserID: record.ownerUserID, id: record.id, expectedRevision: record.revision,
+                          draft: draft, status: .active, verifiedRootIdentity: expectedIdentity)
+    }
+
+    private func update(
+        ownerUserID: String, id: String, expectedRevision: Int64,
+        draft: LocalProjectDraft, status: LocalProjectStatus, verifiedRootIdentity: String?
+    ) throws -> LocalProjectRecord {
         try transaction {
             guard let old = try get(ownerUserID: ownerUserID, id: id) else { throw ProjectRegistryError.notFound }
             guard old.revision == expectedRevision else { throw ProjectRegistryError.revisionConflict }
             guard old.status != .removed else { throw ProjectRegistryError.removed }
+            if let verifiedRootIdentity {
+                guard old.status == .active, !draft.relativeRoot.isEmpty, old.draft.relativeRoot == draft.relativeRoot,
+                      try rootIdentity(for: old) == verifiedRootIdentity else { throw ProjectRegistryError.revisionConflict }
+            } else if status == .removed || old.draft.workspaceID != draft.workspaceID || old.draft.relativeRoot != draft.relativeRoot {
+                try execute("DELETE FROM local_project_root_identities WHERE owner_user_id = ? AND project_id = ?",
+                            [.text(ownerUserID), .text(id)])
+            }
             let record = LocalProjectRecord(
                 id: id, ownerUserID: ownerUserID, draft: draft, revision: old.revision + 1,
                 status: status, createdAtUnixMs: old.createdAtUnixMs,
