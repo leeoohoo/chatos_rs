@@ -34,6 +34,8 @@ extension NativePluginRuntimeTests {
         #expect(permittedProfile.contains("com.apple.coreservices.launchservicesd"))
         #expect(permittedProfile.contains("com.apple.dock.fullscreen"))
         #expect(permittedProfile.contains("com.apple.replayd"))
+        #expect(permittedProfile.contains("(global-name \"com.apple.mediaanalysisd.service.public\")"))
+        #expect(!permittedProfile.contains("(allow network-outbound"))
         #expect(permittedProfile.contains("IOSurfaceRootUserClient"))
         #expect(!permittedProfile.contains("IOGPUDeviceUserClient"))
         #expect(permittedProfile.contains("com[.]apple[.]pasteboard"))
@@ -47,8 +49,15 @@ extension NativePluginRuntimeTests {
         #expect(!deniedProfile.contains("(allow user-preference-read)"))
         #expect(!deniedProfile.contains("com.apple.CARenderServer"))
         #expect(!deniedProfile.contains("com.apple.replayd"))
+        #expect(!deniedProfile.contains("com.apple.mediaanalysisd"))
         #expect(!deniedProfile.contains("IOSurfaceRootUserClient"))
         #expect(!deniedProfile.contains("com[.]apple[.]pasteboard"))
+
+        for permission in ["computer.accessibility", "computer.screen-recording"] {
+            denied.permissionSnapshot = ["process.spawn", permission]
+            let profile = try #require(NativePluginSandboxProfile.arguments(for: denied).dropFirst().first)
+            #expect(!profile.contains("com.apple.mediaanalysisd"))
+        }
     }
 
     @Test("developer analysis sandbox access requires explicit manifest permissions")

@@ -307,6 +307,11 @@ enum NativePluginSandboxProfile {
         if hasComputerPermission {
             rules.append("(allow mach-lookup (global-name \"com.apple.tccd\") (global-name \"com.apple.tccd.system\") (global-name \"com.apple.windowserver.active\") (global-name \"com.apple.WindowServer\") (global-name \"com.apple.CARenderServer\") (global-name \"com.apple.coreservices.launchservicesd\") (global-name \"com.apple.dock.fullscreen\") (global-name \"com.apple.replayd\") (global-name-regex #\"^com[.]apple[.]pasteboard[.][0-9]+$\") (global-name-regex #\"^com[.]apple[.]distributed_notifications.*$\"))")
         }
+        if launch.permissionSnapshot.contains("computer.control") {
+            // VisionKit sends the selected screenshot crop to the local text
+            // analysis service. No network access or general GPU access is needed.
+            rules.append("(allow mach-lookup (global-name \"com.apple.mediaanalysisd.service.public\"))")
+        }
         if launch.managedBrowserAccess {
             // Chromium's macOS process singleton always places its Unix socket in
             // DARWIN_USER_TEMP_DIR, even when TMPDIR and --user-data-dir point at

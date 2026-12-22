@@ -2,9 +2,13 @@
 import Foundation
 import os
 import Vision
+import VisionKit
 
 /// Local, literal receipt recognition. Never expose the OCR transcript to the model.
 struct TextExpectation: Sendable {
+    // Lazily created on the first receipt check. VisionKit can reuse macOS's
+    // local analysis service across short-lived MCP processes.
+    private static let analyzer = ImageAnalyzer()
     private let line: String
 
     init(_ text: String) throws {
@@ -21,21 +25,43 @@ struct TextExpectation: Sendable {
 
     func matches(_ candidate: String) -> Bool { Self.normalize(candidate) == line }
 
-    func isVisible(in image: CGImage) async throws -> Bool {
-        try await RecognitionWorker.shared.read { try recognize(image) }
+    func matchesTranscript(_ transcript: String) -> Bool {
+        transcript.split(whereSeparator: \.isNewline).contains { matches(String($0)) }
     }
 
-    func recognize(_ image: CGImage) throws -> Bool {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        let chinese = line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
-        request.recognitionLanguages = chinese ? ["zh-Hans", "en-US"] : ["en-US"]
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        return request.results?.contains { observation in
-            guard let candidate = observation.topCandidates(1).first else { return false }
-            return matches(candidate.string)
-        } == true
+    func isVisible(in image: CGImage) async throws -> Bool {
+        try await RecognitionWorker.shared.read {
+            let chinese = line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
+            let languages = chinese ? ["zh-Hans", "en-US"] : ["en-US"]
+            guard ImageAnalyzer.isSupported,
+                  ImageAnalyzer.supportedTextRecognitionLanguages.contains(languages[0]) else {
+                return try await recognizeWithVision(image, languages: languages)
+            }
+            var configuration = ImageAnalyzer.Configuration([.text])
+            configuration.locales = languages
+            let result = try await Self.analyzer.analyze(image, orientation: .up, configuration: configuration)
+            return matchesTranscript(result.transcript)
+        }
+    }
+
+    // Preserve the existing recognizer on systems without Live Text support.
+    // A failed service call must stop the action, never count as an absent line.
+    private func recognizeWithVision(_ image: CGImage, languages: [String]) async throws -> Bool {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    let request = VNRecognizeTextRequest()
+                    request.recognitionLevel = .accurate
+                    request.recognitionLanguages = languages
+                    request.usesLanguageCorrection = false
+                    try VNImageRequestHandler(cgImage: image).perform([request])
+                    return request.results?.contains { observation in
+                        guard let candidate = observation.topCandidates(1).first else { return false }
+                        return matches(candidate.string)
+                    } == true
+                })
+            }
+        }
     }
 }
 
@@ -45,7 +71,7 @@ final class RecognitionWorker: Sendable {
     static let shared = RecognitionWorker()
     private let busy = OSAllocatedUnfairLock(initialState: false)
 
-    func read(timeoutMS: Int = 1500, operation: @escaping @Sendable () throws -> Bool) async throws -> Bool {
+    func read(timeoutMS: Int = 1500, operation: @escaping @Sendable () async throws -> Bool) async throws -> Bool {
         try Task.checkCancellation()
         let available = busy.withLock { inUse in
             guard !inUse else { return false }
@@ -56,12 +82,13 @@ final class RecognitionWorker: Sendable {
             throw VisualComputerUseError.invalidArgument("Local recognition is still starting.")
         }
         let (results, completion) = AsyncStream<Bool>.makeStream()
-        DispatchQueue.global(qos: .userInitiated).async { [busy] in
-            let value = try? operation()
+        let work = Task.detached(priority: .userInitiated) { [busy] in
+            let value = try? await operation()
             busy.withLock { $0 = false }
             if let value { completion.yield(value) }
             completion.finish()
         }
+        defer { work.cancel() }
         DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMS)) {
             completion.finish()
         }

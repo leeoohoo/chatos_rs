@@ -26,6 +26,10 @@ private func receiptFrame(_ label: String) throws -> CGImage {
     #expect(line.matches(" 提交成功 "))
     #expect(!line.matches("未提交成功"))
     #expect(!line.matches("提交成功了吗"))
+    #expect(line.matchesTranscript("表单\r\n提交成功\n返回"))
+    #expect(!line.matchesTranscript("表单\n未提交成功\n返回"))
+    #expect(!line.matchesTranscript("提交\n成功"))
+    #expect(!line.matchesTranscript(""))
     #expect(try TextExpectation("Order accepted").matches("Order   accepted"))
     for invalid in ["", "  ", "a", "abc\ndef", String(repeating: "a", count: 129)] {
         #expect(throws: VisualComputerUseError.self) { try TextExpectation(invalid) }
@@ -96,13 +100,18 @@ private func receiptFrame(_ label: String) throws -> CGImage {
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["COMPUTER_USE_TEST_VISION"] == "1"))
-func recognizeSyntheticReceiptWithVision() async throws {
+func recognizeSyntheticReceiptsWithoutPrewarming() async throws {
     let line = try TextExpectation("Order accepted")
-    #expect(try !line.recognize(receiptFrame("Loading")))
+    // The first request must pass through the production deadline too.
+    let started = ContinuousClock.now
     #expect(try await line.isVisible(in: receiptFrame("Order accepted")))
+    print("First English receipt: \(started.duration(to: .now))")
+    #expect(try await !line.isVisible(in: receiptFrame("Loading")))
     let chinese = try TextExpectation("提交成功")
-    #expect(try chinese.recognize(receiptFrame("提交成功")))
+    let switched = ContinuousClock.now
     #expect(try await chinese.isVisible(in: receiptFrame("提交成功")))
+    print("First Chinese receipt: \(switched.duration(to: .now))")
+    #expect(try await !chinese.isVisible(in: receiptFrame("未提交成功")))
 
     let before = try receiptFrame("Submit")
     let loading = try receiptFrame("Loading")
@@ -122,7 +131,7 @@ func recognizeSyntheticReceiptWithVision() async throws {
     #expect(image === receipt)
     #expect(response.state == .textVisible)
     #expect(response.elapsedMS >= 1000)
-    print("Vision: 900 ms static loader, \(response.samples) checks, \(inputs) input, \(response.elapsedMS) ms to receipt")
+    print("900 ms static loader, \(response.samples) checks, \(inputs) input, \(response.elapsedMS) ms to receipt")
 }
 
 @Test func slowRecognitionTimesOutAndDoesNotQueueNewFrames() async throws {
@@ -131,8 +140,12 @@ func recognizeSyntheticReceiptWithVision() async throws {
     defer { release.signal() }
     await #expect(throws: VisualComputerUseError.self) {
         try await worker.read(timeoutMS: 30) {
-            _ = release.wait(timeout: .now() + 2)
-            return true
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    _ = release.wait(timeout: .now() + 2)
+                    continuation.resume(returning: true)
+                }
+            }
         }
     }
     await #expect(throws: VisualComputerUseError.self) {
