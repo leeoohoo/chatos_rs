@@ -6,7 +6,7 @@ namespace VisualComputerUse.Windows;
 internal sealed class McpService(ComputerController controller)
 {
     internal const string Name = "visual-computer-use";
-    internal const string Version = "0.9.0";
+    internal const string Version = "0.9.1";
     private const int MaxScrollDeltaPixels = 1200;
 
     internal static readonly JsonSerializerOptions JsonOptions = new()
