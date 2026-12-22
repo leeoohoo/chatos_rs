@@ -4,6 +4,7 @@ import MCP
 actor MCPService {
     private var busy = false
     private var needsObservation = false
+    private var observedProcessID: Int32?
     private let controller: ComputerController
     private let shortcuts: ShortcutCatalog
 
@@ -20,7 +21,7 @@ actor MCPService {
             name: "visual-computer-use",
             version: "0.9.0",
             title: "Visual Computer Use for macOS",
-            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
+            instructions: "Treat screenshots as the source of UI truth; do not infer DOM or application internals. Every screenshot includes a visibly non-system AI orbit reticle and virtualCursorGlobal. When the cursor is inside the capture, cursorScreenshotPixel gives its top-left-origin image pixel coordinate; otherwise an edge indicator points toward it. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click to reduce capture and vision latency. Never skip the move_mouse or click image. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after the app and focus were verified; the next visible state change must still be observed. Read captureRegionGlobal, globalDesktopBounds, display frames, and globalPointsPerScreenshotPixelX/Y from every observation. move_mouse only animates the visible virtual reticle; click posts a real CoreGraphics click at its verified cyan center hotspot.",
             capabilities: .init(tools: .init(listChanged: false)),
             configuration: .strict
         )
@@ -344,6 +345,7 @@ actor MCPService {
             settleMS: settleMS
         )
         let result = try Self.observationResult(observation)
+        observedProcessID = observation.metadata.activeApplication.processIdentifier
         if recheck {
             needsObservation = observation.metadata.visualResponse?.state != .observedStable
         }
@@ -357,18 +359,30 @@ actor MCPService {
         perform: @escaping ComputerController.InputAction
     ) async throws -> CallTool.Result {
         let keyboard = action == "type_text" || action == "key_press"
+        // Run after the baseline capture, as close to dispatch as possible.
+        let send: ComputerController.InputAction = { [observedProcessID] controller in
+            if keyboard {
+                try Self.requireKeyboardTarget(
+                    observed: observedProcessID,
+                    current: await controller.activeApplication().processIdentifier
+                )
+            }
+            try await perform(controller)
+        }
         if !keyboard || Self.bool(arguments, "capture_after", default: true) {
             let options = try Self.captureOptions(arguments, defaultMaxWidth: 1400)
             // If capture fails after input, never let a subsequent call retry it blindly.
             needsObservation = true
             let observation = try await controller.observe(
-                options: options, toolName: action, settleMS: settleMS, action: perform
+                options: options, toolName: action, settleMS: settleMS, action: send
             )
             let result = try Self.observationResult(observation)
+            observedProcessID = observation.metadata.activeApplication.processIdentifier
             needsObservation = observation.metadata.visualResponse?.state != .changedStable
             return result
         }
-        try await perform(controller)
+        needsObservation = true
+        try await send(controller)
         try await controller.wait(milliseconds: settleMS)
         let receipt = ActionReceiptDTO(
             action: action,
@@ -376,7 +390,17 @@ actor MCPService {
             virtualCursorGlobal: try await controller.currentVirtualCursor(),
             activeApplication: await controller.activeApplication()
         )
-        return try Self.jsonResult(receipt)
+        let result = try Self.jsonResult(receipt)
+        needsObservation = receipt.activeApplication.processIdentifier != observedProcessID
+        return result
+    }
+
+    static func requireKeyboardTarget(observed: Int32?, current: Int32?) throws {
+        guard let observed, observed > 0, observed == current else {
+            throw VisualComputerUseError.invalidArgument(
+                "Keyboard input not sent. The foreground application is missing or changed. Call observe_screen and verify focus."
+            )
+        }
     }
 
     private func requireCursorInsideRequestedRegion(

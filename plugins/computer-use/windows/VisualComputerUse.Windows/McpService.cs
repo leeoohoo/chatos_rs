@@ -16,6 +16,7 @@ internal sealed class McpService(ComputerController controller)
     };
 
     private bool needsObservation;
+    private int? observedProcessId;
     private readonly SemaphoreSlim actionGate = new(1, 1);
 
     internal JsonObject Initialize(JsonObject? parameters)
@@ -34,7 +35,7 @@ internal sealed class McpService(ComputerController controller)
                 ["version"] = Version,
                 ["title"] = "Visual Computer Use for Windows"
             },
-            ["instructions"] = "Treat real screenshots as the source of UI truth; do not infer DOM, Accessibility/UI Automation trees, or application internals. Every screenshot contains a visibly non-system AI orbit reticle and global coordinates. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click. Never skip their images. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after focus and the foreground app were verified; the next visible state change must still be observed. click and scroll target the cyan center at virtualCursorGlobal, briefly move the physical pointer there, send real SendInput events, and restore the user's original pointer position."
+            ["instructions"] = "Treat real screenshots as the source of UI truth; do not infer DOM, Accessibility/UI Automation trees, or application internals. Every screenshot contains a visibly non-system AI orbit reticle and global coordinates. After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click. Never skip their images. If visualResponse is unchanged or unstable, call observe_screen and verify the outcome before more input. Never replay unconfirmed input. Pixel changes alone do not prove success. Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process has not changed. key_press and type_text may set capture_after=false only for deterministic intermediate keyboard steps after focus and the foreground app were verified; the next visible state change must still be observed. click and scroll target the cyan center at virtualCursorGlobal, briefly move the physical pointer there, send real SendInput events, and restore the user's original pointer position."
         };
     }
 
@@ -167,6 +168,7 @@ internal sealed class McpService(ComputerController controller)
             ["structuredContent"] = metadata.DeepClone(),
             ["isError"] = false
         };
+        observedProcessId = application.ProcessIdentifier;
         if (action is not null) needsObservation = response?.State != "changed_stable";
         if (recheck) needsObservation = response?.State != "observed_stable";
         return result;
@@ -175,21 +177,29 @@ internal sealed class McpService(ComputerController controller)
     private async Task<JsonObject> KeyboardResultAsync(
         string action, JsonObject arguments, int settleMs, Action send)
     {
+        Task SendToObservedApplication()
+        {
+            if (observedProcessId is not > 0 || observedProcessId != controller.ActiveApplication().ProcessIdentifier)
+                throw new VisualComputerUseException(
+                    "Keyboard input not sent. The foreground application is missing or changed. Call observe_screen and verify focus.");
+            send();
+            return Task.CompletedTask;
+        }
         if (Boolean(arguments, "capture_after", true))
-            return await CaptureResultAsync(action, arguments, 1400, settleMs, () =>
-            {
-                send();
-                return Task.CompletedTask;
-            }).ConfigureAwait(false);
-        send();
+            return await CaptureResultAsync(action, arguments, 1400, settleMs, SendToObservedApplication).ConfigureAwait(false);
+        needsObservation = true;
+        await SendToObservedApplication().ConfigureAwait(false);
         await Task.Delay(settleMs).ConfigureAwait(false);
-        return JsonResult(new
+        var activeApplication = controller.ActiveApplication();
+        var result = JsonResult(new
         {
             action,
             screenshotReturned = false,
             virtualCursorGlobal = controller.CurrentVirtualCursor(),
-            activeApplication = controller.ActiveApplication()
+            activeApplication
         });
+        needsObservation = activeApplication.ProcessIdentifier != observedProcessId;
+        return result;
     }
 
     private static ObservationOptions CaptureOptions(JsonObject arguments, int defaultMaxWidth)

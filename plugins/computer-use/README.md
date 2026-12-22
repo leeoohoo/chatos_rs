@@ -221,7 +221,9 @@ globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY
 
 复查可以更换截图范围，所以 `observed_stable` 只表示当前画面已稳定。即使页面长时间没有变化，也不能据此认定上一次操作失败并重新提交。等待上限按采样间隔检查，系统抓屏耗时可能使实际时间更长。尽量用 `region` 限定目标窗口，避免其他区域的视频、时钟或动画影响检测。屏幕像素无法单独证明网络请求已经完成。
 
-`key_press` 和 `type_text` 额外支持 `capture_after`，默认仍为 `true`。只有在前台应用与焦点刚刚确认、而且步骤是确定性的中间操作时才应设为 `false`，例如连续执行 `Command+A`、`Command+C`；导航、粘贴、提交、打开新界面和最终写入结果必须保留截图。`move_mouse`、`click`、`scroll` 始终返回截图，不提供跳过开关，因此点击精度与滚动观察不会被快速模式削弱。
+`key_press` 和 `type_text` 发送前要求当前前台进程和本次会话最近一次截图记录的进程一致。尚未观察、无法确认进程或应用已切换时会拒绝发送。此时用 `observe_screen` 重新确认目标窗口和输入焦点。即便进程相同，标签页、窗口或焦点仍可能变化。仅查询 `active_application` 不会刷新截图记录。
+
+这两个工具额外支持 `capture_after`，默认仍为 `true`。只有在前台应用与焦点刚刚确认、而且步骤是确定性的中间操作时才应设为 `false`，例如连续执行 `Command+A`、`Command+C`；导航、粘贴、提交、打开新界面和最终写入结果必须保留截图。`move_mouse`、`click`、`scroll` 始终返回截图，不提供跳过开关，因此点击精度与滚动观察不会被快速模式削弱。
 
 macOS 和 Windows 的 `move_mouse` 与 `scroll` 默认使用 `speed: "fast"`。演示时可以传 `speed: "smooth"` 恢复原来的动画节奏。显式传入的 `duration`（秒）、`steps` 和 `settle_ms` 分别覆盖对应设置。两种速度均保留动作后截图和点击前的准星确认。
 

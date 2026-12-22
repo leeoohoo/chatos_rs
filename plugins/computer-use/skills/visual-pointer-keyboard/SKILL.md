@@ -12,7 +12,7 @@ For each pointer target, use a fresh screenshot to locate the control, move, vis
 - Before every `click`, call `move_mouse` and verify the hotspot. Reuse the same crop and image width. Each move authorizes one click call. Other real input invalidates the target.
 - If the plugin reports that a click was blocked, call `observe_screen`, locate the control again, and move to verify it before clicking. The plugin checks the foreground process and pixels near the hotspot. Check the surrounding UI yourself.
 - Use one left click by default. Double, right, or repeated clicks require visible justification.
-- Before typing, verify focus or an insertion point in the intended field. If a previous click is unconfirmed, use `observe_screen` first. Never type based only on a pixel change or repeat a click because the first frame looked unchanged.
+- Before typing or sending a key, verify the intended window and focus in a screenshot. The plugin requires the foreground process from the last image, even with `capture_after: false`. It cannot detect a focus shift within the same app. If a previous click is unconfirmed, use `observe_screen` first. Never type based only on a pixel change or repeat a click because the first frame looked unchanged.
 - `type_text` is a real write action and does not prove which field received text.
 - Use `key_press` for one key or chord. `capture_after: false` is only for deterministic intermediate keyboard steps after focus was just verified; the next state-changing step must produce a screenshot.
 - Use platform-correct modifiers: macOS commonly uses `Command`, while Windows commonly uses `Control`. Prefer keys returned by `list_shortcuts`; do not blindly translate application-specific shortcuts.

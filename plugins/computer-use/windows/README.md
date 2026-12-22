@@ -14,7 +14,7 @@ Windows 核心由根目录的 ChatOS 打包脚本发布为 x64 与 arm64 两个 
 - 点击和滚动使用真实 Win32 `SendInput`。每次点击前都要先 `move_mouse` 并核对热点。插件在发送事件前复查显示器、坐标、前台进程和附近像素，目标变化时拒绝点击。详见[点击前复核](../README.md#点击前复核)。
 - 开启截图的真实操作在本机比较操作前后的原始画面。若 `visualResponse.state` 为 `unchanged` 或 `unstable`，先用 `observe_screen` 核对结果，避免重复输入。详见[操作后的画面确认](../README.md#操作后的画面确认)。
 - `type_text` 使用 `KEYEVENTF_UNICODE` 真实键盘事件，不使用剪贴板。
-- `key_press` / `type_text` 支持 `capture_after: false`，只用于已经确认焦点后的确定性中间步骤；点击、滚动、导航和最终写入仍应保留截图。
+- `key_press` / `type_text` 发送前要求前台进程与最近一次截图一致。支持 `capture_after: false`，只用于已经确认焦点后的确定性中间步骤；点击、滚动、导航和最终写入仍应保留截图。
 - `key_press` 使用真实虚拟键与修饰键事件。
 - 应用激活只使用公开进程和前台窗口 API，之后仍以截图为准。
 - 手写 newline-delimited JSON-RPC STDIO MCP，工具数量保持 11 个。

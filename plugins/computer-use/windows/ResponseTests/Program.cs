@@ -58,12 +58,35 @@ Check(fade.Observe(faint, 50) is null && fade.Observe(changed, 150) is null &&
     fade.Observe(changed, 250)?.State == "changed_stable", "Quiet time started on the old frame");
 Console.WriteLine("PASS target checks and gradual transition");
 
+foreach (var capture in new[] { false, true })
+{
+    var app = new ComputerController { Frames = "changed_stable" };
+    var keyboard = new McpService(app);
+    JsonObject TextArgs() => new() { ["text"] = "test", ["capture_after"] = capture, ["settle_ms"] = 0 };
+    var blind = await keyboard.CallToolAsync("type_text", TextArgs());
+    Check(blind["isError"]!.GetValue<bool>() && app.Inputs == 0, "Typing without an observation");
+    Response(await keyboard.CallToolAsync("observe_screen", new()), "observed_stable");
+    app.ProcessId = 2;
+    var denied = await keyboard.CallToolAsync("key_press", new()
+    {
+        ["keys"] = new JsonArray("enter"), ["capture_after"] = capture
+    });
+    Check(denied["isError"]!.GetValue<bool>() && app.Inputs == 0 &&
+        denied["content"]![0]!["text"]!.GetValue<string>().Contains("Keyboard input not sent"),
+        "Keyboard input should stop on a foreground switch");
+    Response(await keyboard.CallToolAsync("observe_screen", new()), "observed_stable");
+    var sent = await keyboard.CallToolAsync("type_text", TextArgs());
+    Check(!sent["isError"]!.GetValue<bool>() && app.Inputs == 1, "Typing after a fresh observation");
+    Console.WriteLine($"PASS keyboard foreground check with capture_after={capture}");
+}
+
 namespace VisualComputerUse.Windows
 {
     // Substitute only the OS boundary. Use the actual MCP service, monitor and result serialization.
     internal sealed class ComputerController
     {
         internal int Inputs;
+        internal int ProcessId = 1;
         internal string Frames = "";
         internal static readonly DisplayDto Display = new("01", true, "test", new(0, 0, 100, 100), 100, 100, 1, 1);
 
@@ -100,7 +123,7 @@ namespace VisualComputerUse.Windows
         internal void TypeText(string text) => Inputs++;
         internal void PressKeys(IReadOnlyList<string> keys) => Inputs++;
         internal PointDto CurrentVirtualCursor() => new(10, 10);
-        internal ActiveApplicationDto ActiveApplication() => new("test", "test", 1, "test");
+        internal ActiveApplicationDto ActiveApplication() => new("test", "test", ProcessId, "test");
         internal Task ScrollAsync(int x, int y, double duration, int steps) => throw new NotSupportedException();
         internal Task ActivateApplicationAsync(string name) => throw new NotSupportedException();
         internal Task MoveVirtualCursorAsync(PointDto target, double duration, int steps) => throw new NotSupportedException();

@@ -176,3 +176,13 @@ private func testFrame(_ gray: CGFloat) throws -> CGImage {
     #expect(monitor.observe(changed, elapsedMS: 150) == nil)
     #expect(monitor.observe(changed, elapsedMS: 250)?.state == .changedStable)
 }
+
+@Test func keyboardRequiresTheForegroundProcessFromTheLastImage() throws {
+    try MCPService.requireKeyboardTarget(observed: 12, current: 12)
+    let rejected: [(Int32?, Int32?)] = [(nil, nil), (nil, 12), (12, nil), (12, 13), (0, 0)]
+    for (observed, current) in rejected {
+        #expect(throws: VisualComputerUseError.self) {
+            try MCPService.requireKeyboardTarget(observed: observed, current: current)
+        }
+    }
+}
