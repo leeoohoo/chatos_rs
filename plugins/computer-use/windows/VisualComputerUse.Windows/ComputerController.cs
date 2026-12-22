@@ -43,14 +43,15 @@ internal sealed class ComputerController
         ValidatePoint(target, displays);
         var start = GetVirtualCursor(displays);
         var trajectory = VirtualTrajectory(start, target, steps);
-        duration = Math.Clamp(duration, 0, 3);
+        var schedule = new MotionSchedule(duration, trajectory.Count);
         for (var index = 0; index < trajectory.Count; index++)
         {
+            await schedule.WaitForStepAsync(index).ConfigureAwait(false);
+            if (index + 1 < trajectory.Count && schedule.IsDue(index + 1))
+                continue;
             virtualCursor = trajectory[index];
             trail = trajectory.Take(index + 1).ToArray();
             await overlay.ShowAsync(virtualCursor, trail, displays).ConfigureAwait(false);
-            if (duration > 0 && index + 1 < trajectory.Count)
-                await Task.Delay(TimeSpan.FromSeconds(duration / (trajectory.Count - 1))).ConfigureAwait(false);
         }
     }
 
@@ -178,6 +179,7 @@ internal sealed class ComputerController
                 start.X + dx * eased + normalX * curve,
                 start.Y + dy * eased + normalY * curve);
         }
+        points[^1] = target;
         return points;
     }
 

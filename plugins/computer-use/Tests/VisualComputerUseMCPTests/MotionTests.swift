@@ -43,3 +43,29 @@ import Testing
         }
     }
 }
+
+@Test func deadlinesAreRelativeToAnimationStart() {
+    let schedule = ComputerController.MotionSchedule(seconds: 0.09, count: 6)
+    #expect(schedule.deadline(at: 0) == schedule.start)
+    #expect(schedule.deadline(at: 3) == schedule.start + .milliseconds(54))
+    #expect(schedule.deadline(at: 5) == schedule.start + .milliseconds(90))
+    let instant = ComputerController.MotionSchedule(seconds: 0, count: 80)
+    #expect(instant.deadline(at: 79) == instant.start)
+}
+
+@Test func boundaryTargetsRemainExactAndScrollPreservesBothDirections() throws {
+    let target = PointDTO(x: 0, y: 0)
+    for speed in ["fast", "smooth"] {
+        let move = try MCPService.motionTiming(.move, ["speed": .string(speed)])
+        let points = ComputerController.virtualTrajectory(
+            from: PointDTO(x: 1024, y: 512), to: target, steps: move.steps
+        )
+        #expect(points.last == target)
+        let scroll = try MCPService.motionTiming(.scroll, ["speed": .string(speed)])
+        for total in [Int32(-1200), -1, 0, 1, 350, 1200] {
+            let deltas = ComputerController.smoothScrollDeltas(total: total, steps: scroll.steps)
+            #expect(deltas.count == scroll.steps)
+            #expect(deltas.reduce(0, +) == total)
+        }
+    }
+}

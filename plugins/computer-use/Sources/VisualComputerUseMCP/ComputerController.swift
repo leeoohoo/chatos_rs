@@ -421,21 +421,54 @@ actor ComputerController {
         )
     }
 
+    // Anchor all deadlines to the same instant so rendering and timer overshoot
+    // are charged to this animation, instead of being added at every step.
+    struct MotionSchedule {
+        let start = ContinuousClock.now
+        let duration: Duration
+        let count: Int
+
+        init(seconds: Double, count: Int) {
+            self.duration = .seconds(min(max(seconds, 0), 3))
+            self.count = count
+        }
+
+        func deadline(at index: Int) -> ContinuousClock.Instant {
+            start + duration * index / (count - 1)
+        }
+
+        func waitForStep(_ index: Int) async throws {
+            try Task.checkCancellation()
+            guard index > 0, duration > .zero else { return }
+            let target = deadline(at: index)
+            if target > .now {
+                try await Task.sleep(until: target, tolerance: .milliseconds(1), clock: .continuous)
+            }
+        }
+    }
+
     func moveVirtualCursor(
         to target: PointDTO,
         duration: Double,
         steps: Int
     ) async throws -> PointDTO {
-        try validate(point: target)
         let allDisplays = try displays()
+        guard allDisplays.contains(where: { Self.contains($0.frame, target) }) else {
+            throw VisualComputerUseError.pointOutsideDisplays(target.x, target.y)
+        }
         let start = try virtualCursorPosition(in: allDisplays)
         let trajectory = Self.virtualTrajectory(
             from: start,
             to: target,
             steps: steps
         )
-        let safeDuration = min(max(duration, 0), 3)
+        let schedule = MotionSchedule(seconds: duration, count: trajectory.count)
         for (index, point) in trajectory.enumerated() {
+            try await schedule.waitForStep(index)
+            // Late intermediate frames have no input side effects. Always draw the endpoint.
+            if index + 1 < trajectory.count && schedule.deadline(at: index + 1) <= .now {
+                continue
+            }
             virtualCursor = point
             virtualCursorTrail = Array(trajectory.prefix(index + 1))
             await showCursorOverlay(
@@ -443,14 +476,6 @@ actor ComputerController {
                 trail: virtualCursorTrail,
                 displays: allDisplays
             )
-            if safeDuration > 0 && index < trajectory.count - 1 {
-                try await Task.sleep(
-                    nanoseconds: UInt64(
-                        safeDuration / Double(trajectory.count - 1)
-                            * 1_000_000_000
-                    )
-                )
-            }
         }
         return target
     }
@@ -514,11 +539,12 @@ actor ComputerController {
             displays: allDisplays
         )
         let safeSteps = min(max(steps, 2), 80)
-        let safeDuration = min(max(duration, 0), 3)
         let xDeltas = Self.smoothScrollDeltas(total: deltaX, steps: safeSteps)
         let yDeltas = Self.smoothScrollDeltas(total: deltaY, steps: safeSteps)
 
+        let schedule = MotionSchedule(seconds: duration, count: safeSteps)
         for index in 0..<safeSteps {
+            try await schedule.waitForStep(index)
             let stepX = xDeltas[index]
             let stepY = yDeltas[index]
             if stepX != 0 || stepY != 0 {
@@ -534,14 +560,6 @@ actor ComputerController {
                 }
                 event.location = CGPoint(x: point.x, y: point.y)
                 event.post(tap: .cghidEventTap)
-            }
-
-            if safeDuration > 0 && index < safeSteps - 1 {
-                try await Task.sleep(
-                    nanoseconds: UInt64(
-                        safeDuration / Double(safeSteps - 1) * 1_000_000_000
-                    )
-                )
             }
         }
     }
@@ -672,13 +690,6 @@ actor ComputerController {
     private func requireAccessibility() throws {
         guard AXIsProcessTrusted() else {
             throw VisualComputerUseError.accessibilityPermissionRequired
-        }
-    }
-
-    private func validate(point: PointDTO) throws {
-        let all = try displays()
-        guard all.contains(where: { Self.contains($0.frame, point) }) else {
-            throw VisualComputerUseError.pointOutsideDisplays(point.x, point.y)
         }
     }
 

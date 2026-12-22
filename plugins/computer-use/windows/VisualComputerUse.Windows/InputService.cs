@@ -42,7 +42,6 @@ internal static class InputService
         int steps)
     {
         steps = Math.Clamp(steps, 2, 80);
-        durationSeconds = Math.Clamp(durationSeconds, 0, 3);
         var xDeltas = SmoothDeltas(deltaX, steps);
         var yDeltas = SmoothDeltas(deltaY, steps);
 
@@ -53,8 +52,10 @@ internal static class InputService
 
         try
         {
+            var schedule = new MotionSchedule(durationSeconds, steps);
             for (var index = 0; index < steps; index++)
             {
+                await schedule.WaitForStepAsync(index).ConfigureAwait(false);
                 var inputs = new List<NativeMethods.Input>(2);
                 if (yDeltas[index] != 0)
                     inputs.Add(Mouse(NativeMethods.MouseeventfWheel, unchecked((uint)(yDeltas[index] * NativeMethods.WheelDelta))));
@@ -62,8 +63,6 @@ internal static class InputService
                     inputs.Add(Mouse(NativeMethods.MouseeventfHwheel, unchecked((uint)(xDeltas[index] * NativeMethods.WheelDelta))));
                 if (inputs.Count > 0)
                     Send(inputs.ToArray());
-                if (durationSeconds > 0 && index + 1 < steps)
-                    await Task.Delay(TimeSpan.FromSeconds(durationSeconds / (steps - 1))).ConfigureAwait(false);
             }
         }
         finally

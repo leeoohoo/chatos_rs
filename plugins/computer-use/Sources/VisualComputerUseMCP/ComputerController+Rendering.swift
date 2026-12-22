@@ -101,6 +101,8 @@ extension ComputerController {
         let normalY = dx / distance
         let arc = min(90, distance * 0.13)
         return (0..<count).map { index in
+            // sin(pi) is not exactly zero. Keep boundary points on their display.
+            if index == count - 1 { return target }
             let t = Double(index) / Double(count - 1)
             let eased = t * t * (3 - 2 * t)
             let curve = sin(.pi * t) * arc
