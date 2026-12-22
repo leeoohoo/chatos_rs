@@ -70,11 +70,11 @@ internal sealed class McpService(ComputerController controller)
             {
                 var target = new PointDto(Number(arguments, "x"), Number(arguments, "y"));
                 RequirePointInsideRequestedRegion(target, arguments);
+                var timing = ResolveMotion(Motion.Move, arguments);
                 await controller.MoveVirtualCursorAsync(
                     target,
-                    Number(arguments, "duration", 1.2),
-                    Integer(arguments, "steps", 60)).ConfigureAwait(false);
-                await SettleAsync(arguments, 60).ConfigureAwait(false);
+                    timing.Duration, timing.Steps).ConfigureAwait(false);
+                await Task.Delay(timing.SettleMs).ConfigureAwait(false);
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
             }
             case "click":
@@ -86,14 +86,16 @@ internal sealed class McpService(ComputerController controller)
                 await SettleAsync(arguments, 250).ConfigureAwait(false);
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
             case "scroll":
+            {
                 RequireCursorInsideRequestedRegion(arguments);
+                var timing = ResolveMotion(Motion.Scroll, arguments);
                 await controller.ScrollAsync(
                     ScrollDelta(arguments, "delta_x", 0),
                     ScrollDelta(arguments, "delta_y"),
-                    Number(arguments, "duration", 0.55),
-                    Integer(arguments, "steps", 18)).ConfigureAwait(false);
-                await SettleAsync(arguments, 180).ConfigureAwait(false);
+                    timing.Duration, timing.Steps).ConfigureAwait(false);
+                await Task.Delay(timing.SettleMs).ConfigureAwait(false);
                 return await CaptureResultAsync(arguments, 1400).ConfigureAwait(false);
+            }
             case "type_text":
                 controller.TypeText(String(arguments, "text")
                     ?? throw new VisualComputerUseException("text is required."));
@@ -220,13 +222,53 @@ internal sealed class McpService(ComputerController controller)
         return result;
     }
 
-    private static async Task SettleAsync(JsonObject arguments, int fallback)
+    private enum Motion { Move, Scroll }
+
+    private readonly record struct MotionTiming(double Duration, int Steps, int SettleMs);
+
+    private static MotionTiming Preset(Motion motion, bool smooth) => motion switch
     {
-        var milliseconds = Integer(arguments, "settle_ms", fallback);
+        Motion.Move => new(smooth ? 1.2 : 0.09, smooth ? 60 : 6, 60),
+        Motion.Scroll => new(smooth ? 0.55 : 0.12, smooth ? 18 : 8, 180),
+        _ => throw new ArgumentOutOfRangeException(nameof(motion))
+    };
+
+    private static MotionTiming ResolveMotion(Motion motion, JsonObject arguments)
+    {
+        var speed = arguments.ContainsKey("speed") ? String(arguments, "speed") : "fast";
+        if (speed is not ("fast" or "smooth"))
+            throw new VisualComputerUseException("speed must be fast or smooth.");
+        var preset = Preset(motion, speed == "smooth");
+        var duration = arguments.ContainsKey("duration") ? Number(arguments, "duration") : preset.Duration;
+        var steps = arguments.ContainsKey("steps") ? Integer(arguments, "steps") : preset.Steps;
+        if (!double.IsFinite(duration) || duration is < 0 or > 3 || steps is < 2 or > 80)
+            throw new VisualComputerUseException("duration must be 0–3 seconds and steps must be 2–80.");
+        return new MotionTiming(duration, steps, SettleMilliseconds(arguments, preset.SettleMs));
+    }
+
+    private static JsonObject MotionProperties(Motion motion)
+    {
+        var preset = Preset(motion, false);
+        var speed = EnumProperty(["fast", "smooth"], "fast");
+        speed["description"] = "Use smooth for slower visible motion. Explicit duration and steps override the preset.";
+        return Merge(new JsonObject
+        {
+            ["speed"] = speed,
+            ["duration"] = NumberProperty(preset.Duration, 0, 3, "Animation duration in seconds."),
+            ["steps"] = IntegerProperty(preset.Steps, 2, 80),
+            ["settle_ms"] = SettleProperty(preset.SettleMs)
+        }, CaptureProperties(1400));
+    }
+
+    private static Task SettleAsync(JsonObject arguments, int fallback) =>
+        Task.Delay(SettleMilliseconds(arguments, fallback));
+
+    private static int SettleMilliseconds(JsonObject arguments, int fallback)
+    {
+        var milliseconds = arguments.ContainsKey("settle_ms") ? Integer(arguments, "settle_ms") : fallback;
         if (milliseconds is < 0 or > 5000)
             throw new VisualComputerUseException("settle_ms must be an integer from 0 through 5000.");
-        if (milliseconds > 0)
-            await Task.Delay(milliseconds).ConfigureAwait(false);
+        return milliseconds;
     }
 
     private static string? String(JsonObject arguments, string key) =>
@@ -304,11 +346,8 @@ internal sealed class McpService(ComputerController controller)
         Tool("move_mouse", "Move mouse and observe", "Animate only the server-rendered, non-system AI orbit reticle to a Windows global pixel coordinate and return a screenshot. This does not move the physical Windows cursor.", ObjectSchema(Merge(
             new JsonObject
             {
-                ["x"] = NumberProperty(), ["y"] = NumberProperty(),
-                ["duration"] = NumberProperty(1.2, 0, 3, "Visible animation duration in seconds."),
-                ["steps"] = IntegerProperty(60, 2, 80),
-                ["settle_ms"] = SettleProperty(60)
-            }, CaptureProperties(1400)), ["x", "y"]), false, false, true, true),
+                ["x"] = NumberProperty(), ["y"] = NumberProperty()
+            }, MotionProperties(Motion.Move)), ["x", "y"]), false, false, true, true),
         Tool("click", "Click and observe", "Send a real Windows click at the visually verified cyan center of the AI reticle, restore the user's physical pointer position, and return a screenshot. It accepts no x/y; call move_mouse first.", ObjectSchema(Merge(
             new JsonObject
             {
@@ -320,10 +359,8 @@ internal sealed class McpService(ComputerController controller)
         Tool("scroll", "Scroll and observe", "Send a smooth sequence of real Windows wheel events at the virtual pointer, restore the physical pointer, and observe. Positive delta_y scrolls up; negative scrolls down.", ObjectSchema(Merge(
             new JsonObject
             {
-                ["delta_y"] = ScrollDeltaProperty(), ["delta_x"] = ScrollDeltaProperty(0),
-                ["duration"] = NumberProperty(0.55, 0, 3), ["steps"] = IntegerProperty(18, 2, 80),
-                ["settle_ms"] = SettleProperty(180)
-            }, CaptureProperties(1400)), ["delta_y"]), false, false, false, true),
+                ["delta_y"] = ScrollDeltaProperty(), ["delta_x"] = ScrollDeltaProperty(0)
+            }, MotionProperties(Motion.Scroll)), ["delta_y"]), false, false, false, true),
         Tool("type_text", "Type text and observe", "Enter text through real Windows KEYEVENTF_UNICODE SendInput events without changing the clipboard, then optionally observe.", ObjectSchema(Merge(
             new JsonObject
             {

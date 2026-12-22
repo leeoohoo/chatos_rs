@@ -63,16 +63,13 @@ struct MCPService: Sendable {
             let y = try Self.number(arguments, "y")
             let target = PointDTO(x: x, y: y)
             try Self.requirePointInsideRequestedRegion(target, arguments: arguments)
-            let duration = try Self.number(arguments, "duration", default: 1.2)
-            let steps = try Self.int(arguments, "steps", default: 60)
+            let timing = try Self.motionTiming(.move, arguments)
             _ = try await controller.moveVirtualCursor(
                 to: target,
-                duration: duration,
-                steps: steps
+                duration: timing.duration,
+                steps: timing.steps
             )
-            try await controller.wait(
-                milliseconds: try Self.settleMilliseconds(arguments, default: 60)
-            )
+            try await controller.wait(milliseconds: timing.settleMS)
             return try await captureResult(arguments, defaultMaxWidth: 1400)
 
         case "click":
@@ -96,17 +93,14 @@ struct MCPService: Sendable {
                 Self.int32(arguments, "delta_y"),
                 name: "delta_y"
             )
-            let duration = try Self.number(arguments, "duration", default: 0.55)
-            let steps = try Self.int(arguments, "steps", default: 18)
+            let timing = try Self.motionTiming(.scroll, arguments)
             try await controller.scroll(
                 deltaX: deltaX,
                 deltaY: deltaY,
-                duration: duration,
-                steps: steps
+                duration: timing.duration,
+                steps: timing.steps
             )
-            try await controller.wait(
-                milliseconds: try Self.settleMilliseconds(arguments, default: 180)
-            )
+            try await controller.wait(milliseconds: timing.settleMS)
             return try await captureResult(arguments, defaultMaxWidth: 1400)
 
         case "type_text":
@@ -207,11 +201,8 @@ struct MCPService: Sendable {
             inputSchema: objectSchema(
                 properties: mergedProperties([
                     "x": .object(["type": "number"]),
-                    "y": .object(["type": "number"]),
-                    "duration": .object(["type": "number", "default": 1.2, "minimum": 0, "maximum": 3, "description": "Visible virtual-pointer animation duration in seconds. The slower default makes the movement and trail easy for the user to follow."]),
-                    "steps": .object(["type": "integer", "default": 60, "minimum": 2, "maximum": 80]),
-                    "settle_ms": settleProperty(default: 60)
-                ], captureProperties(defaultMaxWidth: 1400)),
+                    "y": .object(["type": "number"])
+                ], mergedProperties(motionProperties(.move), captureProperties(defaultMaxWidth: 1400))),
                 required: ["x", "y"]
             ),
             annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true)
@@ -246,11 +237,8 @@ struct MCPService: Sendable {
                         "maximum": 1200,
                         "default": 0,
                         "description": "Horizontal distance in pixels."
-                    ]),
-                    "duration": .object(["type": "number", "default": 0.55, "minimum": 0, "maximum": 3, "description": "Duration of the visible smooth scrolling sequence in seconds."]),
-                    "steps": .object(["type": "integer", "default": 18, "minimum": 2, "maximum": 80, "description": "Number of eased scroll segments. The total requested delta is preserved exactly."]),
-                    "settle_ms": settleProperty(default: 180)
-                ], captureProperties(defaultMaxWidth: 1400)),
+                    ])
+                ], mergedProperties(motionProperties(.scroll), captureProperties(defaultMaxWidth: 1400))),
                 required: ["delta_y"]
             ),
             annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true)
@@ -519,6 +507,59 @@ struct MCPService: Sendable {
         first.merging(second) { current, _ in current }
     }
 
+    enum Motion {
+        case move, scroll
+
+        func timing(smooth: Bool) -> MotionTiming {
+            switch self {
+            case .move:
+                return MotionTiming(duration: smooth ? 1.2 : 0.09, steps: smooth ? 60 : 6, settleMS: 60)
+            case .scroll:
+                return MotionTiming(duration: smooth ? 0.55 : 0.12, steps: smooth ? 18 : 8, settleMS: 180)
+            }
+        }
+    }
+
+    struct MotionTiming: Equatable {
+        let duration: Double
+        let steps: Int
+        let settleMS: Int
+    }
+
+    static func motionTiming(_ motion: Motion, _ arguments: [String: Value]) throws -> MotionTiming {
+        let speed = arguments["speed"] ?? .string("fast")
+        guard speed == .string("fast") || speed == .string("smooth") else {
+            throw VisualComputerUseError.invalidArgument("speed must be fast or smooth.")
+        }
+        let preset = motion.timing(smooth: speed == .string("smooth"))
+        let duration = try arguments["duration"] == nil ? preset.duration : number(arguments, "duration")
+        let steps = try arguments["steps"] == nil ? preset.steps : int(arguments, "steps")
+        guard (0...3).contains(duration), (2...80).contains(steps) else {
+            throw VisualComputerUseError.invalidArgument("duration must be 0–3 seconds and steps must be 2–80.")
+        }
+        return MotionTiming(
+            duration: duration,
+            steps: steps,
+            settleMS: try settleMilliseconds(arguments, default: preset.settleMS)
+        )
+    }
+
+    private static func motionProperties(_ motion: Motion) -> [String: Value] {
+        let preset = motion.timing(smooth: false)
+        return [
+            "speed": .object([
+                "type": "string", "enum": .array(["fast", "smooth"]), "default": "fast",
+                "description": "Use smooth for slower visible motion. Explicit duration and steps override the preset."
+            ]),
+            "duration": .object([
+                "type": "number", "default": .double(preset.duration), "minimum": 0, "maximum": 3,
+                "description": "Animation duration in seconds."
+            ]),
+            "steps": .object(["type": "integer", "default": .int(preset.steps), "minimum": 2, "maximum": 80]),
+            "settle_ms": settleProperty(default: preset.settleMS)
+        ]
+    }
+
     private static func settleProperty(default defaultValue: Int) -> Value {
         .object([
             "type": "integer",
@@ -541,7 +582,7 @@ struct MCPService: Sendable {
         _ arguments: [String: Value],
         default defaultValue: Int
     ) throws -> Int {
-        let milliseconds = try int(arguments, "settle_ms", default: defaultValue)
+        let milliseconds = try arguments["settle_ms"] == nil ? defaultValue : int(arguments, "settle_ms")
         guard (0...5000).contains(milliseconds) else {
             throw VisualComputerUseError.invalidArgument(
                 "settle_ms must be an integer from 0 through 5000."

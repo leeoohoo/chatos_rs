@@ -133,6 +133,17 @@ const expectedTools = [
 if (!Array.isArray(tools) || JSON.stringify(tools.map((tool) => tool.name)) !== JSON.stringify(expectedTools)) {
   throw new Error("Windows worker MCP tools/list did not expose the expected 11-tool contract.");
 }
+for (const [name, duration, steps, settle] of [
+  ["move_mouse", 0.09, 6, 60],
+  ["scroll", 0.12, 8, 180],
+]) {
+  const fields = tools.find((tool) => tool.name === name).inputSchema.properties;
+  if (fields.speed?.default !== "fast" || !fields.speed?.enum?.includes("smooth") ||
+      fields.duration?.default !== duration || fields.steps?.default !== steps ||
+      fields.settle_ms?.default !== settle || fields.capture_after !== undefined) {
+    throw new Error(`Windows worker tool ${name} has unexpected motion or screenshot settings.`);
+  }
+}
 const expectedSkillGates = {
   check_permissions: ["visual-computer-use", "visual-safety-verification"],
   request_permissions: ["visual-computer-use", "visual-safety-verification"],

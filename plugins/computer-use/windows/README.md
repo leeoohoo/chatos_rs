@@ -10,7 +10,7 @@ Windows 核心由根目录的 ChatOS 打包脚本发布为 x64 与 arm64 两个 
 - Per-Monitor V2 DPI 和 Windows Virtual Screen 全局坐标；左侧或上方显示器可以使用负坐标。
 - WPF 透明、置顶、点击穿透的虚拟鼠标 Overlay；使用明显区别于系统箭头的 AI 环形准星，移动时显示蓝紫到青色的短尾轨迹。
 - Overlay 使用 `WDA_EXCLUDEFROMCAPTURE` 请求排除在系统截图之外；每张返回给 AI 的截图会重新合成同一虚拟鼠标、热点和轨迹。
-- `move_mouse` 只移动虚拟鼠标。
+- `move_mouse` 只移动虚拟鼠标。移动和滚动默认使用 `speed: "fast"`，可用 `speed: "smooth"` 恢复原有节奏。详见[两端的动画参数](../README.md#坐标与-retina)。
 - 点击和滚动使用真实 Win32 `SendInput`。
 - `type_text` 使用 `KEYEVENTF_UNICODE` 真实键盘事件，不使用剪贴板。
 - `key_press` / `type_text` 支持 `capture_after: false`，只用于已经确认焦点后的确定性中间步骤；点击、滚动、导航和最终写入仍应保留截图。
