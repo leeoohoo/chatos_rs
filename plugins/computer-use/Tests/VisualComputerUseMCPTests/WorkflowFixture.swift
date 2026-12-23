@@ -91,8 +91,8 @@ actor FixtureDesktop: WorkflowDesktop {
         if scans == changeOn { return screens[index].change { $0.append(line("Error", 200, 300)) } }
         return screens[index]
     }
-    func send(_ action: WorkflowInput, on view: WorkflowView) throws {
-        guard view == screens[index] else { throw WorkflowError.interrupted }
+    @discardableResult func send(_ action: WorkflowInput, on view: WorkflowView) throws -> WorkflowView? {
+        guard view.sameFrame(screens[index]) else { throw WorkflowError.interrupted }
         if let p = action.point { points.append(p) }
         switch action {
         case .field(let field): posted.append(field.value)
@@ -103,6 +103,15 @@ actor FixtureDesktop: WorkflowDesktop {
         case .acceptCandidate: posted.append("return")
         }
         if index + 1 < screens.count { index += 1 }
+        guard case .path(let path) = action else { return nil }
+        var candidate = screens[index]
+        let field = candidate.lines.filter { $0.rect.maxY < 39 }
+        let rows = candidate.lines.filter { $0.rect.midY >= 64 }
+        guard path.requireSelection, field.count == 1, rows.count == 1, rows[0].rect.midY < 95,
+              let proof = path.file.receipt(field: field[0].text, row: rows[0].text, highlighted: rows[0].selected)
+        else { throw WorkflowError.evidence }
+        candidate.pathReceipt = VisualResponse(state: proof, samples: 2, elapsedMS: 200)
+        return candidate
     }
 }
 

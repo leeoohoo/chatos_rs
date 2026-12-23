@@ -87,6 +87,7 @@ struct ActiveApplicationDTO: Codable, Sendable, Equatable {
     let windowFrame: RectDTO?
     let windowSharingDisabled: Bool?
     let windowTitle: String?
+    var windowBarIDs: [UInt32]? = nil
 }
 
 struct ActionReceiptDTO: Codable, Sendable, Equatable {

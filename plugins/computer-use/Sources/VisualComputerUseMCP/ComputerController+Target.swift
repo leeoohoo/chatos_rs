@@ -44,16 +44,20 @@ struct DesktopRevision: Equatable, Sendable {
 }
 
 struct ObservedDesktop: Equatable, Sendable {
+    let bundle: String?
     let pid: Int32?
     let window: UInt32?
+    let barIDs: [UInt32]?
     let frame: RectDTO?
     let sharingDisabled: Bool?
     let displays: [DisplayDTO]
     let revision: DesktopRevision
 
     init(app: ActiveApplicationDTO, displays: [DisplayDTO], revision: DesktopRevision) {
+        bundle = app.bundleIdentifier
         pid = app.processIdentifier
         window = app.windowID
+        barIDs = app.windowBarIDs
         frame = app.windowFrame
         sharingDisabled = app.windowSharingDisabled
         self.displays = displays.sorted { $0.id < $1.id }
@@ -61,8 +65,8 @@ struct ObservedDesktop: Equatable, Sendable {
     }
 
     func sameDestination(as other: Self) -> Bool {
-        pid != nil && pid == other.pid && window == other.window && frame == other.frame &&
-            sharingDisabled == other.sharingDisabled &&
+        pid != nil && pid == other.pid && bundle == other.bundle && window == other.window &&
+            barIDs == other.barIDs && frame == other.frame && sharingDisabled == other.sharingDisabled &&
             displays == other.displays && revision.session == other.revision.session
     }
 

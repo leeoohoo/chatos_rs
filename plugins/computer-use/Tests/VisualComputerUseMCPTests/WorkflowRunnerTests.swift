@@ -186,3 +186,39 @@ import Testing
     let badSite = view.change { $0[0] = line("admin.jgoool.com/plugins/releases?plugin_id=wrong", 140, 46) }
     #expect(throws: WorkflowError.self) { try badSite.releaseRow(build) }
 }
+
+@Test func workflowCatalogMatchesSameNameAcrossColumnsAndWrappedValues() throws {
+    var args = sampleBuild()
+    args["publisher"] = "open-computer-use"
+    args["plugin"] = "open-computer-use"
+    args["path"] = "/tmp/open-computer-use-0.9.3.tgz"
+    args["marketplace"] = "chatos-marketplace"
+    args["account"] = "System Admin (super_admin)"
+    let build = try WorkflowBuild(args)
+    let catalog = workflowView([
+        line("admin.jgoool.com/plugins/catalog", 172, 45),
+        line("System Admin", 1000, 124), line("(super_admin)", 1000, 143),
+        line("插件目录", 256, 148), line(build.plugin, 230, 410),
+        line("chatos-", 402, 398), line("marketplace", 402, 418),
+        line(build.publisher, 635, 404), line("上传并发布 Plugin", 992, 207)
+    ])
+    #expect(try catalog.catalog(build).text == "上传并发布 Plugin")
+    for invalid in [
+        catalog.change { $0[2] = line("(wrong_account)", 1000, 143) },
+        catalog.change { $0[2] = line("(super_admin)", 1100, 143) },
+        catalog.change { $0[6] = line("marketplace", 402, 470) },
+        catalog.change { $0[6].confidence = 0.5 },
+        catalog.change { $0[7] = line(build.publisher, 333, 404) },
+        catalog.change { $0[7] = line(build.publisher, 635, 514) },
+        catalog.change { $0.append(line(build.plugin, 502, 532)) }
+    ] {
+        #expect(throws: WorkflowError.self) { try invalid.catalog(build) }
+    }
+    let preview = releaseScreens(build)[7].change { lines in
+        lines.removeAll { $0.text == build.plugin && $0.rect.minY == 385 }
+        lines += [line("open-computer-", 325, 375), line("use", 325, 395)]
+    }
+    _ = try preview.preview(build)
+    let tampered = preview.change { $0.append(line("unexpected permission", 674, 466)) }
+    #expect(throws: WorkflowError.self) { try tampered.preview(build) }
+}

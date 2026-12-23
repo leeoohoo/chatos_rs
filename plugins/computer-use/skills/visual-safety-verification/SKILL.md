@@ -19,6 +19,8 @@ Before sending or publishing content, purchase, deletion, permission change, cre
 4. Perform one bounded action. When the UI has a known in-app receipt, include its exact line as `wait_for_text`. Keep the control and receipt area in the capture. Omit this field for unknown, dynamic, sensitive or cross-application outcomes.
 5. Verify the resulting visible state or use a more authoritative read-only check.
 
+A macOS `select_file` receipt establishes selection in the Open panel only. Verify the actual file, destination and approval before opening or uploading. On a failed selection, observe the current panel without repeating input or pressing Return.
+
 A stable loading screen does not establish completion. If the receipt is pending or recognition fails after input, use `observe_screen` without arguments to check again. If another terminal outcome such as an explicit failure appears, verify that exact line with `observe_screen` and `wait_for_text`. Stop if the outcome remains ambiguous.
 
 A message bubble can show your text even when sending failed. On macOS, `text_echo` requires a read-only `observe_screen` check. Inspect the recipient, the status beside the bubble, errors, red exclamation marks and sign-in prompts. Never infer delivery from a cleared draft or repeated text. Do not resend automatically.

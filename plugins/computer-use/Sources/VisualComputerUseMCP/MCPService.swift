@@ -69,7 +69,9 @@ actor MCPService {
                 and error indicators with observe_screen. Never resend an echoed message.
                 For an empty, focused, non-sensitive single-line field, prefer type_text with verify_field=true,
                 observation_id and a tight region around that field. On field_unconfirmed, observe without resending.
-                In a macOS file chooser use key_press ["/"] with observation_id. Only when filePickerPathReady=true
+                For an authorized file in a focused, fully visible macOS Open panel, prefer select_file with path
+                and observation_id. Verify selection before separately deciding whether to open. Never retry on failure.
+                For single-step entry use key_press ["/"] with observation_id. Only when filePickerPathReady=true
                 and the field shows just /, use enter_file_path with the full absolute path and latest observation_id.
                 For file_path_unconfirmed do not press Return or type again. Recheck visually with observe_screen.
                 Ordinary keyboard tools require the foreground process from the last screenshot. Verify focus even if the process
@@ -193,7 +195,7 @@ actor MCPService {
         if name == "request_permissions" || name == "activate_application" {
             await stopCapture()
         }
-        if needsObservation && ["click", "scroll", "key_press", "type_text", "enter_file_path", "run_visual_steps", "activate_application"].contains(name) {
+        if needsObservation && ["click", "scroll", "key_press", "type_text", "enter_file_path", "select_file", "run_visual_steps", "activate_application"].contains(name) {
             throw VisualComputerUseError.invalidArgument(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
             )
@@ -286,6 +288,9 @@ actor MCPService {
             needsObservation = observation.metadata.visualSteps?.reason != .verified
             workflow.learnVisual(steps, before: target, observation: observation)
             return result
+
+        case "select_file":
+            return try await selectFile(arguments)
 
         case "enter_file_path":
             guard Set(arguments.keys) == ["observation_id", "path"],
@@ -472,7 +477,7 @@ actor MCPService {
                 guard filePath.sheet.target == observation.desktop else {
                     throw VisualComputerUseError.invalidArgument("Target changed after path entry. Do not resend. Use observe_screen.")
                 }
-                needsObservation = state != .filePathVisible
+                needsObservation = state != .filePathVisible && state != .filePathBreadcrumb
             } else if field != nil {
                 needsObservation = state != .fieldVisible
             } else {

@@ -68,6 +68,7 @@ struct VisualResponse: Codable, Sendable, Equatable {
         case fieldVisible = "field_visible"
         case fieldUnconfirmed = "field_unconfirmed"
         case filePathVisible = "file_path_visible"
+        case filePathBreadcrumb = "file_path_breadcrumb"
         case filePathUnconfirmed = "file_path_unconfirmed"
         case unchanged, unstable
     }
@@ -88,6 +89,8 @@ struct VisualResponse: Codable, Sendable, Equatable {
             return "Field contents unconfirmed. Do not retype, submit or press Return. Use observe_screen to check the field and focus."
         case .filePathVisible:
             return "The path matched the visible field. Verify the intended file and suggestion. Nothing has been opened."
+        case .filePathBreadcrumb:
+            return "The field is clipped. Its visible suffix and the complete highlighted breadcrumb matched. Verify selection before opening. No file opened."
         case .filePathUnconfirmed:
             return "Cannot confirm the full path. Do not resend or press Return. Use observe_screen to verify the full selection or cancel and select visually."
         case .textVisible:

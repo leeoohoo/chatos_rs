@@ -88,3 +88,68 @@ struct ActiveApplicationTests {
         ))
     }
 }
+
+extension ActiveApplicationTests {
+    private func split(_ x: CGFloat = 0) -> [[String: Any]] {
+        [(1, 30, 41), (2, 71, 81), (3, 152, 1448)].map { id, y, height in
+            [kCGWindowOwnerPID as String: 42, kCGWindowNumber as String: id,
+             kCGWindowLayer as String: 0, kCGWindowSharingState as String: 1,
+             kCGWindowBounds as String: CGRect(x: x, y: CGFloat(y), width: 2560, height: CGFloat(height)).dictionaryRepresentation,
+             kCGWindowName as String: "Part \(id)"]
+        }
+    }
+
+    private func app(_ windows: [[String: Any]], _ bundle: String = "com.google.Chrome") -> ActiveApplicationDTO {
+        ComputerController.applicationDTO(name: nil, bundle: bundle, pid: 42, windows: windows)
+    }
+
+    @Test func fullScreenChromeKeepsAddressBarAndRequiresRealContentHit() throws {
+        for x: CGFloat in [0, -2560] {
+            let parts = split(x)
+            let browser = app(parts)
+            #expect(browser.windowFrame == RectDTO(x: x, y: 30, width: 2560, height: 1570))
+            #expect(browser.windowID == 3 && browser.windowTitle == "Part 3" && browser.windowSharingDisabled == false)
+            for hit in [1, 2, 3, 555] {
+                let accepted = ComputerController.navigationHit(.init(x: x + 400, y: 300), app: browser,
+                                                                primaryHeight: 1600, windowAt: { _ in hit })
+                #expect(accepted == (hit == 3))
+            }
+            var changed = parts
+            changed[1][kCGWindowNumber as String] = 99
+            let revision = DesktopRevision(session: 1, input: 0, pointer: 0)
+            let previous = ObservedDesktop(app: browser, displays: [], revision: revision)
+            #expect(throws: VisualComputerUseError.self) {
+                try previous.validate(ObservedDesktop(app: app(changed), displays: [], revision: revision))
+            }
+        }
+    }
+
+    @Test func fullScreenChromeDoesNotSkipDialogsOrUnsharedSurfaces() {
+        let parts = split()
+        for i in parts.indices {
+            for share: Int? in [0, nil] {
+                var modified = parts
+                modified[i][kCGWindowSharingState as String] = share
+                let browser = app(modified)
+                #expect(browser.windowSharingDisabled == true && browser.windowTitle == nil)
+            }
+        }
+        var dialog = parts[2]
+        dialog[kCGWindowNumber as String] = 9
+        dialog[kCGWindowBounds as String] = CGRect(x: 200, y: 360, width: 640, height: 420).dictionaryRepresentation
+        #expect(app([dialog] + parts).windowID == 9)
+        dialog[kCGWindowOwnerPID as String] = 96
+        #expect(app([dialog] + parts).windowSharingDisabled == true)
+        #expect(app(parts, "example.app").windowID == 1)
+        for key in [kCGWindowOwnerPID, kCGWindowLayer, kCGWindowAlpha, kCGWindowBounds] {
+            var modified = parts
+            modified[1][key as String] = key == kCGWindowAlpha ? 0 : 96
+            #expect(app(modified).windowID == 1)
+        }
+        for rect in [CGRect(x: 0, y: 76, width: 2560, height: 76), CGRect(x: 0, y: 71, width: 2559, height: 81)] {
+            var modified = parts
+            modified[1][kCGWindowBounds as String] = rect.dictionaryRepresentation
+            #expect(app(modified).windowID == 1)
+        }
+    }
+}

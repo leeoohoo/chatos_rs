@@ -38,7 +38,7 @@ import Testing
         try MCPService.requireCurrentObservation(.string(id), current: nil)
     }
     let workflows = ["workflow_run", "workflow_upload", "workflow_commit", "workflow_verify"]
-    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps",
+    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "select_file", "run_visual_steps",
                    "key_press", "activate_application", "workflow_learn"] + workflows
     for tool in MCPService.tools {
         let fields = try #require(tool.inputSchema.objectValue?["properties"]?.objectValue)

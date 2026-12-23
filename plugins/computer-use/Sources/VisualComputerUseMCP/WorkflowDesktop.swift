@@ -17,7 +17,9 @@ enum WorkflowInput: Sendable {
 
 protocol WorkflowDesktop: Actor {
     func sample(recognize: Bool) async throws -> WorkflowView
-    func send(_ action: WorkflowInput, on view: WorkflowView) async throws
+    // Path entry includes its own two-read, post-OCR confirmation. Return
+    // that exact frame, so the runner never substitutes a later candidate.
+    func send(_ action: WorkflowInput, on view: WorkflowView) async throws -> WorkflowView?
     func delay(_ ms: Int) async throws
 }
 
@@ -62,7 +64,8 @@ extension ComputerController: WorkflowGateway {
     func workflowResult(_ view: WorkflowView) async throws -> CapturedObservation {
         let result = try await workflowCapture()
         guard let image = result.workflowFrame, result.desktop == view.desktop,
-              FrameFingerprint.digest(image) == view.digest, try await currentDesktop(pointer: nil) == view.desktop
+              FrameFingerprint.digest(image) == view.digest, try await currentDesktop(pointer: nil) == view.desktop,
+              CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == view.movement
         else { throw WorkflowError.interrupted }
         let options = ObservationOptions(displayID: nil, region: view.window, maxImageWidth: 2048,
                                          format: .jpeg, jpegQuality: 0.86, waitForText: nil)
@@ -73,15 +76,28 @@ extension ComputerController: WorkflowGateway {
         return .init(metadata: metadata, desktop: view.desktop, imageData: data, mimeType: "image/jpeg")
     }
 
-    func send(_ action: WorkflowInput, on view: WorkflowView) async throws {
+    func send(_ action: WorkflowInput, on view: WorkflowView) async throws -> WorkflowView? {
         guard !hasPendingReceipt else { throw WorkflowError.interrupted }
-        if let point = action.point {
-            _ = try await moveVirtualCursor(to: point, duration: 0, steps: 2)
-            try await wait(milliseconds: 60)
+        let hit: PointDTO?
+        switch action {
+        case .slash:
+            hit = try view.hit(view.picker())
+        case .acceptCandidate:
+            guard view.pathReceipt != nil else { throw WorkflowError.interrupted }
+            hit = PointDTO(x: view.window.x + 32, y: view.window.y + 17)
+        case .path:
+            // Path entry places the reticle away from the edit box itself.
+            hit = action.point
+        default:
+            hit = action.point
+            if let hit {
+                _ = try await moveVirtualCursor(to: hit, duration: 0, steps: 2)
+                try await wait(milliseconds: 60)
+            }
         }
         guard try await view.sameFrame(sample(recognize: false)) else { throw WorkflowError.interrupted }
-        let current = try await currentDesktop(pointer: action.point, navigation: action.point != nil)
-        try view.desktop.validate(current, pointer: action.point)
+        let current = try await currentDesktop(pointer: hit, navigation: hit != nil)
+        try view.desktop.validate(current, pointer: hit)
         guard CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == view.movement else {
             throw WorkflowError.interrupted
         }
@@ -95,12 +111,24 @@ extension ComputerController: WorkflowGateway {
         case .slash: try pressKeys(["/"])
         case .acceptCandidate: try pressKeys(["return"])
         case .path(let path):
-            let response = try await observe(options: path.options, toolName: "enter_file_path", filePath: path) {
-                try await $0.enterFilePath(path)
+            guard path.requireSelection, path.sheet.isCurrent(view.desktop) else { throw WorkflowError.interrupted }
+            let response = try await observe(options: path.options, toolName: "enter_file_path", filePath: path,
+                                             workflowSample: true) { controller in
+                guard CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == view.movement else {
+                    throw WorkflowError.interrupted
+                }
+                try await controller.enterFilePath(path)
             }
-            guard response.metadata.visualResponse?.state == .filePathVisible else {
+            guard let receipt = response.metadata.visualResponse,
+                  receipt.state == .filePathVisible || receipt.state == .filePathBreadcrumb,
+                  let image = response.workflowFrame, let digest = FrameFingerprint.digest(image),
+                  path.sheet.isCurrent(response.desktop), response.metadata.activeApplication.bundleIdentifier == view.bundle,
+                  CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == view.movement else {
                 throw WorkflowError("Path unconfirmed. Do not send Return or enter it again.")
             }
+            return WorkflowView(desktop: response.desktop, bundle: view.bundle, window: path.sheet.frame,
+                                digest: digest, lines: [], movement: view.movement, pathReceipt: receipt)
         }
+        return nil
     }
 }

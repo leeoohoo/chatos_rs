@@ -381,3 +381,41 @@ private func taskDirectory() throws -> URL {
     #expect(try await run(worker, "book", "Library", [:], resume: token).isError == true)
     #expect(await next.posted.count == 12)
 }
+
+@Test func workflowLearnsFileSelectionAsBoundCheckpointAfterRestart() async throws {
+    let dir = try taskDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let original = "/tmp/summary.pdf"
+    let replacement = "/private/tmp/project-files/updated-2027.pdf"
+    func choose(_ service: MCPService, _ path: String) async throws -> CallTool.Result {
+        await service.call(name: "select_file", arguments: [
+            "path": .string(path), "observation_id": .string(try #require(await service.observationID))
+        ])
+    }
+    let fake = FixtureDesktop(openPanelSequence(path: original, clipped: false))
+    let service = try await start(fake, directory: dir, id: "select-report", context: "Cancel")
+    #expect(try await choose(service, original).isError == false)
+    let saved = try await finish(service, id: "select-report", expect: "summary.pdf", reversible: [1])
+    #expect(saved.isError == false)
+    let record = try #require(try WorkflowStore(root: dir.path).read().items["select-report"]?.current)
+    #expect(record.rules.first?.mode == .checkpoint && record.slots == ["path_1"])
+    #expect(!String(decoding: try JSONEncoder().encode(record), as: UTF8.self).contains("summary.pdf"))
+
+    for wrong in [true, false] {
+        let next = FixtureDesktop(openPanelSequence(path: replacement, clipped: true, x: 420))
+        let worker = try await fresh(next, dir)
+        let variables: Value = ["path_1": .string(replacement)]
+        let paused = try await run(worker, "select-report", "Cancel", variables)
+        let token = try #require(paused.structuredContent?.objectValue?["workflowReport"]?.objectValue?["resume"])
+        #expect(await next.posted.isEmpty)
+        if wrong {
+            #expect(try await choose(worker, original).isError == true)
+            #expect(await next.posted.isEmpty)
+        } else {
+            #expect(try await choose(worker, replacement).isError == false)
+            let done = try await run(worker, "select-report", "Cancel", variables, resume: token)
+            #expect(done.isError == false)
+            #expect(await next.posted == ["slash", "path", "return"])
+        }
+    }
+}

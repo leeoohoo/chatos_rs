@@ -65,7 +65,7 @@ extension MCPService {
             if rule.requiresContext && index > 0 { try requireContext(view) }
             if index > 0 { _ = try rules[index - 1].receipt.unique(in: view, values) }
             let label = try rule.resolve(in: view, values: values)
-            if let label, rule.mode != .checkpoint, TaskRule.risky(label.text) {
+            if let label, rule.mode != .checkpoint, TaskRule.risky(label.text) || (try? view.picker()) != nil {
                 throw WorkflowError("Unsafe target. No automatic action at this step.")
             }
             if inspect {

@@ -101,7 +101,7 @@ struct TaskPattern: Codable, Sendable, Equatable {
 
 struct TaskEvent: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case click, scroll, type_text, key_press, enter_file_path, activate_application, run_visual_steps
+        case click, scroll, type_text, key_press, enter_file_path, select_file, activate_application, run_visual_steps
     }
     let kind: Kind
     var slot: String?
@@ -131,8 +131,9 @@ struct TaskRule: Codable, Equatable, Sendable {
         }
         guard (1...64).contains(events.count), !sameWindow || bundle == destination else { throw WorkflowError.invalid }
         for event in events {
+            if event.kind == .select_file && event.slot == nil { throw WorkflowError.invalid }
             if let slot = event.slot {
-                guard WorkflowTemplate.validID(slot), [.type_text, .enter_file_path].contains(event.kind) else {
+                guard WorkflowTemplate.validID(slot), [.type_text, .enter_file_path, .select_file].contains(event.kind) else {
                     throw WorkflowError.invalid
                 }
             }

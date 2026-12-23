@@ -27,6 +27,12 @@ struct WorkflowLine: Sendable, Equatable {
 
     static func scan(_ frame: CGImage, window: RectDTO) async throws -> [Self] {
         var located = try await locate(frame, window: window, languages: ["zh-Hans", "en-US"])
+        if window.width >= 500, window.height >= 280, located.contains(where: {
+            ["Open", "Cancel", "打开", "取消"].contains($0.text) &&
+                $0.rect.minX > window.width * 0.5 && $0.rect.midY > window.height - 85
+        }) {
+            located = try await panelLines(frame, window: window, initial: located)
+        }
         guard located.contains(where: { $0.confidence < 0.9 }) else { return located }
         let chinese = located.contains { $0.text.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) } }
         if !chinese {
@@ -67,8 +73,7 @@ struct WorkflowLine: Sendable, Equatable {
                 let rect = CGRect(x: box.minX * window.width, y: (1 - box.maxY) * window.height,
                                   width: box.width * window.width, height: box.height * window.height)
                 let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                return Self(text: byCaption[key(text)] ?? text, rect: rect, confidence: candidate.confidence,
-                            selected: text.hasSuffix(".tgz") && highlighted(frame, box: box))
+                return Self(text: byCaption[key(text)] ?? text, rect: rect, confidence: candidate.confidence)
             }
         }
     }
@@ -98,6 +103,7 @@ struct WorkflowView: Sendable, Equatable {
     let digest: Int
     let lines: [WorkflowLine]
     var movement: UInt32 = 0
+    var pathReceipt: VisualResponse?
 
     func sameFrame(_ other: Self) -> Bool {
         desktop == other.desktop && window == other.window && bundle == other.bundle && digest == other.digest && movement == other.movement
@@ -158,23 +164,25 @@ struct WorkflowView: Sendable, Equatable {
                 UUID(uuidString: parts[1]) != nil
         } : []
         _ = try unique([url, "https://" + url] + extra) { $0.minY >= 28 && $0.maxY <= 105 && $0.minX > 48 }
-        _ = try unique([build.account]) { $0.minY > 80 && $0.maxY < 235 && $0.midX > window.width * 0.55 }
+        try accountCell(build.account)
     }
 
     // A visible filename or hash in another table has no evidentiary value.
     func pair(_ label: String, _ value: String, below top: CGFloat) throws {
         let key = try unique([label]) { $0.minY > top }
-        _ = try unique([value]) {
-            $0.minX > key.rect.maxX && $0.minX - key.rect.maxX < 190 && abs($0.midY - key.rect.midY) < 14
+        if label == "插件内部名称" || label == "npm 包名" {
+            try identifierCell(value, beside: key.rect)
+        } else {
+            _ = try unique([value]) {
+                $0.minX > key.rect.maxX && $0.minX - key.rect.maxX < 190 && abs($0.midY - key.rect.midY) < 14
+            }
         }
     }
 
     func catalog(_ build: WorkflowBuild) throws -> WorkflowLine {
         try site(build, page: "catalog")
         _ = try unique(["插件目录"]) { $0.minY > 85 && $0.midX > 150 }
-        let row = try unique([build.plugin]) { $0.minY > 140 }
-        _ = try unique([build.marketplace]) { $0.minX > row.rect.maxX && abs($0.midY - row.rect.midY) < 35 }
-        _ = try unique([build.publisher]) { $0.minX > row.rect.maxX && abs($0.midY - row.rect.midY) < 15 }
+        try catalogRow(build)
         guard !lines.contains(where: { $0.text == "npm Package (.tgz)" }) else { throw WorkflowError.evidence }
         return try unique(["上传并发布 Plugin"]) { $0.midX > window.width * 0.5 && $0.midY > 95 }
     }
@@ -206,22 +214,19 @@ struct WorkflowView: Sendable, Equatable {
     }
 
     func picker(_ file: String? = nil) throws -> WorkflowLine {
-        let button = try unique(["打开", "Open"]) { $0.midY > window.height - 85 && $0.midX > window.width * 0.6 }
-        _ = try unique(["取消", "Cancel"]) { abs($0.midY - button.rect.midY) < 12 && $0.midX < button.rect.minX }
+        guard desktop.barIDs == nil else { throw WorkflowError.evidence }
+        let button = try unique(["打开", "Open"]) {
+            $0.midY > window.height - 85 && $0.midX > max(window.width * 0.6, window.width - 180)
+        }
+        _ = try unique(["取消", "Cancel"]) {
+            abs($0.midY - button.rect.midY) < 12 && $0.maxX < button.rect.minX && button.rect.minX - $0.maxX < 160
+        }
         if let file {
             let row = try unique([file]) { $0.minY > 30 && $0.maxY < button.rect.minY }
-            guard row.selected else { throw WorkflowError.evidence }
+            guard row.selected, lines.filter({ $0.selected && $0.rect.minY > 30 && $0.rect.maxY < button.rect.minY }).count == 1
+            else { throw WorkflowError.evidence }
         }
         return button
-    }
-
-    func candidate(_ build: WorkflowBuild) throws {
-        guard let path = build.path else { throw WorkflowError.evidence }
-        _ = try unique([path]) { $0.maxY < 39 }
-        let row = try unique([build.file, path]) { $0.midY >= 64 && $0.midY < 100 }
-        guard row.selected, lines.filter({ $0.rect.midY > 64 && $0.text.hasSuffix(".tgz") }).count == 1 else {
-            throw WorkflowError.evidence
-        }
     }
 
     func previewPackage(_ build: WorkflowBuild) throws -> WorkflowLine {

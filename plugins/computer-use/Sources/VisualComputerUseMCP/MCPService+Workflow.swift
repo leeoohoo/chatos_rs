@@ -226,22 +226,25 @@ extension MCPService {
         }
     }
 
-    func workflowResult(_ view: WorkflowView, _ status: String, _ runner: WorkflowRunner) async throws -> CallTool.Result {
+    func workflowResult(_ view: WorkflowView, _ status: String, _ runner: WorkflowRunner,
+                        reportProgress: Bool = true) async throws -> CallTool.Result {
         let observation = try await workflowIO.workflowResult(view)
         let result = try Self.observationResult(observation)
         var content = result.content
         let next = workflow.ticket.map { " next=\($0.action) ticket=\($0.token)" } ?? ""
-        let resume = workflow.progress.map { " resume=\($0.token)" } ?? ""
+        let continuation = reportProgress ? workflow.progress : nil
+        let resume = continuation.map { " resume=\($0.token)" } ?? ""
         let summary = "workflow=\(status) actions=\(runner.posted) samples=\(runner.samples)\(next)\(resume)"
         content[0] = .text(text: summary + "\n" + observation.metadata.modelSummary, annotations: nil, _meta: nil)
         var fields = result.structuredContent?.objectValue ?? [:]
         fields["workflow"] = .string(summary)
         fields["workflowReport"] = .object([
             "status": .string(status), "actions": .int(runner.posted), "samples": .int(runner.samples),
+            "pathEvidence": runner.pathProof.map { .string($0.rawValue) } ?? .null,
             "verified": .array(runner.steps.map { .string($0.role.rawValue) }),
             "next": workflow.ticket.map { .string($0.action) } ?? .null,
-            "resume": workflow.progress.map { .string($0.token) } ?? .null,
-            "pending": .array((workflow.progress?.pending ?? []).map { .string($0.kind.rawValue) }),
+            "resume": continuation.map { .string($0.token) } ?? .null,
+            "pending": .array((continuation?.pending ?? []).map { .string($0.kind.rawValue) }),
             "ticket": workflow.ticket.map { .string($0.token) } ?? .null
         ])
         record(observation)

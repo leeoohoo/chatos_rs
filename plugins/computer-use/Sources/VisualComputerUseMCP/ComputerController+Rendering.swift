@@ -406,6 +406,10 @@ extension ComputerController {
     static func applicationDTO(
         name: String?, bundle: String?, pid: Int32?, windows: [[String: Any]]
     ) -> ActiveApplicationDTO {
+        if bundle == "com.google.Chrome", let pid,
+           let split = splitChromeWindow(name: name, bundle: bundle, pid: pid, windows: windows) {
+            return split
+        }
         let window = pid.flatMap { frontmostWindow(processIdentifier: $0, windowInfo: windows) }
         let frame = window.flatMap(windowBounds)
             .map { RectDTO(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
@@ -415,6 +419,41 @@ extension ComputerController {
             windowID: (window?[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
             windowFrame: frame, windowSharingDisabled: restricted,
             windowTitle: restricted == true ? nil : title(of: window)
+        )
+    }
+
+    // Chrome can put tabs, the address bar and the page in three different
+    // windows in full screen. Observe all three, but hit-test only the page.
+    private static func splitChromeWindow(
+        name: String?, bundle: String?, pid: Int32, windows: [[String: Any]]
+    ) -> ActiveApplicationDTO? {
+        let stack = windows.filter(isStandardWindow)
+        let parts = Array(stack.lazy.filter {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid
+        }.prefix(3))
+        guard parts.count == 3, let tabs = windowBounds(parts[0]), let toolbar = windowBounds(parts[1]),
+              let page = windowBounds(parts[2]), (20...64).contains(tabs.height),
+              (65...125).contains(toolbar.height), page.height >= 300, tabs.width >= 800,
+              tabs.minX == toolbar.minX, tabs.minX == page.minX, tabs.width == toolbar.width,
+              tabs.width == page.width, abs(tabs.maxY - toolbar.minY) <= 4,
+              abs(toolbar.maxY - page.minY) <= 4 else { return nil }
+        let ids = parts.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+        let region = tabs.union(toolbar).union(page)
+        let obscured = stack.prefix {
+            ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value != ids.last
+        }.contains {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != pid &&
+                windowBounds($0)?.intersects(region) == true
+        }
+        // A missing sharing state cannot authorize a capture through a bar.
+        let blocked = obscured || Set(ids).count != 3 || ids.contains(0) ||
+            parts.contains { sharingDisabled($0) != false }
+        return ActiveApplicationDTO(
+            name: name, bundleIdentifier: bundle, processIdentifier: pid,
+            windowID: ids.count == 3 ? ids[2] : nil,
+            windowFrame: .init(x: region.minX, y: region.minY, width: region.width, height: region.height),
+            windowSharingDisabled: blocked, windowTitle: blocked ? nil : title(of: parts[2]),
+            windowBarIDs: Array(ids.prefix(2))
         )
     }
 

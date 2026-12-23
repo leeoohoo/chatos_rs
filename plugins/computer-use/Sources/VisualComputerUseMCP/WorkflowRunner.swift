@@ -10,6 +10,7 @@ struct WorkflowRunner: Sendable {
     var samples = 0
     let started = ContinuousClock.now
     var last: WorkflowView?
+    var pathProof: VisualResponse.State?
 
     private enum Transition {
         case same
@@ -95,7 +96,19 @@ struct WorkflowRunner: Sendable {
         guard let source = last, posted < 10 else { throw WorkflowError.interrupted }
         last = nil
         posted += 1 // Conservative even if the system throws during posting.
-        try await io.send(action, on: source)
+        let receipt = try await io.send(action, on: source)
+        if case .path = action {
+            guard let candidate = receipt, let proof = candidate.pathReceipt,
+                  proof.state == .filePathVisible || proof.state == .filePathBreadcrumb,
+                  proof.samples >= 2, accepts(candidate),
+                  try arrived(candidate, after: source, action: action, transition: transition),
+                  try await read(false).sameFrame(candidate) else { throw WorkflowError.interrupted }
+            samples += proof.samples
+            pathProof = proof.state
+            try fresh()
+            last = candidate
+            return candidate
+        }
         let deadline = ContinuousClock.now + .milliseconds(3500)
         var seen: Int?
         while ContinuousClock.now < deadline {
@@ -157,26 +170,34 @@ struct WorkflowRunner: Sendable {
         let drop = try browser.form(build, selected: false).drop
         let picker = try await advance(.click(browser.hit(drop)), transition: .picker) { (try? $0.picker()) != nil }
         steps.append(.init(.package))
-        let sheet = try await advance(.slash, transition: .sheet) { view in
-            view.lines.contains { FilePickerPath.isPickerLabel([$0.text]) }
-        }
-        guard let target = FilePickerSheet(parent: picker.desktop, sheet: sheet.desktop),
-              let path = build.path else { throw WorkflowError.evidence }
-        let candidate = try await advance(.path(try FilePickerPath(path, sheet: target))) {
-            (try? $0.candidate(build)) != nil
-        }
-        try candidate.candidate(build)
-        steps += [.init(.path), .init(.candidate)]
-        let selected = try await advance(.acceptCandidate, transition: .returning(picker.desktop)) {
-            (try? $0.picker(build.file)) != nil
-        }
-        steps.append(.init(.selection))
+        guard let path = build.path else { throw WorkflowError.evidence }
+        let selected = try await selectFile(try FilePickerEvidence(path), in: picker)
         let button = try selected.picker(build.file)
         let result = try await advance(.click(selected.hit(button)), transition: .returning(parent)) {
             (try? $0.form(build, selected: true)) != nil
         }
         steps.append(.init(.fileEcho))
         return result
+    }
+
+    mutating func selectFile(_ file: FilePickerEvidence, in picker: WorkflowView) async throws -> WorkflowView {
+        guard picker == last, picker.window.width >= 500, picker.window.height >= 280,
+              file.filename.contains("."), !file.filename.hasPrefix("."),
+              !picker.lines.contains(where: { $0.selected && $0.text == file.filename }) else { throw WorkflowError.evidence }
+        _ = try picker.picker()
+        let sheet = try await advance(.slash, transition: .sheet) { view in
+            view.lines.filter { $0.rect.midY >= 38 && $0.rect.midY < 65 && $0.rect.minX < 50 &&
+                FilePickerPath.isPickerLabel([$0.text]) }.count == 1
+        }
+        guard let target = FilePickerSheet(parent: picker.desktop, sheet: sheet.desktop) else { throw WorkflowError.evidence }
+        let path = try FilePickerPath(file.path, sheet: target, requireSelection: true)
+        _ = try await advance(.path(path)) { $0.pathReceipt != nil }
+        steps += [.init(.path), .init(.candidate)]
+        let selected = try await advance(.acceptCandidate, transition: .returning(picker.desktop)) {
+            (try? $0.picker(file.filename)) != nil
+        }
+        steps.append(.init(.selection))
+        return selected
     }
 
     mutating func upload(_ build: WorkflowBuild) async throws -> WorkflowView {

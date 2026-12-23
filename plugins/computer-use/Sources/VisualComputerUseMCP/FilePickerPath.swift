@@ -9,7 +9,7 @@ struct FilePickerSheet: Sendable {
     private let created: ContinuousClock.Instant
 
     init?(parent: ObservedDesktop, sheet: ObservedDesktop, now: ContinuousClock.Instant = .now) {
-        guard let pid = parent.pid, pid > 0, sheet.pid == pid,
+        guard let pid = parent.pid, pid > 0, sheet.pid == pid, parent.bundle == sheet.bundle,
               let oldID = parent.window, oldID > 0, let newID = sheet.window, newID > 0, newID != oldID,
               parent.sharingDisabled == false, sheet.sharingDisabled == false,
               parent.displays == sheet.displays, parent.revision.session == sheet.revision.session,
@@ -71,33 +71,28 @@ struct FilePickerTransition: Sendable {
 
 struct FilePickerPath: Sendable {
     let sheet: FilePickerSheet
-    private let path: String
+    let file: FilePickerEvidence
+    let requireSelection: Bool
 
-    init(_ path: String, sheet: FilePickerSheet) throws {
-        guard path.hasPrefix("/"), !path.contains("//"), (2...128).contains(path.utf16.count),
-              !path.unicodeScalars.contains(where: {
-                  CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
-                      || (0xF700...0xF8FF).contains($0.value)
-              }) else {
-            throw VisualComputerUseError.invalidArgument("Expected one absolute local path, 2–128 UTF-16 units, without control keys.")
-        }
-        self.path = path
+    init(_ path: String, sheet: FilePickerSheet, requireSelection: Bool = false) throws {
+        self.file = try FilePickerEvidence(path, allowDirectory: !requireSelection)
         self.sheet = sheet
+        self.requireSelection = requireSelection
     }
 
     var options: ComputerController.ObservationOptions {
-        .init(displayID: nil, region: sheet.header, maxImageWidth: 0,
+        .init(displayID: nil, region: requireSelection ? sheet.frame : sheet.header, maxImageWidth: 0,
               format: .png, jpegQuality: 1, waitForText: nil)
     }
 
     func events() throws -> Keyboard.EventPair {
         // The opening slash is already present. Send the suffix once, never Return.
-        try Keyboard.filePickerEvents(suffix: Array(path.utf16.dropFirst()))
+        try Keyboard.filePickerEvents(suffix: Array(file.path.utf16.dropFirst()))
     }
 
-    private func crop(_ image: CGImage, _ rect: CGRect) throws -> CGImage {
+    func crop(_ image: CGImage, _ rect: CGRect) throws -> CGImage {
         let scale = CGAffineTransform(scaleX: Double(image.width) / sheet.header.width,
-                                      y: Double(image.height) / sheet.header.height)
+                                      y: Double(image.height) / (requireSelection ? sheet.frame.height : sheet.header.height))
         guard let result = image.cropping(to: rect.applying(scale).integral) else {
             throw FilePickerSheet.unavailable
         }
@@ -144,12 +139,6 @@ struct FilePickerPath: Sendable {
         guard top.count >= 3, bottom.count >= 3, let a = top.min(), let b = bottom.min(),
               a > b, b <= 8 else { throw FilePickerSheet.unavailable }
     }
-
-    private func matchesField(_ frame: CGImage, read: ReadLines) async throws -> Bool {
-        let text = try crop(frame, CGRect(x: 9, y: 3, width: sheet.frame.width - 51, height: 30))
-        let chinese = path.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
-        return try await read(text, chinese) == [path]
-    }
 }
 
 extension FilePickerPath {
@@ -181,14 +170,17 @@ extension FilePickerPath {
         try await perform()
         // A stable suggestion may arrive before the actual field update. Keep
         // checking fresh frames, without ever posting another input event.
+        var proof: VisualResponse.State?
         let (frame, result) = try await TextResponseMonitor.poll(
             isolation: isolation, minimumMS: 200, baseline: baseline, strictPixels: true, rawFrame: rawFrame,
             recognize: { image in
                 guard try self.suggestion(image).differs(from: original) else { return false }
-                return try await self.matchesField(image, read: read)
+                let current = try await self.evidence(in: image, read: read)
+                defer { proof = current }
+                return current != nil && (proof == nil || proof == current)
             }
         )
-        let state: VisualResponse.State = result.state == .textVisible ? .filePathVisible : .filePathUnconfirmed
+        let state: VisualResponse.State = result.state == .textVisible ? (proof ?? .filePathUnconfirmed) : .filePathUnconfirmed
         return (frame, VisualResponse(state: state, samples: result.samples, elapsedMS: result.elapsedMS))
     }
 }

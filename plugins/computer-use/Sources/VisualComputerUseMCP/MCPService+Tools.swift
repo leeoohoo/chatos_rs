@@ -102,6 +102,17 @@ extension MCPService {
             annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true)
         ),
         Tool(
+            name: "select_file",
+            title: "Select a file in a visible macOS Open panel",
+            description: "With an authorized absolute file path and a fully visible focused macOS Open panel, verify the panel, open Go to Folder, enter once and accept one verified candidate. Stops with the file selected, before Open. No upload. On any interruption observe without repeating.",
+            inputSchema: objectSchema(properties: [
+                "path": .object(["type": "string", "minLength": 2, "maxLength": 128, "pattern": "^/"]),
+                "observation_id": .object(["type": "string"])
+            ], required: ["path", "observation_id"]),
+            annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true),
+            _meta: Metadata(additionalFields: ["chatos/requiredPermissions": ["computer.control"]])
+        ),
+        Tool(
             name: "enter_file_path",
             title: "Enter a macOS file picker path",
             description: "Only after key_press [\"/\"] opens a verified Go to Folder sheet with just / and filePickerPathReady=true. Enter an absolute local path once via system session input. Always returns an image on completion. Does not press Return, open or upload a file.",

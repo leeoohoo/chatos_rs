@@ -23,7 +23,11 @@ struct TaskSample: Sendable {
         expected = (args["wait_for_text"] ?? args["expect_text"])?.stringValue
         reviewedNavigation = args["remember_navigation"] == true || args["navigation_label"] != nil
         // Long or multi-line text stays an opaque manual checkpoint.
-        input = kind == .type_text ? try? args.line("text") : kind == .enter_file_path ? try args.line("path") : nil
+        switch kind {
+        case .type_text: input = try? args.line("text")
+        case .enter_file_path, .select_file: input = try args.line("path")
+        default: input = nil
+        }
         if kind == .type_text, args["verify_field"] == true, let input, let region = try MCPService.requestedRegion(args) {
             let candidate = TaskField(region: region, value: input)
             target = try? candidate.label(in: view)
@@ -76,6 +80,8 @@ struct TaskSample: Sendable {
         case .run_visual_steps:
             guard let visual, visual.reason == .verified, keys == 0, visual.actionsPosted > 0,
                   clicks == UInt64(visual.actionsPosted) else { throw WorkflowError.interrupted }
+        case .select_file:
+            guard old.sameDestination(as: after), clicks == 0, keys == 2 else { throw WorkflowError.interrupted }
         case .key_press:
             guard clicks == 0, keys <= 1 else { throw WorkflowError.interrupted }
         default:
@@ -146,7 +152,7 @@ struct TaskTrace: Sendable {
         let witnesses = try outcomes.enumerated().map { try witness(at: $0.offset, after: $0.element, terminal: terminal) }
         var values = try TaskValues(variables)
         let events = try samples.map { sample -> TaskEvent in
-            let prefix = sample.kind == .enter_file_path ? "path" : "input"
+            let prefix = [.enter_file_path, .select_file].contains(sample.kind) ? "path" : "input"
             let key = try sample.input.map { try values.slot($0, prefix: prefix) }
             return TaskEvent(kind: sample.kind, slot: key)
         }
@@ -162,7 +168,7 @@ struct TaskTrace: Sendable {
                 continue
             }
             let same = before.desktop.sameDestination(as: after.desktop)
-            let single = start == i && same && source.eligible
+            let single = start == i && same && source.eligible && (try? before.picker()) == nil
             let target = source.target.map { TaskPattern($0, values: values) }
             let row = source.rowAnchor.map { anchor in
                 TaskRow(anchor: TaskPattern(anchor.text, values: values), left: anchor.rect.midX < (source.hit?.x ?? 0))
