@@ -283,8 +283,7 @@ extension NativeLocalAgentMessageTaskGraphService {
             }
         }
         guard let run else { return (mapped, nil) }
-        let pendingApprovals = await Self.loadPendingApprovals(
-            client: toolClient,
+        let pendingApprovals = await loadPendingApprovals(
             ownerUserID: owner,
             required: ["waiting_tool_result", "needs_review"].contains(run.status)
         )

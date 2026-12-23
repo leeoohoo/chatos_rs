@@ -168,9 +168,12 @@ extension NativeLocalConnectorService {
         }
         let ownerScope = NativePluginManifestLoader.sha256(ownerUserID)
         let conversationScope = NativePluginManifestLoader.sha256(conversationID)
-        let base = configuration.stateURL.deletingLastPathComponent()
-        let root = URL(fileURLWithPath: NativePluginSandboxProfile.canonicalPath(base.path), isDirectory: true)
-            .appendingPathComponent("LocalAgent/ConversationWorkspaces", isDirectory: true)
+        // The application data directory may itself be relocated to another volume.
+        // Resolve that shared anchor before checking the untrusted workspace hierarchy.
+        let data = configuration.stateURL.deletingLastPathComponent()
+            .appendingPathComponent("LocalAgent", isDirectory: true)
+        let root = URL(fileURLWithPath: NativePluginSandboxProfile.canonicalPath(data.path), isDirectory: true)
+            .appendingPathComponent("ConversationWorkspaces", isDirectory: true)
             .appendingPathComponent(ownerScope, isDirectory: true)
             .appendingPathComponent(conversationScope, isDirectory: true)
         // A pre-existing symlink must never turn a private workspace into another directory.

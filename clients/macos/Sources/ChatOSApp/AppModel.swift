@@ -294,6 +294,10 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
                 afterCancel: { runID in
                     await localAgentPlatformToolWorker?.releaseRun(runID)
                 },
+                pendingUserApprovalIDs: {
+                    let pending = (try? await localConnectorService.fetchPendingApprovals()) ?? []
+                    return Set(pending.map(\.requestID))
+                },
                 pluginActivities: { runIDs in
                     await localConnectorService.agentPluginActivities(runIDs: runIDs)
                 },

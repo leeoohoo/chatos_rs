@@ -32,7 +32,7 @@ enum NativeLocalAgentRunActivityProjector {
             )
         case "needs_review":
             return .init(
-                kind: .waitingApproval,
+                kind: approval == nil ? .paused : .waitingApproval,
                 operation: approval?.toolName ?? pendingCall?.toolName,
                 detail: approval?.approvalReason ?? approval.flatMap(purpose),
                 startedAt: startedAt

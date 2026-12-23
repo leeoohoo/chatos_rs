@@ -49,6 +49,13 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let workspace = NativeLocalAgentWorkspaceService(host: host)
         let conversations = NativeLocalAgentProjectConversationService(host: host, workspace: workspace)
         await conversations.configure(ownerUserID: owner)
+        // Users may move the entire LocalAgent data directory onto another volume.
+        let volume = ProcessInfo.processInfo.environment["CHATOS_TEST_SECOND_VOLUME_ROOT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
+        let data = volume.appendingPathComponent("agent data \(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: data) }
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("LocalAgent"), withDestinationURL: data)
         let stateURL = root.appendingPathComponent("state.json")
         var state = NativeConnectorPersistentState.empty
         state.user = .init(id: owner, username: owner, displayName: nil, role: "user")
@@ -182,8 +189,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         )
         let scope = try await resolver.resolve(ownerUserID: owner, runID: runID)
         XCTAssertEqual(scope.directFileScope, computerFiles ? .computer : .workspace)
-        let volume = ProcessInfo.processInfo.environment["CHATOS_TEST_SECOND_VOLUME_ROOT"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
+        XCTAssertTrue(scope.executionRootURL.path.hasPrefix(data.resolvingSymlinksInPath().path + "/ConversationWorkspaces/"))
         let cwd = computerFiles ? volume : scope.executionRootURL
         let directory = cwd.appendingPathComponent("test folder \(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -250,6 +256,21 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         guard case let .object(blocked) = restricted else { return XCTFail("Missing restricted output") }
         XCTAssertEqual(blocked["success"], .bool(true), "\(restricted)")
         XCTAssertEqual(blocked["stdout"], .string("scoped"))
+        // A link under the app data root must still be rejected, even in full control.
+        let work = scope.executionRootURL
+        try FileManager.default.moveItem(at: work, to: work.appendingPathExtension("original"))
+        try FileManager.default.createSymbolicLink(at: work, withDestinationURL: root)
+        let invalid = DurableApprovalStub(pending: [pending])
+        let rejecting = NativeLocalAgentToolApprovalHandler(
+            durableApprovals: invalid, contextResolver: resolver, humanApprovals: connector
+        )
+        let handled = try await rejecting.resolveNextPending(ownerUserID: owner)
+        XCTAssertTrue(handled)
+        let rejections = await invalid.commits
+        XCTAssertEqual(rejections.count, 1)
+        XCTAssertEqual(rejections.first?.approve, false)
+        XCTAssertTrue(rejections.first?.reason.contains("会话工作目录") == true)
+        try FileManager.default.removeItem(at: work)
         _ = try await store.archiveAgent(
             ownerUserID: owner, agentID: profile.id, nowUnixMs: Int64(Date().timeIntervalSince1970 * 1000)
         )

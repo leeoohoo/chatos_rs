@@ -362,10 +362,18 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         }
         let requirementPlan = try Self.requirementPlan(input)
         if detail.conversation.resource?.kind == .contact {
-            let root = try await connector.taskExecutionConversationRoot(
-                ownerUserID: ownerUserID,
-                conversationID: conversationID
-            )
+            let root: URL
+            do {
+                root = try await connector.taskExecutionConversationRoot(
+                    ownerUserID: ownerUserID, conversationID: conversationID
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw NativeLocalAgentPlatformToolError.projectToolRejected(
+                    "无法打开会话工作目录，请检查数据盘是否已连接、目录是否可用。"
+                )
+            }
             return .init(
                 conversationID: conversationID,
                 projectID: nil,

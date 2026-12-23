@@ -13,6 +13,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
     private let beforeRetry: @Sendable (String) async -> Void
     private let afterRetry: @Sendable () async -> Void
     private let afterCancel: @Sendable (String) async -> Void
+    private let pendingUserApprovalIDs: @Sendable () async -> Set<String>
     private let pluginActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
     private let terminalActivities: @Sendable (Set<String>) async -> [String: MessageTaskRunActivity]
     private var ownerUserID: String?
@@ -24,6 +25,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         beforeRetry: @escaping @Sendable (String) async -> Void = { _ in },
         afterRetry: @escaping @Sendable () async -> Void = {},
         afterCancel: @escaping @Sendable (String) async -> Void = { _ in },
+        pendingUserApprovalIDs: @escaping @Sendable () async -> Set<String> = { [] },
         pluginActivities: @escaping @Sendable (Set<String>) async -> [String: MessageTaskRunActivity] = { _ in [:] },
         terminalActivities: @escaping @Sendable (Set<String>) async -> [String: MessageTaskRunActivity] = { _ in [:] }
     ) {
@@ -33,6 +35,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         self.beforeRetry = beforeRetry
         self.afterRetry = afterRetry
         self.afterCancel = afterCancel
+        self.pendingUserApprovalIDs = pendingUserApprovalIDs
         self.pluginActivities = pluginActivities
         self.terminalActivities = terminalActivities
     }
@@ -101,8 +104,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
             node.linkedRun.flatMap { Self.isTerminal($0.status) ? nil : $0.runID }
         })
         let owner = try requireOwner()
-        async let pendingApprovalsRequest = Self.loadPendingApprovals(
-            client: toolClient,
+        async let pendingApprovalsRequest = loadPendingApprovals(
             ownerUserID: owner,
             required: !activeRunIDs.isEmpty
         )
@@ -143,8 +145,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         }
 
         let activeTaskIDs = Set(result.nodes.lazy.filter { $0.task.isActive }.map(\.task.id))
-        async let pendingApprovalsRequest = Self.loadPendingApprovals(
-            client: toolClient,
+        async let pendingApprovalsRequest = loadPendingApprovals(
             ownerUserID: owner,
             required: runsToFetch.contains { activeTaskIDs.contains($0.taskID) }
         )
@@ -230,16 +231,17 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         return (linked.taskID, run)
     }
 
-    static func loadPendingApprovals(
-        client: NativeLocalAgentToolClient,
+    func loadPendingApprovals(
         ownerUserID: String,
         required: Bool
     ) async -> [LocalAgentToolInvocationRecord] {
         guard required else { return [] }
-        return (try? await client.pendingApprovals(
-            ownerUserID: ownerUserID,
-            limit: 100
-        )) ?? []
+        // A durable approval can still be undergoing automatic policy checks.
+        // Only show "waiting for approval" if the user has a matching prompt.
+        let prompts = await pendingUserApprovalIDs()
+        guard !prompts.isEmpty else { return [] }
+        let pending = (try? await toolClient.pendingApprovals(ownerUserID: ownerUserID, limit: 100)) ?? []
+        return pending.filter { prompts.contains($0.invocationID) }
     }
 
     private func applyingDependencyPresentations(
@@ -616,7 +618,7 @@ public actor NativeLocalAgentMessageTaskGraphService: MessageTaskGraphServicing 
         case "waiting_user":
             return .init(kind: .waitingUser, startedAt: startedAt)
         case "needs_review":
-            return .init(kind: .waitingApproval, startedAt: startedAt)
+            return .init(kind: .paused, startedAt: startedAt)
         case "waiting_tool_result":
             return .init(kind: .waitingTool, startedAt: startedAt)
         case "retry_scheduled":

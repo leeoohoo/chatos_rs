@@ -176,10 +176,16 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         let context: NativeLocalAgentTaskExecutionContext
         do {
             context = try await contextResolver.resolve(ownerUserID: ownerUserID, runID: invocation.runID)
-        } catch NativeLocalAgentPlatformToolError.capabilityNotSelected {
+        } catch let error as NativeLocalAgentPlatformToolError where error.isKnownPreEffectFailure {
+            // Invalid local context cannot be resolved by showing an approval dialog.
+            // Complete the invocation so it cannot block other pending tools.
+            let reason = switch error {
+            case .capabilityNotSelected: "当前任务的来源或执行范围已失效。"
+            default: error.localizedDescription
+            }
             try await commit(
                 writebackDecision(ownerUserID: ownerUserID, invocation: invocation, approve: false,
-                                  reason: "当前任务的来源或执行范围已失效。"),
+                                  reason: reason),
                 ownerUserID: ownerUserID, invocation: invocation
             )
             return true

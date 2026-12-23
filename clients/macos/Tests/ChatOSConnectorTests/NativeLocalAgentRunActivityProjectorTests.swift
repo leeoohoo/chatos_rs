@@ -140,6 +140,21 @@ final class NativeLocalAgentRunActivityProjectorTests: XCTestCase {
         XCTAssertEqual(activity.detail, "backend")
     }
 
+    func testApprovalRequiresMatchingUserPrompt() async throws {
+        let host = PlatformToolHostStub(mode: .onePendingApproval)
+        let value = try run(status: "waiting_tool_result")
+        let review = try run(status: "needs_review")
+        for ids: Set<String> in [[], ["other"], ["approval-invocation-1"]] {
+            let service = NativeLocalAgentMessageTaskGraphService(host: host, pendingUserApprovalIDs: { ids })
+            let approvals = await service.loadPendingApprovals(ownerUserID: "user-1", required: true)
+            let activity = NativeLocalAgentRunActivityProjector.project(run: value, pendingApprovals: approvals)
+            let reviewed = NativeLocalAgentRunActivityProjector.project(run: review, pendingApprovals: approvals)
+            let actionable = ids.contains("approval-invocation-1")
+            XCTAssertEqual(activity?.kind, actionable ? .waitingApproval : .waitingTool)
+            XCTAssertEqual(reviewed?.kind, actionable ? .waitingApproval : .paused)
+        }
+    }
+
     private func run(status: String, extra: [String: Any] = [:]) throws -> LocalAgentRunRecord {
         var object: [String: Any] = [
             "run_id": "run-1",
