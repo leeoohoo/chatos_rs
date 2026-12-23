@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "name": "open-computer-use",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Visual-first macOS Computer Use MCP that observes real screenshots and sends native input events.",
   "author": {
     "name": "Open Computer Use"

@@ -1,6 +1,6 @@
 {
   "name": "open-computer-use",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Visual-first macOS Computer Use MCP server for ChatOS.",
   "license": "MIT",
   "bin": {
