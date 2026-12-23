@@ -89,6 +89,7 @@ struct ResponseMonitor {
         isolation: isolated (any Actor)? = #isolation,
         minimumMS: Int,
         rawFrame: () async throws -> CGImage,
+        lastView: ScreenSample? = nil,
         recognize: ((CGImage) async throws -> Bool)? = nil,
         frameReady: () -> Bool = { true },
         validate: (CGImage) async throws -> Void = { _ in },
@@ -109,6 +110,15 @@ struct ResponseMonitor {
             before = latest
         }
         let baseline = try ScreenSample(before)
+        // Compare the returned view with the same crop just before input.
+        // Ignore small changes such as a blinking caret. Target-specific
+        // validation below still applies even when this wider view is quiet.
+        if let lastView, baseline.differs(from: lastView, threshold: 24,
+                                         minimumPixels: max(8, baseline.pixels.count / 4 / 500)) {
+            throw VisualComputerUseError.invalidArgument(
+                "Input not sent. The screen changed while waiting. Call observe_screen and verify the target again."
+            )
+        }
         try await validate(before)
         try Task.checkCancellation()
         try await perform()

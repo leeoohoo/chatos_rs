@@ -31,11 +31,15 @@ actor MCPService {
                 Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID.
                 Check windowSharingDisabled before acting. Use the fresh image and activeApplication for foreground checks.
                 Avoid redundant active_application or observe_screen calls when the result is clear and no recheck is required.
+                For multi-step work, observe_screen can opt into keep_live=true with max_image_width=1400.
+                Keep the same crop and width. The local stream expires after 30 idle seconds or on interruption.
                 Read captureRegionGlobal, globalDesktopBounds, display frames and globalPointsPerScreenshotPixelX/Y.
                 After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click.
                 move_mouse positions only the virtual AI reticle. click posts a real CoreGraphics click at its cyan center.
                 When navigationLabelReady=true, prefer click with navigation_label and observation_id for a unique,
                 clearly visible supported tab or sidebar label. Only for reversible navigation. Verify the returned image.
+                For one known submenu revealed by that click, navigation_next adds a locally checked second step.
+                Never guess a follow-up label or chain writes. On interruption observe without repeating either step.
                 For repeated reversible navigation only, remember a verified click with remember_navigation=true.
                 On the latest clear image only, a listed navigationTargets point may be passed as navigation_target
                 for a locally repositioned and visually checked click. Never use for writes, sending or confirmations.
@@ -81,6 +85,7 @@ actor MCPService {
                 try await dispatch(name: name, arguments: arguments)
             }
         } catch {
+            await stopCapture()
             if await controller.hasPendingReceipt {
                 result = Self.failure(VisualComputerUseError.invalidArgument(
                     "Input was posted and its receipt remains unconfirmed. Do not repeat input. Use observe_screen without arguments. \(error.localizedDescription)"
@@ -115,7 +120,12 @@ actor MCPService {
         }
     }
 
+    func stopCapture() async {
+        await controller.idleCapture.stop()
+    }
+
     private func invalidateObservation() async {
+        await stopCapture()
         observedDesktop = nil
         observationID = nil
         needsObservation = true
@@ -123,6 +133,25 @@ actor MCPService {
     }
 
     private func dispatch(name: String, arguments: [String: Value]) async throws -> CallTool.Result {
+        if arguments["keep_live"] != nil {
+            guard name == "observe_screen", case .bool(let enabled) = arguments["keep_live"] else {
+                throw VisualComputerUseError.invalidArgument("keep_live requires a boolean on observe_screen.")
+            }
+            if !enabled { await stopCapture() }
+        }
+        if name != "click", arguments["navigation_next"] != nil {
+            throw VisualComputerUseError.invalidArgument("navigation_next requires click with navigation_label.")
+        }
+        if arguments["capture_after"] == false, await controller.idleCapture.stop() {
+            needsObservation = true
+            observationID = nil
+            throw VisualComputerUseError.invalidArgument(
+                "Input not sent. Live capture requires verification. Call observe_screen and keep screenshots enabled."
+            )
+        }
+        if name == "request_permissions" || name == "activate_application" {
+            await stopCapture()
+        }
         if needsObservation && ["click", "scroll", "key_press", "type_text", "activate_application"].contains(name) {
             throw VisualComputerUseError.invalidArgument(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
@@ -271,6 +300,7 @@ actor MCPService {
             ),
             toolName: toolName,
             recheck: recheck,
+            keepLive: arguments["keep_live"]?.boolValue,
             settleMS: settleMS
         )
         let result = try Self.observationResult(observation)
@@ -299,33 +329,46 @@ actor MCPService {
         let keyboard = action == "type_text" || action == "key_press"
         // Revalidate after preflight OCR, as close as possible to dispatch.
         let targeted = arguments["observation_id"] != nil
-        let send: ComputerController.InputAction = { [observedDesktop] controller in
-            if action == "activate_application" && !targeted {
+        func makeSend(_ observedDesktop: ObservedDesktop?) -> ComputerController.InputAction {
+            { controller in
+                if action == "activate_application" && !targeted {
+                    try await perform(controller)
+                    return
+                }
+                // Read the verified point without reinitializing a lost cursor
+                // from the user's physical mouse after a display disconnect.
+                let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : nil
+                let current = try await controller.currentDesktop(pointer: pointer, navigation: navigation != nil)
+                if keyboard {
+                    try Self.requireKeyboardTarget(observed: observedDesktop?.pid, current: current.pid)
+                }
+                guard let observedDesktop else {
+                    throw VisualComputerUseError.invalidArgument("Input not sent. Call observe_screen and verify the target.")
+                }
+                try observedDesktop.validate(current, pointer: pointer, activating: action == "activate_application")
+                try Task.checkCancellation()
                 try await perform(controller)
-                return
             }
-            // Read the verified point without reinitializing a lost cursor
-            // from the user's physical mouse after a display disconnect.
-            let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : nil
-            let current = try await controller.currentDesktop(pointer: pointer, navigation: navigation != nil)
-            if keyboard {
-                try Self.requireKeyboardTarget(observed: observedDesktop?.pid, current: current.pid)
-            }
-            guard let observedDesktop else {
-                throw VisualComputerUseError.invalidArgument("Input not sent. Call observe_screen and verify the target.")
-            }
-            try observedDesktop.validate(current, pointer: pointer, activating: action == "activate_application")
-            try Task.checkCancellation()
-            try await perform(controller)
         }
+        let send = makeSend(observedDesktop)
         if !keyboard || Self.bool(arguments, "capture_after", default: true) {
             let options = try Self.captureOptions(arguments, defaultMaxWidth: 1400)
             // If capture fails after input, never let a subsequent call retry it blindly.
             needsObservation = true
             observationID = nil
-            let observation = try await controller.observe(
+            var observation = try await controller.observe(
                 options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, action: send
             )
+            if let navigationContext, case .label(_, _, let next?) = navigationContext.mode {
+                observation = try await NavigationPair.finish(
+                    first: observation, original: navigationContext.desktop, next: next
+                ) { step, before in
+                    try await self.controller.observe(
+                        options: options, toolName: "click", settleMS: settleMS,
+                        navigation: step, previousFrame: before, action: makeSend(step.desktop)
+                    )
+                }
+            }
             if action == "type_text" {
                 try Self.verifyTextDestination(observedDesktop, after: observation.desktop)
             }

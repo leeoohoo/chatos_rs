@@ -25,7 +25,12 @@ extension MCPService {
             name: "observe_screen",
             title: "Observe screen",
             description: "Capture a real display or global-point region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
-            inputSchema: objectSchema(properties: receiptProperties(defaultMaxWidth: 1600, acceptsObservation: false)),
+            inputSchema: objectSchema(properties: mergedProperties([
+                "keep_live": .object([
+                    "type": "boolean",
+                    "description": "For multi-step use only, opt in to local capture of this same crop between calls for up to 30 idle seconds. Use max_image_width=1400 to match actions. False closes the idle stream. No intervening frames are uploaded."
+                ])
+            ], receiptProperties(defaultMaxWidth: 1600, acceptsObservation: false))),
             annotations: .init(readOnlyHint: true, openWorldHint: false)
         ),
         Tool(
@@ -51,7 +56,11 @@ extension MCPService {
                 "interval": .object(["type": "number", "minimum": 0, "maximum": 1, "default": 0.10]),
                 "navigation_label": .object([
                     "type": "string", "enum": .array(LabelNavigation.labels.map(Value.string)),
-                    "description": "Only when navigationLabelReady=true. Use an exact visible tab or sidebar label and observation_id. Omit crop and size to reuse the latest image geometry. Locally verifies and clicks once. Never for writes, submissions, approvals or confirmations."
+                    "description": "Only when navigationLabelReady=true. Use an exact visible tab or sidebar label and observation_id. Omit crop and size to reuse the latest image geometry. Verifies one click locally, with an optional navigation_next submenu. Never for writes, submissions, approvals or confirmations."
+                ]),
+                "navigation_next": .object([
+                    "type": "string", "enum": .array(LabelNavigation.labels.map(Value.string)),
+                    "description": "Optional second reversible navigation only. Use with navigation_label for a known submenu that appears only after the first click. Distinct same-language label. Never guess or use for dialogs or writes. If interrupted, observe without replaying."
                 ]),
                 "remember_navigation": .object([
                     "type": "boolean", "default": false,

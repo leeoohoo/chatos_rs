@@ -31,10 +31,11 @@ actor ComputerController {
     }
 
     struct CapturedObservation: Sendable {
-        let metadata: ObservationDTO
+        var metadata: ObservationDTO
         let desktop: ObservedDesktop
         let imageData: Data
         let mimeType: String
+        var beforeNavigation: CGImage? = nil
     }
 
     private let eventSource = CGEventSource(stateID: .hidSystemState)
@@ -43,6 +44,7 @@ actor ComputerController {
     private var labelReference: LabelNavigation?
     private var navigationHistory = NavigationHistory()
     private var streamPolicy = StreamPolicy()
+    let idleCapture = IdleCapture()
     private struct PendingReceipt {
         let display: DisplayDTO
         let region: RectDTO
@@ -115,8 +117,10 @@ actor ComputerController {
         options: ObservationOptions,
         toolName: String,
         recheck: Bool = false,
+        keepLive: Bool? = nil,
         settleMS: Int = 0,
         navigation: (mode: NavigationClick, desktop: ObservedDesktop)? = nil,
+        previousFrame: CGImage? = nil,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
@@ -125,7 +129,7 @@ actor ComputerController {
         let reference = labelReference
         labelReference = nil
         var options = options
-        if case let .label(_, id) = navigation?.mode {
+        if case let .label(_, id, _) = navigation?.mode {
             guard let reference else { throw LabelNavigation.unavailable }
             options = try reference.options(for: options, observationID: id)
             navigationHistory = .init()
@@ -257,24 +261,32 @@ actor ComputerController {
         configuration.capturesAudio = false
         configuration.ignoreShadowsSingleWindow = true
         var counts = FrameCounts()
+        let key = CaptureKey(display: selected, region: captureRegion, width: targetWidth, height: targetHeight,
+                             exclusions: ownWindows.map(\.windowID).sorted())
+        let enabled = ProcessInfo.processInfo.environment["COMPUTER_USE_DISABLE_STREAM"] != "1"
+        if !enabled || keepLive == false { await idleCapture.stop() }
+        let checkout = await idleCapture.take(for: key)
+        let resumed = checkout?.stream as? LiveCapture
+        let continuous = keepLive == true || resumed != nil
         let live: LiveCapture?
-        if (action != nil || recheck),
-           ProcessInfo.processInfo.environment["COMPUTER_USE_DISABLE_STREAM"] != "1",
-           streamPolicy.shouldTry(display: selected, region: captureRegion) {
+        if enabled && (continuous || ((action != nil || recheck) &&
+            streamPolicy.shouldTry(display: selected, region: captureRegion))) {
             counts.streamAttempted = true
+            counts.streamReused = resumed != nil
             configuration.queueDepth = 3
             configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
             configuration.pixelFormat = kCVPixelFormatType_32BGRA
-            live = try? LiveCapture(filter: filter, configuration: configuration)
+            live = resumed ?? (try? LiveCapture(filter: filter, configuration: configuration))
         } else {
             live = nil
         }
         defer {
-            live?.close()
-            streamPolicy.record(counts)
+            if !counts.liveWhileWaiting { live?.close() }
+            if !continuous { streamPolicy.record(counts) }
         }
 
         var revision = DesktopRevision.current()
+        let initialSession = revision.session
         let rawFrame: () async throws -> CGImage = {
             try Task.checkCancellation()
             revision = DesktopRevision.current()
@@ -297,16 +309,21 @@ actor ComputerController {
         let captured: CGImage
         var response: VisualResponse?
         var verifiedNavigation: ClickTarget?
+        var beforeNavigation: CGImage?
         if let action {
-            if let navigation, case let .label(label, _) = navigation.mode {
+            if let navigation, case let .label(label, _, next) = navigation.mode {
                 guard let reference else { throw LabelNavigation.unavailable }
                 try navigation.desktop.validate(try await currentDesktop(pointer: nil))
                 let frame = try await rawFrame()
                 let patch = try reference.verifiedWindow(in: frame, display: selected)
-                let matches = try await LabelNavigation.recognize(label, in: patch)
+                let matches = try await LabelNavigation.recognize(label, in: patch, excluding: next)
                 let point = try reference.point(for: matches)
                 let verified = try ClickTarget(frame: frame, region: captureRegion, display: selected,
                                                cursor: point, processID: navigation.desktop.pid)
+                if let previousFrame {
+                    try NavigationPair.requireNewHotspot(verified, in: frame, previous: previousFrame, region: captureRegion)
+                }
+                if next != nil { beforeNavigation = frame }
                 cursor = try await moveVirtualCursor(to: point, duration: 0, steps: 2)
                 try await wait(milliseconds: 60)
                 clickTarget = verified
@@ -317,6 +334,7 @@ actor ComputerController {
             (captured, response) = try await ResponseMonitor.run(
                 minimumMS: settleMS,
                 rawFrame: rawFrame,
+                lastView: checkout?.view,
                 recognize: expected.map { $0.isVisible(in:) },
                 frameReady: {
                     // HID counters may lag the first painted response. Never
@@ -392,24 +410,12 @@ actor ComputerController {
             throw VisualComputerUseError.displayNotFound(selected.id)
         }
 
-        guard let rendered = Self.render(
-            image: captured,
-            width: targetWidth,
-            height: targetHeight,
-            cursor: cursor,
-            cursorTrail: virtualCursorTrail,
-            captureRegion: captureRegion,
-            includeCursorMarker: true
-        ) else {
-            throw VisualComputerUseError.imageEncodingFailed
-        }
-        guard let imageData = Self.encodedData(
-            from: rendered,
-            format: options.format,
-            jpegQuality: options.jpegQuality
-        ) else {
-            throw VisualComputerUseError.invalidEncodedImage
-        }
+        // The first receipt of a verified pair stays inside this call. It needs
+        // the raw image for verification, but no reticle rendering or encoding.
+        let imageData = try beforeNavigation == nil ? Self.renderObservation(
+            captured, region: captureRegion, width: targetWidth, height: targetHeight,
+            cursor: cursor, trail: virtualCursorTrail, options: options
+        ) : Data()
 
         // An echo completes the OCR lookup, but the service keeps input
         // locked until a separate read-only status check has settled.
@@ -461,11 +467,20 @@ actor ComputerController {
             labelReference = LabelNavigation(metadata: metadata, frame: captured)
             if labelReference != nil { metadata.navigationLabelReady = true }
         }
+        if continuous, let live, input.pending == nil, revision.session == initialSession,
+           [.none, .observedStable, .changedStable, .textVisible].contains(response?.state),
+           let view = try? ScreenSample(captured) {
+            counts.liveWhileWaiting = await idleCapture.park(
+                live, key: key, desktop: desktop, view: view, continuing: checkout?.desktop
+            )
+            metadata.frameCounts = counts
+        }
         return CapturedObservation(
             metadata: metadata,
             desktop: desktop,
             imageData: imageData,
-            mimeType: options.format.mimeType
+            mimeType: options.format.mimeType,
+            beforeNavigation: beforeNavigation
         )
     }
 

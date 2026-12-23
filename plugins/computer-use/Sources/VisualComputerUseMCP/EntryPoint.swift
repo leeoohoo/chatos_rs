@@ -58,6 +58,7 @@ enum VisualComputerUseMCPMain {
             let transport = StdioTransport()
             try await server.start(transport: transport)
             await server.waitUntilCompleted()
+            await service.stopCapture()
             await MainActor.run {
                 indicator.endSession()
                 NSApp.terminate(nil)

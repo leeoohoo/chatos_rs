@@ -42,10 +42,11 @@ struct ObservationDTO: Codable, Sendable, Equatable {
     let encodedByteCount: Int
     let cursorMarkerIncluded: Bool
     let capturedAt: String
-    let frameCounts: FrameCounts
+    var frameCounts: FrameCounts
     let visualResponse: VisualResponse?
     var navigationTargets: [PointDTO]?
     var navigationLabelReady: Bool?
+    var navigationClicksPosted: Int?
 }
 
 struct PermissionDTO: Codable, Sendable, Equatable {

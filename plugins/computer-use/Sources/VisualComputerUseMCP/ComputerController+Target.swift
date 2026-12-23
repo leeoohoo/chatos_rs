@@ -14,6 +14,8 @@ struct DesktopRevision: Equatable, Sendable {
         // with the very same ID and dimensions as the previous desktop.
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
+                     NSWorkspace.willSleepNotification,
                      NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
             _ = workspace.addObserver(forName: name, object: nil, queue: nil) { _ in
                 generation.withLock { $0 &+= 1 }

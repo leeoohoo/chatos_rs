@@ -122,10 +122,10 @@ struct LabelNavigation: Sendable {
         return point
     }
 
-    static func recognize(_ label: String, in patch: CGImage) async throws -> [Match] {
+    static func recognize(_ label: String, in patch: CGImage, excluding next: String? = nil) async throws -> [Match] {
         guard labels.contains(label) else { throw unavailable }
         return try await RecognitionWorker.shared.read {
-            let original = try scan(label, in: patch)
+            let original = try scan(label, in: patch, excluding: next)
             guard original.count == 1, let match = original.first,
                   match.confidence >= 0.5, match.confidence < 0.90 else { return original }
             // Some Retina fonts are recognized more reliably at a smaller size.
@@ -141,7 +141,7 @@ struct LabelNavigation: Sendable {
             context.interpolationQuality = .high
             context.draw(patch, in: CGRect(x: 0, y: 0, width: w, height: h))
             guard let image = context.makeImage() else { return [] }
-            return corroborate(match, with: try scan(label, in: image))
+            return corroborate(match, with: try scan(label, in: image, excluding: next))
         }
     }
 
@@ -153,12 +153,15 @@ struct LabelNavigation: Sendable {
         return [Match(box: overlap, confidence: second.confidence)]
     }
 
-    private static func scan(_ label: String, in patch: CGImage) throws -> [Match] {
+    private static func scan(_ label: String, in patch: CGImage, excluding next: String?) throws -> [Match] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = label.utf8.allSatisfy { $0 < 128 } ? ["en-US"] : ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: patch).perform([request])
+        if let next, request.results?.contains(where: {
+            $0.topCandidates(2).contains { $0.string.localizedCaseInsensitiveContains(next) }
+        }) == true { return [] }
         return (request.results ?? []).compactMap { observation -> Match? in
             guard let candidate = observation.topCandidates(1).first,
                   candidate.string.trimmingCharacters(in: .whitespacesAndNewlines) == label else { return nil }

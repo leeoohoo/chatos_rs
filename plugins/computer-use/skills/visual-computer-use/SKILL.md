@@ -14,7 +14,7 @@ Use this plugin only when a purpose-built connector, API, or CLI cannot complete
 
 1. Call `check_permissions` before the first UI task.
 2. Read the platform-specific result. On macOS, Screen Recording or Accessibility may require the user to grant access. On Windows, resolve interactive-desktop, capture, input, or Administrator/UIPI limitations reported by the tool. If the result requires user action, call `request_permissions` once and stop retries until that action is complete.
-3. Call `observe_screen` and treat the returned screenshot plus `activeApplication` as the UI source of truth.
+3. Call `observe_screen` and treat the returned screenshot plus `activeApplication` as the UI source of truth. For several steps in the same macOS area, consider `keep_live: true` and `max_image_width: 1400`. Keep screenshots enabled. The local stream expires after 30 idle seconds.
 
 ## Route the work
 
@@ -40,7 +40,7 @@ Do not substitute one tool for another: `move_mouse` never clicks, an input even
 
 ## Invariants
 
-- Move and visually verify the AI cursor before every click on ordinary controls. For reversible tabs and sidebar links on macOS, follow the pointer skill's locally verified navigation workflow. When the screenshot offers `navigationLabelReady=true`, prefer one `click` with a supported visible `navigation_label` and the latest `observation_id`. For repeated visits use a listed `navigation_target`. Never use navigation shortcuts for consequential actions.
+- Move and visually verify the AI cursor before every click on ordinary controls. For reversible tabs and sidebar links on macOS, follow the pointer skill's locally verified navigation workflow. When the screenshot offers `navigationLabelReady=true`, prefer one `click` with a supported visible `navigation_label` and the latest `observation_id`. For repeated visits use a listed `navigation_target`. Never use navigation shortcuts for consequential actions. An already known submenu that appears only after the first click can use the pointer skill's `navigation_next` checks.
 - The cyan center of the blue-purple orbit reticle is the click hotspot; the physical system pointer is unrelated.
 - Every action that can change layout or focus requires a fresh screenshot before the next target is chosen. Use the action's returned screenshot when it already shows the new state clearly. Call `observe_screen` again if the image is absent, stale, still loading, ambiguous, or too tightly cropped.
 - Check `visualResponse.state` when present. `changed_stable` means only that pixels changed and settled. Confirm the actual target, focus and outcome. A loading indicator, caret or unrelated animation can also change pixels.

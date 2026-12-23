@@ -9,6 +9,8 @@ metadata:
 
 Begin with a full-display `observe_screen` when the target, active display, or foreground app is uncertain. Once a stable work area is located, keep both the target and the expected result in the crop. For example, include the sidebar and the page it opens. Reuse a clear action image directly. Re-observe if the image is missing, stale, insufficient, or the result is unconfirmed.
 
+For multiple steps in one verified macOS work area, you can set `keep_live: true` and `max_image_width: 1400` on `observe_screen`. Keep the crop and image width fixed and leave screenshots enabled. The plugin can keep the local stream open for up to 30 idle seconds. Only tool results reach the model. If the view changes while waiting and input is blocked, re-observe and verify the new image. Use `keep_live: false` on an observation to stop retaining the stream. Omit this option for one-off observations and on Windows.
+
 The AI cursor is a blue-purple orbit reticle. Its cyan center is the only hotspot. Decorative rings, ticks, glow, trail, edge indicators, and the physical system pointer are not clickable locations.
 
 ## Coordinate workflow

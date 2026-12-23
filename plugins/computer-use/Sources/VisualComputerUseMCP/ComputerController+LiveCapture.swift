@@ -34,6 +34,8 @@ struct FrameCounts: Codable, Sendable, Equatable {
     var streamed = 0
     var snapshots = 0
     var streamAttempted = false
+    var streamReused = false
+    var liveWhileWaiting = false
 }
 
 /// When the screen is quiet, repeated start/stop cycles can flash the system
@@ -68,10 +70,10 @@ struct StreamPolicy {
     }
 }
 
-/// One stream per multi-sample observation. Its display, crop, exclusions
-/// and scale never change. A late callback cannot reach the next observation.
+/// One immutable capture configuration. A lease may span multiple observations,
+/// but each image still needs its own post-request time boundary.
 @available(macOS 14.0, *)
-final class LiveCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class LiveCapture: NSObject, SCStreamOutput, SCStreamDelegate, IdleStream, @unchecked Sendable {
     private struct State {
         var slot = FrameSlot<CVPixelBuffer>()
         var lastComplete: ContinuousClock.Instant?
@@ -109,6 +111,8 @@ final class LiveCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             if closed { stream.stopCapture(completionHandler: nil) }
         }
     }
+
+    var usable: Bool { state.withLockUnchecked { !$0.slot.closed } }
 
     func close() {
         let stop = state.withLockUnchecked {

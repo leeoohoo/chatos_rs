@@ -28,7 +28,10 @@ extension MCPService {
     static func observationResult(
         _ observation: ComputerController.CapturedObservation
     ) throws -> CallTool.Result {
-        CallTool.Result(
+        guard observation.beforeNavigation == nil, !observation.imageData.isEmpty else {
+            throw VisualComputerUseError.invalidEncodedImage
+        }
+        return CallTool.Result(
             content: [
                 .text(text: observation.metadata.modelSummary, annotations: nil, _meta: nil),
                 .image(
@@ -67,6 +70,12 @@ extension ObservationDTO {
             lines.append("visualResponse.state=\(response.state.rawValue) \(response.guidance)")
         }
         lines.append("observationID: \(observationID)")
+        if let count = navigationClicksPosted {
+            lines.append("navigationClicksPosted=\(count). Verify the final destination in this image. Do not replay the sequence.")
+        }
+        if frameCounts.liveWhileWaiting {
+            lines.append("Local capture active for this crop (30s idle limit). Each result still uses a fresh frame.")
+        }
         if navigationLabelReady == true {
             lines.append("navigationLabelReady=true (visible supported tabs or sidebar links only)")
         }

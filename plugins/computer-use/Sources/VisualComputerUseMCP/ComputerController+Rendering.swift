@@ -125,6 +125,20 @@ extension ComputerController {
         }
     }
 
+    static func renderObservation(
+        _ image: CGImage, region: RectDTO, width: Int, height: Int,
+        cursor: PointDTO, trail: [PointDTO], options: ObservationOptions
+    ) throws -> Data {
+        guard let rendered = render(
+            image: image, width: width, height: height, cursor: cursor, cursorTrail: trail,
+            captureRegion: region, includeCursorMarker: true
+        ) else { throw VisualComputerUseError.imageEncodingFailed }
+        guard let data = encodedData(
+            from: rendered, format: options.format, jpegQuality: options.jpegQuality
+        ) else { throw VisualComputerUseError.invalidEncodedImage }
+        return data
+    }
+
     static func render(
         image: CGImage,
         width: Int,

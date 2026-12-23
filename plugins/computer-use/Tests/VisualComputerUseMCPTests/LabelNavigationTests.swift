@@ -26,7 +26,7 @@ private func metadata(
         visualResponse: response.map { .init(state: $0, samples: 3, elapsedMS: 250) })
 }
 
-private func fixture(_ label: String = "Plugins", changeAt: Int? = nil) throws -> CGImage {
+private func fixture(_ label: String = "Plugins", changeAt: Int? = nil, submenu: String? = nil) throws -> CGImage {
     let ctx = try #require(CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
     ctx.setFillColor(gray: 1, alpha: 1)
@@ -42,6 +42,11 @@ private func fixture(_ label: String = "Plugins", changeAt: Int? = nil) throws -
     ])
     ctx.textPosition = CGPoint(x: 120, y: 450)
     CTLineDraw(CTLineCreateWithAttributedString(text), ctx)
+    if let submenu {
+        let second = NSAttributedString(string: submenu, attributes: text.attributes(at: 0, effectiveRange: nil))
+        ctx.textPosition = CGPoint(x: 120, y: 300)
+        CTLineDraw(CTLineCreateWithAttributedString(second), ctx)
+    }
     return try #require(ctx.makeImage())
 }
 
@@ -143,4 +148,97 @@ func benchmarkLocalLabelNavigation() async throws {
         _ = try reference.verifiedWindow(in: image, display: screen)
         print("Verified \(label) locally in \(start.duration(to: .now))")
     }
+}
+
+@Test func boundedSubmenuRejectsUnsupportedOrConflictingFollowUpsBeforeDispatch() throws {
+    let valid: [String: Value] = ["observation_id": "latest", "navigation_label": "插件", "navigation_next": "插件目录"]
+    #expect(try NavigationClick.parse(valid) == .label("插件", observationID: "latest", next: "插件目录"))
+    let invalid: [[String: Value]] = [
+        ["count": 2], ["navigation_next": "发布"], ["navigation_next": "插件"],
+        ["navigation_next": "Settings"], ["navigation_next": .array(["设置", "文档"])],
+        ["navigation_target": .object(["x": 1, "y": 2])], ["button": "right"],
+        ["remember_navigation": true], ["wait_for_text": "done"], ["settle_ms": 0]
+    ]
+    for change in invalid {
+        #expect(throws: VisualComputerUseError.self) {
+            _ = try NavigationClick.parse(valid.merging(change) { _, new in new })
+        }
+    }
+    #expect(throws: VisualComputerUseError.self) { try NavigationClick.parse(["navigation_next": "设置"]) }
+}
+
+@Test func submenuRequiresOneClickAndASettledUninterruptedTransition() async throws {
+    var info = metadata(response: .changedStable)
+    info.navigationLabelReady = true
+    info.frameCounts = .init(streamed: 3, snapshots: 1, streamAttempted: true, streamReused: true, liveWhileWaiting: true)
+    let frame = try fixture()
+    func desktop(_ pointer: UInt64, input: UInt64 = 5, session: UInt64 = 1) -> ObservedDesktop {
+        .init(app: info.activeApplication, displays: [screen], revision: .init(session: session, input: input, pointer: pointer))
+    }
+    let start = desktop(0)
+    var first = NavigationPair.Result(metadata: info, desktop: desktop(1), imageData: Data(),
+                                      mimeType: "image/jpeg", beforeNavigation: frame)
+    #expect(throws: VisualComputerUseError.self) { try MCPService.observationResult(first) }
+    let final = NavigationPair.Result(metadata: metadata(response: .changedStable), desktop: desktop(2),
+                                      imageData: Data([99]), mimeType: "image/jpeg")
+    var calls = 0
+    let result = try await NavigationPair.finish(first: first, original: start, next: "Settings") { step, before in
+        calls += 1
+        #expect(step.mode == .label("Settings", observationID: info.observationID))
+        #expect(step.desktop == first.desktop && before === frame)
+        return final
+    }
+    #expect(calls == 1 && result.imageData == final.imageData)
+    #expect(result.metadata.navigationClicksPosted == 2)
+    #expect(result.metadata.frameCounts == .init(streamed: 3, snapshots: 2, streamAttempted: true, streamReused: true))
+    #expect(result.beforeNavigation == nil)
+    let content = try MCPService.observationResult(result).structuredContent?.objectValue
+    #expect(content?["navigationClicksPosted"] == 2)
+    for stale in [desktop(2), desktop(1), desktop(0, input: 6), desktop(0, session: 2)] {
+        await #expect(throws: VisualComputerUseError.self) {
+            try await NavigationPair.finish(first: first, original: stale, next: "Settings") { _, _ in
+                calls += 1
+                return final
+            }
+        }
+    }
+    for status in [VisualResponse.State.unchanged, .unstable, .observedStable] {
+        first.metadata = metadata(response: status)
+        first.metadata.navigationLabelReady = true
+        await #expect(throws: VisualComputerUseError.self) {
+            try await NavigationPair.finish(first: first, original: start, next: "Settings") { _, _ in
+                calls += 1
+                return final
+            }
+        }
+    }
+    #expect(calls == 1)
+    first.metadata = info
+    await #expect(throws: VisualComputerUseError.self) {
+        try await NavigationPair.finish(first: first, original: start, next: "Settings") { _, _ in
+            calls += 1
+            throw LabelNavigation.unavailable
+        }
+    }
+    #expect(calls == 2) // no retry on a failed second step
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["COMPUTER_USE_BENCHMARK"] == "1"))
+func benchmarkVerifiedSubmenu() async throws {
+    let before = try fixture("Plugins")
+    let after = try fixture("Plugins", submenu: "Settings")
+    let start = ContinuousClock.now
+    let original = try #require(LabelNavigation(metadata: metadata(), frame: before))
+    let first = try original.verifiedWindow(in: before, display: screen)
+    _ = try await original.point(for: LabelNavigation.recognize("Plugins", in: first, excluding: "Settings"))
+    let second = try #require(LabelNavigation(metadata: metadata(response: .changedStable), frame: after))
+    let window = try second.verifiedWindow(in: after, display: screen)
+    #expect(try await LabelNavigation.recognize("Plugins", in: window, excluding: "Settings").isEmpty)
+    let point = try await second.point(for: LabelNavigation.recognize("Settings", in: window))
+    let target = try ClickTarget(frame: after, region: region, display: screen, cursor: point, processID: 51)
+    try NavigationPair.requireNewHotspot(target, in: after, previous: before, region: region)
+    #expect(throws: VisualComputerUseError.self) {
+        try NavigationPair.requireNewHotspot(target, in: after, previous: after, region: region)
+    }
+    print("Two-label fixture including a duplicate rejection: \(start.duration(to: .now))")
 }

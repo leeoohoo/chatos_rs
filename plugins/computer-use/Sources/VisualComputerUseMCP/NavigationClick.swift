@@ -7,12 +7,16 @@ import MCP
 enum NavigationClick: Sendable, Equatable {
     case remember
     case revisit(PointDTO)
-    case label(String, observationID: String)
+    case label(String, observationID: String, next: String? = nil)
 
     static func parse(_ arguments: [String: Value]) throws -> Self? {
         let remember = arguments["remember_navigation"] ?? false
         let requested = arguments["navigation_target"]
         let label = arguments["navigation_label"]
+        let follow = arguments["navigation_next"]
+        guard follow == nil || label != nil else {
+            throw VisualComputerUseError.invalidArgument("navigation_next requires navigation_label.")
+        }
         guard remember != false || requested != nil || label != nil else { return nil }
         guard let id = arguments["observation_id"]?.stringValue, !id.isEmpty,
               (arguments["button"] ?? "left") == "left", (arguments["count"] ?? 1) == 1,
@@ -29,6 +33,15 @@ enum NavigationClick: Sendable, Equatable {
                 throw VisualComputerUseError.invalidArgument(
                     "Choose one supported navigation_label without other navigation options. Use move_mouse for ordinary clicks."
                 )
+            }
+            if let follow {
+                guard let next = follow.stringValue, LabelNavigation.labels.contains(next), next != text,
+                      next.utf8.allSatisfy({ $0 < 128 }) == text.utf8.allSatisfy({ $0 < 128 }) else {
+                    throw VisualComputerUseError.invalidArgument(
+                        "navigation_next requires one distinct supported label in the same language."
+                    )
+                }
+                return .label(text, observationID: id, next: next)
             }
             return .label(text, observationID: id)
         }
