@@ -78,7 +78,7 @@ final class MarkdownRenderCache: @unchecked Sendable {
         }
 
         let rendered = (try? AttributedString(
-            markdown: source,
+            markdown: MarkdownCJKEmphasis.prepare(source),
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(source)
         inlineCache.setObject(
