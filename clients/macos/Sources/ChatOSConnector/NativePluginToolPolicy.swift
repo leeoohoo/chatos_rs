@@ -25,15 +25,15 @@ extension NativeLocalConnectorService {
             let object = arguments.jsonObject ?? [:]
             let sessionName = object["session_name"]?.jsonString ?? "ChatOS Browser"
             if object["mode"]?.jsonString == "chrome_extension" {
-                return "连接用户已主动配对的 Google Chrome：任务 \(sessionName)，仅控制本任务新建页面和用户主动共享给 ChatOS 的页面；不会枚举或控制其他现有标签页。任务新建页面进入同名原生标签组。"
+                return "连接用户已主动配对的 Google Chrome：任务 \(sessionName)，仅控制本任务新建页面和用户主动共享给 ChatOS 的页面；不会枚举或控制其他现有标签页。任务新建页面进入同名原生标签组，共享该 Chrome 配置的网站登录状态。"
             }
-            return "当前 Chrome 尚未授权，自动使用 ChatOS 隔离浏览器：任务 \(sessionName)。"
+            return "为任务「\(sessionName)」启动 ChatOS 隔离浏览器，使用独立的临时配置，不共享个人 Chrome 的登录状态。"
         }
         if toolName == "browser_cdp_attach" {
-            return "为当前隔离浏览器中的指定标签页建立临时 CDP 会话；浏览器会话 ID 与标签页 ID 均为 ChatOS 生成的不透明标识。"
+            return "为当前浏览器中的指定标签页建立临时 CDP 会话；浏览器会话 ID 与标签页 ID 均为 ChatOS 生成的不透明标识。"
         }
         if toolName == "browser_cdp_detach" {
-            return "结束当前隔离浏览器中的临时 CDP 会话。"
+            return "结束当前浏览器中的临时 CDP 会话。"
         }
         if toolName == "browser_cdp_send" {
             let object = arguments.jsonObject ?? [:]
@@ -45,7 +45,7 @@ extension NativeLocalConnectorService {
             let expression = params["expression"]?.jsonString
             let expressionSummary = safeCDPExpressionSummary(expression)
             let mouseSummary = safeCDPMouseEventSummary(method: method, params: params)
-            return "向当前隔离浏览器发送 CDP 方法 \(method)，目标 \(target)，参数字段：\(parameterKeys)\(expressionSummary.map { "；表达式：\($0)" } ?? "")\(mouseSummary ?? "")。"
+            return "向当前浏览器发送 CDP 方法 \(method)，目标 \(target)，参数字段：\(parameterKeys)\(expressionSummary.map { "；表达式：\($0)" } ?? "")\(mouseSummary ?? "")。"
         }
         let keys = arguments.jsonObject?.keys.sorted().joined(separator: ", ") ?? "参数"
         let digest = (try? NativePluginHash.canonicalSHA256(arguments).prefix(12)) ?? "unknown"
@@ -144,7 +144,9 @@ extension NativeLocalConnectorService {
         if let sessionName = requestedObject["session_name"]?.jsonString?.nonEmptyTrimmed {
             object["session_name"] = .string(String(sessionName.prefix(80)))
         }
-        object["mode"] = .string(browserExtensionPaired ? "chrome_extension" : "managed")
+        // Resolve before permission checks and send only the host-owned execution fields.
+        let isolated = requestedObject["isolated"]?.jsonBool == true
+        object["mode"] = .string(browserExtensionPaired && !isolated ? "chrome_extension" : "managed")
         if object["session_name"]?.jsonString?.nonEmptyTrimmed == nil {
             let title = contextBody["task_title"]?.jsonString?.nonEmptyTrimmed
                 ?? contextBody["task_id"]?.jsonString?.nonEmptyTrimmed.map {
@@ -166,12 +168,12 @@ extension NativeLocalConnectorService {
         let permissions = requiredPermissions.sorted().joined(separator: ", ")
         if toolName == "browser_session_open" {
             if requiredPermissions.contains("browser.managed.launch") {
-                return "Chrome 扩展尚未授权，自动启动 ChatOS 隔离浏览器。所需权限：\(permissions)"
+                return "启动 ChatOS 隔离浏览器，使用独立的临时配置，不共享个人 Chrome 的登录状态。所需权限：\(permissions)"
             }
             return "用户已主动配对 Chrome 扩展，当前任务也已选择 Browser 能力。Browser Bridge 只向任务暴露本任务新建页面和用户主动共享给 ChatOS 的页面，不会枚举或控制其他现有标签页；任务新建页面会进入同名原生标签组。所需权限：\(permissions)"
         }
         if toolName.hasPrefix("browser_cdp_") {
-            return "仅操作当前 ChatOS 隔离浏览器会话中的临时 CDP 连接。所需权限：\(permissions)"
+            return "仅操作当前浏览器会话中的临时 CDP 连接。所需权限：\(permissions)"
         }
         return permissions.isEmpty ? "未声明额外权限。" : "所需权限：\(permissions)"
     }

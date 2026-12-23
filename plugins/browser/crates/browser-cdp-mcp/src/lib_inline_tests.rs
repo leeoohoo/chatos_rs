@@ -185,6 +185,30 @@ mod tests {
     }
 
     #[test]
+    fn isolation_always_selects_a_temporary_managed_profile() {
+        for args in [
+            json!({"isolated":true}),
+            json!({"isolated":true, "mode":"chrome_extension", "persistent_profile":true}),
+        ] {
+            let request = session_open_request(args).unwrap();
+            assert_eq!(request.mode, BrowserMode::Managed);
+            assert!(!request.persistent_profile);
+        }
+        for args in [json!({}), json!({"isolated":false})] {
+            assert_eq!(session_open_request(args).unwrap().mode, BrowserMode::ChromeExtension);
+        }
+        let resolved = session_open_request(json!({"mode":"managed","session_name":"host"})).unwrap();
+        assert_eq!(resolved.mode, BrowserMode::Managed);
+        assert_eq!(resolved.session_name.as_deref(), Some("host"));
+        for invalid in [json!("true"), json!(null), json!(1)] {
+            assert!(matches!(
+                session_open_request(json!({"isolated":invalid})),
+                Err(CoreError::InvalidRequest(_))
+            ));
+        }
+    }
+
+    #[test]
     fn session_open_hides_mode_and_keeps_internal_auto_selection_rules() {
         let tools = tool_catalog();
         let tool = tools

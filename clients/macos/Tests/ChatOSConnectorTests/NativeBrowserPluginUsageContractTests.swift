@@ -49,7 +49,7 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
             workspaceRoot: nil, permissionSnapshot: Set(manifest.permissions.map(\.permission)),
             runtimeRootURL: root.appendingPathComponent("runtime")
         )
-        try await verifyUsageSchemas(launch)
+        try await verifyUsageSchemas(launch, requireIsolation: true)
         try await verifyDirectChatDiscovery(
             package: URL(fileURLWithPath: package), installation: installation, version: manifest.version
         )
@@ -148,7 +148,7 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
         try await verifyUsageSchemas(launch)
     }
 
-    private func verifyUsageSchemas(_ launch: NativePreparedPluginLaunch) async throws {
+    private func verifyUsageSchemas(_ launch: NativePreparedPluginLaunch, requireIsolation: Bool = false) async throws {
         let client = NativePluginStdioClient(launch: launch)
         do {
             try await client.start()
@@ -158,6 +158,24 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
                 return try JSONEncoder().encode(XCTUnwrap(tool.jsonObject?["inputSchema"]))
             }
             let openSchema = try schema("browser_session_open")
+            if requireIsolation {
+                let tool = try XCTUnwrap(initialized.tools.first { $0.jsonObject?["name"]?.jsonString == "browser_session_open" })
+                let policy = NativeLocalConnectorService.toolPolicy(
+                    tool, componentKey: NativeBrowserPluginIdentity.componentKey, toolName: "browser_session_open"
+                )
+                for isolated in [true, false] {
+                    let request = NativeJSONValue.object(["isolated": .bool(isolated)])
+                    try AgentExternalToolSchemaValidator.validate(arguments: request.canonicalJSONString, schema: openSchema)
+                    let resolved = NativeLocalConnectorService.browserSessionArguments(
+                        arguments: request, contextBody: [:], browserExtensionPaired: true
+                    )
+                    XCTAssertEqual(policy.requiredPermissions(for: resolved),
+                                   [isolated ? "browser.managed.launch" : "browser.chrome.attach"])
+                }
+                XCTAssertThrowsError(try AgentExternalToolSchemaValidator.validate(
+                    arguments: #"{"isolated":"true"}"#, schema: openSchema
+                ))
+            }
             try AgentExternalToolSchemaValidator.validate(
                 arguments: NativeBrowserPluginUsageFixture.openArguments.canonicalJSONString, schema: openSchema
             )

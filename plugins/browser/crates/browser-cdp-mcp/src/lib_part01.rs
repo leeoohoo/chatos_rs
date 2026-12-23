@@ -107,23 +107,50 @@ async fn event_stream_action(
     }
 }
 
+// ChatOS resolves the public flag before approval. Standalone MCP clients send it directly.
+fn session_open_request(mut arguments: Value) -> Result<OpenBrowserRequest, CoreError> {
+    let isolated = match arguments.as_object_mut().and_then(|args| args.remove("isolated")) {
+        Some(Value::Bool(value)) => value,
+        None => false,
+        Some(_) => return Err(CoreError::InvalidRequest("isolated must be a boolean".into())),
+    };
+    let mut request: OpenBrowserRequest = serde_json::from_value(arguments)
+        .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+    if isolated {
+        request.mode = BrowserMode::Managed;
+        request.persistent_profile = false;
+    }
+    Ok(request)
+}
+
 fn tool_catalog() -> Vec<Value> {
+    let mut open_properties = vec![(
+        "session_name",
+        json!({
+            "type":"string",
+            "minLength":1,
+            "maxLength":80,
+            "description":"Human-readable task name used for the native Chrome tab group in chrome_extension mode."
+        }),
+    )];
+    // Legacy ChatOS hosts silently discard unknown open arguments before selecting paired Chrome.
+    let supports_isolation = std::env::var_os("CHATOS_PLUGIN_COMPONENT_KEY").is_none()
+        || std::env::var("CHATOS_BROWSER_ISOLATED_SESSION").as_deref() == Ok("1");
+    if supports_isolation {
+        open_properties.push((
+            "isolated",
+            json!({
+                "type":"boolean",
+                "default":false,
+                "description":"Set true to end this task's previous session and open a fresh temporary profile even when Chrome is paired. Use for clean login, OAuth or multi-account tests. Verify mode is managed before navigating."
+            }),
+        ));
+    }
     let mut tools = vec![
         tool_with_permission_rules(
             "browser_session_open",
-            "Open the browser selected by ChatOS from verified local authorization: paired Google Chrome with a task-named native tab group when available, otherwise an isolated managed browser. The input has no browser-mode fields. Read the returned mode: chrome_extension is the user's Chrome; managed is the isolated fallback.",
-            object_schema(
-                vec![(
-                    "session_name",
-                    json!({
-                        "type":"string",
-                        "minLength":1,
-                        "maxLength":80,
-                        "description":"Human-readable task name used for the native Chrome tab group in chrome_extension mode."
-                    }),
-                )],
-                &[],
-            ),
+            "Open a browser session. By default ChatOS uses paired Chrome when available. Check the returned mode before continuing. chrome_extension shares the user's site logins within a task tab group. managed uses an isolated profile.",
+            object_schema(open_properties, &[]),
             &[],
             "high",
             "per_call",

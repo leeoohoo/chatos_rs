@@ -11,7 +11,7 @@ Open or reuse the task session, inspect its actual mode, then navigate toward on
 
 ## Workflow
 
-1. Call `browser_session_open`; if a session is already bound, treat the returned state as authoritative.
+1. Open with `browser_session_open` or check an existing session with `browser_session_status`. For a clean profile, close any previous session and request `{"isolated":true}` if available. Only navigate for isolated work after verifying `mode` is `managed`. Preserve the flag on retries. Leave Chrome paired.
 2. A known URL is an exact address supplied by the user, explicitly returned by a tool, or observed on a previously verified page. A title, search snippet, likely slug, remembered article path, or inferred publication date is not a known URL. Never generate a deep link from these clues.
 3. After every navigation, redirect, reload, history move, or tab change, call `browser_snapshot`.
 4. Confirm destination identity from title, URL, and visible page content before extracting facts or interacting.

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 3,
   "name": "chatos-browser-cdp",
-  "version": "0.1.30",
-  "description": "Control the user's paired Google Chrome automatically, with an isolated Chromium fallback before authorization, through the Chrome DevTools Protocol.",
+  "version": "0.1.31",
+  "description": "Use paired Google Chrome by default or request a fresh, isolated Chrome profile for a task.",
   "author": {
     "name": "Chatos",
     "url": "https://github.com/chatos-ai"
@@ -32,7 +32,7 @@
   "interface": {
     "displayName": "Browser CDP",
     "shortDescription": "Full browser control through Chrome DevTools Protocol",
-    "longDescription": "Automatically use the user's paired Google Chrome, including a visible virtual mouse for automated clicks and task-named native tab groups. Before the Chatos Browser Bridge extension has completed its one-time authorization, ChatOS automatically falls back to an isolated managed browser; later restarts reconnect without asking the model or user to choose a mode.",
+    "longDescription": "Use paired Google Chrome with task-named tab groups and a visible virtual mouse. For work that needs separate cookies and site logins, open a temporary managed browser without disconnecting Chrome. ChatOS also uses a managed browser when Chrome is unpaired.",
     "developerName": "Chatos",
     "category": "Developer Tools",
     "capabilities": [
@@ -46,8 +46,8 @@
     ],
     "websiteURL": "https://github.com/chatos-ai/chatos-browser-cdp",
     "defaultPrompt": [
-      "Users describe browsing goals, not tool sequences. Call browser_session_open; its input has no mode, headless, or persistent_profile fields. ChatOS uses the user's paired Google Chrome and a task-named native tab group after authorization, and automatically falls back to an isolated browser before authorization. The MCP process binds the session internally, so never provide, request, copy, guess, or reconstruct browser_session_id in later tool arguments.",
-      "Before navigating, read the actual top-level mode returned by browser_session_open: chrome_extension means this task's isolated controller inside the user's Google Chrome; managed means the isolated fallback. Multiple chrome_extension tasks may run concurrently and must stay within their own task-owned tab group. If reusing a session or uncertain, read mode from browser_session_status instead of guessing.",
+      "Call browser_session_open. For a clean profile, set isolated=true when the schema offers it. Omit it for ordinary browsing. ChatOS owns mode, headless and persistent_profile. The MCP binds the session internally. Never pass browser_session_id.",
+      "Before navigating, verify the mode returned by browser_session_open or browser_session_status. chrome_extension uses task tabs that share the user's Chrome logins. Only proceed with isolated work in managed mode. Keep isolation on retries and leave Chrome pairing unchanged.",
       "After navigation or page changes, inspect a fresh snapshot before interacting and use only current element refs.",
       "Verify meaningful actions with a fresh snapshot or session-status read, and recover once from a timed-out navigation before reporting failure."
     ],
@@ -67,7 +67,7 @@
     {
       "permission": "network.client",
       "required": true,
-      "reason": "Allow the managed browser fallback to navigate to user-requested web pages.",
+      "reason": "Allow the managed browser to navigate to user-requested web pages.",
       "components": ["browser-cdp-mcp"]
     },
     {

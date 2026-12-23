@@ -422,6 +422,41 @@ struct NativePluginRuntimeTests {
     }
 
     @Test
+    func browserSessionIsolationOverridesPairingWithoutPassingPrivateOptions() {
+        for paired in [true, false] {
+            let arguments = NativeLocalConnectorService.browserSessionArguments(
+                arguments: .object([
+                    "isolated": .bool(true),
+                    "mode": .string("chrome_extension"),
+                    "persistent_profile": .bool(true),
+                    "headless": .bool(false),
+                    "session_name": .string("登录测试"),
+                ]),
+                contextBody: [:],
+                browserExtensionPaired: paired
+            )
+            #expect(arguments == .object(["mode": .string("managed"), "session_name": .string("登录测试")]))
+            let summary = NativeLocalConnectorService.safeArgumentSummary(
+                toolName: "browser_session_open", arguments: arguments
+            )
+            #expect(summary.contains("隔离浏览器"))
+            #expect(!summary.contains("尚未授权"))
+        }
+    }
+
+    @Test
+    func browserSessionIsolationFalseKeepsAutomaticSelection() {
+        for paired in [true, false] {
+            let arguments = NativeLocalConnectorService.browserSessionArguments(
+                arguments: .object(["isolated": .bool(false)]),
+                contextBody: [:],
+                browserExtensionPaired: paired
+            )
+            #expect(arguments.jsonObject?["mode"]?.jsonString == (paired ? "chrome_extension" : "managed"))
+        }
+    }
+
+    @Test
     func browserSessionOpenBuildsManagedFallbackExecutionRequestWithoutPairing() {
         let arguments = NativeLocalConnectorService.browserSessionArguments(
             arguments: .object(["mode": .string("chrome_extension")]),

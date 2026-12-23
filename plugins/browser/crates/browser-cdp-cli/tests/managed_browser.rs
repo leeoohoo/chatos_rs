@@ -16,6 +16,37 @@ use tungstenite::{Message, accept};
 
 #[test]
 #[ignore = "requires an installed Chrome/Chromium browser"]
+fn isolated_sessions_start_with_clean_site_data() {
+    let (url, stop_server) = serve_fixture();
+    let mut mcp = McpProcess::spawn();
+    mcp.request("initialize", json!({}));
+    for iteration in 0..2 {
+        let opened = mcp.call_tool("browser_session_open", json!({"isolated":true}));
+        assert_eq!(opened["structuredContent"]["mode"], "managed");
+        mcp.call_tool("browser_navigate", json!({"url":url}));
+        let expression = if iteration == 0 {
+            "document.cookie='isolated=yes; Max-Age=600'; localStorage.setItem('isolated','yes'); document.cookie.includes('isolated=yes') && localStorage.getItem('isolated')==='yes'"
+        } else {
+            "!document.cookie.includes('isolated=yes') && !localStorage.getItem('isolated')"
+        };
+        let result = mcp.call_tool(
+            "browser_cdp_send",
+            json!({
+                "method":"Runtime.evaluate",
+                "params":{"expression":expression,"returnByValue":true}
+            }),
+        );
+        assert_eq!(result["structuredContent"]["result"]["value"], true);
+        mcp.call_tool("browser_session_close", json!({}));
+        let profiles = mcp.artifact_dir.join("data/profiles");
+        assert_eq!(std::fs::read_dir(profiles).unwrap().count(), 0);
+    }
+    mcp.shutdown();
+    stop_server.store(true, Ordering::Relaxed);
+}
+
+#[test]
+#[ignore = "requires an installed Chrome/Chromium browser"]
 fn managed_browser_host_selected_end_to_end() {
     let (url, stop_server) = serve_fixture();
     let websocket_url = serve_websocket_fixture(stop_server.clone());

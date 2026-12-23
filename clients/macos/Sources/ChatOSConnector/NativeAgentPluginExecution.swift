@@ -103,6 +103,9 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                 toolName: call.name
             )
             if call.name == "browser_session_open" {
+                if let isolated = arguments.jsonObject?["isolated"], isolated.jsonBool == nil {
+                    return .failure("browser_session_open 的 isolated 必须是布尔值 true 或 false。")
+                }
                 let paired = (try? await service.isBrowserExtensionPaired(
                     pluginID: identity.pluginID
                 )) == true

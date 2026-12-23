@@ -13,7 +13,8 @@ Use Browser CDP for goal-oriented work in a real or managed Chrome session. User
 ## Runtime invariants
 
 - Open or reuse the task-owned session with `browser_session_open`. Never invent or pass a browser session ID; the plugin binds it as program state.
-- Read the returned top-level `mode`. `chrome_extension` means the paired user Chrome; `managed` means the isolated fallback. Never guess which browser is active.
+- Read the returned top-level `mode`. The default uses paired Chrome (`chrome_extension`) when available. Task tab groups share the profile's cookies, site storage and logins.
+- For a fresh profile, including clean login, OAuth or multi-account tests, call `browser_session_open` with `{"isolated":true}` when the schema offers it. Verify `mode` is `managed` before navigating. Close the previous session before switching and preserve isolation on retries. If isolation is unavailable, stop and report the limitation. Leave Chrome pairing and personal site data unchanged.
 - A navigation, tab switch, reload, modal transition, or DOM-changing action invalidates old element refs. Acquire a fresh snapshot.
 - Prefer high-level tools. Use raw CDP only when a high-level operation cannot express the requested read or interaction.
 - Verify meaningful outcomes. A successful click or navigation response is not proof that the intended page state exists.

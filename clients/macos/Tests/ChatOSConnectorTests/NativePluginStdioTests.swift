@@ -423,9 +423,10 @@ extension NativePluginRuntimeTests {
 
     @Test(
         "installed Browser CDP completes the real Swift stdio open, navigate, screenshot and snapshot path",
-        .enabled(if: ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_INTEGRATION_ROOT"] != nil)
+        .enabled(if: ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_INTEGRATION_ROOT"] != nil),
+        arguments: [false, true]
     )
-    func installedBrowserCDPSwiftStdioIntegration() async throws {
+    func installedBrowserCDPSwiftStdioIntegration(isolated: Bool) async throws {
         let installationPath = try #require(
             ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_INTEGRATION_ROOT"]
         )
@@ -434,8 +435,8 @@ extension NativePluginRuntimeTests {
             NativePluginManifest.self,
             from: Data(contentsOf: installation.appendingPathComponent("chatos.plugin.json"))
         )
-        // The integration fixture is unpaired. Keep Chrome bridge registration out of
-        // this test and apply the same host-owned mode selection as a real invocation.
+        // Exercise both unpaired fallback and an isolated request with simulated pairing.
+        // Never register the fixture as the user's Chrome bridge.
         manifest.mcpServers[NativeBrowserPluginIdentity.componentKey]?.env["CHATOS_BROWSER_EXTENSION_ID"] = ""
         let runtimeID = UUID().uuidString
         let runtimeRelativePath = "ChatOSSwift/NativeConnector/PluginIntegrationTests/\(runtimeID)"
@@ -473,8 +474,8 @@ extension NativePluginRuntimeTests {
             let opened = try await client.callTool(
                 name: "browser_session_open",
                 arguments: NativeLocalConnectorService.browserSessionArguments(
-                    arguments: NativeBrowserPluginUsageFixture.openArguments,
-                    contextBody: [:], browserExtensionPaired: false
+                    arguments: isolated ? .object(["isolated": .bool(true)]) : NativeBrowserPluginUsageFixture.openArguments,
+                    contextBody: [:], browserExtensionPaired: isolated
                 ),
                 timeout: .seconds(60)
             )

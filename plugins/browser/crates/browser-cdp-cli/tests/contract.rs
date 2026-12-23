@@ -21,6 +21,8 @@ fn isolated_mcp() -> Command {
     // test executable as the user's native host. An empty value disables registration.
     command
         .arg("mcp")
+        .env_remove("CHATOS_PLUGIN_COMPONENT_KEY")
+        .env_remove("CHATOS_BROWSER_ISOLATED_SESSION")
         .env("CHATOS_BROWSER_EXTENSION_ID", "")
         .env_remove("CHATOS_BROWSER_BRIDGE_ENDPOINT")
         .env_remove("CHATOS_BROWSER_BRIDGE_TOKEN")
@@ -80,6 +82,47 @@ fn initialize_and_tools_list_use_json_lines_only() {
     assert_eq!(shutdown["id"], 3);
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn only_advertise_isolation_to_clients_that_can_preserve_it() {
+    for (hosted, supported) in [(false, false), (true, false), (true, true)] {
+        let mut command = isolated_mcp();
+        if hosted {
+            command.env("CHATOS_PLUGIN_COMPONENT_KEY", "browser-cdp-mcp");
+        }
+        if supported {
+            command.env("CHATOS_BROWSER_ISOLATED_SESSION", "1");
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn MCP server");
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        send(
+            &mut stdin,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        );
+        let response = receive(&mut stdout);
+        let open = response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "browser_session_open")
+            .unwrap();
+        let flag = open.pointer("/inputSchema/properties/isolated");
+        if !hosted || supported {
+            let flag = flag.unwrap();
+            assert_eq!(flag["type"], "boolean");
+            assert_eq!(flag["default"], false);
+        } else {
+            assert!(flag.is_none());
+        }
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
 }
 
 #[test]
@@ -220,6 +263,53 @@ fn default_mode_uses_the_authenticated_existing_chrome_bridge() {
         json!({"jsonrpc":"2.0","id":3,"method":"shutdown"}),
     );
     assert_eq!(receive(&mut stdout)["id"], 3);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    bridge.join().unwrap();
+}
+
+#[test]
+fn failed_isolation_does_not_leave_a_paired_session_bound() {
+    let (endpoint, bridge) = serve_bridge();
+    let mut child = isolated_mcp()
+        .env("CHATOS_BROWSER_BRIDGE_ENDPOINT", endpoint)
+        .env("CHATOS_BROWSER_BRIDGE_TOKEN", BRIDGE_TOKEN)
+        // A regular file cannot contain a profile directory. Fail before launching Chrome.
+        .env("CHATOS_PLUGIN_DATA_DIR", std::env::current_exe().unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |id: u32, name: &str, arguments: Value| {
+        send(
+            &mut stdin,
+            json!({
+                "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                "params":{"name":name,"arguments":arguments}
+            }),
+        );
+        receive(&mut stdout)["result"].clone()
+    };
+    let paired = call(1, "browser_session_open", json!({}));
+    assert_eq!(paired["structuredContent"]["mode"], "chrome_extension");
+    let failed = call(2, "browser_session_open", json!({"isolated":true}));
+    assert_eq!(failed["isError"], true);
+    assert!(
+        failed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("I/O error")
+    );
+    let status = call(3, "browser_session_status", json!({}));
+    assert_eq!(status["isError"], true);
+    assert!(
+        status["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no browser session is bound")
+    );
     drop(stdin);
     assert!(child.wait().unwrap().success());
     bridge.join().unwrap();

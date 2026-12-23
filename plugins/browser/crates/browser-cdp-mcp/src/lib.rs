@@ -3,7 +3,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use browser_cdp_core::{BrowserRuntime, CoreError};
 use browser_cdp_policy::{MAX_TOOL_RESULT_CHARS, truncate_serializable};
 use browser_cdp_protocol::{
-    OpenBrowserRequest, PROTOCOL_VERSION, RouteAction, RouteRule, SERVER_NAME, SERVER_VERSION,
+    BrowserMode, OpenBrowserRequest, PROTOCOL_VERSION, RouteAction, RouteRule, SERVER_NAME,
+    SERVER_VERSION,
 };
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -15,7 +16,7 @@ use tokio::{
 type PendingRequests = Arc<Mutex<HashMap<String, AbortHandle>>>;
 type ActiveBrowserSession = Arc<Mutex<Option<String>>>;
 
-const SERVER_INSTRUCTIONS: &str = "Users describe browser goals, not tool sequences. Call browser_session_open before browser work. Browser mode fields do not exist in the model-facing input: ChatOS uses the user's paired Google Chrome and creates a native task tab group after authorization, then automatically falls back to an isolated browser before authorization. Read the actual mode from every browser_session_open result before continuing: chrome_extension means the user's Google Chrome, while managed means the isolated fallback. The Browser MCP process binds the opened session internally and automatically supplies it to later tools, so never ask the user for a session ID and never add browser_session_id to tool arguments. After navigation, tab changes, or page transitions, call browser_snapshot before interacting and use only refs from the newest snapshot. Verify meaningful actions with a fresh browser_snapshot, or browser_session_status when session health or the current mode matters. If browser_navigate times out, check session status and snapshot before concluding that navigation failed. If the process or session is unavailable, reopen once and replay from the last verified step; do not loop. Close the session when browser work is complete. Prefer high-level browser tools and use browser_cdp_send only when they are insufficient.";
+const SERVER_INSTRUCTIONS: &str = "Call browser_session_open before browser work. The default uses paired Google Chrome when available. Its task tab group shares the user's site logins. For a clean profile, use isolated=true if the tool schema offers it. Only proceed with isolated work after verifying the returned mode is managed. Never disconnect Chrome to switch profiles. Read the mode on every open. chrome_extension means paired Chrome and managed means an isolated browser. The MCP binds the session internally. Never request or pass browser_session_id. After navigation, tab changes, or page transitions, call browser_snapshot and use only the newest refs. Verify actions with a fresh snapshot or browser_session_status. If navigation times out, check status and snapshot. If the session is unavailable, reopen once with the same isolation requirement and replay from the last verified step. Close the session before switching profiles and when finished. Prefer high-level tools over browser_cdp_send.";
 
 pub async fn serve_stdio(runtime: Arc<BrowserRuntime>) -> Result<(), std::io::Error> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -173,10 +174,16 @@ async fn call_tool(
     let mut model_image: Option<Value> = None;
     let result = match name.as_str() {
         "browser_session_open" => {
-            let request: OpenBrowserRequest = serde_json::from_value(arguments)
-                .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+            let request = session_open_request(arguments)?;
+            let mut active = active_browser_session.lock().await;
+            // A failed managed launch must never leave subsequent calls bound to paired Chrome.
+            if request.mode == BrowserMode::Managed {
+                if let Some(previous) = active.take() {
+                    runtime.close_session(&previous).await?;
+                }
+            }
             let opened = runtime.open_preferred_session(request).await?;
-            *active_browser_session.lock().await = Some(opened.browser_session_id.clone());
+            *active = Some(opened.browser_session_id.clone());
             serde_json::to_value(opened).unwrap()
         }
         "browser_session_status" => serde_json::to_value(

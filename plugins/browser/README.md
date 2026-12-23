@@ -55,9 +55,16 @@ MCP mode writes only JSON-RPC messages to stdout. Diagnostics and logs go to std
 
 ## Default browser behavior
 
-`browser_session_open` does not expose a browser-mode choice to the model. ChatOS connects to the
-user's existing Google Chrome through the Browser Bridge after one-time authorization, and falls
-back to an isolated managed browser while that authorization is unavailable.
+`browser_session_open` uses paired Google Chrome by default. Task tab groups share that profile's
+cookies and site logins. ChatOS uses a managed browser when Chrome is unpaired.
+
+Starting in 0.1.31, pass `{"isolated":true}` to end the task's previous session and open a fresh
+temporary managed profile even when Chrome is paired. A failed launch leaves no session bound.
+Check for `mode: "managed"` before navigating. Close the session to remove the
+temporary profile. Omitting `isolated` or setting it to `false` keeps the default selection.
+The ChatOS host resolves the flag before evaluating permissions and requests `browser.managed.launch`.
+Older hosts that drop this flag receive the original schema. Standalone MCP clients can use the
+flag directly.
 
 ## Run with an existing Chrome profile
 

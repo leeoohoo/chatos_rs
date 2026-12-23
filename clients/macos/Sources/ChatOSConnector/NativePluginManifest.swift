@@ -263,6 +263,11 @@ enum NativePluginManifestLoader {
             "CLAUDE_PLUGIN_DATA": dataURL.path,
         ], uniquingKeysWith: { _, runtime in runtime })
         environment.merge(runtimeContext.environment, uniquingKeysWith: { _, runtime in runtime })
+        if manifest.name == NativeBrowserPluginIdentity.packageName,
+           componentKey == NativeBrowserPluginIdentity.componentKey {
+            // Older hosts drop isolated before calling the MCP. Only advertise it on capable hosts.
+            environment["CHATOS_BROWSER_ISOLATED_SESSION"] = "1"
+        }
 #if os(macOS)
         if manifest.name == "open-computer-use", server.bin == "open-computer-use" {
             let managedAppRoot = dataURL
