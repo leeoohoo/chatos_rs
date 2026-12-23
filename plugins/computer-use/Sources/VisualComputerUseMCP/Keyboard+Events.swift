@@ -55,6 +55,12 @@ extension Keyboard {
         }
     }
 
+    // A remote Open panel needs a valid, non-letter carrier for Unicode.
+    // Only the explicit file picker action may use this event pair.
+    static func filePickerEvents(suffix: [UniChar]) throws -> EventPair {
+        try makePair(key: 49, flags: [], units: suffix)
+    }
+
     static func events(for shortcut: ParsedShortcut) throws -> EventPair {
         try makePair(key: shortcut.keyCode, flags: shortcut.flags)
     }

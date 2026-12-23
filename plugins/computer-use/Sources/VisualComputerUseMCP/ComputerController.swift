@@ -121,6 +121,7 @@ actor ComputerController {
         settleMS: Int = 0,
         navigation: (mode: NavigationClick, desktop: ObservedDesktop)? = nil,
         previousFrame: CGImage? = nil,
+        filePath: FilePickerPath? = nil,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
@@ -167,6 +168,13 @@ actor ComputerController {
         try Task.checkCancellation()
         let allDisplays = try readyDisplays ?? displays()
         var cursor = try virtualCursorPosition(in: allDisplays)
+        if let filePath {
+            // Keep the reticle away from both the path and the candidate row.
+            let header = filePath.sheet.header
+            cursor = try await moveVirtualCursor(
+                to: .init(x: header.x + header.width - 45, y: header.y + 51), duration: 0, steps: 2
+            )
+        }
         let selected: DisplayDTO
         if let displayID = pending?.display.id ?? options.displayID {
             guard let match = allDisplays.first(where: { $0.id == displayID }) else {
@@ -310,7 +318,15 @@ actor ComputerController {
         var response: VisualResponse?
         var verifiedNavigation: ClickTarget?
         var beforeNavigation: CGImage?
-        if let action {
+        if let action, let filePath {
+            clickTarget = nil
+            try input.begin(nil)
+            defer { input.finish() }
+            (captured, response) = try await filePath.run(rawFrame: rawFrame) {
+                try await action(self)
+                input.didPost()
+            }
+        } else if let action {
             if let navigation, case let .label(label, _, next) = navigation.mode {
                 guard let reference else { throw LabelNavigation.unavailable }
                 try navigation.desktop.validate(try await currentDesktop(pointer: nil))
@@ -723,7 +739,7 @@ actor ComputerController {
         input.didPost()
     }
 
-    private func requireAccessibility() throws {
+    func requireAccessibility() throws {
         guard AXIsProcessTrusted() else {
             throw VisualComputerUseError.accessibilityPermissionRequired
         }

@@ -37,7 +37,7 @@ import Testing
     #expect(throws: VisualComputerUseError.self) {
         try MCPService.requireCurrentObservation(.string(id), current: nil)
     }
-    let allowed = ["move_mouse", "click", "scroll", "type_text", "key_press", "activate_application"]
+    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "key_press", "activate_application"]
     for tool in MCPService.tools {
         let fields = try #require(tool.inputSchema.objectValue?["properties"]?.objectValue)
         #expect((fields["observation_id"] != nil) == allowed.contains(tool.name))

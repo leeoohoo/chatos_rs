@@ -43,6 +43,8 @@ struct VisualResponse: Codable, Sendable, Equatable {
         case textEcho = "text_echo"
         case textPending = "text_pending"
         case textUnavailable = "text_unavailable"
+        case filePathVisible = "file_path_visible"
+        case filePathUnconfirmed = "file_path_unconfirmed"
         case unchanged, unstable
     }
 
@@ -52,6 +54,10 @@ struct VisualResponse: Codable, Sendable, Equatable {
 
     var guidance: String {
         switch state {
+        case .filePathVisible:
+            return "The path matched the visible field. Verify the intended file and suggestion. Nothing has been opened."
+        case .filePathUnconfirmed:
+            return "Cannot confirm the full path. Do not resend or press Return. Use observe_screen to verify the full selection or cancel and select visually."
         case .textVisible:
             return "The requested line is visible. Check context, warnings and actual status. Visible text alone cannot establish delivery."
         case .textEcho:

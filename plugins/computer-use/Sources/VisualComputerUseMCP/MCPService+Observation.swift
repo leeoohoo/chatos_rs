@@ -76,6 +76,9 @@ extension ObservationDTO {
         if frameCounts.liveWhileWaiting {
             lines.append("Local capture active for this crop (30s idle limit). Each result still uses a fresh frame.")
         }
+        if filePickerPathReady == true {
+            lines.append("filePickerPathReady=true. If Go to Folder contains only /, use enter_file_path with a full absolute path. Never send it via type_text.")
+        }
         if navigationLabelReady == true {
             lines.append("navigationLabelReady=true (visible supported tabs or sidebar links only)")
         }

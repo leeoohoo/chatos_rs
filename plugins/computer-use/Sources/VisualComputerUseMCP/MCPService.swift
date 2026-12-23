@@ -6,6 +6,7 @@ actor MCPService {
     private var busy = false
     private var previousCallEnd: ContinuousClock.Instant?
     private var needsObservation = false
+    private var picker: FilePickerTransition?
     private var observedDesktop: ObservedDesktop?
     private var observationID: String?
     private let controller: ComputerController
@@ -49,7 +50,10 @@ actor MCPService {
                 call observe_screen and verify the outcome before more input. For a known in-app receipt use wait_for_text.
                 For text_pending or text_unavailable, use observe_screen without arguments. For text_echo, check delivery
                 and error indicators with observe_screen. Never resend an echoed message.
-                Both keyboard tools require the foreground process from the last screenshot. Verify focus even if the process
+                In a macOS file chooser use key_press ["/"] with observation_id. Only when filePickerPathReady=true
+                and the field shows just /, use enter_file_path with the full absolute path and latest observation_id.
+                For file_path_unconfirmed do not press Return or type again. Recheck visually with observe_screen.
+                Ordinary keyboard tools require the foreground process from the last screenshot. Verify focus even if the process
                 is unchanged. Use capture_after=false only on deterministic intermediate key_press or type_text steps after
                 the app and focus were verified. Observe the next visible state change.
                 """,
@@ -126,6 +130,7 @@ actor MCPService {
 
     private func invalidateObservation() async {
         await stopCapture()
+        picker = nil
         observedDesktop = nil
         observationID = nil
         needsObservation = true
@@ -152,7 +157,7 @@ actor MCPService {
         if name == "request_permissions" || name == "activate_application" {
             await stopCapture()
         }
-        if needsObservation && ["click", "scroll", "key_press", "type_text", "activate_application"].contains(name) {
+        if needsObservation && ["click", "scroll", "key_press", "type_text", "enter_file_path", "activate_application"].contains(name) {
             throw VisualComputerUseError.invalidArgument(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
             )
@@ -231,7 +236,22 @@ actor MCPService {
                 )
             }
 
+        case "enter_file_path":
+            guard Set(arguments.keys) == ["observation_id", "path"],
+                  let path = arguments["path"]?.stringValue,
+                  let sheet = picker?.sheet, sheet.isCurrent(observedDesktop),
+                  picker?.ready == true else { throw FilePickerSheet.unavailable }
+            let entry = try FilePickerPath(path, sheet: sheet)
+            return try await actionResult(name, arguments, 0, filePath: entry) { controller in
+                try await controller.enterFilePath(entry)
+            }
+
         case "type_text":
+            if let sheet = picker?.sheet, sheet.isCurrent(observedDesktop) {
+                throw VisualComputerUseError.invalidArgument(
+                    "Text not sent. Check the Go to Folder sheet. Use enter_file_path only if filePickerPathReady=true and the field contains just /."
+                )
+            }
             let settleMS = try Self.settleMilliseconds(arguments, default: 80)
             guard let text = Self.string(arguments, "text") else {
                 throw VisualComputerUseError.invalidArgument("text is required.")
@@ -286,6 +306,15 @@ actor MCPService {
         }
     }
 
+    private func markPicker(_ observation: inout ComputerController.CapturedObservation) {
+        guard picker?.update(observation.desktop, region: observation.metadata.captureRegionGlobal,
+                             settled: !needsObservation) == true else {
+            picker = nil
+            return
+        }
+        if picker?.ready == true { observation.metadata.filePickerPathReady = true }
+    }
+
     private func captureResult(
         _ arguments: [String: Value],
         toolName: String = "observe_screen",
@@ -293,7 +322,7 @@ actor MCPService {
         settleMS: Int = 0
     ) async throws -> CallTool.Result {
         let recheck = needsObservation && toolName == "observe_screen"
-        let observation = try await controller.observe(
+        var observation = try await controller.observe(
             options: try Self.captureOptions(
                 arguments,
                 defaultMaxWidth: defaultMaxWidth
@@ -303,13 +332,14 @@ actor MCPService {
             keepLive: arguments["keep_live"]?.boolValue,
             settleMS: settleMS
         )
-        let result = try Self.observationResult(observation)
-        observedDesktop = observation.desktop
-        observationID = observation.metadata.observationID
         if recheck {
             let state = observation.metadata.visualResponse?.state
             needsObservation = state != .observedStable && state != .textVisible
         }
+        markPicker(&observation)
+        let result = try Self.observationResult(observation)
+        observedDesktop = observation.desktop
+        observationID = observation.metadata.observationID
         return result
     }
 
@@ -318,6 +348,7 @@ actor MCPService {
         _ arguments: [String: Value],
         _ settleMS: Int,
         navigation: NavigationClick? = nil,
+        filePath: FilePickerPath? = nil,
         perform: @escaping ComputerController.InputAction
     ) async throws -> CallTool.Result {
         let navigationContext = try navigation.map { mode in
@@ -326,7 +357,8 @@ actor MCPService {
             }
             return (mode: mode, desktop: observedDesktop)
         }
-        let keyboard = action == "type_text" || action == "key_press"
+        picker = nil
+        let keyboard = action == "type_text" || action == "key_press" || filePath != nil
         // Revalidate after preflight OCR, as close as possible to dispatch.
         let targeted = arguments["observation_id"] != nil
         func makeSend(_ observedDesktop: ObservedDesktop?) -> ComputerController.InputAction {
@@ -352,12 +384,12 @@ actor MCPService {
         }
         let send = makeSend(observedDesktop)
         if !keyboard || Self.bool(arguments, "capture_after", default: true) {
-            let options = try Self.captureOptions(arguments, defaultMaxWidth: 1400)
+            let options = try filePath?.options ?? Self.captureOptions(arguments, defaultMaxWidth: 1400)
             // If capture fails after input, never let a subsequent call retry it blindly.
             needsObservation = true
             observationID = nil
             var observation = try await controller.observe(
-                options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, action: send
+                options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, filePath: filePath, action: send
             )
             if let navigationContext, case .label(_, _, let next?) = navigationContext.mode {
                 observation = try await NavigationPair.finish(
@@ -372,11 +404,23 @@ actor MCPService {
             if action == "type_text" {
                 try Self.verifyTextDestination(observedDesktop, after: observation.desktop)
             }
+            let state = observation.metadata.visualResponse?.state
+            if let filePath {
+                guard filePath.sheet.target == observation.desktop else {
+                    throw VisualComputerUseError.invalidArgument("Target changed after path entry. Do not resend. Use observe_screen.")
+                }
+                needsObservation = state != .filePathVisible
+            } else {
+                needsObservation = options.waitForText != nil ? state != .textVisible : state != .changedStable
+            }
+            if action == "key_press", targeted, arguments["keys"] == .array(["/"]),
+               options.waitForText == nil, let parent = observedDesktop {
+                picker = FilePickerTransition(parent: parent)
+                markPicker(&observation)
+            }
             let result = try Self.observationResult(observation)
             observedDesktop = observation.desktop
             observationID = observation.metadata.observationID
-            let state = observation.metadata.visualResponse?.state
-            needsObservation = options.waitForText != nil ? state != .textVisible : state != .changedStable
             return result
         }
         needsObservation = true

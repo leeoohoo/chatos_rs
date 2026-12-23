@@ -352,6 +352,15 @@ macOS 上，`type_text` 使用 CoreGraphics 的 `postToPid`，只向最近截图
 
 插件在发送每段文字前和输入结束后都会复核目标窗口及桌面活动。若中途切换窗口、检测到额外输入或无法确认目标，插件会停止发送并要求重新观察。即使返回错误，部分文字也可能已写入，切勿直接重发。仍需从画面核实输入框内容。
 
+### macOS 系统文件选择器
+
+系统「前往」路径框可能由独立服务处理。普通 `type_text` 事件即使抵达前台应用，路径栏也可能没有变化。路径输入有单独的工具，不能用于网页输入框。
+
+1. 从截图确认系统文件选择器已取得焦点后，用 `key_press` 发送单个 `/`，带上最新 `observation_id`。保留截图，覆盖面板中心。如果新面板尚未出现，先用 `observe_screen` 复查，切勿补按。
+2. 确认出现「前往」或 “Go to” 面板，路径栏仅有 `/`，并且结果包含 `filePickerPathReady=true`。调用 `enter_file_path`，例如 `{"path":"/tmp/example.txt","observation_id":"<最新截图编号>"}`。传完整绝对路径，限 2–128 个 UTF-16 单元。该机会只在同一窗口、桌面及输入状态下有效，最多保留 30 秒。
+3. 插件从新画面核对标题、斜杠及窗口命中位置，检查修饰键后，通过系统会话键盘通道一次性输入首个斜杠后的文字。该通道由系统路由，无法像 `type_text` 一样锁定接收进程。避免在操作时切换焦点。工具不改剪贴板、不按回车、不选择或上传文件，也不会在普通输入失败后自动启用。
+4. 插件等待候选行变化并稳定，再只识别路径栏。只有完整路径匹配才返回 `file_path_visible`，仍需核对候选项。左侧文字被截断、识别不一致或候选行未更新时返回 `file_path_unconfirmed`，先用 `observe_screen` 复查。无法核实就取消面板并用鼠标选择，不要直接回车、重复输入或逐个模拟按键。
+
 ## 快捷键目录
 
 内置目录只含少量通用 macOS、Finder、Safari 和 Chrome 快捷键。它不会读取应用菜单、DOM 或 Accessibility tree。
@@ -376,6 +385,7 @@ VISUAL_COMPUTER_USE_SHORTCUTS=/absolute/path/to/shortcuts.json \
 | `click` | 在虚拟鼠标热点位置发送真实点击，然后截图 |
 | `scroll` | 发送真实滚轮事件，然后截图 |
 | `type_text` | 用真实 Unicode 键盘事件输入，不改剪贴板；可选跳过中间截图 |
+| `enter_file_path` | macOS 专用，在已核实的「前往」面板填写路径并返回新画面 |
 | `key_press` | 发送真实组合键；可选跳过确定性中间截图 |
 | `active_application` | 获取前台应用的公开进程元数据 |
 | `activate_application` | 激活或启动应用，然后返回真实截图 |

@@ -101,6 +101,16 @@ extension MCPService {
             annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true)
         ),
         Tool(
+            name: "enter_file_path",
+            title: "Enter a macOS file picker path",
+            description: "Only after key_press [\"/\"] opens a verified Go to Folder sheet with just / and filePickerPathReady=true. Enter an absolute local path once via system session input. Always returns an image on completion. Does not press Return, open or upload a file.",
+            inputSchema: objectSchema(properties: [
+                "path": .object(["type": "string", "minLength": 2, "maxLength": 128, "pattern": "^/"]),
+                "observation_id": .object(["type": "string"])
+            ], required: ["path", "observation_id"]),
+            annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
+        ),
+        Tool(
             name: "type_text",
             title: "Type text and observe",
             description: "Enter Unicode text through real CoreGraphics keyboard events without changing the clipboard, then optionally observe. This does not inspect or modify DOM, accessibility UI trees, or application internals.",

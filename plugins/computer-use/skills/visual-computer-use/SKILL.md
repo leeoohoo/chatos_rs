@@ -33,7 +33,7 @@ Activate this router and the chosen leaf through the host's advertised Skill too
 
 - Permissions: `check_permissions` reads current authorization; `request_permissions` opens the bounded native onboarding UI when authorization is missing.
 - Observation and targeting: `observe_screen` captures current visible truth; `move_mouse` moves only the visible AI reticle and returns a verification screenshot.
-- Pointer and keyboard: `click` acts at the verified reticle hotspot; `scroll` scrolls the targeted visible container; `type_text` enters Unicode text; `key_press` sends one key or chord.
+- Pointer and keyboard: `click` acts at the verified reticle hotspot; `scroll` scrolls the targeted visible container; `type_text` enters Unicode text; `key_press` sends one key or chord. On macOS use `enter_file_path` only in a verified Go to Folder sheet with `filePickerPathReady=true`.
 - Application focus: `active_application` reads public foreground-process identity and an available visible window title; `activate_application` launches or focuses an app and observes it; `list_shortcuts` reads known shortcuts for the active app. Follow the advertised tool schema exactly: macOS accepts either the exact visible `application` name of a running app or a known `bundle_identifier`, while Windows requires `application` and accepts a process name, executable, Shell application name, or path. On macOS, never send both identifiers.
 
 Do not substitute one tool for another: `move_mouse` never clicks, an input event never proves success, and application identity never proves that the intended field or dialog is focused.

@@ -61,8 +61,12 @@ struct TextExpectation: Sendable, Hashable {
     }
 
     func isVisible(in image: CGImage) async throws -> Bool {
+        let chinese = line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
+        return try await Self.readLines(in: image, chinese: chinese).contains(where: matches)
+    }
+
+    static func readLines(in image: CGImage, chinese: Bool) async throws -> [String] {
         try await RecognitionWorker.shared.read {
-            let chinese = line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
             let languages = chinese ? ["zh-Hans", "en-US"] : ["en-US"]
             guard ImageAnalyzer.isSupported,
                   ImageAnalyzer.supportedTextRecognitionLanguages.contains(languages[0]) else {
@@ -70,14 +74,12 @@ struct TextExpectation: Sendable, Hashable {
             }
             var configuration = ImageAnalyzer.Configuration([.text])
             configuration.locales = languages
-            let result = try await Self.analyzer.analyze(image, orientation: .up, configuration: configuration)
-            return matchesTranscript(result.transcript)
+            let result = try await analyzer.analyze(image, orientation: .up, configuration: configuration)
+            return result.transcript.split(whereSeparator: \.isNewline).map(String.init)
         }
     }
 
-    // Preserve the existing recognizer on systems without Live Text support.
-    // A failed service call must stop the action, never count as an absent line.
-    private func recognizeWithVision(_ image: CGImage, languages: [String]) async throws -> Bool {
+    private static func recognizeWithVision(_ image: CGImage, languages: [String]) async throws -> [String] {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result {
@@ -86,10 +88,7 @@ struct TextExpectation: Sendable, Hashable {
                     request.recognitionLanguages = languages
                     request.usesLanguageCorrection = false
                     try VNImageRequestHandler(cgImage: image).perform([request])
-                    return request.results?.contains { observation in
-                        guard let candidate = observation.topCandidates(1).first else { return false }
-                        return matches(candidate.string)
-                    } == true
+                    return request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
                 })
             }
         }

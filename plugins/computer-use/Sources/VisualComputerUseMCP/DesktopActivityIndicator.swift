@@ -6,7 +6,7 @@ enum DesktopActivity: Equatable {
     init?(tool: String) {
         switch tool {
         case "observe_screen": self = .observing
-        case "move_mouse", "click", "scroll", "type_text", "key_press", "activate_application":
+        case "move_mouse", "click", "scroll", "type_text", "enter_file_path", "key_press", "activate_application":
             self = .operating
         default: return nil
         }
