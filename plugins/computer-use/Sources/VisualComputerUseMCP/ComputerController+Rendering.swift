@@ -428,12 +428,19 @@ extension ComputerController {
         name: String?, bundle: String?, pid: Int32, windows: [[String: Any]]
     ) -> ActiveApplicationDTO? {
         let stack = windows.filter(isStandardWindow)
-        let parts = Array(stack.lazy.filter {
+        let front = Array(stack.lazy.filter {
             ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid
-        }.prefix(3))
-        guard parts.count == 3, let tabs = windowBounds(parts[0]), let toolbar = windowBounds(parts[1]),
-              let page = windowBounds(parts[2]), (20...64).contains(tabs.height),
-              (65...125).contains(toolbar.height), page.height >= 300, tabs.width >= 800,
+        }.prefix(4))
+        guard front.count >= 3, let tabs = windowBounds(front[0]), let toolbar = windowBounds(front[1]),
+              let third = windowBounds(front[2]), (20...64).contains(tabs.height),
+              (65...125).contains(toolbar.height), tabs.width >= 800 else { return nil }
+        // In the active Space Chrome can insert a full-width header backing
+        // surface over both bars and the first 36 points of the page. Include
+        // its ID and sharing state. Never skip an arbitrary intervening panel.
+        let backing = third.minX == tabs.minX && third.width == tabs.width &&
+            third.minY == tabs.minY && (0...40).contains(third.maxY - toolbar.maxY)
+        let parts = Array(front.prefix(backing ? 4 : 3))
+        guard parts.count == (backing ? 4 : 3), let page = windowBounds(parts[parts.count - 1]), page.height >= 300,
               tabs.minX == toolbar.minX, tabs.minX == page.minX, tabs.width == toolbar.width,
               tabs.width == page.width, abs(tabs.maxY - toolbar.minY) <= 4,
               abs(toolbar.maxY - page.minY) <= 4 else { return nil }
@@ -446,14 +453,14 @@ extension ComputerController {
                 windowBounds($0)?.intersects(region) == true
         }
         // A missing sharing state cannot authorize a capture through a bar.
-        let blocked = obscured || Set(ids).count != 3 || ids.contains(0) ||
+        let blocked = obscured || Set(ids).count != parts.count || ids.contains(0) ||
             parts.contains { sharingDisabled($0) != false }
         return ActiveApplicationDTO(
             name: name, bundleIdentifier: bundle, processIdentifier: pid,
-            windowID: ids.count == 3 ? ids[2] : nil,
+            windowID: ids.count == parts.count ? ids.last : nil,
             windowFrame: .init(x: region.minX, y: region.minY, width: region.width, height: region.height),
-            windowSharingDisabled: blocked, windowTitle: blocked ? nil : title(of: parts[2]),
-            windowBarIDs: Array(ids.prefix(2))
+            windowSharingDisabled: blocked, windowTitle: blocked ? nil : title(of: parts.last),
+            windowBarIDs: Array(ids.dropLast())
         )
     }
 

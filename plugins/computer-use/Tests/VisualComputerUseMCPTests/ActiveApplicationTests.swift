@@ -153,3 +153,30 @@ extension ActiveApplicationTests {
         }
     }
 }
+
+extension ActiveApplicationTests {
+    @Test func foregroundChromeIncludesHeaderBackingWithoutSkippingOtherWindows() {
+        var windows = split()
+        var backing = windows[0]
+        backing[kCGWindowNumber as String] = 4
+        backing[kCGWindowBounds as String] = CGRect(x: 0, y: 30, width: 2560, height: 158).dictionaryRepresentation
+        windows.insert(backing, at: 2)
+        let active = app(windows)
+        #expect(active.windowID == 3 && active.windowBarIDs == [1, 2, 4])
+        #expect(active.windowFrame == RectDTO(x: 0, y: 30, width: 2560, height: 1570))
+        #expect(active.windowSharingDisabled == false)
+        #expect(!ComputerController.navigationHit(.init(x: 200, y: 175), app: active,
+                                                  primaryHeight: 1600, windowAt: { _ in 4 }))
+        for i in windows.indices {
+            var hidden = windows
+            hidden[i][kCGWindowSharingState as String] = 0
+            #expect(app(hidden).windowSharingDisabled == true)
+        }
+        for rect in [CGRect(x: 0, y: 30, width: 2559, height: 158),
+                     CGRect(x: 0, y: 30, width: 2560, height: 200),
+                     CGRect(x: 0, y: 40, width: 2560, height: 158)] {
+            windows[2][kCGWindowBounds as String] = rect.dictionaryRepresentation
+            #expect(app(windows).windowID == 1)
+        }
+    }
+}
