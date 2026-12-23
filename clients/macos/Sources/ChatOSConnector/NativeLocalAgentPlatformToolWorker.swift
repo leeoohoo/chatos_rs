@@ -81,12 +81,13 @@ public actor NativeLocalAgentPlatformToolWorker {
         host: host,
         projects: projects,
         connector: connector,
+        groupChat: agentGroupChatService,
         remoteConnectionProvider: remoteConnectionProvider,
         writeStore: writeStore,
         terminalStore: terminalStore
       ),
       attachmentWorkspaceResolver: NativeLocalAgentProjectContextResolver(
-        host: host, projects: projects, connector: connector
+        host: host, projects: projects, connector: connector, groupChat: agentGroupChatService
       ),
       connector: connector,
       agentGroupChatService: agentGroupChatService
@@ -95,6 +96,7 @@ public actor NativeLocalAgentPlatformToolWorker {
       host: host,
       projects: projects,
       connector: connector,
+      groupChat: agentGroupChatService,
       editEvidenceProvider: writeStore,
       decisionJournalURL: attachmentRootURL.deletingLastPathComponent()
         .appendingPathComponent("approval-writebacks.json", isDirectory: false)

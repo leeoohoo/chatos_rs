@@ -45,7 +45,7 @@ extension PostgresAgentGroupChatStore {
         guard requests.allSatisfy({ request in
             request.source.ownerUserID == route.owner && request.source.roomID == route.room &&
             request.source.agentID == route.agent && request.source.rootMessageID == delivery.messageID &&
-            request.source.selectedProjects == route.projects && route.projects.contains(request.project)
+            request.source.selectedProjects == route.projects && request.matchesSelection
         }) else { throw AgentGroupChatError.permissionDenied }
         return requests
     }

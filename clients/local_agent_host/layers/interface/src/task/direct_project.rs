@@ -4,16 +4,16 @@
 use super::{validate_identifier, CreateTaskGraphCommand, Value};
 
 impl CreateTaskGraphCommand {
-    pub(crate) fn validate_direct_project_task(&self) -> Result<(), String> {
+    pub fn validate_direct_project_task(&self) -> Result<(), String> {
         self.validate()?;
         let [task] = self.tasks.as_slice() else {
-            return Err("A private message can submit one project Task per call".to_string());
+            return Err("A private message can submit one Task per call".to_string());
         };
         if self.source_entity_type != "agent_direct_message"
             || task.profile_key != "task_execution"
             || !self.dependencies.is_empty()
         {
-            return Err("Invalid private project Task source or profile".to_string());
+            return Err("Invalid private Task source or profile".to_string());
         }
         let key = self
             .graph_id
@@ -23,7 +23,7 @@ impl CreateTaskGraphCommand {
             || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
             || task.task_id.strip_prefix("agent-direct-task-") != Some(key)
         {
-            return Err("Invalid private project Task identity".to_string());
+            return Err("Invalid private Task identity".to_string());
         }
         let fields = [
             "objective",
@@ -42,10 +42,7 @@ impl CreateTaskGraphCommand {
             "acceptance_criteria_grounded",
             "tool_options",
         ];
-        let input = task
-            .input
-            .as_object()
-            .ok_or("Missing private project Task input")?;
+        let input = task.input.as_object().ok_or("Missing private Task input")?;
         if input.keys().any(|key| !fields.contains(&key.as_str()))
             || input
                 .get("prompt_language")
@@ -53,23 +50,38 @@ impl CreateTaskGraphCommand {
             || input.get("agent_direct_message_id").and_then(Value::as_str)
                 != Some(&self.source_entity_id)
         {
-            return Err("Invalid private project Task input".to_string());
+            return Err("Invalid private Task input".to_string());
         }
-        for key in [
-            "source_conversation_id",
-            "agent_direct_room_id",
-            "agent_id",
-            "project_id",
-        ] {
+        for key in ["source_conversation_id", "agent_direct_room_id", "agent_id"] {
             validate_identifier(key, input.get(key).and_then(Value::as_str).unwrap_or(""))?;
+        }
+        let project = input.get("project_id");
+        if let Some(id) = project {
+            validate_identifier("project_id", id.as_str().unwrap_or(""))?;
+        } else if input.contains_key("project_name") {
+            return Err("A private Task cannot have a project name without a project".into());
         }
         let options = task.input["tool_options"]
             .as_object()
-            .ok_or("Missing project tool options")?;
+            .ok_or("Missing private Task tool options")?;
         let kinds = options
             .get("enabled_builtin_kinds")
             .and_then(Value::as_array)
-            .ok_or("Missing project tool capabilities")?;
+            .ok_or("Missing private Task tool capabilities")?;
+        let valid_kinds = if project.is_some() {
+            (1..=3).contains(&kinds.len())
+                && kinds
+                    .iter()
+                    .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
+                && kinds.iter().all(|kind| {
+                    matches!(
+                        kind.as_str(),
+                        Some("CodeMaintainerRead" | "CodeMaintainerWrite" | "TerminalController")
+                    )
+                })
+        } else {
+            matches!(kinds.as_slice(), [kind] if kind.as_str() == Some("TerminalController"))
+        };
         if options.keys().any(|key| {
             ![
                 "requires_execution",
@@ -91,18 +103,9 @@ impl CreateTaskGraphCommand {
             || options
                 .get("plugin_release_snapshots")
                 .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
-            || !(1..=3).contains(&kinds.len())
-            || !kinds
-                .iter()
-                .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
-            || kinds.iter().any(|kind| {
-                !matches!(
-                    kind.as_str(),
-                    Some("CodeMaintainerRead" | "CodeMaintainerWrite" | "TerminalController")
-                )
-            })
+            || !valid_kinds
         {
-            return Err("Invalid private project Task capabilities".to_string());
+            return Err("Invalid private Task capabilities".to_string());
         }
         Ok(())
     }

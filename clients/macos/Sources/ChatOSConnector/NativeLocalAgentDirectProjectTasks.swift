@@ -6,7 +6,7 @@ import OSLog
 struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let graphID: String
     let source: LocalAgentChatRunContext
-    let project: ProjectAgentMessageProject
+    let project: ProjectAgentMessageProject?
     let signature: String
     let command: LocalAgentJSONValue
 }
@@ -162,23 +162,33 @@ public actor NativeLocalAgentDirectProjectTasks {
     }
 
     public func start(
-        context: LocalAgentChatRunContext, project: ProjectAgentMessageProject, call: AgentToolCall
+        context: LocalAgentChatRunContext, project: ProjectAgentMessageProject?, call: AgentToolCall
     ) async throws -> AgentToolOutcome {
         let store = try await groupChat.store()
-        guard let run = try await store.run(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
+        guard call.name == LocalAgentDirectProjectTools.startTaskName, context.lane == .manager,
+              let selection = context.selectedProjects,
+              selection.isEmpty ? project == nil : project.map(selection.contains) == true,
+              let run = try await store.run(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
               run.context == context,
               let delivery = try await store.delivery(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
-              delivery.status == .running,
+              delivery.status == .running, delivery.targetAgentID == context.agentID,
+              delivery.roomID == context.roomID, delivery.messageID == context.triggerMessageID,
               let trigger = try await store.message(
                 ownerUserID: context.ownerUserID, roomID: context.roomID, messageID: context.triggerMessageID
-              ), trigger.senderKind == .human, trigger.selectedProjects == context.selectedProjects,
-              context.selectedProjects?.contains(project) == true else {
-            return .failure("当前消息没有授权在此项目发起任务。")
+              ), trigger.senderKind == .human, trigger.senderID == context.ownerUserID,
+              trigger.selectedProjects == selection else {
+            return .failure("任务范围与当前私聊消息不匹配。")
+        }
+        if project == nil {
+            guard try await store.directMessageGrants(context)?.contains(LocalAgentPermission.localTerminal) == true,
+                  try await projectService.deviceID(ownerUserID: context.ownerUserID) != nil else {
+                return .failure("当前私聊没有本机终端授权。")
+            }
         }
 
         let key = NativePluginManifestLoader.sha256(context.runID + "\n" + call.id)
         let graphID = "agent-direct-graph-\(key)"
-        let signature = NativePluginManifestLoader.sha256(project.id + "\n" + call.arguments)
+        let signature = NativePluginManifestLoader.sha256((project?.id ?? "") + "\n" + call.arguments)
         if let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID) {
             guard saved.source == context, saved.project == project, saved.signature == signature else {
                 return .failure("同一次工具调用不能更换任务或项目。")
@@ -190,17 +200,32 @@ public actor NativeLocalAgentDirectProjectTasks {
 
         let arguments = try LocalAgentChatToolProvider.arguments(call)
         let title = try LocalAgentChatToolProvider.requiredString(arguments, key: "title")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let objective = try LocalAgentChatToolProvider.requiredString(arguments, key: "objective")
-        let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
-        let supported = LocalAgentDirectProjectTools.taskCapabilities
-        guard !capabilities.isEmpty, capabilities.allSatisfy({ supported[$0] != nil }) else {
-            return .failure("项目任务需要选择本轮工作所需的受支持能力。")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...160).contains(title.count), (1...8000).contains(objective.count) else {
+            return .failure("任务标题或目标为空或过长。")
         }
-        let boundedCapabilities = Set(capabilities.compactMap { supported[$0] } + ["CodeMaintainerRead"]).sorted()
-        let projectContext = try await projectService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
-        let conversationID = try await conversations.ensureBoundProject(
-            ownerUserID: context.ownerUserID, projectID: project.id, name: projectContext.projectName ?? project.name
-        )
+        let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
+        let supported = LocalAgentDirectProjectTools.capabilities(hasProject: project != nil)
+        guard !capabilities.isEmpty, Set(capabilities).count == capabilities.count,
+              capabilities.allSatisfy({ supported[$0] != nil }),
+              project != nil || Set(arguments.keys).isSubset(of: ["title", "objective", "capabilities"]) else {
+            return .failure("任务请求超出了本轮授权范围。")
+        }
+        var kinds = Set(capabilities.compactMap { supported[$0] })
+        let conversationID: String
+        if let project {
+            kinds.insert("CodeMaintainerRead")
+            let projectContext = try await projectService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
+            conversationID = try await conversations.ensureBoundProject(
+                ownerUserID: context.ownerUserID, projectID: project.id, name: projectContext.projectName ?? project.name
+            )
+        } else {
+            conversationID = try await conversations.ensureBoundConversation(
+                ownerUserID: context.ownerUserID, binding: .directRoom(context.roomID), name: "Agent"
+            )
+        }
         let models = try await controls.latestModels(ownerUserID: context.ownerUserID)
         guard let model = models.first(where: { $0.modelConfigRef == run.modelConfigID }) else {
             return .failure("当前 Agent 的模型尚未同步到后台任务运行时。")
@@ -209,13 +234,13 @@ public actor NativeLocalAgentDirectProjectTasks {
         let taskID = "agent-direct-task-\(key)"
         let toolOptions: LocalAgentJSONValue = .object([
             "requires_execution": .bool(true),
-            "enabled_builtin_kinds": .array(boundedCapabilities.map(LocalAgentJSONValue.string)),
+            "enabled_builtin_kinds": .array(kinds.sorted().map(LocalAgentJSONValue.string)),
             "external_mcp_config_ids": .array([]),
             "plugin_hints": .array([]),
             "plugin_release_snapshots": .array([]),
         ])
         let language = ChatOSLanguage.promptLanguage(for: context.ownerUserID)
-        let input: LocalAgentJSONValue = .object([
+        var input: [String: LocalAgentJSONValue] = [
             "objective": .string(objective),
             "prompt": .string(AgentWorkPrompt.directTask.text(language) + "\n\n" + objective),
             "description": .string(objective),
@@ -225,13 +250,15 @@ public actor NativeLocalAgentDirectProjectTasks {
             "agent_direct_room_id": .string(context.roomID),
             "agent_direct_message_id": .string(trigger.id),
             "agent_id": .string(context.agentID),
-            "project_id": .string(project.id),
-            "project_name": .string(project.name),
             "acceptance_report_version": .number(1),
             "acceptance_criteria": .array([]),
             "acceptance_criteria_grounded": .bool(true),
             "tool_options": toolOptions,
-        ])
+        ]
+        if let project {
+            input["project_id"] = .string(project.id)
+            input["project_name"] = .string(project.name)
+        }
         let command: LocalAgentJSONValue = .object([
             "type": .string("create_direct_project_task_graph"), "owner_user_id": .string(context.ownerUserID),
             "graph_id": .string(graphID), "source_entity_type": .string("agent_direct_message"),
@@ -241,7 +268,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                 "model_config_ref": .string(model.modelConfigRef),
                 "model_config_revision": .string(model.modelConfigRevision),
                 "capability_policy_revision": .string(capability.capabilityPolicyRevision),
-                "input": input, "max_iterations": .number(Double(run.policy.maximumModelCalls)),
+                "input": .object(input), "max_iterations": .number(Double(run.policy.maximumModelCalls)),
             ])]),
         ])
         let request = LocalAgentDirectTaskRequest(
@@ -249,7 +276,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         )
         try await store.saveDirectTaskRequest(request)
         guard let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID),
-              saved.signature == signature else { return .failure("已有不同内容的任务使用了相同调用 ID。") }
+              saved.source == context, saved.project == project, saved.signature == signature else {
+            return .failure("已有不同内容的任务使用了相同调用 ID。")
+        }
         await groupChat.publishChange(.init(
             ownerUserID: context.ownerUserID, roomID: context.roomID, agentID: context.agentID, kind: .roomUpdated
         ))
@@ -273,7 +302,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                       case let .string(title)? = task["title"] else { continue }
                 activities.append(.init(
                     id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
-                    projectName: request.project.name, title: title, taskStatus: nil, runStatus: nil, activity: nil
+                    projectName: request.displayName, title: title, taskStatus: nil, runStatus: nil, activity: nil
                 ))
                 continue
             }
@@ -307,15 +336,15 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
             activities.append(.init(
                 id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
-                projectName: request.project.name, title: task.title, taskStatus: task.status,
+                projectName: request.displayName, title: task.title, taskStatus: task.status,
                 runStatus: run?.status, activity: presentation
             ))
         }
         return activities
     }
 
-    private func taskReceipt(project: ProjectAgentMessageProject, graphID: String) -> AgentToolOutcome {
-        .init("已提交「\(project.name)」后台任务。进度和结果会回到这条私聊。\n任务编号：\(graphID)")
+    private func taskReceipt(project: ProjectAgentMessageProject?, graphID: String) -> AgentToolOutcome {
+        .init("已提交「\(project?.name ?? "本机")」后台任务。进度和结果会回到这条私聊。\n任务编号：\(graphID)")
     }
 
     /// Revalidate source message, project, agent and graph. Never create work
@@ -347,6 +376,13 @@ public actor NativeLocalAgentDirectProjectTasks {
         do {
             graph = try await client.graph(ownerUserID: owner, graphID: request.graphID)
         } catch NativeLocalAgentHostError.hostError("not_found", _, _) where createIfMissing {
+            if request.project == nil {
+                let store = try await groupChat.store()
+                guard try await projectService.deviceID(ownerUserID: owner) != nil,
+                      try await store.permitsTerminalTask(request) else {
+                    throw AgentGroupChatError.permissionDenied
+                }
+            }
             do {
                 graph = try await client.createGraph(request.command)
             } catch {
@@ -360,7 +396,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         guard graph.ownerUserID == owner, graph.graphID == request.graphID,
               graph.sourceEntityType == "agent_direct_message", graph.sourceEntityID == request.source.triggerMessageID,
               graph.tasks.count == 1, case let .object(input) = graph.tasks[0].input,
-              input["project_id"] == .string(request.project.id),
+              request.matchesSelection, input["project_id"] == request.project.map({ .string($0.id) }),
+              input["source_conversation_id"] == request.input?["source_conversation_id"],
+              graph.tasks[0].taskID == request.taskID,
               input["agent_direct_room_id"] == .string(request.source.roomID),
               input["agent_direct_message_id"] == .string(request.source.triggerMessageID),
               input["agent_id"] == .string(request.source.agentID) else {
@@ -431,7 +469,16 @@ public actor NativeLocalAgentDirectProjectTasks {
     ) async throws {
         let request = publication.request
         let owner = request.source.ownerUserID
-        let graph = try await ensureGraph(request, createIfMissing: publication.status == nil)
+        let graph: LocalAgentTaskGraph
+        do {
+            graph = try await ensureGraph(request, createIfMissing: publication.status == nil)
+        } catch AgentGroupChatError.permissionDenied where request.project == nil {
+            try await publish(request, status: "revoked", content: "本机终端授权已失效，任务未提交。", store: store)
+            try await store.recordDirectTaskPublication(
+                ownerUserID: owner, graphID: request.graphID, status: "cancelled", version: 1, finished: true
+            )
+            return
+        }
         let task = graph.tasks[0]
         let finished = ["succeeded", "failed", "cancelled", "blocked"].contains(task.status)
         let alreadyPublished = publication.status == task.status && publication.version == task.version
@@ -525,7 +572,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                 content: String(content.prefix(64_000)).trimmingCharacters(in: .whitespacesAndNewlines),
                 replyToMessageID: source.triggerMessageID, sourceRunID: source.runID,
                 causationID: "\(request.graphID)-\(status)", rootMessageID: source.rootMessageID,
-                selectedProjects: [request.project]
+                selectedProjects: request.project.map { [$0] } ?? []
             )
         )
         await groupChat.publishChange(.init(ownerUserID: source.ownerUserID, roomID: source.roomID,

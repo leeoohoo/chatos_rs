@@ -80,6 +80,8 @@ public actor NativeLocalAgentWorkspaceService: WorkspaceRelationsRemoteServicing
         _ record: LocalAgentConversationRecord
     ) -> WorkspaceConversation? {
         guard let resource = record.resource else { return nil }
+        // Agent private rooms already have their own timeline in the Agent tab.
+        if resource.isDirectRoom { return nil }
         return WorkspaceConversation(
             id: record.conversationID,
             title: record.title,
@@ -134,8 +136,15 @@ public actor NativeLocalAgentProjectConversationService: ProjectConversationPort
     }
 
     func ensureBoundProject(ownerUserID: String, projectID: String, name: String) async throws -> String {
+        try await ensureBoundConversation(
+            ownerUserID: ownerUserID, binding: .init(kind: .project, resourceID: projectID), name: name
+        )
+    }
+
+    func ensureBoundConversation(
+        ownerUserID: String, binding: LocalAgentConversationResourceBinding, name: String
+    ) async throws -> String {
         guard self.ownerUserID == ownerUserID else { throw NativeLocalAgentWorkspaceError.notConfigured }
-        let binding = LocalAgentConversationResourceBinding(kind: .project, resourceID: projectID)
         if let existing = try await workspace.listAll(ownerUserID: ownerUserID).first(where: {
             $0.resource == binding
         }) {

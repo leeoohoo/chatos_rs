@@ -303,12 +303,15 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
     private let conversations: NativeLocalAgentConversationClient
     private let projects: NativeLocalProjectsService
     private let connector: NativeLocalConnectorService
+    private let groupChat: NativeAgentGroupChatService?
 
     init(
         host: any LocalAgentHostClientServicing,
         projects: NativeLocalProjectsService,
-        connector: NativeLocalConnectorService
+        connector: NativeLocalConnectorService,
+        groupChat: NativeAgentGroupChatService? = nil
     ) {
+        self.groupChat = groupChat
         runtime = .init(host: host)
         conversations = .init(host: host)
         self.projects = projects
@@ -338,6 +341,18 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             authorization = try NativeLocalAgentTaskToolAuthorization.resolve(input)
         } catch NativeLocalAgentPlatformToolError.invalidRunContext {
             throw NativeLocalAgentPlatformToolError.invalidTaskToolOptions
+        }
+        if let binding = detail.conversation.resource, binding.isDirectRoom {
+            guard let groupChat, await connector.state.user?.id == ownerUserID,
+                  authorization.enabledBuiltinKinds == ["TerminalController"], authorization.requiresExecution,
+                  try await groupChat.store().permitsTerminalRun(run, binding: binding) else {
+                throw NativeLocalAgentPlatformToolError.capabilityNotSelected
+            }
+        } else if input["agent_direct_room_id"] != nil {
+            guard let binding = detail.conversation.resource, binding.kind == .project,
+                  input["project_id"] == .string(binding.resourceID) else {
+                throw NativeLocalAgentPlatformToolError.invalidRunContext
+            }
         }
         let requirementPlan = try Self.requirementPlan(input)
         if detail.conversation.resource?.kind == .contact {
@@ -476,12 +491,13 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         host: any LocalAgentHostClientServicing,
         projects: NativeLocalProjectsService,
         connector: NativeLocalConnectorService,
+        groupChat: NativeAgentGroupChatService? = nil,
         remoteConnectionProvider: (any NativeRemoteConnectionRuntimeProviding)? = nil,
         writeStore: NativeMCPCodeWriteStore = .init(),
         terminalStore: NativeLocalAgentTerminalStore = .init(),
         codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
     ) {
-        contextResolver = .init(host: host, projects: projects, connector: connector)
+        contextResolver = .init(host: host, projects: projects, connector: connector, groupChat: groupChat)
         self.writeStore = writeStore
         self.terminalStore = terminalStore
         self.codeReadWorker = codeReadWorker

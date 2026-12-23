@@ -379,3 +379,89 @@ async fn private_agent_task_uses_the_same_project_write_lock_as_main_chat() {
         .expect("private graph");
     assert_eq!(delivered.tasks[0].status, LocalTaskStatus::Succeeded);
 }
+
+#[tokio::test]
+async fn private_agent_task_without_project_requires_its_own_room_and_terminal_only() {
+    let storage = PostgresClientStorage::connect_isolated()
+        .await
+        .expect("storage");
+    create_source_turn(
+        &storage,
+        "contact-conversation",
+        "start-contact",
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Contact,
+            resource_id: "agent-direct-room-1".into(),
+        }),
+        100,
+    )
+    .await;
+    let direct = |suffix: &str| {
+        let key = suffix.repeat(64);
+        let mut task = writer_graph(
+            &format!("agent-direct-graph-{key}"),
+            &format!("message-{suffix}"),
+            &format!("agent-direct-task-{key}"),
+            &[],
+        );
+        task.source_entity_type = "agent_direct_message".into();
+        task.tasks[0].input = json!({
+            "agent_direct_room_id": "room-1", "agent_direct_message_id": task.source_entity_id,
+            "agent_id": "agent-1", "source_conversation_id": "contact-conversation",
+            "objective": "Check task binding", "prompt": "Check task binding",
+            "tool_options": {
+                "requires_execution": true, "enabled_builtin_kinds": ["TerminalController"],
+                "external_mcp_config_ids": [], "plugin_hints": [], "plugin_release_snapshots": []
+            }
+        });
+        task
+    };
+    let first = direct("a");
+    first.validate_direct_project_task().expect("private task");
+    for kinds in [
+        json!([]),
+        json!(["CodeMaintainerRead"]),
+        json!(["TerminalController", "CodeMaintainerWrite"]),
+    ] {
+        let mut invalid = first.clone();
+        invalid.tasks[0].input["tool_options"]["enabled_builtin_kinds"] = kinds;
+        assert!(invalid.validate_direct_project_task().is_err());
+    }
+    for (key, value) in [
+        ("project_id", json!(null)),
+        ("project_id", json!("different-project")),
+        ("project_name", json!("orphan")),
+        ("agent_direct_room_id", json!("another-room")),
+        ("source_conversation_id", json!("another-contact")),
+        ("agent_direct_message_id", json!("another-message")),
+    ] {
+        let mut invalid = first.clone();
+        invalid.tasks[0].input[key] = value;
+        assert!(storage
+            .create_task_graph(&command(&format!("bad-{key}")), &invalid, 150)
+            .await
+            .is_err());
+    }
+    let next = direct("b");
+    storage
+        .create_task_graph(&command("first"), &first, 200)
+        .await
+        .expect("first");
+    storage
+        .create_task_graph(&command("next"), &next, 201)
+        .await
+        .expect("next");
+    storage
+        .start_next_task_run_for_graph("user-1", &first.graph_id, "run-a", "event-a", 300)
+        .await
+        .expect("start")
+        .expect("first run");
+    assert!(
+        storage
+            .start_next_task_run_for_graph("user-1", &next.graph_id, "run-b", "event-b", 301)
+            .await
+            .expect("check lock")
+            .is_none(),
+        "concurrent terminal tasks in one private room share a write lock"
+    );
+}

@@ -1,0 +1,202 @@
+import ChatOSAgentRuntime
+@testable import ChatOSConnector
+import ChatOSCore
+import Foundation
+import XCTest
+
+final class LocalAgentDirectTaskTests: XCTestCase {
+    func testPrivateTaskUsesSameToolAndChecksLiveGrantAtDispatchAndExecution() async throws {
+        guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
+            throw XCTSkip("Requires a built Local Agent Host")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("private-task-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let host = NativeLocalAgentHostLifecycle(configuration: .init(
+            executableURL: URL(fileURLWithPath: executable), databaseURL: root.appendingPathComponent("host.pgstore"),
+            memorySourceID: "unlinked-task-fixture"
+        ))
+        do {
+            try await host.startForBootstrap(ownerUserID: "alice")
+            try await verifyTask(host: host, root: root)
+            await host.stop()
+        } catch {
+            await host.stop()
+            throw error
+        }
+    }
+
+    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL) async throws {
+        let owner = "alice"
+        let controls = NativeLocalAgentControlPlaneClient(host: host)
+        try await controls.publishModel(directTaskModel)
+        try await controls.publishCapabilities(.init(
+            ownerUserID: owner, profileKey: "task_execution", capabilityPolicyRevision: "cap"
+        ))
+        let skill = try NativeLocalConnectorService.taskExecutionSkillSnapshot()
+        try await controls.publishCapabilities(.init(
+            ownerUserID: owner, profileKey: "task_skill_bundle_internal", capabilityPolicyRevision: "cap",
+            instructions: try NativeLocalConnectorService.encodedSkillBundle(skill.bundle)
+        ))
+        let workspace = NativeLocalAgentWorkspaceService(host: host)
+        let conversations = NativeLocalAgentProjectConversationService(host: host, workspace: workspace)
+        await conversations.configure(ownerUserID: owner)
+        let stateURL = root.appendingPathComponent("state.json")
+        var state = NativeConnectorPersistentState.empty
+        state.user = .init(id: owner, username: owner, displayName: nil, role: "user")
+        state.deviceID = "device"
+        try NativeConnectorStateStore(stateURL: stateURL).save(state)
+        let connector = try NativeLocalConnectorService(
+            configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL),
+            ticketProvider: DirectTaskTicketProvider()
+        )
+        let projects = NativeLocalProjectsService(connector: connector, databaseURL: root.appendingPathComponent("projects.pgstore"))
+        let service = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("chat.pgstore"))
+        let store = try await service.store()
+        let tasks = NativeLocalAgentDirectProjectTasks(
+            host: host, conversations: conversations, projects: projects, groupChat: service, wakeWorker: {}
+        )
+        let assemble = LocalAgentGroupChatScheduler.additionalProviders(
+            agentGroupChatService: service, localProjectsService: projects, localConnectorService: connector,
+            notepadService: .init(host: nil), directProjectTasks: tasks
+        )
+        func draft(_ allowed: Bool) -> LocalAgentProfileDraft {
+            .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model", defaultSkillIDs: [LocalAgentPermission.localTerminal],
+                  permissionIDs: allowed ? [LocalAgentPermission.localTerminal] : [LocalAgentPermission.computerFileRead])
+        }
+        let profile = try await store.createAgent(ownerUserID: owner, draft: draft(false))
+        let room = try await store.openHumanAgentDirect(ownerUserID: owner, agentID: profile.id)
+        let members = try await store.listMembers(ownerUserID: owner, roomID: room.id)
+        let member = try XCTUnwrap(members.first)
+        let post = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
+            senderKind: .human, senderID: owner, content: "Test a temporary file", selectedProjects: []
+        ))
+        let claimed = try await store.claimNextDelivery(ownerUserID: owner, agentID: profile.id, nowUnixMs: 100)
+        let delivery = try XCTUnwrap(claimed)
+        let id = UUID()
+        let context = try LocalAgentChatRunContext(
+            ownerUserID: owner, projectID: room.projectID, roomID: room.id, agentID: profile.id,
+            deliveryID: delivery.id, triggerMessageID: post.message.id, rootMessageID: post.message.id,
+            runID: id.uuidString.lowercased(), hopCount: 0, selectedProjects: []
+        )
+        var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
+        checkpoint.id = id
+        let initial = AgentToolVisibility(names: LocalAgentCommunicationToolDisclosure.coreNames)
+        checkpoint.toolVisibility = initial
+        try await store.saveRun(.init(id: id, context: context, modelConfigID: "model", policy: .init(),
+                                      checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
+        let name = LocalAgentDirectProjectTools.startTaskName
+        let call = AgentToolCall(id: "run-local", name: name,
+            arguments: #"{"title":"Check","objective":"Test temporary file\n","capabilities":["terminal"]}"#)
+        let denied = try await tasks.start(context: context, project: nil, call: call)
+        XCTAssertTrue(denied.isError)
+        let restricted = try await assemble(profile, member, context, ProductToolSkillSession())
+        let restrictedRegistry = try await AgentToolProviderRegistry(providers: restricted)
+        let unavailable = try XCTUnwrap(restrictedRegistry.definitions.first { $0.name == name })
+        XCTAssertEqual(unavailable.unavailableReason, "permission_required")
+        let allowed = try await store.updateAgentProfile(ownerUserID: owner, agentID: profile.id, draft: draft(true))
+        let skills = ProductToolSkillSession()
+        let providers = try await assemble(allowed, member, context, skills)
+        let relay = try await LocalAgentRelayMCPServer(service: service).connect(
+            context: context, progressiveCommunication: true, productSkillSession: skills
+        )
+        let registry = try await AgentToolProviderRegistry(providers: [relay] + providers)
+        XCTAssertFalse(registry.definitions.contains { $0.name == "execute_command" || $0.name == "read_file_range" })
+        let taskTool = try XCTUnwrap(registry.definitions.first { $0.name == name })
+        XCTAssertEqual(taskTool.skillBindingID, ProductToolSkillBindingID.directProjectTask)
+        let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: relay, saved: initial)
+        _ = try await disclosure.restore()
+        let opened = try await disclosure.execute(.init(id: "open", name: "agent_skill_activate",
+            arguments: #"{"skill_ref":"product-skill:chatos-async-task-orchestration","tool_names":["agent_project_start_task"]}"#))
+        XCTAssertTrue(opened.toolVisibility?.names.contains(name) == true, opened.content)
+        let injected = try await tasks.start(context: context, project: .init(id: "outside", name: "outside"), call: call)
+        XCTAssertTrue(injected.isError)
+        for extra in [#""project_slot":1,"#, #""project_id":"outside","#, #""path":"/","#] {
+            let invalid = try await registry.execute(.init(id: "bad", name: name,
+                arguments: "{" + extra + call.arguments.dropFirst()))
+            XCTAssertTrue(invalid.isError)
+        }
+        let escalated = try await tasks.start(context: context, project: nil, call: .init(
+            id: "bad", name: name, arguments: call.arguments.replacingOccurrences(of: "terminal", with: "project_write")
+        ))
+        XCTAssertTrue(escalated.isError)
+        let receipt = try await disclosure.execute(call)
+        XCTAssertFalse(receipt.isError, receipt.content)
+        let repeated = try await tasks.start(context: context, project: nil, call: call)
+        XCTAssertEqual(receipt.content, repeated.content)
+        let graphID = try XCTUnwrap(receipt.content.split(separator: "：").last.map(String.init))
+        let client = NativeLocalAgentTaskClient(host: host)
+        let graph = try await client.graph(ownerUserID: owner, graphID: graphID)
+        let task = try XCTUnwrap(graph.tasks.first)
+        guard case let .object(input) = task.input else { return XCTFail("Expected task input") }
+        XCTAssertNil(input["project_id"])
+        XCTAssertEqual(input["agent_direct_room_id"], .string(room.id))
+        let activities = try await tasks.activity(ownerUserID: owner, agentID: profile.id)
+        XCTAssertEqual(activities.map(\.sourceMessageID), [post.message.id])
+        let cancelReceipt = try await tasks.start(context: context, project: nil, call: .init(
+            id: "to-cancel", name: name, arguments: call.arguments
+        ))
+        XCTAssertFalse(cancelReceipt.isError, cancelReceipt.content)
+        let cancelID = try XCTUnwrap(cancelReceipt.content.split(separator: "：").last.map(String.init))
+        let pending = try await client.graph(ownerUserID: owner, graphID: cancelID)
+        let other = try XCTUnwrap(pending.tasks.first)
+        _ = try await client.cancel(ownerUserID: owner, taskID: other.taskID, expectedVersion: other.version, reason: "test")
+        _ = try await store.completeManagerCycleDelivery(ownerUserID: owner, deliveryID: delivery.id, agentID: profile.id,
+                                                       readThroughMessageIDsByRoom: [room.id: post.message.id], nowUnixMs: 200)
+        try await host.restart(ownerUserID: owner, credentialEnvironment: [:])
+        _ = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
+            senderKind: .human, senderID: owner, content: "Next message", selectedProjects: [.init(id: "p", name: "Project")]
+        ))
+        for _ in 0..<2 { try await tasks.drain(ownerUserID: owner, reconcileFinished: true) }
+        let history = try await store.listMessages(ownerUserID: owner, roomID: room.id)
+        let receipts = history.filter { $0.senderKind == .agent && $0.content.contains("已取消") }
+        XCTAssertEqual(receipts.count, 1)
+        XCTAssertEqual(receipts.first?.replyToMessageID, post.message.id)
+        XCTAssertEqual(receipts.first?.selectedProjects, [])
+        var run: LocalAgentRunRecord?
+        for _ in 0..<100 {
+            run = try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 1).first
+            if run != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let runID = try XCTUnwrap(run).runID
+        let executor = NativeLocalAgentProjectToolExecutor(host: host, projects: projects, connector: connector, groupChat: service)
+        let activation = try await executor.execute(ownerUserID: owner, invocation: .init(
+            invocationID: "activate", runID: runID, batchID: "batch", callID: "skill", toolName: "agent_skill_activate",
+            executionRoute: "platform", arguments: .object([
+                "skill_refs": .array([.string("product-skill:chatos-terminal"),
+                                      .string("product-skill:chatos-terminal-command-execution")])
+            ]), sideEffecting: false, requiresApproval: false, approvalStatus: "not_required",
+            approvalDecidedBy: nil, approvalReason: nil, approvalDecidedAtUnixMs: nil,
+            status: "running", result: nil, error: nil, version: 1, claimToken: nil, claimUntilUnixMs: nil,
+            createdAtUnixMs: 1, updatedAtUnixMs: 1
+        ))
+        guard case let .object(fields) = activation else { return XCTFail("Expected a Skill result") }
+        XCTAssertEqual(fields["is_error"], .bool(false), "\(activation)")
+        let first = root.appendingPathComponent("source.txt")
+        let moved = root.appendingPathComponent("target.txt")
+        try "sample".write(to: first, atomically: true, encoding: .utf8)
+        func execute(approved: Bool) async throws {
+            _ = try await executor.execute(ownerUserID: owner, invocation: .init(
+                invocationID: "inv", runID: runID, batchID: "batch", callID: "cmd", toolName: "execute_command",
+                executionRoute: "platform", arguments: .object([
+                    "command": .string("/bin/mv '\(first.path)' '\(moved.path)'"),
+                    "purpose": .string("Move the test fixture")
+                ]), sideEffecting: true, requiresApproval: true, approvalStatus: approved ? "approved" : "pending",
+                approvalDecidedBy: nil, approvalReason: nil, approvalDecidedAtUnixMs: nil,
+                status: "running", result: nil, error: nil, version: 1, claimToken: nil, claimUntilUnixMs: nil,
+                createdAtUnixMs: 1, updatedAtUnixMs: 1
+            ))
+        }
+        do { try await execute(approved: false); XCTFail("Expected approval gate") }
+        catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .approvalRequired) }
+        try await execute(approved: true)
+        XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "sample")
+        try "later".write(to: first, atomically: true, encoding: .utf8)
+        _ = try await store.updateAgentProfile(ownerUserID: owner, agentID: profile.id, draft: draft(false))
+        do { try await execute(approved: true); XCTFail("Expected grant revocation") }
+        catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .capabilityNotSelected) }
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "later")
+        await executor.reset()
+    }
+}

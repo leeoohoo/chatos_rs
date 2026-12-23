@@ -27,22 +27,21 @@ extension LocalAgentGroupChatScheduler {
     ) -> AdditionalToolProviderFactory {
         { profile, member, runContext, productSkillSession in
             var providers: [any AgentToolProvider] = []
-            if runContext.lane == .manager, runContext.selectedProjects?.isEmpty == false {
+            if runContext.lane == .manager, let selection = runContext.selectedProjects {
+                let store = try await agentGroupChatService.store()
                 providers.append(LocalAgentDirectProjectTools(
                     context: runContext,
                     projectsService: localProjectsService,
                     connector: localConnectorService,
                     productSkills: productSkillSession,
+                    canUseLocalTerminal: selection.isEmpty && profile.draft.permissionIDs.contains(LocalAgentPermission.localTerminal),
                     startTask: directProjectTasks.map { taskService in
                         { @Sendable context, project, call in
                             try await taskService.start(context: context, project: project, call: call)
                         }
                     }
                 ))
-            }
-            if runContext.lane == .manager, runContext.selectedProjects != nil {
-                let store = try await agentGroupChatService.store()
-                if runContext.selectedProjects?.isEmpty == true,
+                if selection.isEmpty,
                    profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead) {
                     providers.append(LocalAgentDirectComputerFiles(
                         context: runContext, store: store, connector: localConnectorService, productSkills: productSkillSession

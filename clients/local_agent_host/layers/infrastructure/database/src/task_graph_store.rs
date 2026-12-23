@@ -25,28 +25,41 @@ pub(super) async fn insert_graph(
             let conversation = task.input["source_conversation_id"].as_str();
             if source != Some(graph.source_entity_id.as_str())
                 || room.is_none_or(str::is_empty)
-                || project.is_none_or(str::is_empty)
+                || project.is_some_and(str::is_empty)
                 || conversation.is_none_or(str::is_empty)
                 || task.profile_key != "task_execution"
             {
                 return Err(ClientStorageError::InvalidState(
-                    "Agent private task is missing its source or project binding".to_string(),
+                    "Agent private task is missing its source or workspace binding".to_string(),
                 ));
             }
+            // A missing project must match this exact private room's contact binding.
+            // Never reinterpret a stale project conversation as a local workspace.
+            let (kind, resource) = if let Some(project) = project {
+                ("project", project.to_owned())
+            } else {
+                graph
+                    .validate_direct_project_task()
+                    .map_err(ClientStorageError::InvalidState)?;
+                (
+                    "contact",
+                    format!("agent-direct-{}", room.unwrap_or_default()),
+                )
+            };
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM local_conversations WHERE owner_user_id = $1 \
-                 AND conversation_id = $2 AND resource_kind = 'project' AND resource_id = $3)",
+                 AND conversation_id = $2 AND resource_kind = $3 AND resource_id = $4)",
             )
             .bind(&graph.owner_user_id)
             .bind(conversation)
-            .bind(project)
+            .bind(kind)
+            .bind(resource)
             .fetch_one(&mut *connection)
             .await
             .db()?;
             if !exists {
                 return Err(ClientStorageError::InvalidState(
-                    "Agent private task project does not match the workspace conversation"
-                        .to_string(),
+                    "Agent private task does not match the workspace conversation".to_string(),
                 ));
             }
         }

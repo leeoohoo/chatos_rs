@@ -20,6 +20,7 @@ struct AgentProfileEditorSheet: View {
     @State private var canManageStaff: Bool
     @State private var canAccessLocalProjects: Bool
     @State private var canReadComputerFiles: Bool
+    @State private var canUseLocalTerminal: Bool
     @State private var canReadNotes: Bool
     @State private var canWriteNotes: Bool
     @State private var heartbeatEnabled: Bool
@@ -56,6 +57,7 @@ struct AgentProfileEditorSheet: View {
         } ?? false)
         let grants = profile?.draft.permissionIDs ?? []
         _canReadComputerFiles = State(initialValue: grants.contains(LocalAgentPermission.computerFileRead))
+        _canUseLocalTerminal = State(initialValue: grants.contains(LocalAgentPermission.localTerminal))
         _canReadNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteRead))
         _canWriteNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteWrite))
         _heartbeatEnabled = State(initialValue: profile?.draft.heartbeatEnabled ?? false)
@@ -163,6 +165,16 @@ struct AgentProfileEditorSheet: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    Toggle(isOn: $canUseLocalTerminal) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("允许私聊使用本机终端")
+                                .font(.subheadline.weight(.medium))
+                            Text("未关联项目时，后台任务可执行本机命令，包括读取、修改和删除文件。命令遵循现有审批设置，结果会发送给模型。关联项目后按项目权限执行。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     Toggle("允许私聊读取记事本", isOn: $canReadNotes)
                         .onChange(of: canReadNotes) { _, enabled in
                             if !enabled { canWriteNotes = false }
@@ -226,6 +238,7 @@ struct AgentProfileEditorSheet: View {
                             canManageStaff: canManageStaff,
                             canAccessLocalProjects: canAccessLocalProjects,
                             canReadComputerFiles: canReadComputerFiles,
+                            canUseLocalTerminal: canUseLocalTerminal,
                             canReadNotes: canReadNotes,
                             canWriteNotes: canWriteNotes,
                             heartbeatEnabled: heartbeatEnabled,

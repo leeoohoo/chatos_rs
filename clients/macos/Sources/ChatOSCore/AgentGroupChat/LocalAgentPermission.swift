@@ -6,6 +6,7 @@ public enum LocalAgentPermission {
     public static let staffTerminate = "agent.staff.terminate"
     public static let privateNoteRead = "private.notepad.read"
     public static let privateNoteWrite = "private.notepad.write"
+    public static let localTerminal = "private.terminal.execute"
     public static let computerFileRead = "private.computer-files.read"
     public static let localProjectList = "local.project.list"
 
@@ -41,6 +42,7 @@ public enum LocalAgentPermission {
         canManageStaff: Bool,
         canAccessLocalProjects: Bool = false,
         canReadComputerFiles: Bool? = nil,
+        canUseLocalTerminal: Bool? = nil,
         canReadNotes: Bool? = nil,
         canWriteNotes: Bool? = nil
     ) -> [String] {
@@ -57,6 +59,10 @@ public enum LocalAgentPermission {
         if let canReadComputerFiles {
             values.remove(computerFileRead)
             if canReadComputerFiles { values.insert(computerFileRead) }
+        }
+        if let canUseLocalTerminal {
+            values.remove(localTerminal)
+            if canUseLocalTerminal { values.insert(localTerminal) }
         }
         if let canReadNotes {
             values.remove(privateNoteRead)

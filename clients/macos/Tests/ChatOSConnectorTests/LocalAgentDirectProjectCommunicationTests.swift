@@ -525,14 +525,14 @@ extension LocalAgentDirectProjectCommunicationTests {
     }
 }
 
-private let directTaskModel = LocalAgentModelConfigSnapshot(
+let directTaskModel = LocalAgentModelConfigSnapshot(
     ownerUserID: "alice", modelConfigRef: "model", modelConfigRevision: "model-rev",
     modelCapabilityRevision: "model-cap", contextWindowTokens: 16_000, outputReserveTokens: 2_000,
     protocolOverheadEstimatorID: "chatos-v1", credentialRef: "fixture",
     baseURL: "http://127.0.0.1:1", model: "fixture", provider: "fixture", supportsResponses: true
 )
 
-private struct DirectTaskTicketProvider: LocalConnectorPairingTicketProviding {
+struct DirectTaskTicketProvider: LocalConnectorPairingTicketProviding {
     func issueLocalConnectorPairingTicket() async throws -> String { "unused" }
 }
 

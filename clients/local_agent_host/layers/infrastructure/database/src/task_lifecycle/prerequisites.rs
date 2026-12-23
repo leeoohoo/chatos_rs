@@ -19,8 +19,11 @@ const TASK_WRITE_SCOPE_FROM: &str = "CASE \
           AND ((g.source_entity_type = 'conversation' \
                 AND source_conversation.conversation_id = g.source_entity_id) \
             OR (g.source_entity_type = 'agent_direct_message' \
-                AND source_conversation.resource_kind = 'project' \
-                AND source_conversation.resource_id = payload_field(t.input_json, '$.project_id') \
+                AND ((source_conversation.resource_kind = 'project' \
+                      AND source_conversation.resource_id = payload_field(t.input_json, '$.project_id')) \
+                  OR (source_conversation.resource_kind = 'contact' \
+                      AND payload_field(t.input_json, '$.project_id') IS NULL \
+                      AND source_conversation.resource_id = 'agent-direct-' || payload_field(t.input_json, '$.agent_direct_room_id'))) \
                 AND source_conversation.conversation_id = payload_field(t.input_json, '$.source_conversation_id'))) \
          LEFT JOIN local_conversation_turns source_turn \
            ON g.source_entity_type = 'conversation_turn' \

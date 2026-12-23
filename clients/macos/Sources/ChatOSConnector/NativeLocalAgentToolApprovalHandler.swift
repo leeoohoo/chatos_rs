@@ -112,6 +112,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         host: any LocalAgentHostClientServicing,
         projects: NativeLocalProjectsService,
         connector: NativeLocalConnectorService,
+        groupChat: NativeAgentGroupChatService? = nil,
         editEvidenceProvider: (any NativeMCPCodeWriteApprovalEvidenceProviding)? = nil,
         decisionJournalURL: URL? = nil,
         reviewerID: String = "macos-local-approval"
@@ -122,7 +123,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         contextResolver = NativeLocalAgentProjectContextResolver(
             host: host,
             projects: projects,
-            connector: connector
+            connector: connector,
+            groupChat: groupChat
         )
         humanApprovals = connector
         self.editEvidenceProvider = editEvidenceProvider
@@ -171,10 +173,17 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
             )
             return true
         }
-        let context = try await contextResolver.resolve(
-            ownerUserID: ownerUserID,
-            runID: invocation.runID
-        )
+        let context: NativeLocalAgentTaskExecutionContext
+        do {
+            context = try await contextResolver.resolve(ownerUserID: ownerUserID, runID: invocation.runID)
+        } catch NativeLocalAgentPlatformToolError.capabilityNotSelected {
+            try await commit(
+                writebackDecision(ownerUserID: ownerUserID, invocation: invocation, approve: false,
+                                  reason: "本次任务的终端授权已失效。"),
+                ownerUserID: ownerUserID, invocation: invocation
+            )
+            return true
+        }
         let approvalScope = Self.approvalScope(for: context)
         guard let presentation = Self.presentation(invocation) else {
             try await commit(

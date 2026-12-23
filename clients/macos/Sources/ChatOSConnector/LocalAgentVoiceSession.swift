@@ -42,8 +42,8 @@ extension PostgresAgentGroupChatStore {
               let request = try? directTaskRequest(ownerUserID: owner, graphID: key.split(separator: "-").prefix(4).joined(separator: "-")),
               request.source.runID == draft.sourceRunID, request.source.triggerMessageID == draft.rootMessageID,
               request.source.roomID == room, request.source.agentID == route.agent,
-              request.source.selectedProjects == route.projects, route.projects.contains(request.project),
-              draft.selectedProjects == [request.project] else { return nil }
+              request.source.selectedProjects == route.projects, let project = request.project,
+              route.projects.contains(project), draft.selectedProjects == [project] else { return nil }
         return route
     }
 

@@ -19,6 +19,8 @@ The same preservation rule applies when the user explicitly names an installed P
 
 An attachment alone does not require a Task. Use `read_image` for visual observations in Main Chat or a Task. Use `local_attachment_read` with `delivery=content` to read text, or `delivery=workspace` when a Task needs the file in its workspace. A checksum or returned path is not proof that the content was seen.
 
+In an Agent private chat with only the task submission tool, use its current schema and supported capabilities. The app binds the scope from the current message. Omit the project slot without a selection. Keep explicit source and destination paths and user constraints in the objective. Check the receipt before reporting submission. Progress and results return to the same conversation.
+
 ## Choose the work shape
 
 Before dispatch, identify the goal, material constraints, and acceptance expectations. With Plan Loop active, select `durable_execution` for independently authorized work with clear scope. Include any technical checks in the execution Task. Select `durable_planning` when the user asks for a plan or a consequential decision needs investigation before execution. The planning Task uses Requirement Survey for genuinely missing human decisions. Outside Plan Loop, if consequential information is missing and the user did not explicitly select a Plugin, activate `chatos-requirement-discovery` and create the Requirement Survey in Main Chat before dependent work. Preserve explicit Plugin selections.
