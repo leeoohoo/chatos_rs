@@ -26,7 +26,7 @@ actor MCPService {
     func makeServer() async -> Server {
         let server = Server(
             name: "visual-computer-use",
-            version: "0.9.1",
+            version: "0.9.2",
             title: "Visual Computer Use for macOS",
             instructions: """
                 Treat screenshots as the source of UI truth. Do not infer DOM or application internals.
