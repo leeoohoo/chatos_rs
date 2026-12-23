@@ -20,6 +20,12 @@ extension VisualSteps {
         let desktop: ObservedDesktop
     }
 
+    private struct VerifiedView {
+        let frame: CGImage
+        let lines: [String]
+        let matches: [LabelNavigation.Match]?
+    }
+
     private var limit: Int {
         switch route {
         case .navigate(let labels): labels.count
@@ -70,7 +76,7 @@ extension VisualSteps {
         var anchor = reference
         var previous: CGImage?
         var current = original
-        var verifiedLines: [String]?
+        var verified: VerifiedView?
         func elapsed(_ since: ContinuousClock.Instant) -> Int {
             let d = since.duration(to: now()).components
             return Int(d.seconds * 1000 + d.attoseconds / 1_000_000_000_000_000)
@@ -95,14 +101,15 @@ extension VisualSteps {
                 try Task.checkCancellation()
                 current = try await desktop(nil)
                 _ = try checkedDesktop(current, after: original, posted: posted)
-                let before = try await rawFrame()
+                let before: CGImage
+                if let verified { before = verified.frame } else { before = try await rawFrame() }
                 let patch = try anchor.verifiedWindow(in: before, display: display)
                 let next = try goal(after: posted)
-                // Reuse a verified transcript only after a byte-for-byte match
-                // against the post-OCR window at the end of the previous step.
+                // A verified final image is also the next step's starting view.
+                // The independent pre-dispatch capture below is mandatory.
                 let content: [String]
-                if let verifiedLines {
-                    content = verifiedLines
+                if let verified {
+                    content = verified.lines
                 } else if let read = try? await lines(patch, chinese) {
                     content = read
                 } else {
@@ -139,7 +146,12 @@ extension VisualSteps {
                         return try await stopSafely(.ambiguous)
                     }
                     let following = posted + 1 < labels.count ? labels[posted + 1] : nil
-                    guard let matches = try? await locate(labels[posted], patch, following) else {
+                    let matches: [LabelNavigation.Match]
+                    if let ready = verified?.matches {
+                        matches = ready
+                    } else if let located = try? await locate(labels[posted], patch, following) {
+                        matches = located
+                    } else {
                         return try await stopSafely(.recognitionUnavailable)
                     }
                     guard let target = try? anchor.point(for: matches) else { return try await stopSafely(.ambiguous) }
@@ -175,42 +187,84 @@ extension VisualSteps {
                 let scroll: Bool
                 if case .scroll = action { scroll = true } else { scroll = false }
                 var wait = VisualStepWait(baseline: baseline, scroll: scroll)
+                var acknowledged = false
+                var waitForCounterUntil = 0
+                var pendingLocation: (digest: Int, matches: [LabelNavigation.Match])?
                 try await sleep(100)
                 polling: while true {
-                    try Task.checkCancellation()
-                    current = try await desktop(nil)
-                    let ready = try checkedDesktop(current, after: original, posted: posted, allowLag: true)
+                    // macOS can paint the new UI hundreds of milliseconds before
+                    // its HID counters catch up. Poll the counter without paying
+                    // for repeated captures and OCR of the same candidate.
+                    while true {
+                        try Task.checkCancellation()
+                        current = try await desktop(nil)
+                        acknowledged = try checkedDesktop(current, after: original, posted: posted, allowLag: !acknowledged)
+                        let remaining = waitForCounterUntil - elapsed(stepStart)
+                        if acknowledged || remaining <= 0 { break }
+                        try await sleep(min(25, remaining))
+                    }
                     let frame = try await rawFrame()
-                    let scanStart = now()
                     let sampledAt = elapsed(stepStart)
+                    if sampledAt >= 3500 || elapsed(start) >= 12000 { return finish(frame, .timeout) }
                     let window = try anchor.visibleWindow(in: frame)
-                    guard let read = try? await lines(window, chinese) else {
+                    guard let digest = FrameFingerprint.digest(window) else { throw LabelNavigation.unavailable }
+                    let read: [String]
+                    if wait.skipRecognition(digest: digest, sampledAt: sampledAt) {
+                        read = []
+                    } else if let transcript = try? await lines(window, chinese) {
+                        read = transcript
+                    } else {
                         return try await stopSafely(.recognitionUnavailable)
                     }
                     try Task.checkCancellation()
-                    let latest = try await rawFrame()
-                    current = try await desktop(nil)
-                    _ = try checkedDesktop(current, after: original, posted: posted, allowLag: true)
-                    guard elapsed(start) < 12000 else { return finish(latest, .timeout) }
-                    let confirmedWindow = try anchor.visibleWindow(in: latest)
-                    let sample = try ScreenSample(confirmedWindow)
                     let found = read.filter(next.matches).count
                     let blocked = stop.map { read.contains(where: $0.matches) } ?? false
-                    let decision = wait.check(
-                        sample, elapsed: elapsed(stepStart), sampledAt: sampledAt, matches: found, stop: blocked,
-                        fresh: !read.contains(where: Self.loadingLine) && FrameFingerprint.samePixels(window, confirmedWindow),
-                        eventObserved: ready,
-                        newContent: scroll && read.contains { !previousLines.contains($0) }
+                    let decision = try wait.check(
+                        ScreenSample(window), digest: digest, elapsed: elapsed(stepStart), sampledAt: sampledAt,
+                        matches: found, stop: blocked, loading: read.contains(where: Self.loadingLine),
+                        eventObserved: acknowledged, newContent: scroll && read.contains { !previousLines.contains($0) }
                     )
+                    if elapsed(start) >= 12000 { return try await stopSafely(.timeout) }
                     switch decision {
                     case .sampleAfter(let delay):
-                        try await sleep(max(0, delay - elapsed(scanStart)))
+                        waitForCounterUntil = 0
+                        pendingLocation = nil
+                        try await sleep(max(0, sampledAt + delay - elapsed(stepStart)))
+                    case .confirmAfter(let delay):
+                        let due = sampledAt + delay
+                        // Continue observing even when the counter never updates.
+                        waitForCounterUntil = min(3500, due + 240)
+                        // Use the wait to locate, never aim or click. Only the
+                        // immediately following identical view may use these boxes.
+                        if pendingLocation?.digest != digest { pendingLocation = nil }
+                        if pendingLocation == nil, case .navigate(let labels) = route, posted < labels.count,
+                           read.filter({ $0 == labels[posted] }).count == 1,
+                           !read.contains(where: expected.matches) {
+                            let following = posted + 1 < labels.count ? labels[posted + 1] : nil
+                            guard let matches = try? await locate(labels[posted], window, following) else {
+                                return try await stopSafely(.recognitionUnavailable)
+                            }
+                            pendingLocation = (digest, matches)
+                        }
+                        try await sleep(max(0, due - elapsed(stepStart)))
                     case .stop(let reason):
-                        return finish(latest, reason)
-                    case .advance:
+                        return try await stopSafely(reason)
+                    case .verifyFinalFrame:
+                        let latest = try await rawFrame()
+                        current = try await desktop(nil)
+                        _ = try checkedDesktop(current, after: original, posted: posted)
+                        guard elapsed(stepStart) < 3500, elapsed(start) < 12000 else { return finish(latest, .timeout) }
+                        let final = try anchor.visibleWindow(in: latest)
+                        guard FrameFingerprint.digest(final) == digest else {
+                            // An update during the second scan invalidates both
+                            // reads. Never advance on a stale match.
+                            pendingLocation = nil
+                            continue polling
+                        }
                         if found == 1 && (scroll || posted == limit) { return finish(latest, .verified) }
                         if posted == limit { return finish(latest, .limit) }
-                        verifiedLines = read
+                        verified = VerifiedView(frame: latest, lines: read,
+                            matches: pendingLocation?.digest == digest ? pendingLocation?.matches : nil)
                         previous = before
                         anchor = try anchor.advancing(to: latest, cursor: point)
                         break polling

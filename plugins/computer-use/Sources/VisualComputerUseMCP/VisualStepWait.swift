@@ -17,19 +17,21 @@ struct AdaptiveCadence {
     }
 }
 
-/// An unchanged loader may outlast the ordinary pixel-settling interval.
-/// Only independent observations of the same goal can complete a step.
+/// An OCR candidate is only tentative. Its post-OCR image doubles as the
+/// next candidate if it was captured late enough, after the input counter
+/// advanced. The second read still needs its own fresh, identical image.
 struct VisualStepWait {
     enum Decision: Equatable {
         case sampleAfter(Int)
-        case advance
+        case confirmAfter(Int)
+        case verifyFinalFrame
         case stop(VisualStepsReport.Reason)
     }
 
     private let baseline: ScreenSample
     private let scroll: Bool
-    private var firstMatch: (sample: ScreenSample, time: Int)?
-    private var firstMiss: (sample: ScreenSample, time: Int)?
+    private var pending: (digest: Int, time: Int, goal: Bool)?
+    private var miss: (digest: Int, time: Int)?
     private var cadence = AdaptiveCadence()
 
     init(baseline: ScreenSample, scroll: Bool) {
@@ -37,46 +39,43 @@ struct VisualStepWait {
         self.scroll = scroll
     }
 
+    // A cached negative can only delay a check. Never use it to authorize
+    // an action, and retry even unchanged pixels after a brief OCR miss.
+    func skipRecognition(digest: Int, sampledAt: Int) -> Bool {
+        guard let miss, digest == miss.digest else { return false }
+        return sampledAt - miss.time < 500
+    }
+
     mutating func check(
-        _ sample: ScreenSample, elapsed: Int, sampledAt: Int, matches: Int, stop: Bool,
-        fresh: Bool, eventObserved: Bool, newContent: Bool
+        _ sample: ScreenSample, digest: Int, elapsed: Int, sampledAt: Int, matches: Int, stop: Bool,
+        loading: Bool, eventObserved: Bool, newContent: Bool
     ) -> Decision {
         if stop { return .stop(.stopText) }
         if matches > 1 { return .stop(.ambiguous) }
         if elapsed >= 3500 { return .stop(.timeout) }
         let delay = cadence.next(sample)
         let changed = sample.differs(from: baseline)
-        guard fresh, eventObserved, changed else {
-            firstMatch = nil
-            firstMiss = nil
+        let goal = matches == 1
+        // A blinking caret alone cannot justify another scroll.
+        let progress = scroll && newContent && sample.differs(
+            from: baseline, threshold: 24, minimumPixels: max(12, sample.pixels.count / 4 / 250)
+        )
+        guard changed, !loading, goal || progress else {
+            pending = nil
+            if !skipRecognition(digest: digest, sampledAt: sampledAt) { miss = (digest, sampledAt) }
             if scroll && !changed && elapsed >= 900 { return .stop(.unchanged) }
             return .sampleAfter(delay)
         }
 
-        if matches == 1 {
-            firstMiss = nil
-            if let firstMatch, !firstMatch.sample.differs(from: sample) {
-                if sampledAt - firstMatch.time >= 100 && sampledAt >= 250 { return .advance }
-            } else {
-                firstMatch = (sample, sampledAt)
-            }
-            return .sampleAfter(max(100, 250 - sampledAt))
+        miss = nil
+        let spacing = goal ? 100 : 180
+        let minimum = goal ? 250 : 300
+        if let pending, pending.digest == digest, pending.goal == goal, eventObserved,
+           sampledAt - pending.time >= spacing, sampledAt >= minimum {
+            self.pending = nil
+            return .verifyFinalFrame
         }
-        firstMatch = nil
-        // Another scroll needs a substantial, stable change. A blinking caret
-        // or a transient animation is insufficient evidence that content moved.
-        let moved = sample.differs(from: baseline, threshold: 24,
-                                   minimumPixels: max(12, sample.pixels.count / 4 / 250))
-        if scroll && moved && newContent {
-            if let firstMiss, !firstMiss.sample.differs(from: sample) {
-                if sampledAt - firstMiss.time >= 180 && sampledAt >= 300 { return .advance }
-            } else {
-                firstMiss = (sample, sampledAt)
-            }
-            return .sampleAfter(max(180, 300 - sampledAt))
-        } else {
-            firstMiss = nil
-        }
-        return .sampleAfter(delay)
+        pending = (digest, sampledAt, goal)
+        return .confirmAfter(max(spacing, minimum - sampledAt))
     }
 }

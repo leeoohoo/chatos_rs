@@ -63,6 +63,14 @@ private final class Scenario {
     var actions: [VisualSteps.Action] = []
     var hits: [PointDTO] = []
     var scans = 0
+    var frames = 0
+    var locations: [String] = []
+    var aimTimes: [Int] = []
+    var locateDelay = 0
+    var dispatchTimes: [Int] = []
+    var ackDelay = 0
+    var interferenceAt: Int?
+    var lastFrame: CGImage?
     var ms = 0
     var screen: (Int, Int) -> Int = { count, _ in count }
     var revision: (Int) -> ObservedDesktop = { target($0) }
@@ -88,32 +96,44 @@ private final class Scenario {
         return try await VisualSteps(args).run(
             reference: reference, display: display, region: bounds, original: target(), cursor: pointer,
             rawFrame: {
-                if aimed && self.changedWhileAiming { return self.pages[5] }
-                if refresh && self.changeAfterScan {
-                    refresh = false
-                    return self.pages[4]
+                self.frames += 1
+                let frame: CGImage
+                if aimed && self.changedWhileAiming {
+                    frame = self.pages[5]
+                } else if self.changeAfterScan && !self.actions.isEmpty {
+                    refresh.toggle()
+                    frame = self.pages[refresh ? 1 : 4]
+                } else {
+                    frame = self.pages[self.screen(self.actions.count, self.ms)]
                 }
-                return self.pages[self.screen(self.actions.count, self.ms)]
+                self.lastFrame = frame
+                return frame
             },
             desktop: {
                 if let point = $0 {
                     if self.rejectHit { throw LabelNavigation.unavailable }
                     self.hits.append(point)
                 }
+                if let time = self.interferenceAt, self.ms >= time { return target(self.actions.count, input: 1) }
+                if let sent = self.dispatchTimes.last, self.ms - sent < self.ackDelay {
+                    return target(self.actions.count - 1)
+                }
                 return self.revision(self.actions.count)
             },
-            aim: { _ in aimed = true },
+            aim: { _ in self.aimTimes.append(self.ms); aimed = true },
             send: { action in
                 if self.eventError { throw LabelNavigation.unavailable }
+                self.dispatchTimes.append(self.ms)
                 self.actions.append(action)
             },
             lines: { _, _ in
                 self.scans += 1
-                refresh = self.actions.count > 0
                 self.ms += self.delay
                 return try self.text(self.actions.count, self.ms)
             },
             locate: { label, _, _ in
+                self.locations.append(label)
+                self.ms += self.locateDelay
                 let index = try #require(["Plugins", "Versions", "Details"].firstIndex(of: label))
                 return [.init(box: CGRect(x: 0.05, y: 0.8 - 0.2 * Double(index), width: 0.15, height: 0.06), confidence: 1)]
             },
@@ -157,6 +177,7 @@ private final class Scenario {
     let result = try await test.run()
     #expect(result.report == .init(reason: .verified, actionsPosted: 3, elapsedMS: 750))
     #expect(test.scans == 7)
+    #expect(test.frames == 13)
     #expect(test.hits.count == 3)
     #expect(test.actions == test.hits.map(VisualSteps.Action.click))
     #expect(result.frame === test.pages[3])
@@ -231,7 +252,7 @@ private final class Scenario {
     let stale = try Scenario()
     stale.changeAfterScan = true
     let stopped = try await stale.run()
-    #expect(stopped.report.reason == .timeout && stopped.frame === stale.pages[4])
+    #expect(stopped.report.reason == .timeout && stopped.frame === stale.lastFrame)
     #expect(stale.actions.count == 1)
     let failed = try Scenario()
     failed.text = { n, _ in
@@ -301,9 +322,9 @@ private final class Scenario {
     #expect(monitor.observe(second, elapsedMS: 410)?.state == .changedStable)
     var wait = VisualStepWait(baseline: first, scroll: false)
     for ms in [110, 180, 205] {
-        let result = wait.check(second, elapsed: ms + 200, sampledAt: ms, matches: 1, stop: false,
-                                fresh: true, eventObserved: true, newContent: true)
-        #expect(result != .advance)
+        let result = wait.check(second, digest: 2, elapsed: ms + 200, sampledAt: ms, matches: 1, stop: false,
+                                loading: false, eventObserved: true, newContent: true)
+        #expect(result != .verifyFinalFrame)
     }
 }
 
@@ -411,4 +432,93 @@ func syntheticLocalNavigationAndFieldWithSystemOCR() async throws {
     #expect(message.contains("Stale observation_id"))
     #expect(!message.contains("Release notes"))
     #expect(!message.contains("Session expired"))
+}
+
+@Test func delayedInputCountersDoNotRepeatScreenshotsOrAuthorizeEarlyClicks() async throws {
+    let scenario = try Scenario()
+    scenario.ackDelay = 400
+    let result = try await scenario.run()
+    #expect(result.report.reason == .verified)
+    #expect(scenario.dispatchTimes == [0, 400, 800])
+    #expect(result.report.elapsedMS == 1200)
+    #expect(scenario.frames == 13 && scenario.scans == 7)
+    let interrupted = try Scenario()
+    interrupted.ackDelay = 400
+    interrupted.interferenceAt = 320
+    await #expect(throws: VisualComputerUseError.self) { try await interrupted.run() }
+    #expect(interrupted.actions.count == 1)
+    #expect(interrupted.ms < 400)
+}
+
+@Test func negativeFramesSkipOnlyIdenticalMissesAndNeverReleaseInput() async throws {
+    let scenario = try Scenario()
+    scenario.screen = { n, ms in n == 1 && ms < 900 ? 4 : n }
+    scenario.text = { n, ms in
+        if n == 1 && ms < 900 { return ["Loading"] }
+        return [["Plugins"], ["Versions"], ["Details"], ["Release notes"]][n]
+    }
+    let result = try await scenario.run()
+    #expect(result.report.reason == .verified)
+    #expect(scenario.dispatchTimes[1] >= 1000)
+    #expect(scenario.scans == 9) // 1 preflight, 2 loader scans and 2 independent reads per click
+    #expect(scenario.frames > 13)
+    #expect(result.frame === scenario.lastFrame)
+}
+
+@Test func changeAfterConfirmationBlocksTheNextClick() async throws {
+    let scenario = try Scenario()
+    var visits = 0
+    scenario.screen = { n, _ in
+        if n == 1 { visits += 1 }
+        return visits >= 4 ? 4 : n
+    }
+    let result = try await scenario.run()
+    #expect(result.report.reason == .interrupted)
+    #expect(scenario.actions.count == 1)
+}
+
+@Test func labelLocationOverlapsWaitingButCannotMoveTheCursorBeforeConfirmation() async throws {
+    let scenario = try Scenario()
+    scenario.locateDelay = 80
+    let result = try await scenario.run()
+    #expect(result.report.reason == .verified)
+    #expect(scenario.locations == ["Plugins", "Versions", "Details"])
+    #expect(scenario.aimTimes == [80, 330, 580])
+    #expect(result.report.elapsedMS == 830)
+    let flash = try Scenario()
+    flash.ackDelay = 370
+    flash.screen = { n, ms in ms >= 175 ? 4 : n }
+    flash.text = { n, ms in
+        if ms >= 175 { return ["Versions", "Session expired"] }
+        return n == 0 ? ["Plugins"] : ["Versions"]
+    }
+    #expect(try await flash.run().report.reason == .stopText)
+    #expect(flash.locations == ["Plugins", "Versions"])
+    #expect(flash.aimTimes == [0])
+    #expect(flash.actions.count == 1)
+}
+
+@Test func tentativeLabelIsDiscardedWhenItsPixelsChange() async throws {
+    let scenario = try Scenario()
+    scenario.screen = { n, ms in n == 1 && ms >= 190 ? 4 : n }
+    let result = try await scenario.run()
+    #expect(result.report.reason == .verified)
+    #expect(scenario.locations == ["Plugins", "Versions", "Versions", "Details"])
+    #expect(scenario.aimTimes[1] >= 350)
+    #expect(scenario.actions.count == 3)
+}
+
+@Test func changeDuringFinalOCRRequiresTwoNewReadings() async throws {
+    let scenario = try Scenario()
+    var samples = 0
+    scenario.screen = { n, _ in
+        guard n == 1 else { return n }
+        samples += 1
+        return samples >= 3 ? 4 : n
+    }
+    let result = try await scenario.run()
+    #expect(result.report.reason == .verified)
+    #expect(scenario.scans == 9)
+    #expect(scenario.locations == ["Plugins", "Versions", "Versions", "Details"])
+    #expect(scenario.actions.count == 3)
 }
