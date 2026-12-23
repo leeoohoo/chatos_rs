@@ -8,6 +8,7 @@ actor MCPService {
     private var needsObservation = false
     private var picker: FilePickerTransition?
     private var observedDesktop: ObservedDesktop?
+    private var observedRegion: RectDTO?
     private var observationID: String?
     private let controller: ComputerController
     private let shortcuts: ShortcutCatalog
@@ -37,6 +38,9 @@ actor MCPService {
                 Read captureRegionGlobal, globalDesktopBounds, display frames and globalPointsPerScreenshotPixelX/Y.
                 After full-screen discovery, reuse the smallest recognizable global region for move_mouse and click.
                 move_mouse positions only the virtual AI reticle. click posts a real CoreGraphics click at its cyan center.
+                When visualStepsReady=true and a unique destination line is known, prefer run_visual_steps to navigate
+                known reversible labels or scroll to that line. No write actions. Check the final image and report.
+                Never replay a stopped run. Call observe_screen before any further input.
                 When navigationLabelReady=true, prefer click with navigation_label and observation_id for a unique,
                 clearly visible supported tab or sidebar label. Only for reversible navigation. Verify the returned image.
                 For one known submenu revealed by that click, navigation_next adds a locally checked second step.
@@ -50,6 +54,8 @@ actor MCPService {
                 call observe_screen and verify the outcome before more input. For a known in-app receipt use wait_for_text.
                 For text_pending or text_unavailable, use observe_screen without arguments. For text_echo, check delivery
                 and error indicators with observe_screen. Never resend an echoed message.
+                For an empty, focused, non-sensitive single-line field, prefer type_text with verify_field=true,
+                observation_id and a tight region around that field. On field_unconfirmed, observe without resending.
                 In a macOS file chooser use key_press ["/"] with observation_id. Only when filePickerPathReady=true
                 and the field shows just /, use enter_file_path with the full absolute path and latest observation_id.
                 For file_path_unconfirmed do not press Return or type again. Recheck visually with observe_screen.
@@ -144,6 +150,11 @@ actor MCPService {
             }
             if !enabled { await stopCapture() }
         }
+        if arguments["verify_field"] != nil {
+            guard name == "type_text", case .bool = arguments["verify_field"] else {
+                throw VisualComputerUseError.invalidArgument("verify_field requires a boolean on type_text.")
+            }
+        }
         if name != "click", arguments["navigation_next"] != nil {
             throw VisualComputerUseError.invalidArgument("navigation_next requires click with navigation_label.")
         }
@@ -157,7 +168,7 @@ actor MCPService {
         if name == "request_permissions" || name == "activate_application" {
             await stopCapture()
         }
-        if needsObservation && ["click", "scroll", "key_press", "type_text", "enter_file_path", "activate_application"].contains(name) {
+        if needsObservation && ["click", "scroll", "key_press", "type_text", "enter_file_path", "run_visual_steps", "activate_application"].contains(name) {
             throw VisualComputerUseError.invalidArgument(
                 "Previous input is unconfirmed. Call observe_screen and verify the result before more input."
             )
@@ -236,6 +247,20 @@ actor MCPService {
                 )
             }
 
+        case "run_visual_steps":
+            let steps = try VisualSteps(arguments)
+            guard let target = observedDesktop, picker == nil else { throw LabelNavigation.unavailable }
+            picker = nil
+            needsObservation = true
+            observationID = nil
+            let observation = try await controller.observe(
+                options: Self.captureOptions([:], defaultMaxWidth: 1400), toolName: name, steps: (steps, target)
+            )
+            let result = try Self.observationResult(observation)
+            record(observation)
+            needsObservation = observation.metadata.visualSteps?.reason != .verified
+            return result
+
         case "enter_file_path":
             guard Set(arguments.keys) == ["observation_id", "path"],
                   let path = arguments["path"]?.stringValue,
@@ -306,12 +331,36 @@ actor MCPService {
         }
     }
 
+    private func record(_ observation: ComputerController.CapturedObservation) {
+        observedDesktop = observation.desktop
+        observedRegion = observation.metadata.captureRegionGlobal
+        observationID = observation.metadata.observationID
+    }
+
+    static func fieldExpectation(
+        _ args: [String: Value], target: ObservedDesktop?, observedRegion: RectDTO?
+    ) throws -> TextExpectation? {
+        guard args["verify_field"] == true else { return nil }
+        guard let text = args["text"]?.stringValue, let id = args["observation_id"]?.stringValue, !id.isEmpty,
+              args["wait_for_text"] == nil, args["capture_after"] == nil || args["capture_after"] == true,
+              let target, target.sharingDisabled == false, (target.window ?? 0) > 0,
+              let window = target.frame, let observedRegion, let region = try requestedRegion(args),
+              (16...1600).contains(region.width), (10...100).contains(region.height),
+              ComputerController.contains(window, region), ComputerController.contains(observedRegion, region) else {
+            throw VisualComputerUseError.invalidArgument(
+                "verify_field needs the latest observation_id and a tight region inside the observed foreground window. Keep capture enabled and omit wait_for_text."
+            )
+        }
+        return try TextExpectation(field: text)
+    }
+
     private func markPicker(_ observation: inout ComputerController.CapturedObservation) {
         guard picker?.update(observation.desktop, region: observation.metadata.captureRegionGlobal,
                              settled: !needsObservation) == true else {
             picker = nil
             return
         }
+        observation.metadata.visualStepsReady = nil
         if picker?.ready == true { observation.metadata.filePickerPathReady = true }
     }
 
@@ -338,8 +387,7 @@ actor MCPService {
         }
         markPicker(&observation)
         let result = try Self.observationResult(observation)
-        observedDesktop = observation.desktop
-        observationID = observation.metadata.observationID
+        record(observation)
         return result
     }
 
@@ -357,6 +405,10 @@ actor MCPService {
             }
             return (mode: mode, desktop: observedDesktop)
         }
+        let field = try Self.fieldExpectation(arguments, target: observedDesktop, observedRegion: observedRegion)
+        let fieldCenter = try field.flatMap { _ in
+            try Self.requestedRegion(arguments).map { PointDTO(x: $0.x + $0.width / 2, y: $0.y + $0.height / 2) }
+        }
         picker = nil
         let keyboard = action == "type_text" || action == "key_press" || filePath != nil
         // Revalidate after preflight OCR, as close as possible to dispatch.
@@ -369,8 +421,8 @@ actor MCPService {
                 }
                 // Read the verified point without reinitializing a lost cursor
                 // from the user's physical mouse after a display disconnect.
-                let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : nil
-                let current = try await controller.currentDesktop(pointer: pointer, navigation: navigation != nil)
+                let pointer = action == "click" || action == "scroll" ? await controller.virtualCursor : fieldCenter
+                let current = try await controller.currentDesktop(pointer: pointer, navigation: navigation != nil || fieldCenter != nil)
                 if keyboard {
                     try Self.requireKeyboardTarget(observed: observedDesktop?.pid, current: current.pid)
                 }
@@ -384,7 +436,7 @@ actor MCPService {
         }
         let send = makeSend(observedDesktop)
         if !keyboard || Self.bool(arguments, "capture_after", default: true) {
-            let options = try filePath?.options ?? Self.captureOptions(arguments, defaultMaxWidth: 1400)
+            let options = try filePath?.options ?? Self.captureOptions(arguments, defaultMaxWidth: 1400, field: field)
             // If capture fails after input, never let a subsequent call retry it blindly.
             needsObservation = true
             observationID = nil
@@ -410,6 +462,8 @@ actor MCPService {
                     throw VisualComputerUseError.invalidArgument("Target changed after path entry. Do not resend. Use observe_screen.")
                 }
                 needsObservation = state != .filePathVisible
+            } else if field != nil {
+                needsObservation = state != .fieldVisible
             } else {
                 needsObservation = options.waitForText != nil ? state != .textVisible : state != .changedStable
             }
@@ -419,8 +473,7 @@ actor MCPService {
                 markPicker(&observation)
             }
             let result = try Self.observationResult(observation)
-            observedDesktop = observation.desktop
-            observationID = observation.metadata.observationID
+            record(observation)
             return result
         }
         needsObservation = true
@@ -497,7 +550,8 @@ actor MCPService {
 
     private static func captureOptions(
         _ arguments: [String: Value],
-        defaultMaxWidth: Int
+        defaultMaxWidth: Int,
+        field: TextExpectation? = nil
     ) throws -> ComputerController.ObservationOptions {
         let displayID = normalizedDisplayID(
             try optionalUInt32(arguments, "display_id")
@@ -529,7 +583,7 @@ actor MCPService {
 
         let region = try requestedRegion(arguments)
 
-        let expected = try arguments["wait_for_text"].map { try TextExpectation($0.stringValue ?? "") }
+        let expected = try field ?? arguments["wait_for_text"].map { try TextExpectation($0.stringValue ?? "") }
         return ComputerController.ObservationOptions(
             displayID: displayID,
             region: region,

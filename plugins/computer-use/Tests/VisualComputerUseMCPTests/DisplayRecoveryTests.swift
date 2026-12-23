@@ -58,7 +58,7 @@ import Testing
 
 @Test func displayRecoveryNeverReplaysAnAction() async {
     let service = MCPService()
-    for tool in ["click", "key_press", "type_text", "enter_file_path", "scroll", "activate_application", "move_mouse"] {
+    for tool in ["click", "key_press", "type_text", "enter_file_path", "run_visual_steps", "scroll", "activate_application", "move_mouse"] {
         var attempts = 0
         await #expect(throws: DisplayUnavailable.inactive) {
             try await service.withDisplayRecovery(tool: tool) {

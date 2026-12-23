@@ -48,6 +48,8 @@ struct ObservationDTO: Codable, Sendable, Equatable {
     var navigationLabelReady: Bool?
     var navigationClicksPosted: Int?
     var filePickerPathReady: Bool?
+    var visualStepsReady: Bool?
+    var visualSteps: VisualStepsReport?
 }
 
 struct PermissionDTO: Codable, Sendable, Equatable {

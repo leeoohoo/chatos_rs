@@ -176,34 +176,20 @@ extension FilePickerPath {
               try !initialLabel.differs(from: ScreenSample(crop(before, labelArea))) else {
             throw FilePickerSheet.unavailable
         }
-        var monitor = ResponseMonitor(baseline: original, minimumMS: 200)
+        let baseline = try ScreenSample(before)
         try Task.checkCancellation()
         try await perform()
-        let start = ContinuousClock.now
-        try await Task.sleep(for: .milliseconds(monitor.firstDelayMS))
-        while true {
-            try Task.checkCancellation()
-            let frame = try await rawFrame()
-            let row = try suggestion(frame)
-            let duration = start.duration(to: .now).components
-            let ms = Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000)
-            if let response = monitor.observe(row, elapsedMS: ms) {
-                var result = frame
-                var state = VisualResponse.State.filePathUnconfirmed
-                if response.state == .changedStable {
-                    let matches = try? await matchesField(frame, read: read)
-                    result = try await rawFrame()
-                    if matches == true, try !ScreenSample(frame).differs(from: ScreenSample(result)) {
-                        state = .filePathVisible
-                    }
-                }
-                let finished = start.duration(to: .now).components
-                let total = Int(finished.seconds * 1000 + finished.attoseconds / 1_000_000_000_000_000)
-                let samples = response.samples + (response.state == .changedStable ? 1 : 0)
-                return (result, VisualResponse(state: state, samples: samples, elapsedMS: total))
+        // A stable suggestion may arrive before the actual field update. Keep
+        // checking fresh frames, without ever posting another input event.
+        let (frame, result) = try await TextResponseMonitor.poll(
+            isolation: isolation, minimumMS: 200, baseline: baseline, strictPixels: true, rawFrame: rawFrame,
+            recognize: { image in
+                guard try self.suggestion(image).differs(from: original) else { return false }
+                return try await self.matchesField(image, read: read)
             }
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        )
+        let state: VisualResponse.State = result.state == .textVisible ? .filePathVisible : .filePathUnconfirmed
+        return (frame, VisualResponse(state: state, samples: result.samples, elapsedMS: result.elapsedMS))
     }
 }
 

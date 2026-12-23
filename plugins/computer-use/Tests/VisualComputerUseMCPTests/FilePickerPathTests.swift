@@ -179,6 +179,24 @@ struct FilePickerPathTests {
         }
     }
 
+    @Test func delayedPathNeedsTwoConsecutiveMatchesAndOneWrite() async throws {
+        let entry = try FilePickerPath("/tmp/example.txt", sheet: sheet())
+        let start = try header(slash: true, caret: true, extra: false, dark: false)
+        let changed = try header(slash: true, caret: false, extra: true, dark: false, suggested: true)
+        let scans = OSAllocatedUnfairLock(initialState: 0)
+        var posts = 0
+        let (latest, response) = try await entry.run(rawFrame: { posts == 0 ? start : changed }, read: { image, _ in
+            if image.width < 150 { return ["前往："] }
+            return scans.withLock { index in
+                index += 1
+                return index == 2 || index >= 4 ? ["/tmp/example.txt"] : ["/tmp/ex"]
+            }
+        }, perform: { posts += 1 })
+        #expect(latest === changed && response.state == .filePathVisible)
+        #expect(posts == 1)
+        #expect(scans.withLock { $0 } == 5)
+    }
+
     @Test func noPathEntryWithoutAnExplicitFreshObservationAndSheet() async throws {
         let tool = try #require(MCPService.tools.first { $0.name == "enter_file_path" })
         let schema = try #require(tool.inputSchema.objectValue)

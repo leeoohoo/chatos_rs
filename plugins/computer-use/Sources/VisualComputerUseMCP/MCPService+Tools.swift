@@ -4,6 +4,7 @@ extension MCPService {
     static let tools: [Tool] = baseTools.map(skillGatedTool)
 
     private static let baseTools: [Tool] = [
+        VisualSteps.tool,
         Tool(
             name: "check_permissions",
             title: "Check macOS permissions",
@@ -117,6 +118,10 @@ extension MCPService {
             inputSchema: objectSchema(
                 properties: mergedProperties([
                     "text": .object(["type": "string"]),
+                    "verify_field": .object([
+                        "type": "boolean", "default": false,
+                        "description": "For an empty, focused, non-sensitive single-line field only. Pass observation_id and a tight field region. Verify the exact visible line twice. No wait_for_text, capture_after=false or file chooser."
+                    ]),
                     "settle_ms": settleProperty(default: 80),
                     "capture_after": captureAfterProperty()
                 ], receiptProperties(defaultMaxWidth: 1400)),

@@ -76,6 +76,10 @@ extension ObservationDTO {
         if frameCounts.liveWhileWaiting {
             lines.append("Local capture active for this crop (30s idle limit). Each result still uses a fresh frame.")
         }
+        if let visualSteps { lines.append(visualSteps.guidance) }
+        if visualStepsReady == true {
+            lines.append("visualStepsReady=true (run_visual_steps for a known reversible menu path or scrolling to an exact line)")
+        }
         if filePickerPathReady == true {
             lines.append("filePickerPathReady=true. If Go to Folder contains only /, use enter_file_path with a full absolute path. Never send it via type_text.")
         }

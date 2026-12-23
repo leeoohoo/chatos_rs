@@ -450,10 +450,14 @@ extension ComputerController {
             ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == processIdentifier && isStandardWindow($0)
         }.makeIterator()
         // Full-screen apps can expose the title bar as a separate shareable
-        // window touching the protected content. Preserve real modal sheets.
+        // window touching the content. Keep protected content blocked, and
+        // use the document body for targeting when both windows are shared.
+        // Preserve real modal sheets and floating toolbars.
         guard let first = windows.next() else { return nil }
         if sharingDisabled(first) != true, let bar = windowBounds(first), bar.height <= 64,
-           let next = windows.next(), sharingDisabled(next) == true, let body = windowBounds(next),
+           let next = windows.next(), let body = windowBounds(next),
+           sharingDisabled(next) == true || (sharingDisabled(first) == false && sharingDisabled(next) == false &&
+               body.height >= 300 && bar.width >= 800 && bar.minY <= body.minY),
            body.height > bar.height, body.minX == bar.minX, body.width == bar.width,
            abs(body.minY - bar.maxY) <= 4 {
             return next

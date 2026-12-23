@@ -41,28 +41,57 @@ struct TextExpectation: Sendable, Hashable {
     // local analysis service across short-lived MCP processes.
     private static let analyzer = ImageAnalyzer()
     private let line: String
+    let strictField: Bool
 
     init(_ text: String) throws {
+        strictField = false
         line = Self.normalize(text)
         guard (2...128).contains(text.utf16.count), line.utf16.count >= 2,
               !text.contains(where: \.isNewline) else {
-            throw VisualComputerUseError.invalidArgument("wait_for_text requires a single non-empty line of 2–128 characters.")
+            throw VisualComputerUseError.invalidArgument("Text verification requires a single non-empty line of 2–128 characters.")
         }
+    }
+
+    init(field text: String) throws {
+        guard (2...128).contains(text.utf16.count),
+              text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
+              !text.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+                      || (0xF700...0xF8FF).contains($0.value)
+              }) else {
+            throw VisualComputerUseError.invalidArgument("verify_field requires 2–128 visible UTF-16 units on one line, without leading or trailing spaces.")
+        }
+        strictField = true
+        line = text
     }
 
     private static func normalize(_ text: String) -> String {
         text.precomposedStringWithCompatibilityMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    func matches(_ candidate: String) -> Bool { Self.normalize(candidate) == line }
+    func matches(_ candidate: String) -> Bool { (strictField ? candidate : Self.normalize(candidate)) == line }
+
+    func recognizes(_ lines: [String]) throws -> Bool {
+        if strictField && lines.count > 1 {
+            throw VisualComputerUseError.invalidArgument("Cannot isolate a single field value.")
+        }
+        return lines.contains(where: matches)
+    }
 
     func matchesTranscript(_ transcript: String) -> Bool {
         transcript.split(whereSeparator: \.isNewline).contains { matches(String($0)) }
     }
 
+    private var chinese: Bool {
+        line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
+    }
+
     func isVisible(in image: CGImage) async throws -> Bool {
-        let chinese = line.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
-        return try await Self.readLines(in: image, chinese: chinese).contains(where: matches)
+        try await recognizes(Self.readLines(in: image, chinese: chinese))
+    }
+
+    func fieldOccupied(in image: CGImage) async throws -> Bool {
+        try await !Self.readLines(in: image, chinese: chinese).isEmpty
     }
 
     static func readLines(in image: CGImage, chinese: Bool) async throws -> [String] {
@@ -192,11 +221,13 @@ struct TextResponseMonitor {
         isolation: isolated (any Actor)? = #isolation,
         minimumMS: Int,
         baseline: ScreenSample?,
+        strictPixels: Bool = false,
         rawFrame: () async throws -> CGImage,
         recognize: (CGImage) async throws -> Bool
     ) async throws -> (CGImage, VisualResponse) {
         let start = ContinuousClock.now
         var monitor = Self(minimumMS: minimumMS, baseline: baseline)
+        var cadence = AdaptiveCadence()
         var earliestConfirmation: ContinuousClock.Instant?
         try await Task.sleep(for: .milliseconds(max(0, minimumMS - 120)))
         while true {
@@ -214,7 +245,9 @@ struct TextResponseMonitor {
             let frame = visible == false ? candidate : try await rawFrame()
             let checkedAt = ContinuousClock.now
             let sample = try ScreenSample(frame)
-            let fresh = try visible == true && !sample.differs(from: ScreenSample(candidate))
+            let fresh = try visible == true && (strictPixels
+                ? FrameFingerprint.samePixels(candidate, frame)
+                : !sample.differs(from: ScreenSample(candidate)))
             let elapsed = start.duration(to: checkedAt).components
             let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
             if let response = monitor.observe(sample, visible: visible.map { $0 && fresh }, elapsedMS: ms) {
@@ -222,12 +255,13 @@ struct TextResponseMonitor {
             }
             // Include capture and OCR in the cadence. Separate both candidate
             // frames and their post-OCR confirmations by at least 100 ms.
+            let interval = cadence.next(sample)
             if fresh {
-                earliestConfirmation = checkedAt + .milliseconds(100)
+                earliestConfirmation = max(checkedAt + .milliseconds(100), start + .milliseconds(minimumMS))
                 try await Task.sleep(until: candidateAt + .milliseconds(100), clock: .continuous)
             } else {
                 earliestConfirmation = nil
-                try await Task.sleep(until: scanStart + .milliseconds(150), clock: .continuous)
+                try await Task.sleep(until: scanStart + .milliseconds(interval), clock: .continuous)
             }
         }
     }

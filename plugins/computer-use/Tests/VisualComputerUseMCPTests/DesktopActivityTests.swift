@@ -5,7 +5,7 @@ import Testing
 
 @Test func onlyVisualAndInputToolsShowActivity() {
     #expect(DesktopActivity(tool: "observe_screen") == .observing)
-    for tool in ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "key_press", "activate_application"] {
+    for tool in ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps", "key_press", "activate_application"] {
         #expect(DesktopActivity(tool: tool) == .operating)
     }
     for tool in ["active_application", "list_shortcuts", "check_permissions", "request_permissions"] {

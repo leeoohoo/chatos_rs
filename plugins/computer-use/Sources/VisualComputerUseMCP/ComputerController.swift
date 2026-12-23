@@ -122,6 +122,7 @@ actor ComputerController {
         navigation: (mode: NavigationClick, desktop: ObservedDesktop)? = nil,
         previousFrame: CGImage? = nil,
         filePath: FilePickerPath? = nil,
+        steps: (plan: VisualSteps, desktop: ObservedDesktop)? = nil,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
@@ -130,8 +131,13 @@ actor ComputerController {
         let reference = labelReference
         labelReference = nil
         var options = options
+        if let steps {
+            guard let reference, input.pending == nil else { throw LabelNavigation.unavailable }
+            options = try reference.options(for: options, observationID: steps.plan.id)
+            clickTarget = nil
+        }
         if case let .label(_, id, _) = navigation?.mode {
-            guard let reference else { throw LabelNavigation.unavailable }
+            guard let reference, clickTarget == nil else { throw LabelNavigation.unavailable }
             options = try reference.options(for: options, observationID: id)
             navigationHistory = .init()
             clickTarget = nil
@@ -277,7 +283,7 @@ actor ComputerController {
         let resumed = checkout?.stream as? LiveCapture
         let continuous = keepLive == true || resumed != nil
         let live: LiveCapture?
-        if enabled && (continuous || ((action != nil || recheck) &&
+        if enabled && (continuous || ((steps != nil || action != nil || recheck) &&
             streamPolicy.shouldTry(display: selected, region: captureRegion))) {
             counts.streamAttempted = true
             counts.streamReused = resumed != nil
@@ -318,7 +324,24 @@ actor ComputerController {
         var response: VisualResponse?
         var verifiedNavigation: ClickTarget?
         var beforeNavigation: CGImage?
-        if let action, let filePath {
+        var stepResult: VisualSteps.Result?
+        if let steps, let reference {
+            try input.begin(nil)
+            defer { input.finish() }
+            let run = try await steps.plan.run(
+                reference: reference, display: selected, region: captureRegion,
+                original: steps.desktop, cursor: cursor, rawFrame: rawFrame,
+                desktop: { try await self.currentDesktop(pointer: $0, navigation: $0 != nil) },
+                aim: { point in
+                    _ = try await self.moveVirtualCursor(to: point, duration: 0, steps: 2)
+                    try await self.wait(milliseconds: 60)
+                },
+                send: { try await self.postVisualStep($0) }
+            )
+            stepResult = run
+            captured = run.frame
+            cursor = run.cursor
+        } else if let action, let filePath {
             clickTarget = nil
             try input.begin(nil)
             defer { input.finish() }
@@ -352,6 +375,7 @@ actor ComputerController {
                 rawFrame: rawFrame,
                 lastView: checkout?.view,
                 recognize: expected.map { $0.isVisible(in:) },
+                fieldOccupied: expected?.strictField == true ? expected?.fieldOccupied(in:) : nil,
                 frameReady: {
                     // HID counters may lag the first painted response. Never
                     // relabel an old frame or forgive a later pointer event.
@@ -385,7 +409,9 @@ actor ComputerController {
                             verifiedNavigation = target
                         }
                     }
-                    if let expected {
+                    // Field verification is scoped to this call. Never retain a typed
+                    // value as a pending receipt or require the user to type it again.
+                    if let expected, !expected.strictField {
                         guard let pid else {
                             throw VisualComputerUseError.invalidArgument("Input not sent. Verify the foreground application.")
                         }
@@ -400,7 +426,7 @@ actor ComputerController {
                     try input.begin(receiptToWatch)
                     defer { input.finish() }
                     try await action(self)
-                    if receiptToWatch != nil && !input.posted {
+                    if expected != nil && !input.posted {
                         throw VisualComputerUseError.invalidArgument("No input was posted. Check the requested action.")
                     }
                 }
@@ -415,6 +441,7 @@ actor ComputerController {
             captured = try await rawFrame()
             response = nil
         }
+        if expected?.strictField == true { response = response?.asFieldResult() }
         let capturedAt = iso8601.string(from: Date())
         let foregroundApplication = await activeApplication()
         if let receipt = input.pending, let result = response, let expected {
@@ -473,18 +500,31 @@ actor ComputerController {
             frameCounts: counts,
             visualResponse: response
         )
+        if let run = stepResult {
+            guard run.desktop == desktop, run.desktop == (try await currentDesktop(pointer: nil)) else {
+                throw VisualComputerUseError.invalidArgument(
+                    "Desktop changed after \(run.report.actionsPosted) actions. Do not replay. Call observe_screen."
+                )
+            }
+            metadata.visualSteps = run.report
+        }
         if let navigation, let verifiedNavigation {
             metadata.navigationTargets = navigationHistory.finish(
                 mode: navigation.mode, target: verifiedNavigation, original: navigation.desktop, current: desktop,
                 response: response?.state, frame: captured, region: captureRegion, display: selected
             )
         }
-        if toolName != "move_mouse", expected == nil, virtualCursorTrail.isEmpty, input.pending == nil {
+        if expected == nil, virtualCursorTrail.isEmpty, input.pending == nil,
+           stepResult == nil || stepResult?.report.reason == .verified {
             labelReference = LabelNavigation(metadata: metadata, frame: captured)
-            if labelReference != nil { metadata.navigationLabelReady = true }
+            if labelReference != nil {
+                if toolName != "move_mouse" { metadata.navigationLabelReady = true }
+                metadata.visualStepsReady = true
+            }
         }
         if continuous, let live, input.pending == nil, revision.session == initialSession,
-           [.none, .observedStable, .changedStable, .textVisible].contains(response?.state),
+           stepResult == nil || stepResult?.report.reason == .verified,
+           [.none, .observedStable, .changedStable, .textVisible, .fieldVisible].contains(response?.state),
            let view = try? ScreenSample(captured) {
             counts.liveWhileWaiting = await idleCapture.park(
                 live, key: key, desktop: desktop, view: view, continuing: checkout?.desktop
@@ -498,32 +538,6 @@ actor ComputerController {
             mimeType: options.format.mimeType,
             beforeNavigation: beforeNavigation
         )
-    }
-
-    // Anchor all deadlines to the same instant so rendering and timer overshoot
-    // are charged to this animation, instead of being added at every step.
-    struct MotionSchedule {
-        let start = ContinuousClock.now
-        let duration: Duration
-        let count: Int
-
-        init(seconds: Double, count: Int) {
-            self.duration = .seconds(min(max(seconds, 0), 3))
-            self.count = count
-        }
-
-        func deadline(at index: Int) -> ContinuousClock.Instant {
-            start + duration * index / (count - 1)
-        }
-
-        func waitForStep(_ index: Int) async throws {
-            try Task.checkCancellation()
-            guard index > 0, duration > .zero else { return }
-            let target = deadline(at: index)
-            if target > .now {
-                try await Task.sleep(until: target, tolerance: .milliseconds(1), clock: .continuous)
-            }
-        }
     }
 
     func moveVirtualCursor(
@@ -611,6 +625,27 @@ actor ComputerController {
         return point
     }
 
+    // One event per local step so extra physical activity cannot be mistaken for our own.
+    private func postVisualStep(_ action: VisualSteps.Action) async throws {
+        guard action.point == virtualCursor else { throw LabelNavigation.unavailable }
+        switch action {
+        case .click:
+            _ = try await click(button: "left", count: 1, interval: 0)
+        case .scroll(let point, let delta):
+            try requireAccessibility()
+            guard let event = CGEvent(scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 1,
+                                      wheel1: delta, wheel2: 0, wheel3: 0) else {
+                throw VisualComputerUseError.eventCreationFailed("scroll")
+            }
+            event.location = CGPoint(x: point.x, y: point.y)
+            event.flags = []
+            try Keyboard.ModifierState.current.requireReleased()
+            try Task.checkCancellation()
+            event.post(tap: .cghidEventTap)
+            input.didPost()
+        }
+    }
+
     func scroll(
         deltaX: Int32,
         deltaY: Int32,
@@ -673,43 +708,6 @@ actor ComputerController {
                 self.input.didPost()
             }
         )
-    }
-
-    static func textInputCommands(
-        _ text: String,
-        maxUnicodeUnits: Int = 24
-    ) -> [TextInputCommand] {
-        let safeLimit = max(1, maxUnicodeUnits)
-        var commands: [TextInputCommand] = []
-        var buffered: [UniChar] = []
-
-        func flush() {
-            guard !buffered.isEmpty else { return }
-            commands.append(.unicode(buffered))
-            buffered.removeAll(keepingCapacity: true)
-        }
-
-        for character in text {
-            switch character {
-            case "\n", "\r", "\r\n":
-                flush()
-                commands.append(.key(36))
-            case "\t":
-                flush()
-                commands.append(.key(48))
-            default:
-                let units = Array(String(character).utf16)
-                if !buffered.isEmpty && buffered.count + units.count > safeLimit {
-                    flush()
-                }
-                buffered.append(contentsOf: units)
-                if buffered.count >= safeLimit {
-                    flush()
-                }
-            }
-        }
-        flush()
-        return commands
     }
 
     func wait(milliseconds: Int) async throws {

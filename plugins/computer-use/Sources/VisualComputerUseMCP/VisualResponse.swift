@@ -1,6 +1,28 @@
 import CoreGraphics
 import Foundation
 
+enum FrameFingerprint {
+    // Normalize snapshot and stream formats. Skip row padding and do not hash
+    // any pixels outside the selected rectangle.
+    static func digest(_ patch: CGImage) -> Int? {
+        let w = patch.width, h = patch.height
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: w * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data else { return nil }
+        ctx.draw(patch, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var hash = Hasher()
+        hash.combine(bytes: UnsafeRawBufferPointer(start: data, count: w * h * 4))
+        return hash.finalize()
+    }
+
+    static func samePixels(_ first: CGImage, _ second: CGImage) -> Bool {
+        guard first.width == second.width, first.height == second.height, let hash = digest(first) else { return false }
+        return digest(second) == hash
+    }
+}
+
 /// Compare raw frames before the AI reticle is composited. Only a small RGB
 /// sample lives between polls. Never treat a quiet pre-action frame as a reply.
 struct ScreenSample: Sendable {
@@ -43,6 +65,8 @@ struct VisualResponse: Codable, Sendable, Equatable {
         case textEcho = "text_echo"
         case textPending = "text_pending"
         case textUnavailable = "text_unavailable"
+        case fieldVisible = "field_visible"
+        case fieldUnconfirmed = "field_unconfirmed"
         case filePathVisible = "file_path_visible"
         case filePathUnconfirmed = "file_path_unconfirmed"
         case unchanged, unstable
@@ -52,8 +76,16 @@ struct VisualResponse: Codable, Sendable, Equatable {
     let samples: Int
     let elapsedMS: Int
 
+    func asFieldResult() -> Self {
+        Self(state: state == .textVisible ? .fieldVisible : .fieldUnconfirmed, samples: samples, elapsedMS: elapsedMS)
+    }
+
     var guidance: String {
         switch state {
+        case .fieldVisible:
+            return "The visible field matched the typed line. Verify focus and context. This does not confirm submission."
+        case .fieldUnconfirmed:
+            return "Field contents unconfirmed. Do not retype, submit or press Return. Use observe_screen to check the field and focus."
         case .filePathVisible:
             return "The path matched the visible field. Verify the intended file and suggestion. Nothing has been opened."
         case .filePathUnconfirmed:
@@ -97,20 +129,28 @@ struct ResponseMonitor {
         rawFrame: () async throws -> CGImage,
         lastView: ScreenSample? = nil,
         recognize: ((CGImage) async throws -> Bool)? = nil,
+        fieldOccupied: ((CGImage) async throws -> Bool)? = nil,
         frameReady: () -> Bool = { true },
         validate: (CGImage) async throws -> Void = { _ in },
         perform: () async throws -> Void
     ) async throws -> (CGImage, VisualResponse) {
         var before = try await rawFrame()
         if let recognize {
-            guard let present = try? await recognize(before) else {
+            let preflight = fieldOccupied ?? recognize
+            guard let present = try? await preflight(before) else {
                 throw VisualComputerUseError.invalidArgument("Input not sent. Local text recognition is unavailable.")
             }
             guard !present else {
+                if fieldOccupied != nil {
+                    throw VisualComputerUseError.invalidArgument("Input not sent. The field already shows text. Observe and check focus and content.")
+                }
                 throw VisualComputerUseError.invalidArgument("Input not sent. The requested line was already visible. Inspect the existing outcome.")
             }
             let latest = try await rawFrame()
-            guard try !ScreenSample(latest).differs(from: ScreenSample(before)) else {
+            let unchanged = try fieldOccupied != nil
+                ? FrameFingerprint.samePixels(latest, before)
+                : !ScreenSample(latest).differs(from: ScreenSample(before))
+            guard unchanged else {
                 throw VisualComputerUseError.invalidArgument("Input not sent. The screen changed during text recognition. Call observe_screen.")
             }
             before = latest
@@ -130,7 +170,8 @@ struct ResponseMonitor {
         try await perform()
         if let recognize {
             return try await TextResponseMonitor.poll(
-                isolation: isolation, minimumMS: minimumMS, baseline: baseline, rawFrame: rawFrame, recognize: recognize
+                isolation: isolation, minimumMS: minimumMS, baseline: baseline, strictPixels: fieldOccupied != nil,
+                rawFrame: rawFrame, recognize: recognize
             )
         }
         return try await Self(baseline: baseline, minimumMS: minimumMS).poll(
@@ -144,6 +185,7 @@ struct ResponseMonitor {
         rawFrame: () async throws -> CGImage
     ) async throws -> (CGImage, VisualResponse) {
         var monitor = self
+        var cadence = AdaptiveCadence()
         let start = ContinuousClock.now
         try await Task.sleep(for: .milliseconds(monitor.firstDelayMS))
         while true {
@@ -152,13 +194,20 @@ struct ResponseMonitor {
             let frame = try await rawFrame()
             let elapsed = start.duration(to: .now).components
             let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
-            if let outcome = try monitor.observe(ScreenSample(frame), elapsedMS: ms, frameReady: frameReady()) {
+            let sample = try ScreenSample(frame)
+            if let outcome = monitor.observe(sample, elapsedMS: ms, frameReady: frameReady()) {
                 return (frame, outcome)
             }
-            // Capture and comparison count toward the sampling interval. Keep
-            // all wall-clock settle, quiet-window and freshness checks intact.
-            try await Task.sleep(until: scanStart + .milliseconds(50), clock: .continuous)
+            // Back off only on unchanged pre-action pixels. Sample at the
+            // original rate throughout transitions and read-only rechecks.
+            let interval = monitor.nextInterval(sample, cadence: &cadence)
+            try await Task.sleep(until: scanStart + .milliseconds(interval), clock: .continuous)
         }
+    }
+
+    func nextInterval(_ sample: ScreenSample, cadence: inout AdaptiveCadence) -> Int {
+        let delay = cadence.next(sample)
+        return baseline != nil && !anchorChanged ? min(120, delay) : 50
     }
 
     // The first sample is taken near the end of the existing settle interval.

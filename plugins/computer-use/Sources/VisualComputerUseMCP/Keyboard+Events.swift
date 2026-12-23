@@ -120,3 +120,42 @@ extension Keyboard {
         }
     }
 }
+
+extension ComputerController {
+    static func textInputCommands(
+        _ text: String,
+        maxUnicodeUnits: Int = 24
+    ) -> [TextInputCommand] {
+        let safeLimit = max(1, maxUnicodeUnits)
+        var commands: [TextInputCommand] = []
+        var buffered: [UniChar] = []
+
+        func flush() {
+            guard !buffered.isEmpty else { return }
+            commands.append(.unicode(buffered))
+            buffered.removeAll(keepingCapacity: true)
+        }
+
+        for character in text {
+            switch character {
+            case "\n", "\r", "\r\n":
+                flush()
+                commands.append(.key(36))
+            case "\t":
+                flush()
+                commands.append(.key(48))
+            default:
+                let units = Array(String(character).utf16)
+                if !buffered.isEmpty && buffered.count + units.count > safeLimit {
+                    flush()
+                }
+                buffered.append(contentsOf: units)
+                if buffered.count >= safeLimit {
+                    flush()
+                }
+            }
+        }
+        flush()
+        return commands
+    }
+}

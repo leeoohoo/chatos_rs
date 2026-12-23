@@ -26,8 +26,8 @@ struct LabelNavigation: Sendable {
     private let width: Int
     private let height: Int
     private let crop: CGRect
-    private let marker: CGRect
-    private let fingerprint: Int
+    private var marker: CGRect
+    private var fingerprint: Int
 
     static var unavailable: VisualComputerUseError {
         .invalidArgument("Navigation label unavailable, ambiguous or changed. No click sent. Call observe_screen, then verify with move_mouse.")
@@ -60,23 +60,8 @@ struct LabelNavigation: Sendable {
         crop = visible.integral
         let radius = max(24, Double(min(width, height)) * 0.035)
         marker = CGRect(x: cursor.x - radius, y: cursor.y - radius, width: 2 * radius, height: 2 * radius)
-        guard let patch = frame.cropping(to: crop), let value = Self.digest(patch) else { return nil }
+        guard let patch = frame.cropping(to: crop), let value = FrameFingerprint.digest(patch) else { return nil }
         fingerprint = value
-    }
-
-    // Normalize snapshot and stream formats. Skip row padding and do not hash
-    // any pixels outside the foreground window's visible capture rectangle.
-    private static func digest(_ patch: CGImage) -> Int? {
-        let w = patch.width, h = patch.height
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: w * 4, space: space,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = ctx.data else { return nil }
-        ctx.draw(patch, in: CGRect(x: 0, y: 0, width: w, height: h))
-        var hash = Hasher()
-        hash.combine(bytes: UnsafeRawBufferPointer(start: data, count: w * h * 4))
-        return hash.finalize()
     }
 
     func options(
@@ -95,10 +80,30 @@ struct LabelNavigation: Sendable {
     ) throws -> CGImage {
         guard created.duration(to: now) < .seconds(45), current == display,
               frame.width == width, frame.height == height,
-              let patch = frame.cropping(to: crop), Self.digest(patch) == fingerprint else {
+              let patch = frame.cropping(to: crop), FrameFingerprint.digest(patch) == fingerprint else {
             throw Self.unavailable
         }
         return patch
+    }
+
+    // Only the bounded local runner can advance the reference, after verifying
+    // an intermediate result. The original window, crop and expiry never change.
+    func visibleWindow(in frame: CGImage) throws -> CGImage {
+        guard frame.width == width, frame.height == height,
+              let patch = frame.cropping(to: crop) else { throw Self.unavailable }
+        return patch
+    }
+
+    func advancing(to frame: CGImage, cursor: PointDTO) throws -> Self {
+        let patch = try visibleWindow(in: frame)
+        guard let hash = FrameFingerprint.digest(patch) else { throw Self.unavailable }
+        var updated = self
+        updated.fingerprint = hash
+        updated.marker.origin = CGPoint(
+            x: (cursor.x - region.x) * Double(width) / region.width - marker.width / 2,
+            y: (cursor.y - region.y) * Double(height) / region.height - marker.height / 2
+        )
+        return updated
     }
 
     func point(for matches: [Match]) throws -> PointDTO {
@@ -122,27 +127,41 @@ struct LabelNavigation: Sendable {
         return point
     }
 
-    static func recognize(_ label: String, in patch: CGImage, excluding next: String? = nil) async throws -> [Match] {
+    static func recognize(
+        _ label: String, in patch: CGImage, excluding next: String? = nil, uniqueLineVerified: Bool = false
+    ) async throws -> [Match] {
         guard labels.contains(label) else { throw unavailable }
         return try await RecognitionWorker.shared.read {
             let original = try scan(label, in: patch, excluding: next)
-            guard original.count == 1, let match = original.first,
-                  match.confidence >= 0.5, match.confidence < 0.90 else { return original }
-            // Some Retina fonts are recognized more reliably at a smaller size.
-            // A second pass may corroborate the original, never choose another target.
-            try Task.checkCancellation()
+            guard original.count == 1, let match = original.first, match.confidence < 0.90 else { return original }
             let height = match.box.height * Double(patch.height)
+            // Some large two-character Chinese labels read poorly at native
+            // scale. A weak location can only be used to verify agreement of
+            // two strong independent scale checks on an already verified line.
+            if match.confidence < 0.5 {
+                guard uniqueLineVerified, match.confidence >= 0.3, height >= 28, label.count == 2,
+                      label.unicodeScalars.allSatisfy({ (0x3400...0x9fff).contains($0.value) }) else { return [] }
+                let first = try scaledScan(label, in: patch, excluding: next, scale: 0.5)
+                guard let confirmed = corroborate(match, with: first).first else { return [] }
+                let second = try scaledScan(label, in: patch, excluding: next, scale: 0.8)
+                return corroborate(confirmed, with: second)
+            }
             let scale = height >= 28 ? 0.5 : (height >= 20 ? 0.66 : 1.5)
-            let w = Int(Double(patch.width) * scale), h = Int(Double(patch.height) * scale)
-            guard w * h <= 4_194_304, let context = CGContext(
-                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-            ) else { return [] }
-            context.interpolationQuality = .high
-            context.draw(patch, in: CGRect(x: 0, y: 0, width: w, height: h))
-            guard let image = context.makeImage() else { return [] }
-            return corroborate(match, with: try scan(label, in: image, excluding: next))
+            return corroborate(match, with: try scaledScan(label, in: patch, excluding: next, scale: scale))
         }
+    }
+
+    private static func scaledScan(_ label: String, in patch: CGImage, excluding next: String?, scale: Double) throws -> [Match] {
+        try Task.checkCancellation()
+        let w = Int(Double(patch.width) * scale), h = Int(Double(patch.height) * scale)
+        guard w * h <= 4_194_304, let context = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return [] }
+        context.interpolationQuality = .high
+        context.draw(patch, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let image = context.makeImage() else { return [] }
+        return try scan(label, in: image, excluding: next)
     }
 
     static func corroborate(_ first: Match, with others: [Match]) -> [Match] {

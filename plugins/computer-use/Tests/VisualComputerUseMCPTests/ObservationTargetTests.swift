@@ -37,7 +37,7 @@ import Testing
     #expect(throws: VisualComputerUseError.self) {
         try MCPService.requireCurrentObservation(.string(id), current: nil)
     }
-    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "key_press", "activate_application"]
+    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps", "key_press", "activate_application"]
     for tool in MCPService.tools {
         let fields = try #require(tool.inputSchema.objectValue?["properties"]?.objectValue)
         #expect((fields["observation_id"] != nil) == allowed.contains(tool.name))
@@ -115,6 +115,12 @@ import Testing
     let sheet = window(3, CGRect(x: -1900, y: 210, width: 640, height: 560), shared: true)
     let app = ComputerController.applicationDTO(name: nil, bundle: nil, pid: 42, windows: [bar, body])
     #expect(app.windowSharingDisabled == true && app.windowID == 2)
+    let document = window(5, CGRect(x: -2560, y: 32, width: 2560, height: 1568), shared: true)
+    let active = ComputerController.applicationDTO(name: nil, bundle: nil, pid: 42, windows: [bar, document])
+    #expect(active.windowID == 5 && active.windowSharingDisabled == false)
+    let offset = window(6, CGRect(x: -2560, y: 80, width: 2560, height: 1520), shared: true)
+    #expect(ComputerController.applicationDTO(name: nil, bundle: nil, pid: 42, windows: [bar, offset]).windowID == 1)
+    #expect(ComputerController.applicationDTO(name: nil, bundle: nil, pid: 42, windows: [sheet, bar, document]).windowID == 3)
     let target = ObservedDesktop(app: app, displays: [], revision: .init(session: 0, input: 0, pointer: 0))
     #expect(throws: VisualComputerUseError.self) { try target.validate(target) }
 
