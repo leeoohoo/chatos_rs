@@ -480,6 +480,7 @@ extension ComputerController {
     }
 
     static func validatePointer(_ point: PointDTO, windows: [[String: Any]]) throws {
+        try PetOverlay.validate(point, windows: windows)
         // The actual pointer destination can belong to another process or
         // lie outside a visible dialog. Check the stack in front-to-back order.
         let location = CGPoint(x: point.x, y: point.y)

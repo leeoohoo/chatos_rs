@@ -269,11 +269,11 @@ actor ComputerController {
         guard let display = content.displays.first(where: { $0.displayID == selected.id }) else {
             throw DisplayUnavailable.captureNotReady
         }
-        // Exclude our own overlay even on systems that ignore NSWindow.sharingType.
-        let ownWindows = content.windows.filter {
-            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        // Both capture paths and the stream lease use the same exclusions.
+        let excluded = content.windows.filter {
+            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier || PetOverlay.excluded($0)
         }
-        let filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+        let filter = SCContentFilter(display: display, excludingWindows: excluded)
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = displaySpaceRegion
         configuration.width = targetWidth
@@ -283,7 +283,7 @@ actor ComputerController {
         configuration.ignoreShadowsSingleWindow = true
         var counts = FrameCounts()
         let key = CaptureKey(display: selected, region: captureRegion, width: targetWidth, height: targetHeight,
-                             exclusions: ownWindows.map(\.windowID).sorted())
+                             exclusions: excluded.map(\.windowID).sorted())
         let enabled = ProcessInfo.processInfo.environment["COMPUTER_USE_DISABLE_STREAM"] != "1"
         if !enabled || keepLive == false { await idleCapture.stop() }
         let checkout = await idleCapture.take(for: key)
@@ -601,6 +601,8 @@ actor ComputerController {
         let safeInterval = min(max(interval, 0), 1)
 
         for clickIndex in 1...safeCount {
+            // A bubble can move between taps of a multi-click.
+            if clickIndex > 1 { try PetOverlay.validate(point, windows: Self.onScreenWindows()) }
             guard let down = CGEvent(
                 mouseEventSource: eventSource,
                 mouseType: mapping.down,
@@ -682,6 +684,7 @@ actor ComputerController {
             let stepX = xDeltas[index]
             let stepY = yDeltas[index]
             if stepX != 0 || stepY != 0 {
+                try PetOverlay.validate(point, windows: Self.onScreenWindows())
                 guard let event = CGEvent(
                     scrollWheelEvent2Source: eventSource,
                     units: .pixel,
