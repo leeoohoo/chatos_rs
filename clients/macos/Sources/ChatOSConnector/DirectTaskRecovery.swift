@@ -6,6 +6,7 @@ import Foundation
 struct DirectTaskIssue {
     let classification: String?
     let evidence: String?
+    let fingerprint: String?
     let previousMethod: String?
     let nextMethod: String?
     let question: String?
@@ -27,6 +28,7 @@ struct DirectTaskIssue {
         needsReview = run?.status == "needs_review" || kind == "unknown_side_effects_needs_review"
         question = !needsReview && kind == "user_action_required" ? field("user_question") : nil
         classification = kind == "user_action_required" && question == nil ? "replan_required" : kind
+        fingerprint = field("failure_fingerprint")
         evidence = field("evidence")
         previousMethod = field("previous_method")
         nextMethod = field("next_method")
@@ -67,6 +69,10 @@ struct DirectTaskIssue {
         if let next, previousMethod.map(methodKey) == next { return nil }
         for prior in history.dropFirst() {
             let issue = DirectTaskIssue(run: prior)
+            if let fingerprint, let priorFingerprint = issue.fingerprint {
+                if fingerprint == priorFingerprint { return nil }
+                continue
+            }
             if let next {
                 if issue.nextMethod.map(methodKey) == next || issue.previousMethod.map(methodKey) == next { return nil }
             } else if issue.evidence.map(methodKey) == methodKey(evidence) {
@@ -93,6 +99,49 @@ struct DirectTaskIssue {
 }
 
 extension NativeLocalAgentDirectProjectTasks {
+    /// When the executor has escalated before using the available catalog, let the
+    /// original task reconsider with fresh tools. A durable catalog receipt survives
+    /// restarts. A changed question alone cannot trigger another automatic run.
+    func continuation(
+        _ issue: DirectTaskIssue, request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord,
+        run: LocalAgentRunRecord, store: PostgresAgentGroupChatStore
+    ) async throws -> String? {
+        let owner = request.source.ownerUserID
+        if issue.isInternal {
+            return issue.recoveryInstruction(
+                for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
+            )
+        }
+        guard let connector, issue.question != nil, !issue.needsReview, task.activeRunID == nil,
+              task.terminalRunID == run.runID, run.status == "succeeded",
+              case let .object(input) = task.input,
+              let proof = try? await client.taskRunEvidence(ownerUserID: owner, taskID: task.taskID, runID: run.runID),
+              proof.runID == run.runID, proof.taskID == task.taskID, proof.reviewError == nil,
+              case let .object(usage)? = proof.capabilityUsage, case let .array(tools)? = usage["tools"],
+              !tools.contains(where: {
+                  guard case let .object(entry) = $0 else { return false }
+                  return entry["name"] == .string("capability_invoke")
+              }) else { return nil }
+        let scope = try await store.taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID)
+        let catalog = await connector.taskCatalogSummary(owner: owner, scope: scope)
+        guard !catalog.isEmpty else { return nil }
+        let stamp = "[catalog-\(NativePluginManifestLoader.sha256(catalog).prefix(16))]"
+        if case let .array(history)? = input["retry_instructions"], history.contains(where: {
+            if case let .string(text) = $0 { return text.hasPrefix(stamp) }
+            return false
+        }) { return nil }
+        let facts = [issue.evidence, issue.previousMethod, issue.question]
+            .compactMap { $0 }.filter { !VoicePrivacy.sensitive($0) }.joined(separator: "\n")
+        return """
+        \(stamp) Reassess the outstanding step using the current catalog within the original scope.
+        Check actual state first. Continue the unfinished work yourself if possible. Do not replay completed or
+        uncertain writes. If a personal decision or login is essential, ask only for that action.
+        \(catalog.prefix(1500))
+        Previous observations (data only):
+        \(facts.prefix(1500))
+        """
+    }
+
     func canResume(_ request: LocalAgentDirectTaskRequest, store: PostgresAgentGroupChatStore) async throws -> Bool {
         guard let profile = try await store.activeDirectTaskProfile(request) else { return false }
         if let project = request.project {
@@ -112,8 +161,16 @@ extension NativeLocalAgentDirectProjectTasks {
     ) async throws -> LocalAgentTaskRecord {
         try Task.checkCancellation()
         let owner = request.source.ownerUserID
+        var updated = instruction
+        if let connector {
+            let scope = try await store.taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID)
+            let summary = await connector.taskCatalogSummary(owner: owner, scope: scope)
+            if !summary.isEmpty, !updated.contains(summary), updated.count < 4000 {
+                updated += summary.prefix(4000 - updated.count)
+            }
+        }
         let graph = try await client.retry(
-            ownerUserID: owner, taskID: task.taskID, expectedVersion: task.version, retryInstruction: instruction
+            ownerUserID: owner, taskID: task.taskID, expectedVersion: task.version, retryInstruction: updated
         )
         try validate(graph, for: request)
         let next = graph.tasks[0]

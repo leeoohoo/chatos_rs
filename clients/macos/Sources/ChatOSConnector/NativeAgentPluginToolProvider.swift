@@ -71,6 +71,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     private let service: NativeLocalConnectorService
     private let ownerUserID: String
     private let runContext: LocalAgentChatRunContext
+    private let liveCatalog: Bool
     private var isDirectChat: Bool { runContext.selectedProjects != nil }
     private var discoveredOptions: Set<String> = []
     private let projectContext: LocalConnectorPluginApplicationContext
@@ -117,6 +118,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         installedPlugins: [NativeInstalledAgentPlugin],
         pluginSelections: [NativeAgentPluginCapabilitySelection]? = nil,
         executionPresentation: NativeAgentPluginExecutionPresentation = .agentGroupChat,
+        liveCatalog: Bool = false,
         fallbackToSelectedOptions: Bool = false,
         invokeBuiltinsThroughBroker: Bool = true,
         productSkillBundle: LocalAgentSkillBundleSnapshot? = nil,
@@ -135,6 +137,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         self.builtinCapabilities = builtinCapabilities
         self.readOnlyProject = readOnlyProject
         self.executionPresentation = executionPresentation
+        self.liveCatalog = liveCatalog
         self.fallbackToSelectedOptions = fallbackToSelectedOptions
         self.invokeBuiltinsThroughBroker = invokeBuiltinsThroughBroker
         self.productSkillBundle = productSkillBundle
@@ -156,7 +159,8 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             case let .available(plugin):
                 // A resumed direct chat rebuilds its catalog. Never reuse positional tokens
                 // that might now resolve to a different plugin or release.
-                let token = runContext.selectedProjects == nil
+                let token = liveCatalog ? AgentTaskToolScope.option(for: plugin, run: runContext.runID)
+                    : runContext.selectedProjects == nil
                     ? "plugin_\(offset + 1)" : "plugin_\(UUID().uuidString.prefix(12))"
                 return .init(
                     token: token,
@@ -256,7 +260,10 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 } else {
                     ""
                 }
-                let searchable = "\(option.name) \(option.description)\(builtInKeywords)".lowercased()
+                let identity: String
+                if case let .plugin(plugin) = option.kind { identity = plugin.pluginKey + " " + plugin.componentKey }
+                else { identity = "" }
+                let searchable = "\(option.name) \(option.description) \(identity)\(builtInKeywords)".lowercased()
                 return terms.contains(where: searchable.contains)
             }
             // A Task has already frozen and validated its Plugin selections. If a
@@ -558,6 +565,9 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             guard discoveredOptions.contains(option.token), case let .plugin(plugin) = option.kind else {
                 throw CapabilityUnavailable(message: "请先用 capability_search 获取本轮匹配的插件选项。")
             }
+            try await service.validateDirectPlugin(plugin, ownerUserID: ownerUserID)
+        }
+        if liveCatalog, case let .plugin(plugin) = option.kind {
             try await service.validateDirectPlugin(plugin, ownerUserID: ownerUserID)
         }
         if case .plugin = option.kind,

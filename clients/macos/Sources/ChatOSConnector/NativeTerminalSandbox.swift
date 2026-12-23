@@ -49,6 +49,12 @@ enum NativeTerminalSandbox {
             }
         }
         if restrictToWorkspace, let docker {
+            if let compose = docker.composePath {
+                args += ["-D", "COMPOSE_CLI=" + compose]
+                profile += "\n(allow file-read* process-exec (literal (param \"COMPOSE_CLI\")))"
+                profile += "\n(allow process-exec (literal (param \"PROJECT_DOCKER_WRAPPER\")))"
+                args += ["-D", "PROJECT_DOCKER_WRAPPER=" + scratch.path + "/bin/docker"]
+            }
             args += ["-D", "DOCKER_CLI=" + docker.cli, "-D", "PROJECT_SOCKET=" + docker.socketPath]
             profile += "\n(allow file-read* process-exec (literal (param \"DOCKER_CLI\")))"
             profile += "\n(allow network-outbound (remote unix-socket (literal (param \"PROJECT_SOCKET\"))))"

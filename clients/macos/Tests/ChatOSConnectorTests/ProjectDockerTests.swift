@@ -3,6 +3,63 @@ import Testing
 @testable import ChatOSConnector
 
 struct ProjectDockerTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CHATOS_COMPOSE_FIXTURE"] != nil))
+    func composeRoundTripThroughProjectTerminal() async throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["CHATOS_COMPOSE_FIXTURE"]))
+        let terminal = NativeMCPTerminalStore()
+        let result = try await terminal.execute(
+            command: """
+            set -e
+            docker compose version
+            docker compose config --quiet
+            docker compose build
+            docker compose up -d
+            docker compose ps
+            curl --retry 5 --retry-connrefused -sSfL --data '' http://127.0.0.1:39851/login
+            docker compose logs --tail 3
+            docker compose stop
+            """,
+            cwd: root, projectRoot: root, background: false, restrictToWorkspace: true, projectDocker: true
+        )
+        guard case let .object(fields) = result, case let .string(output) = fields["output"] else {
+            Issue.record("Missing terminal output")
+            return
+        }
+        #expect(fields["success"] == .bool(true), "\(output.suffix(700))")
+        #expect(output.contains("Isolated sign-in OK"))
+    }
+
+    @Test
+    func composeUsesOnlyLocalResourcesAndLoopbackPorts() throws {
+        let parent = NativePluginSandboxProfile.canonicalPath(FileManager.default.temporaryDirectory.path)
+        let root = URL(fileURLWithPath: parent).appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: root.deletingLastPathComponent())
+        let writable = ProjectCompose(root: root.path, peers: [], cli: "", engine: "", writable: true)
+        let readOnly = ProjectCompose(root: root.path, peers: [], cli: "", engine: "", writable: false)
+        #expect(throws: ProjectCompose.Rejected.self) { try readOnly.command(["up", "-d"]) }
+        #expect(throws: ProjectCompose.Rejected.self) { try writable.command(["build", "--ssh", "default"]) }
+        #expect(try writable.command(["up", "--build"]) == ["up", "--build", "-d"])
+        func model(_ fields: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["name": "demo", "services": ["web": fields]])
+        }
+        let valid = try model(["build": ["context": root.path, "dockerfile": "Dockerfile"],
+                               "ports": [["host_ip": "127.0.0.1", "target": 80]]])
+        let (name, _) = try writable.checked(valid)
+        #expect(name.hasPrefix("chatos-"))
+        for fields: [String: Any] in [
+            ["image": "app", "privileged": true], ["image": "app", "ports": [["target": 80]]],
+            ["image": "app", "volumes": [["type":"bind", "source":"/", "target":"/host"]]],
+            ["build": ["context": root.path + "/escape", "dockerfile": "Dockerfile"]],
+            ["build": ["context": root.path, "dockerfile": "../Dockerfile"]]
+        ] {
+            let bad = try model(fields)
+            #expect(throws: ProjectCompose.Rejected.self) { try writable.checked(bad) }
+        }
+    }
+
     @Test
     func localServicesAreVisibleButOnlyProjectFilesAndProcessesAreAccessible() throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)

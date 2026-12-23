@@ -347,7 +347,9 @@ extension PostgresAgentGroupChatStore {
             let priority = update.priority ?? existing.priority
             let status = update.status ?? existing.status
             let executionContract = update.executionContract ?? existing.contractForEdit(title: title, detail: detail)
-            let requirementsChanged = title != existing.title || detail != existing.detail
+            let plan = update.executionPlan ?? existing.executionPlan
+            try plan.validate()
+            let requirementsChanged = plan != existing.executionPlan || title != existing.title || detail != existing.detail
                 || executionContract != existing.executionContract
             let reopened = status == .pending && [.completed, .cancelled].contains(existing.status)
             if requirementsChanged, !reopened, ![.pending, .blocked].contains(existing.status) {
@@ -383,7 +385,7 @@ extension PostgresAgentGroupChatStore {
                 blockedReason: blockedReason,
                 result: result,
                 executionContract: executionContract,
-                executionPlan: existing.executionPlan,
+                executionPlan: plan,
                 createdAtUnixMs: existing.createdAtUnixMs,
                 updatedAtUnixMs: max(nowUnixMs, existing.createdAtUnixMs)
             )
@@ -409,7 +411,7 @@ extension PostgresAgentGroupChatStore {
                 """
                 UPDATE local_agent_todos
                 SET title = ?, detail = ?, priority = ?, status = ?, blocked_reason = ?,
-                    result = ?, execution_contract_json = ?,
+                    result = ?, execution_contract_json = ?, execution_plan_json = ?,
                     updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND agent_id = ? AND id = ? AND status = ?
                 """,
@@ -417,7 +419,7 @@ extension PostgresAgentGroupChatStore {
                     .text(title), .text(detail), .integer(Int64(priority)),
                     .text(status.rawValue), .text(blockedReason), .text(result),
                     .text(try encodeJSON(executionContract)),
-                    .integer(revised.updatedAtUnixMs),
+                    .text(try encodeJSON(plan)), .integer(revised.updatedAtUnixMs),
                     .text(ownerUserID), .text(agentID),
                     .text(todoID), .text(existing.status.rawValue),
                 ]

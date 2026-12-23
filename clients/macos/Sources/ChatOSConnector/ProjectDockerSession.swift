@@ -5,10 +5,11 @@ import Foundation
 /// this socket enter the sandbox. The engine socket and user config stay outside.
 final class ProjectDockerSession: Sendable {
     let cli: String
+    let composePath: String?
     let socketPath: String
     private let listener: DispatchSourceRead
 
-    static func local(project: URL) -> ProjectDockerSession? {
+    static func local(project: URL, writable: Bool = false, peers: [String] = []) -> ProjectDockerSession? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let binaries = ["/Applications/Docker.app/Contents/Resources/bin/docker",
                         "/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
@@ -19,10 +20,12 @@ final class ProjectDockerSession: Sendable {
                   return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
               }) else { return nil }
         let api = ProjectDockerAPI(project: project, engine: engine)
-        return try? ProjectDockerSession(cli: cli, api: api)
+        let compose = ProjectCompose(root: api.root, peers: peers, cli: cli, engine: engine, writable: writable)
+        return try? ProjectDockerSession(cli: cli, api: api, compose: compose)
     }
 
-    init(cli: String, api: ProjectDockerAPI) throws {
+    init(cli: String, api: ProjectDockerAPI, compose: ProjectCompose? = nil) throws {
+        composePath = compose == nil ? nil : ProjectCompose.executable
         self.cli = NativePluginSandboxProfile.canonicalPath(cli)
         // A standard macOS TMPDIR plus a UUID can exceed sockaddr_un.sun_path.
         let directory = "/private/tmp/chatos-docker-" + UUID().uuidString
@@ -60,7 +63,7 @@ final class ProjectDockerSession: Sendable {
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
             defer { close(client) }
-            Self.serve(client, api: api)
+            Self.serve(client, api: api, compose: compose)
         }
         source.resume()
     }
@@ -75,9 +78,8 @@ final class ProjectDockerSession: Sendable {
     func stop() { listener.cancel() }
     deinit { listener.cancel() }
 
-    // Read only the request line. Never relay request headers, bodies, host,
-    // URLs or methods to Docker. Close after one response, including on error.
-    private static func serve(_ fd: Int32, api: ProjectDockerAPI) {
+    // No generic relay. The local Compose RPC accepts only a validated project model.
+    private static func serve(_ fd: Int32, api: ProjectDockerAPI, compose: ProjectCompose?) {
         var on: Int32 = 1
         var timeout = timeval(tv_sec: 3, tv_usec: 0)
         let size = socklen_t(MemoryLayout<timeval>.size)
@@ -99,6 +101,31 @@ final class ProjectDockerSession: Sendable {
         let tokens = line.split(separator: " ")
         guard tokens.count == 3 else { return }
         let method = String(tokens[0])
+        if method == "POST", tokens[1] == "/chatos/compose", let compose,
+           let split = request.range(of: end) {
+            let headers = String(decoding: request[..<split.lowerBound], as: UTF8.self).lowercased()
+            let lengths = headers.components(separatedBy: "\r\n").filter { $0.hasPrefix("content-length:") }
+            guard lengths.count == 1, let size = Int(lengths[0].dropFirst(15).trimmingCharacters(in: .whitespaces)),
+                  (1...1_048_576).contains(size) else { return }
+            var body = Data(request[split.upperBound...])
+            while body.count < size {
+                guard ContinuousClock.now < deadline else { return }
+                var buffer = [UInt8](repeating: 0, count: min(16384, size - body.count))
+                let count = read(fd, &buffer, buffer.count)
+                guard count > 0 else { return }
+                body.append(contentsOf: buffer.prefix(count))
+            }
+            guard body.count == size else { return }
+            let result: Data
+            do {
+                let (status, log) = try compose.execute(body, socket: fd)
+                result = Data("\(status)\n".utf8) + log
+            } catch let error as ProjectCompose.Rejected {
+                result = Data("2\n\(error.message)".utf8)
+            } catch { result = Data("2\nProject Compose could not run the local configuration.".utf8) }
+            _ = send(Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: \(result.count)\r\n\r\n".utf8) + result, to: fd)
+            return
+        }
         let response = api.respond(method: method, target: String(tokens[1]))
         var header = "HTTP/1.1 \(response.status)\r\nConnection: close\r\n"
         header += "Content-Length: \(response.body.count)\r\nContent-Type: \(response.contentType)\r\n"

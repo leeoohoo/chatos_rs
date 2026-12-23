@@ -118,6 +118,16 @@ struct AgentDirectTaskUpdatesView: View {
             .formatted(date: .omitted, time: .shortened)
     }
 
+    private var attention: DirectTaskNotice.StateHint? {
+        switch runStatus {
+        case "waiting_user": .userInput
+        case "needs_review": .review
+        case "retry_scheduled": .retrying
+        case "paused": nil
+        default: latest.stateHint
+        }
+    }
+
     private var status: String {
         switch runStatus {
         case "waiting_user": return language.localized("等你回复", english: "Waiting for you")
@@ -143,7 +153,14 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var icon: String {
-        switch latest.kind {
+        if runStatus == "paused" { return "pause.circle" }
+        switch attention {
+        case .userInput: return "bubble.left.fill"
+        case .review: return "eye.circle"
+        case .retrying: return "arrow.clockwise.circle"
+        case nil: break
+        }
+        return switch latest.kind {
         case .running: "play.circle"
         case .progress: "chart.line.uptrend.xyaxis"
         case .succeeded: "checkmark.circle.fill"
@@ -153,7 +170,14 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var tint: Color {
-        switch latest.kind {
+        if runStatus == "paused" { return .secondary }
+        switch attention {
+        case .userInput: return .blue
+        case .review: return .purple
+        case .retrying: return .accentColor
+        case nil: break
+        }
+        return switch latest.kind {
         case .succeeded: .green
         case .failed: .red
         case .blocked: .orange

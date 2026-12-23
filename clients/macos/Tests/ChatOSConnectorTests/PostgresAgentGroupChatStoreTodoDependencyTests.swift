@@ -5,6 +5,31 @@ import Foundation
 import XCTest
 
 extension PostgresAgentGroupChatStoreTests {
+    func testReplanPersistsCapabilitiesAndKeepsTheSameTodo() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
+        let agent = try await makeAgent(store, name: "执行")
+        let room = try await makeRoom(store, projectID: "plan")
+        _ = try await store.addMember(ownerUserID: "alice", roomID: room.id, agentID: agent.id, draft: .init(role: "执行"))
+        let todo = try await store.createAgentTodo(ownerUserID: "alice", agentID: agent.id, requestKey: "first",
+            draft: .init(title: "check", teamRoomID: room.id), nowUnixMs: 100)
+        let plan = LocalAgentTodoExecutionPlan(builtinCapabilities: [.projectRead, .terminal], plugins: [
+            .init(pluginID: "example", componentKey: "viewer", displayName: "Viewer", pluginKey: "live",
+                  releaseID: "r1", version: "1.0.0", artifactSHA256: String(repeating: "1", count: 64))
+        ], selectedAtUnixMs: 110)
+        for status in [LocalAgentTodoStatus.inProgress, .blocked] {
+            _ = try await store.updateAgentTodo(ownerUserID: "alice", agentID: agent.id, todoID: todo.id,
+                update: .init(status: status, blockedReason: status == .blocked ? "missing" : ""), nowUnixMs: 105)
+        }
+        _ = try await store.updateAgentTodo(ownerUserID: "alice", agentID: agent.id, todoID: todo.id,
+            update: .init(status: .pending, executionPlan: plan), nowUnixMs: 110)
+        let saved = try await store.agentTodo(ownerUserID: "alice", agentID: agent.id, todoID: todo.id)
+        XCTAssertEqual(saved?.executionPlan, plan)
+        XCTAssertEqual(saved?.status, .pending)
+        XCTAssertEqual(saved?.executionContract, todo.executionContract)
+    }
+
     func testTeamTodoDependenciesGateCrossAgentParallelExecutionAndRejectCycles() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

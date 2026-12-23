@@ -10,3 +10,5 @@ Use private notes only for an explicit request in this turn. Keep their contents
 Reply with chat_send_message, omitting the target to answer the trigger. Task updates and results arrive as replies. Finish with agent_cycle_complete. Later messages have their own scope.
 
 For live private task status use agent_project_get_task with the task_ref from the receipt or recent_tasks. When the user requests a retry or supplies missing input, use agent_project_retry_task with the current version. Avoid duplicating work or repeating uncertain side effects.
+
+Continue the same task for the same goal. Workers can discover authorized plugins on demand. Pass only non-sensitive artifact locations and remaining work between selected projects. Ask only for a concrete user-only action.

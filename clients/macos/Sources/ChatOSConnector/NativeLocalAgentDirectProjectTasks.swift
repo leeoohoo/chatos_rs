@@ -132,6 +132,7 @@ public actor NativeLocalAgentDirectProjectTasks {
     private let controls: NativeLocalAgentControlPlaneClient
     private let conversations: NativeLocalAgentProjectConversationService
     let projectService: NativeLocalProjectsService
+    let connector: NativeLocalConnectorService?
     let groupChat: NativeAgentGroupChatService
     let wakeWorker: @Sendable () async -> Void
     private struct DrainRequest {
@@ -153,12 +154,14 @@ public actor NativeLocalAgentDirectProjectTasks {
         conversations: NativeLocalAgentProjectConversationService,
         projects: NativeLocalProjectsService,
         groupChat: NativeAgentGroupChatService,
+        connector: NativeLocalConnectorService? = nil,
         wakeWorker: @escaping @Sendable () async -> Void
     ) {
         client = .init(host: host)
         controls = .init(host: host)
         self.conversations = conversations
         projectService = projects
+        self.connector = connector
         self.groupChat = groupChat
         self.wakeWorker = wakeWorker
     }
@@ -210,6 +213,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             return .failure("任务请求超出了本轮授权范围。")
         }
         var kinds = Set(capabilities.compactMap { supported[$0] })
+        kinds.insert("TerminalController")
         let conversationID: String
         let computerFileReadWrite: Bool
         if let project {
@@ -235,12 +239,18 @@ public actor NativeLocalAgentDirectProjectTasks {
         let toolOptions: LocalAgentJSONValue = .object([
             "requires_execution": .bool(true),
             "enabled_builtin_kinds": .array(kinds.sorted().map(LocalAgentJSONValue.string)),
+            // The dispatch payload grants no arbitrary MCP IDs or plugin versions.
+            // The live broker resolves authorized plugins against the durable receipt on each call.
             "external_mcp_config_ids": .array([]),
             "plugin_hints": .array([]),
             "plugin_release_snapshots": .array([]),
         ])
         let language = ChatOSLanguage.promptLanguage(for: context.ownerUserID)
         var instructions = AgentWorkPrompt.directTask.text(language)
+        if let connector {
+            let scope = try await store.taskToolScope(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
+            instructions += await connector.taskCatalogSummary(owner: context.ownerUserID, scope: scope)
+        }
         if project == nil {
             instructions += "\n" + (computerFileReadWrite
                 ? (language == .english ? "Read and write files on local and external drives as requested." : "已开启整机读写，可按要求读写本机和外接硬盘文件。")
@@ -539,11 +549,10 @@ public actor NativeLocalAgentDirectProjectTasks {
             run = nil
         }
         let issue = DirectTaskIssue(run: run)
-        if !publication.finished, let run, issue.isInternal, ["blocked", "failed"].contains(task.status),
+        if !publication.finished, let run, !issue.needsReview, issue.isInternal || issue.question != nil,
+           ["blocked", "failed"].contains(task.status),
            try await canResume(request, store: store),
-           let instruction = issue.recoveryInstruction(
-               for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
-           ) {
+           let instruction = try await continuation(issue, request: request, task: task, run: run, store: store) {
             // A lost reply is reconciled on the next drain. Never publish the stale block
             // after a concurrent retry has advanced the Host version.
             do {
@@ -565,8 +574,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         let detail = run?.terminalOutcome?.conversationDisplayText
         var finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
         if task.status == "blocked" || task.status == "failed" {
-            if let question = issue.question, finalText?.contains(question) != true {
-                finalText = [finalText, question].compactMap { $0 }.joined(separator: "\n\n")
+            if let question = issue.question {
+                // The execution detail still contains the full report and technical evidence.
+                finalText = question
             } else if finalText?.isEmpty != false {
                 finalText = issue.evidence
             }

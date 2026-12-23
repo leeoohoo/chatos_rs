@@ -49,6 +49,7 @@ actor NativeMCPTerminalStore {
         readOnlyProject: Bool = false,
         restrictToWorkspace: Bool = false,
         projectDocker: Bool = false,
+        composeReadRoots: [String] = [],
         purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let id = UUID().uuidString
@@ -58,7 +59,7 @@ actor NativeMCPTerminalStore {
         let error = Pipe()
         var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
         let scratchDirectory: URL?
-        let docker = restrictToWorkspace && projectDocker ? ProjectDockerSession.local(project: projectRoot) : nil
+        let docker = restrictToWorkspace && projectDocker ? ProjectDockerSession.local(project: projectRoot, writable: !readOnlyProject, peers: composeReadRoots) : nil
         if readOnlyProject || restrictToWorkspace {
             let launch = try NativeTerminalSandbox.launch(
                 command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: restrictToWorkspace,
@@ -75,6 +76,14 @@ actor NativeMCPTerminalStore {
                 environment["HOME"] = launch.scratchDirectory.path
                 environment["ZDOTDIR"] = launch.scratchDirectory.path
                 docker?.configure(&environment)
+                for (index, root) in composeReadRoots.enumerated() {
+                    environment["CHATOS_COMPOSE_READ_ROOT_\(index + 1)"] = root
+                }
+                if let docker, let compose = docker.composePath {
+                    try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
+                                               compose: compose, socket: docker.socketPath)
+                    environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
+                }
             }
             if readOnlyProject { environment["GIT_OPTIONAL_LOCKS"] = "0" }
         } else {

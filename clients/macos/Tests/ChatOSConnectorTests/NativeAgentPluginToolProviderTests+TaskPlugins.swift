@@ -13,6 +13,33 @@ extension NativeAgentPluginToolProviderTests {
         skillMarkdown: String,
         projectOutput: URL
     ) async throws {
+        // Deliberately omit plugins from the task and resolve a real installed tool in-flight.
+        let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
+        let scope = AgentTaskToolScope(defaults: [], allowlist: [releaseSnapshot.pluginID], selectedProjects: [])
+        let live = scope.catalog(installed)
+        let plugin = try XCTUnwrap(live.first(where: { $0.componentKey == releaseSnapshot.componentKey }))
+        let token = AgentTaskToolScope.option(for: plugin, run: "adaptive")
+        XCTAssertNotEqual(token, AgentTaskToolScope.option(for: plugin, run: "other"))
+        XCTAssertTrue(AgentTaskToolScope(defaults: ["other"], allowlist: [], selectedProjects: []).catalog(live).isEmpty)
+        let adaptive = try await service.makeTaskExecutionCapabilityToolProvider(
+            ownerUserID: "alice", runID: "adaptive", conversationID: "conversation-1",
+            projectContext: .init(projectID: "project-1", projectName: "Test", projectRoot: project.path),
+            executionRootURL: project, workspaceScopeID: "workspace-1", builtinCapabilities: [.projectRead],
+            agentCatalog: live, pluginSelectionIDs: []
+        )
+        let calls = [
+            ("capability_search", #"{"query":"test"}"#),
+            ("capability_describe", #"{"plugin_option":"\#(token)","tool_option":"tool_1"}"#),
+            ("agent_skill_activate", #"{"skill_ref":"plugin-skill:\#(token):test-agent-plugin"}"#),
+            ("capability_invoke", #"{"plugin_option":"\#(token)","tool_option":"tool_1","arguments":{"value":"task"}}"#)
+        ]
+        for (name, args) in calls {
+            let response = try await adaptive.execute(.init(id: name, name: name, arguments: args))
+            XCTAssertFalse(response.isError, response.content)
+            if name == "capability_search" { XCTAssertTrue(response.content.contains(token)) }
+            if name == "capability_invoke" { XCTAssertTrue(response.content.contains("original-project-input")) }
+        }
+        await service.cancelAgentPluginTools(runID: "adaptive")
         let taskBroker = try await service.makeTaskExecutionCapabilityToolProvider(
             ownerUserID: "alice",
             runID: "task-run-1",

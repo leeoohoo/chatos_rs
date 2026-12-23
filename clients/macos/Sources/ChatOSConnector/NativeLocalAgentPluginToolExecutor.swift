@@ -7,6 +7,7 @@ actor NativeLocalAgentPluginToolExecutor {
         let ownerUserID: String
         let workspaceScopeID: String
         let conversationID: String
+        let catalog: [NativeInstalledAgentPlugin]?
         let provider: any AgentToolProvider
     }
 
@@ -106,13 +107,24 @@ actor NativeLocalAgentPluginToolExecutor {
         runID: String,
         context: NativeLocalAgentTaskExecutionContext
     ) async throws -> any AgentToolProvider {
+        // Re-evaluate the live member policy and installed releases before using a cached provider.
+        let catalog: [NativeInstalledAgentPlugin]?
+        if let scope = context.toolScope {
+            let installed = try await connector.installedAgentPlugins(ownerUserID: ownerUserID)
+            catalog = scope.catalog(installed).filter { plugin in
+                context.toolAuthorization.requiresExecution || context.toolAuthorization.pluginSelectionIDs.contains(
+                    NativeLocalAgentTaskToolAuthorization.pluginSelectionID(pluginKey: plugin.pluginKey, componentKey: plugin.componentKey)
+                )
+            }
+        } else { catalog = nil }
         if let session = sessions[runID] {
             guard session.ownerUserID == ownerUserID,
                   session.workspaceScopeID == context.workspaceScopeID,
                   session.conversationID == context.conversationID else {
                 throw NativeLocalAgentPlatformToolError.invalidRunContext
             }
-            return session.provider
+            if session.catalog == catalog { return session.provider }
+            await release(runID: runID)
         }
         if let sourceRunID = context.sourceRunID, let projectID = context.projectID,
            context.toolAuthorization.pluginSelectionIDs.contains(
@@ -134,6 +146,7 @@ actor NativeLocalAgentPluginToolExecutor {
             executionRootURL: context.executionRootURL,
             workspaceScopeID: context.workspaceScopeID,
             builtinCapabilities: context.toolAuthorization.brokerBuiltinCapabilities,
+            agentCatalog: catalog,
             pluginSelectionIDs: context.toolAuthorization.pluginSelectionIDs.sorted(),
             pluginReleaseSnapshots: context.toolAuthorization.pluginReleaseSnapshots,
             productSkillBundle: try await skillActivationClient?.skillBundle(
@@ -154,6 +167,7 @@ actor NativeLocalAgentPluginToolExecutor {
             ownerUserID: ownerUserID,
             workspaceScopeID: context.workspaceScopeID,
             conversationID: context.conversationID,
+            catalog: catalog,
             provider: provider
         )
         return provider

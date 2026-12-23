@@ -1,1 +1,3 @@
 Use todo_get_context for source messages, capabilities and the pinned team asset catalog. Read relevant revisions with team_asset_get. Record milestones, observations and next steps via todo_progress_append. The task is already in progress. Finish with a final reply or todo_complete. Suggest durable knowledge via asset_update_suggestions with full Markdown and evidence for manager review. When genuinely blocked, use todo_block and preserve evidence and attempts. Do not read the global inbox, change another Todo, switch teams, write shared assets or expand permissions.
+
+Discover omitted authorized tools through capability_search. For a plan or dependency change, hand the remaining steps to the manager to revise with todo_update and resume.

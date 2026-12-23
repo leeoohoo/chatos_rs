@@ -448,6 +448,8 @@ public struct LocalAgentTodoUpdate: Codable, Sendable, Equatable {
     public let result: String?
     public let executionContract: LocalAgentTodoExecutionContract?
 
+    public let executionPlan: LocalAgentTodoExecutionPlan?
+
     public init(
         title: String? = nil,
         detail: String? = nil,
@@ -455,7 +457,8 @@ public struct LocalAgentTodoUpdate: Codable, Sendable, Equatable {
         status: LocalAgentTodoStatus? = nil,
         blockedReason: String? = nil,
         result: String? = nil,
-        executionContract: LocalAgentTodoExecutionContract? = nil
+        executionContract: LocalAgentTodoExecutionContract? = nil,
+        executionPlan: LocalAgentTodoExecutionPlan? = nil
     ) {
         self.title = title
         self.detail = detail
@@ -464,6 +467,7 @@ public struct LocalAgentTodoUpdate: Codable, Sendable, Equatable {
         self.blockedReason = blockedReason
         self.result = result
         self.executionContract = executionContract
+        self.executionPlan = executionPlan
     }
 }
 

@@ -1,0 +1,81 @@
+import ChatOSCore
+import Foundation
+
+/// Derived from the original message or current Todo delivery, never from model arguments.
+/// An empty restriction list means that the existing agent/member policy has no extra filter.
+struct AgentTaskToolScope: Sendable, Equatable {
+    let defaults: [String]
+    let allowlist: [String]
+    let selectedProjects: [ProjectAgentMessageProject]
+
+    func permits(_ id: String) -> Bool {
+        (defaults.isEmpty || defaults.contains(id)) && (allowlist.isEmpty || allowlist.contains(id))
+    }
+
+    func catalog(_ installed: [NativeInstalledAgentPlugin]) -> [NativeInstalledAgentPlugin] {
+        installed.filter {
+            permits($0.pluginID) && !$0.releaseID.isEmpty && !$0.artifactSHA256.isEmpty &&
+                $0.componentKey != NativeInstalledAgentPlugin.skillsOnlyComponentKey
+        }.sorted { $0.id < $1.id }
+    }
+
+    static func option(for plugin: NativeInstalledAgentPlugin, run: String) -> String {
+        let identity = [run, plugin.pluginID, plugin.pluginKey, plugin.componentKey, plugin.releaseID,
+                        plugin.version, plugin.artifactSHA256].joined(separator: "\u{0}")
+        return "plugin_" + NativePluginManifestLoader.sha256(identity).prefix(24)
+    }
+}
+
+extension PostgresAgentGroupChatStore {
+    func taskToolScope(owner: String, room: String, agent: String,
+                       projects: [ProjectAgentMessageProject] = []) throws -> AgentTaskToolScope {
+        guard let member = try readMember(ownerUserID: owner, roomID: room, agentID: agent),
+              member.status == .active,
+              let profile = try readAgent(ownerUserID: owner, agentID: agent),
+              profile.status == .active else { throw NativeLocalAgentPlatformToolError.capabilityNotSelected }
+        return .init(defaults: profile.draft.defaultPluginIDs, allowlist: member.draft.pluginAllowlist,
+                     selectedProjects: projects)
+    }
+
+    func taskToolScope(run: LocalAgentRunRecord) throws -> AgentTaskToolScope {
+        let denied = NativeLocalAgentPlatformToolError.capabilityNotSelected
+        guard run.profileKey == "task_execution", case let .object(input) = run.input,
+              input["remote_connection_id"] == nil else { throw denied }
+        let owner = run.ownerUserID
+        if case let .object(team)? = input["team_executor_context"] {
+            guard case let .string(id)? = team["delivery_id"],
+                  input["conversation_id"] == .string("agent-team-executor-" + id),
+                  let delivery = try delivery(ownerUserID: owner, deliveryID: id),
+                  delivery.status == .running, delivery.lane == .executor,
+                  let todo = try todoForDelivery(ownerUserID: owner, deliveryID: id),
+                  todo.status == .inProgress, todo.agentID == delivery.targetAgentID,
+                  todo.teamRoomID == delivery.roomID, team["todo_id"] == .string(todo.id),
+                  team["team_id"] == .string(todo.teamRoomID), team["agent_id"] == .string(todo.agentID),
+                  let room = try readRoom(ownerUserID: owner, roomID: todo.teamRoomID),
+                  room.status == .active, team["project_id"] == .string(room.projectID)
+            else { throw denied }
+            return try taskToolScope(owner: owner, room: todo.teamRoomID, agent: todo.agentID)
+        }
+        let prefix = "agent-direct-task-"
+        guard run.ownerEntityType == "task", run.ownerEntityID.hasPrefix(prefix),
+              let request = try directTaskRequest(ownerUserID: owner,
+                graphID: "agent-direct-graph-" + run.ownerEntityID.dropFirst(prefix.count)),
+              request.taskID == run.ownerEntityID, request.source.ownerUserID == owner,
+              let original = request.input, original.allSatisfy({ input[$0.key] == $0.value }),
+              input["project_id"] == request.project.map({ .string($0.id) }),
+              input["agent_direct_room_id"] == .string(request.source.roomID),
+              input["agent_id"] == .string(request.source.agentID),
+              try activeDirectTaskProfile(request) != nil else { throw denied }
+        return try taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID,
+                                 projects: request.source.selectedProjects ?? [])
+    }
+}
+
+extension NativeLocalConnectorService {
+    func taskCatalogSummary(owner: String, scope: AgentTaskToolScope) async -> String {
+        guard let installed = try? await installedAgentPlugins(ownerUserID: owner) else { return "" }
+        let names = scope.catalog(installed).prefix(64).map { String($0.displayName.prefix(80)) }
+        guard !names.isEmpty else { return "" }
+        return "\nAvailable on demand via capability_search (catalog names only): " + names.joined(separator: ", ")
+    }
+}

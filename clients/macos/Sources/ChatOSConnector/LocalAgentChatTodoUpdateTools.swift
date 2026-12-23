@@ -161,6 +161,19 @@ extension LocalAgentChatToolProvider {
         } else {
             executionContract = nil
         }
+        var plan: LocalAgentTodoExecutionPlan?
+        if ["requires_execution", "builtin_capabilities", "plugin_hints"].contains(where: { arguments[$0] != nil }) {
+            guard let member = try await store.listMembers(ownerUserID: context.ownerUserID, roomID: authority.teamRoomID)
+                .first(where: { $0.agentID == existingTodo.agentID && $0.status == .active }),
+                  let profile = try await store.listAgents(ownerUserID: context.ownerUserID, includeArchived: false)
+                .first(where: { $0.id == existingTodo.agentID && $0.status == .active })
+            else { throw AgentGroupChatError.permissionDenied }
+            switch try await resolveTodoPlan(arguments, previous: existingTodo.executionPlan,
+                                             assigneeProfile: profile, assigneeMember: member) {
+            case .resolved(let value): plan = value
+            case .rejected(let error): return error
+            }
+        }
         let todo: LocalAgentTodo
         do {
             todo = try await store.applyManagerTodoUpdate(
@@ -169,7 +182,7 @@ extension LocalAgentChatToolProvider {
                     title: title, detail: detail,
                     priority: try Self.optionalInteger(arguments, key: "priority").map(Int.init),
                     status: status, blockedReason: status == .pending ? "" : nil,
-                    result: nil, executionContract: executionContract
+                    result: nil, executionContract: executionContract, executionPlan: plan
                 ),
                 sources: linkedSources, dependencies: dependencyDrafts, nowUnixMs: timestamp
             )

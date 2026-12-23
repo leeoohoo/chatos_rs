@@ -468,7 +468,7 @@ extension LocalAgentDirectProjectCommunicationTests {
                     tasks.append((selected[index].name, try XCTUnwrap(taskGraph.tasks.first)))
                 }
                 try await realHost.restart(ownerUserID: "alice", credentialEnvironment: [:])
-                let executor = NativeLocalAgentProjectToolExecutor(host: realHost, projects: projects, connector: connector)
+                let executor = NativeLocalAgentProjectToolExecutor(host: realHost, projects: projects, connector: connector, groupChat: service)
                 for (projectName, graphTask) in tasks {
                     var run: LocalAgentRunRecord?
                     for _ in 0..<100 {
@@ -677,7 +677,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             let taskInput = try XCTUnwrap(task["input"] as? [String: Any])
             XCTAssertEqual(taskInput["project_id"] as? String, projectID)
             XCTAssertEqual(taskInput["source_conversation_id"] as? String, "beta-workspace")
-            XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String], ["CodeMaintainerRead"])
+            XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String], ["CodeMaintainerRead", "TerminalController"])
             let graphID = try XCTUnwrap(input["graph_id"] as? String)
             let source = try XCTUnwrap(input["source_entity_id"] as? String)
             task["graph_id"] = graphID

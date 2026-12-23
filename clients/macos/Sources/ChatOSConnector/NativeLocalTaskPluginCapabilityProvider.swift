@@ -42,6 +42,7 @@ extension NativeLocalConnectorService {
         executionRootURL: URL,
         workspaceScopeID: String,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability> = [],
+        agentCatalog: [NativeInstalledAgentPlugin]? = nil,
         pluginSelectionIDs: [String],
         pluginReleaseSnapshots: [String: NativeLocalAgentTaskPluginReleaseSnapshot] = [:],
         productSkillBundle: LocalAgentSkillBundleSnapshot? = nil,
@@ -90,7 +91,9 @@ extension NativeLocalConnectorService {
                 bundle: productSkillBundle
             )
         }
-        let installedPlugins = try await installedAgentPlugins(ownerUserID: ownerUserID)
+        let installedPlugins: [NativeInstalledAgentPlugin]
+        if let agentCatalog { installedPlugins = agentCatalog }
+        else { installedPlugins = try await installedAgentPlugins(ownerUserID: ownerUserID) }
         let installedByKey = Dictionary(
             uniqueKeysWithValues: installedPlugins.map {
                 (NativeLocalAgentTaskToolAuthorization.pluginSelectionID(pluginKey: $0.pluginKey, componentKey: $0.componentKey), $0)
@@ -133,6 +136,14 @@ extension NativeLocalConnectorService {
             }
             pluginSelections.append(.available(plugin))
         }
+        if let agentCatalog {
+            // Discovery adds metadata only. Launch and obtain the runtime lease on first use.
+            let loaded = Set(pluginSelections.compactMap { item -> String? in
+                if case let .available(plugin) = item { return plugin.id }
+                return nil
+            })
+            pluginSelections += agentCatalog.filter { !loaded.contains($0.id) }.map { .available($0) }
+        }
         let selectedPlugins = pluginSelections.compactMap { selection -> NativeInstalledAgentPlugin? in
             guard case let .available(plugin) = selection else { return nil }
             return plugin
@@ -150,6 +161,7 @@ extension NativeLocalConnectorService {
             installedPlugins: selectedPlugins,
             pluginSelections: pluginSelections,
             executionPresentation: .localTaskExecution,
+            liveCatalog: agentCatalog != nil,
             fallbackToSelectedOptions: true,
             invokeBuiltinsThroughBroker: false,
             productSkillBundle: productSkillBundle,

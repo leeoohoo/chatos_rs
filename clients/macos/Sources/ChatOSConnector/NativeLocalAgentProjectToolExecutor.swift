@@ -26,6 +26,8 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
     let remoteConnectionID: String?
     let requirementPlan: NativeMCPCodeWriteAuthoritativePlan?
     let sourceRunID: String?
+    let composeReadRoots: [String]
+    let toolScope: AgentTaskToolScope?
     let directFileScope: DirectTaskFileScope?
 
     init(
@@ -39,6 +41,8 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         remoteConnectionID: String? = nil,
         requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil,
         sourceRunID: String? = nil,
+        composeReadRoots: [String] = [],
+        toolScope: AgentTaskToolScope? = nil,
         directFileScope: DirectTaskFileScope? = nil
     ) {
         self.conversationID = conversationID
@@ -51,6 +55,8 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         self.remoteConnectionID = remoteConnectionID
         self.requirementPlan = requirementPlan
         self.sourceRunID = sourceRunID
+        self.composeReadRoots = composeReadRoots
+        self.toolScope = toolScope
         self.directFileScope = directFileScope
     }
 
@@ -240,67 +246,6 @@ struct NativeLocalAgentTaskToolAuthorization: Sendable {
     }
 }
 
-struct NativeLocalAgentTaskPluginReleaseSnapshot: Sendable, Equatable {
-    let pluginKey: String
-    let componentKey: String
-    let pluginID: String
-    let releaseID: String
-    let version: String
-    let artifactSHA256: String
-    let allowsParallelTaskExecution: Bool
-
-    init(
-        pluginKey: String,
-        componentKey: String,
-        pluginID: String,
-        releaseID: String,
-        version: String,
-        artifactSHA256: String,
-        allowsParallelTaskExecution: Bool = false
-    ) {
-        self.pluginKey = pluginKey
-        self.componentKey = componentKey
-        self.pluginID = pluginID
-        self.releaseID = releaseID
-        self.version = version
-        self.artifactSHA256 = artifactSHA256
-        self.allowsParallelTaskExecution = allowsParallelTaskExecution
-    }
-
-    init(jsonValue: LocalAgentJSONValue) throws {
-        guard case let .object(values) = jsonValue,
-              case let .string(pluginKey)? = values["plugin_key"],
-              case let .string(componentKey)? = values["component_key"],
-              case let .string(pluginID)? = values["plugin_id"],
-              case let .string(releaseID)? = values["release_id"],
-              case let .string(version)? = values["version"],
-              case let .string(artifactSHA256)? = values["artifact_sha256"],
-              !pluginKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !componentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !releaseID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !artifactSHA256.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw NativeLocalAgentPlatformToolError.invalidRunContext
-        }
-        let allowsParallelTaskExecution: Bool
-        switch values["allows_parallel_task_execution"] {
-        case .some(.bool(let value)): allowsParallelTaskExecution = value
-        case nil: allowsParallelTaskExecution = false
-        default: throw NativeLocalAgentPlatformToolError.invalidRunContext
-        }
-        self.init(
-            pluginKey: pluginKey,
-            componentKey: componentKey,
-            pluginID: pluginID,
-            releaseID: releaseID,
-            version: version,
-            artifactSHA256: artifactSHA256,
-            allowsParallelTaskExecution: allowsParallelTaskExecution
-        )
-    }
-}
-
 struct NativeLocalAgentProjectContextResolver: Sendable {
     private let runtime: NativeLocalAgentRuntimeClient
     private let conversations: NativeLocalAgentConversationClient
@@ -345,6 +290,11 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         } catch NativeLocalAgentPlatformToolError.invalidRunContext {
             throw NativeLocalAgentPlatformToolError.invalidTaskToolOptions
         }
+        var toolScope: AgentTaskToolScope?
+        if input["agent_direct_room_id"] != nil || input["team_executor_context"] != nil {
+            guard let groupChat else { throw NativeLocalAgentPlatformToolError.capabilityNotSelected }
+            toolScope = try await groupChat.store().taskToolScope(run: run)
+        }
         var directFileScope: DirectTaskFileScope?
         if let binding = detail.conversation.resource, binding.isDirectRoom {
             guard let groupChat, await connector.state.user?.id == ownerUserID,
@@ -386,7 +336,7 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
                 toolAuthorization: authorization,
                 remoteConnectionID: Self.string("remote_connection_id", in: input),
                 requirementPlan: requirementPlan,
-                directFileScope: directFileScope
+                toolScope: toolScope, directFileScope: directFileScope
             )
         }
         let projectID: String
@@ -408,6 +358,14 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             throw NativeLocalAgentPlatformToolError.projectUnavailable
         }
         let resolvedPath = try await connector.resolveProjectPath(projectRoot)
+        var readRoots: [String] = []
+        for peer in toolScope?.selectedProjects ?? [] where peer.id != projectID {
+            if let peerContext = try? await projects.pluginContext(ownerUserID: ownerUserID, projectID: peer.id),
+               let root = peerContext.projectRoot, peerContext.projectID == peer.id,
+               let resolved = try? await connector.resolveProjectPath(root) {
+                readRoots.append(resolved.absoluteURL.path)
+            }
+        }
         return .init(
             conversationID: conversationID,
             projectID: projectID,
@@ -418,8 +376,8 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             toolAuthorization: authorization,
             remoteConnectionID: Self.string("remote_connection_id", in: input),
             requirementPlan: requirementPlan,
-            sourceRunID: Self.string("source_run_id", in: input),
-            directFileScope: directFileScope
+            sourceRunID: Self.string("source_run_id", in: input), composeReadRoots: readRoots,
+            toolScope: toolScope, directFileScope: directFileScope
         )
     }
 
@@ -539,7 +497,9 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 ownerUserID: ownerUserID,
                 runID: invocation.runID
             )
-            guard context.toolAuthorization.allows(invocation.toolName) else {
+            guard context.toolAuthorization.allows(invocation.toolName)
+                    || (context.toolScope != nil && context.toolAuthorization.requiresExecution
+                        && NativeAgentCapabilityBrokerToolCatalog.toolNames.contains(invocation.toolName)) else {
                 throw NativeLocalAgentPlatformToolError.capabilityNotSelected
             }
         } catch is CancellationError {
@@ -730,7 +690,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             ownerRunID: invocation.runID,
             readOnlyProject: context.projectID != nil && !context.toolAuthorization.allowsProjectWrite,
             restrictToWorkspace: context.directFileScope == .workspace,
-            projectDocker: context.projectID != nil,
+            projectDocker: context.projectID != nil, composeReadRoots: context.composeReadRoots,
             purpose: purpose
         )
     }

@@ -26,16 +26,19 @@ public actor NativeLocalAgentTeamExecutor {
   private let conversations: NativeLocalAgentConversationClient
   private let runtime: NativeLocalAgentRuntimeClient
   private let platformToolWorker: NativeLocalAgentPlatformToolWorker?
+  private let connector: NativeLocalConnectorService?
   private let groupChatService: NativeAgentGroupChatService
   private var configuration: Configuration?
 
   public init(
     host: any LocalAgentHostClientServicing,
     groupChatService: NativeAgentGroupChatService,
+    connector: NativeLocalConnectorService? = nil,
     platformToolWorker: NativeLocalAgentPlatformToolWorker? = nil
   ) {
     conversations = .init(host: host)
     runtime = .init(host: host)
+    self.connector = connector
     self.groupChatService = groupChatService
     self.platformToolWorker = platformToolWorker
   }
@@ -124,7 +127,12 @@ public actor NativeLocalAgentTeamExecutor {
         delivery: delivery,
         todo: todo
       )
-      let message = Self.initialPrompt(todo: todo, groupRun: groupRun)
+      var message = Self.initialPrompt(todo: todo, groupRun: groupRun)
+      if let connector, todo.executionPlan.requiresExecution {
+        let scope = AgentTaskToolScope(defaults: profile.draft.defaultPluginIDs,
+          allowlist: member.draft.pluginAllowlist, selectedProjects: [])
+        message += await connector.taskCatalogSummary(owner: room.ownerUserID, scope: scope)
+      }
       let mutation = try await conversations.startTurn(.init(
         ownerUserID: room.ownerUserID,
         conversationID: conversationID,
@@ -370,6 +378,8 @@ public actor NativeLocalAgentTeamExecutor {
     delivery: ProjectAgentDelivery,
     todo: LocalAgentTodo
   ) throws -> LocalAgentJSONValue {
+    var capabilities = todo.executionPlan.builtinCapabilities
+    if todo.executionPlan.requiresExecution, !capabilities.contains(.terminal) { capabilities.append(.terminal) }
     let plugins = try todo.executionPlan.plugins.map { plugin -> LocalAgentJSONValue in
       guard !plugin.pluginKey.isEmpty,
         !plugin.releaseID.isEmpty,
@@ -421,7 +431,7 @@ public actor NativeLocalAgentTeamExecutor {
         "execution_plan": .object([
           "requires_execution": .bool(todo.executionPlan.requiresExecution),
           "builtin_capabilities": .array(
-            todo.executionPlan.builtinCapabilities.map { .string($0.rawValue) }
+            capabilities.map { .string($0.rawValue) }
           ),
           "plugins": .array(plugins),
         ]),

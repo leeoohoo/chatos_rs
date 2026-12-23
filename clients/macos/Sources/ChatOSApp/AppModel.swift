@@ -251,7 +251,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             localAgentPlatformToolWorker = worker
             localAgentTeamExecutor = NativeLocalAgentTeamExecutor(
                 host: localAgentHost,
-                groupChatService: agentGroupChatService,
+                groupChatService: agentGroupChatService, connector: localConnectorService,
                 platformToolWorker: worker
             )
             localAgentConversationService = NativeLocalAgentConversationService(
@@ -333,7 +333,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             projectConversationService.map { conversations in
                 NativeLocalAgentDirectProjectTasks(
                     host: host, conversations: conversations, projects: localProjectsService,
-                    groupChat: agentGroupChatService, wakeWorker: { await localAgentPlatformToolWorker?.wake() }
+                    groupChat: agentGroupChatService, connector: localConnectorService, wakeWorker: { await localAgentPlatformToolWorker?.wake() }
                 )
             }
         }
