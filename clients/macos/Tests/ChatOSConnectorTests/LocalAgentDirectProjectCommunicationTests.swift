@@ -237,7 +237,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         let service = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("relay.db"))
         let store = try await service.store()
         let profile = try await store.createAgent(
-            ownerUserID: "alice", draft: .init(name: "Tester", rolePrompt: "Inspect", modelConfigID: "model")
+            ownerUserID: "alice", draft: .init(name: "Tester", rolePrompt: "Inspect", modelConfigID: "model",
+                                               permissionIDs: [LocalAgentPermission.computerFileReadWrite])
         )
         let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: profile.id)
         let posted = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
@@ -444,7 +445,12 @@ extension LocalAgentDirectProjectCommunicationTests {
                         if run != nil { break }
                         try await Task.sleep(for: .milliseconds(50))
                     }
-                    try await verifyPrivateTaskTools(runID: XCTUnwrap(run).runID, projectName: projectName, executor: executor)
+                    let runID = try XCTUnwrap(run).runID
+                    let scope = try await NativeLocalAgentProjectContextResolver(
+                        host: realHost, projects: projects, connector: connector, groupChat: service
+                    ).resolve(ownerUserID: "alice", runID: runID)
+                    XCTAssertEqual(scope.directFileScope, .workspace)
+                    try await verifyPrivateTaskTools(runID: runID, projectName: projectName, executor: executor)
                 }
                 await realHost.stop()
             } catch {

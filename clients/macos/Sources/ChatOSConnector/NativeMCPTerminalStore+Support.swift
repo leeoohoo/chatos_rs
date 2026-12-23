@@ -134,6 +134,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
     let cwd: URL
     let projectRoot: URL
     let ownerRunID: String?
+    let restrictedToWorkspace: Bool
     let process: Process
     let input: FileHandle
     let output: Pipe
@@ -171,6 +172,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
         cwd: URL,
         projectRoot: URL,
         ownerRunID: String?,
+        restrictedToWorkspace: Bool,
         process: Process,
         input: FileHandle,
         output: Pipe,
@@ -193,6 +195,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
         self.cwd = cwd
         self.projectRoot = projectRoot
         self.ownerRunID = ownerRunID
+        self.restrictedToWorkspace = restrictedToWorkspace
         self.process = process
         self.input = input
         self.output = output

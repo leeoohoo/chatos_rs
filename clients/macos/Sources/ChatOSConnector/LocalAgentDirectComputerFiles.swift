@@ -67,7 +67,7 @@ struct LocalAgentDirectComputerFiles: AgentToolProvider {
         guard context.selectedProjects?.isEmpty == true,
               await connector.state.user?.id == context.ownerUserID,
               let grants = try await store.directMessageGrants(context) else { return false }
-        return grants.contains(LocalAgentPermission.computerFileRead)
+        return grants.contains(LocalAgentPermission.computerFileReadWrite)
     }
 
     func definitions() async throws -> [AgentToolDefinition] {

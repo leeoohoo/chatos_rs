@@ -19,7 +19,7 @@ struct AgentProfileEditorSheet: View {
     @State private var thinkingLevel: String
     @State private var canManageStaff: Bool
     @State private var canAccessLocalProjects: Bool
-    @State private var canReadComputerFiles: Bool
+    @State private var canReadWriteComputerFiles: Bool
     @State private var canReadNotes: Bool
     @State private var canWriteNotes: Bool
     @State private var heartbeatEnabled: Bool
@@ -55,7 +55,7 @@ struct AgentProfileEditorSheet: View {
             LocalAgentPermission.canAccessLocalProjects($0.draft.permissionIDs)
         } ?? false)
         let grants = profile?.draft.permissionIDs ?? []
-        _canReadComputerFiles = State(initialValue: grants.contains(LocalAgentPermission.computerFileRead))
+        _canReadWriteComputerFiles = State(initialValue: grants.contains(LocalAgentPermission.computerFileReadWrite))
         _canReadNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteRead))
         _canWriteNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteWrite))
         _heartbeatEnabled = State(initialValue: profile?.draft.heartbeatEnabled ?? false)
@@ -135,53 +135,17 @@ struct AgentProfileEditorSheet: View {
                             .lineLimit(5...10)
                             .textFieldStyle(.roundedBorder)
                     }
-                    Toggle(isOn: $canManageStaff) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("允许招募和解雇成员")
-                                .font(.subheadline.weight(.medium))
-                            Text("授权后，Agent 可直接创建、邀请、移出和归档其他 Agent，无需再次确认。归档会取消未完成的任务，并将该 Agent 移出所有团队。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $canAccessLocalProjects) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("允许查看项目并创建团队")
-                                .font(.subheadline.weight(.medium))
-                            Text("授权后，Agent 可直接查看项目列表、为已有项目建群，或新建、导入项目并建群，无需再次确认。私聊选中项目后，仅能查看所选项目并为其建群。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $canReadComputerFiles) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("允许私聊读取整台电脑的文件")
-                                .font(.subheadline.weight(.medium))
-                            Text("未关联项目时，文件工具可浏览本机和外接硬盘、查找文件并读取文本。选中项目后仅查所选项目。读取结果会发送给所选模型，访问范围受 macOS 权限限制。此开关只控制文件查询，终端命令遵循现有的命令审批设置。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    Toggle("允许招募和解雇成员", isOn: $canManageStaff)
+                    Toggle("允许查看项目并创建团队", isOn: $canAccessLocalProjects)
+                    Toggle("允许读写整台电脑的文件", isOn: $canReadWriteComputerFiles)
                     Toggle("允许私聊读取记事本", isOn: $canReadNotes)
                         .onChange(of: canReadNotes) { _, enabled in
                             if !enabled { canWriteNotes = false }
                         }
                     Toggle("允许私聊新建和修改笔记", isOn: $canWriteNotes)
                         .disabled(!canReadNotes)
-                    Text("仅供此 Agent 在你发起的私聊中按要求使用。相关笔记会发送给所选模型。不能删除笔记。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     Divider()
-                    Toggle(isOn: $heartbeatEnabled) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("主动巡检")
-                                .font(.subheadline.weight(.medium))
-                            Text("按周期唤醒这个 Agent，依次检查它加入的全部团队和私聊；无事时不会发送消息。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    Toggle("主动巡检", isOn: $heartbeatEnabled)
                     if heartbeatEnabled {
                         editorField("巡检周期") {
                             Picker("", selection: $heartbeatIntervalSeconds) {
@@ -203,9 +167,6 @@ struct AgentProfileEditorSheet: View {
                             .lineLimit(3...6)
                             .textFieldStyle(.roundedBorder)
                         }
-                        Text("主动巡检会产生模型调用；通讯与任务执行分离，同一 Agent 的同类运行仍会串行。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -225,7 +186,7 @@ struct AgentProfileEditorSheet: View {
                             thinkingLevel: thinkingLevel,
                             canManageStaff: canManageStaff,
                             canAccessLocalProjects: canAccessLocalProjects,
-                            canReadComputerFiles: canReadComputerFiles,
+                            canReadWriteComputerFiles: canReadWriteComputerFiles,
                             canReadNotes: canReadNotes,
                             canWriteNotes: canWriteNotes,
                             heartbeatEnabled: heartbeatEnabled,

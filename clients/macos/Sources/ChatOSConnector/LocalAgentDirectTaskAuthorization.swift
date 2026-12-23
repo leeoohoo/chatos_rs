@@ -30,24 +30,28 @@ extension LocalAgentDirectTaskRequest {
     }
 }
 
+enum DirectTaskFileScope: Sendable { case workspace, computer }
+
 extension PostgresAgentGroupChatStore {
     // A background task can outlive the manager delivery. Validate its durable
     // receipt, originating human message and current room membership.
-    func hasActiveDirectTaskSource(_ request: LocalAgentDirectTaskRequest) throws -> Bool {
+    func activeDirectTaskProfile(_ request: LocalAgentDirectTaskRequest) throws -> LocalAgentProfile? {
         let source = request.source
-        guard request.matchesSelection, request.project == nil, source.lane == .manager else { return false }
+        guard request.matchesSelection, request.project == nil, source.lane == .manager else { return nil }
         do {
-            _ = try activeDirectProfile(owner: source.ownerUserID, room: source.roomID, agent: source.agentID)
+            let profile = try activeDirectProfile(owner: source.ownerUserID, room: source.roomID, agent: source.agentID)
             guard let trigger = try message(ownerUserID: source.ownerUserID, roomID: source.roomID,
-                                            messageID: source.triggerMessageID) else { return false }
-            return trigger.senderKind == .human && trigger.senderID == source.ownerUserID
-                && trigger.selectedProjects == [] && request.input?["source_user_message"] == .string(trigger.content)
+                                            messageID: source.triggerMessageID),
+                  trigger.senderKind == .human, trigger.senderID == source.ownerUserID,
+                  trigger.selectedProjects == [], request.input?["source_user_message"] == .string(trigger.content)
+            else { return nil }
+            return profile
         } catch AgentGroupChatError.permissionDenied, AgentGroupChatError.notFound {
-            return false
+            return nil
         }
     }
 
-    func matchesDirectTaskSource(_ run: LocalAgentRunRecord, binding: LocalAgentConversationResourceBinding) throws -> Bool {
+    func directTaskFileScope(_ run: LocalAgentRunRecord, binding: LocalAgentConversationResourceBinding) throws -> DirectTaskFileScope? {
         let prefix = "agent-direct-task-"
         guard run.ownerEntityType == "task", run.profileKey == "task_execution", run.ownerEntityID.hasPrefix(prefix),
               case let .object(input) = run.input, input["project_id"] == nil,
@@ -61,7 +65,9 @@ extension PostgresAgentGroupChatStore {
               let submitted = request.input,
               // Host may add task_graph_context but must preserve the submitted fields.
               submitted.allSatisfy({ input[$0.key] == $0.value }),
-              input["remote_connection_id"] == nil else { return false }
-        return try hasActiveDirectTaskSource(request)
+              input["remote_connection_id"] == nil, let profile = try activeDirectTaskProfile(request) else { return nil }
+        // Recheck on every invocation. A later grant cannot widen an older task.
+        return request.computerFileReadWrite == true &&
+            profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) ? .computer : .workspace
     }
 }

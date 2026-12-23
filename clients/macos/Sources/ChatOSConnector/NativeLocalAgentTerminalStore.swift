@@ -16,6 +16,7 @@ actor NativeLocalAgentTerminalStore {
         timeoutMilliseconds: Int? = nil,
         ownerRunID: String,
         readOnlyProject: Bool = false,
+        restrictToWorkspace: Bool = false,
         purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let result: NativeJSONValue
@@ -28,6 +29,7 @@ actor NativeLocalAgentTerminalStore {
                 timeoutMilliseconds: timeoutMilliseconds,
                 ownerRunID: ownerRunID,
                 readOnlyProject: readOnlyProject,
+                restrictToWorkspace: restrictToWorkspace,
                 purpose: purpose
             )
         } catch let error as NativeMCPTerminalError where error.isKnownPreEffectFailure {
@@ -46,7 +48,8 @@ actor NativeLocalAgentTerminalStore {
         name: String,
         arguments: [String: NativeJSONValue],
         projectRoot: URL,
-        ownerRunID: String
+        ownerRunID: String,
+        restrictToWorkspace: Bool = false
     ) async throws -> NativeJSONValue {
         do {
             return try await terminal.call(
@@ -54,7 +57,8 @@ actor NativeLocalAgentTerminalStore {
                 arguments: arguments,
                 projectRoot: projectRoot,
                 ownerRunID: ownerRunID,
-                allowsTaskInspection: true
+                allowsTaskInspection: true,
+                restrictToWorkspace: restrictToWorkspace
             )
         } catch let error as NativeMCPTerminalError where error.isKnownPreEffectFailure {
             throw NativeLocalAgentPlatformToolError.projectToolRejected(

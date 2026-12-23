@@ -52,6 +52,59 @@ struct NativeMCPTerminalStoreTests {
         #expect(!FileManager.default.fileExists(atPath: outside.path))
     }
 
+    @Test(arguments: [true, false])
+    func privateProjectShellEnforcesSelectedDirectory(readOnly: Bool) async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let project = fixture.root.appendingPathComponent("selected project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let outside = fixture.root.appendingPathComponent("outside")
+        try "secret".write(to: outside, atomically: true, encoding: .utf8)
+        let inside = project.appendingPathComponent("inside")
+        try "initial".write(to: inside, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("link"), withDestinationURL: outside)
+        let result = try await NativeMCPTerminalStore().execute(
+            command: """
+            ls . >/dev/null || exit 40
+            ls .. && exit 41
+            cat ../outside && exit 42
+            cat link && exit 43
+            (printf modified > link) && exit 44
+            (printf modified > \(shellQuote(outside.path))) && exit 45
+            rm ../outside && exit 46
+            (printf edited > inside)
+            cat inside
+            """,
+            cwd: project, projectRoot: project, background: false,
+            readOnlyProject: readOnly, restrictToWorkspace: true
+        )
+        #expect(try result.bool("success"))
+        #expect(try result.string("stdout") == (readOnly ? "initial" : "edited"))
+        #expect(try String(contentsOf: outside, encoding: .utf8) == "secret")
+    }
+
+    @Test
+    func revocationBlocksInputToPreviousUnrestrictedProcess() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let result = try await store.execute(
+            command: "read -r reply && printf accepted > received",
+            cwd: fixture.root, projectRoot: fixture.root, background: true, ownerRunID: "run"
+        )
+        let id = try result.string("terminal_id")
+        do {
+            _ = try await store.call(
+                name: "process_write",
+                arguments: ["terminal_id": .string(id), "data": .string("next"), "submit": .bool(true)],
+                projectRoot: fixture.root, ownerRunID: "run", restrictToWorkspace: true
+            )
+            Issue.record("Revoked shell accepted input")
+        } catch NativeMCPTerminalError.processNotFound {}
+        _ = await store.cancel(ownerRunID: "run")
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("received").path))
+    }
+
     @Test
     func backgroundProcessCanBePolledAndWaited() async throws {
         let fixture = try TerminalFixture()

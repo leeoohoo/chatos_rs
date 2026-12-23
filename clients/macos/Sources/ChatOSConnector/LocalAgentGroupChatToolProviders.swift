@@ -41,7 +41,7 @@ extension LocalAgentGroupChatScheduler {
                     }
                 ))
                 if selection.isEmpty,
-                   profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead) {
+                   profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) {
                     providers.append(LocalAgentDirectComputerFiles(
                         context: runContext, store: store, connector: localConnectorService, productSkills: productSkillSession
                     ))

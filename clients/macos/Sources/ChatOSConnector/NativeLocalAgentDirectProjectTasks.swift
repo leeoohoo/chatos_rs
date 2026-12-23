@@ -7,6 +7,8 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let graphID: String
     let source: LocalAgentChatRunContext
     let project: ProjectAgentMessageProject?
+    // Only the app can record this ceiling. Missing on earlier receipts means workspace only.
+    let computerFileReadWrite: Bool?
     let signature: String
     let command: LocalAgentJSONValue
 }
@@ -209,13 +211,17 @@ public actor NativeLocalAgentDirectProjectTasks {
         }
         var kinds = Set(capabilities.compactMap { supported[$0] })
         let conversationID: String
+        let computerFileReadWrite: Bool
         if let project {
+            computerFileReadWrite = false
             kinds.insert("CodeMaintainerRead")
             let projectContext = try await projectService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
             conversationID = try await conversations.ensureBoundProject(
                 ownerUserID: context.ownerUserID, projectID: project.id, name: projectContext.projectName ?? project.name
             )
         } else {
+            let grants = try await store.directMessageGrants(context)
+            computerFileReadWrite = grants?.contains(LocalAgentPermission.computerFileReadWrite) == true
             conversationID = try await conversations.ensureBoundConversation(
                 ownerUserID: context.ownerUserID, binding: .directRoom(context.roomID), name: "Agent"
             )
@@ -234,9 +240,15 @@ public actor NativeLocalAgentDirectProjectTasks {
             "plugin_release_snapshots": .array([]),
         ])
         let language = ChatOSLanguage.promptLanguage(for: context.ownerUserID)
+        var instructions = AgentWorkPrompt.directTask.text(language)
+        if project == nil {
+            instructions += "\n" + (computerFileReadWrite
+                ? (language == .english ? "Read and write files on local and external drives as requested." : "已开启整机读写，可按要求读写本机和外接硬盘文件。")
+                : (language == .english ? "File operations are limited to this conversation workspace." : "文件操作仅限当前私聊工作目录。"))
+        }
         var input: [String: LocalAgentJSONValue] = [
             "objective": .string(objective),
-            "prompt": .string(AgentWorkPrompt.directTask.text(language) + "\n\n" + objective),
+            "prompt": .string(instructions + "\n\n" + objective),
             "description": .string(objective),
             "prompt_language": .string(language.rawValue),
             "source_user_message": .string(trigger.content),
@@ -266,7 +278,8 @@ public actor NativeLocalAgentDirectProjectTasks {
             ])]),
         ])
         let request = LocalAgentDirectTaskRequest(
-            graphID: graphID, source: context, project: project, signature: signature, command: command
+            graphID: graphID, source: context, project: project, computerFileReadWrite: computerFileReadWrite,
+            signature: signature, command: command
         )
         try await store.saveDirectTaskRequest(request)
         guard let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID),
@@ -372,7 +385,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         } catch NativeLocalAgentHostError.hostError("not_found", _, _) where createIfMissing {
             if request.project == nil {
                 let store = try await groupChat.store()
-                guard try await store.hasActiveDirectTaskSource(request) else {
+                guard try await store.activeDirectTaskProfile(request) != nil else {
                     throw AgentGroupChatError.permissionDenied
                 }
             }

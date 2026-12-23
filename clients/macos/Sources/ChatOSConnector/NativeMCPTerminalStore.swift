@@ -47,6 +47,7 @@ actor NativeMCPTerminalStore {
         timeoutMilliseconds: Int? = nil,
         ownerRunID: String? = nil,
         readOnlyProject: Bool = false,
+        restrictToWorkspace: Bool = false,
         purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let id = UUID().uuidString
@@ -56,10 +57,9 @@ actor NativeMCPTerminalStore {
         let error = Pipe()
         var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
         let scratchDirectory: URL?
-        if readOnlyProject {
-            let launch = try Self.readOnlySandboxLaunch(
-                command: command,
-                projectRoot: projectRoot
+        if readOnlyProject || restrictToWorkspace {
+            let launch = try NativeTerminalSandbox.launch(
+                command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: restrictToWorkspace
             )
             process.executableURL = launch.executableURL
             process.arguments = launch.arguments
@@ -67,8 +67,14 @@ actor NativeMCPTerminalStore {
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 environment[name] = launch.scratchDirectory.path
             }
-            // Git status and similar readers can otherwise try to refresh the index.
-            environment["GIT_OPTIONAL_LOCKS"] = "0"
+            if restrictToWorkspace {
+                // The /usr/bin developer tool shims need access to the user's Xcode settings.
+                let tools = "/Applications/Xcode.app/Contents/Developer/usr/bin:/Library/Developer/CommandLineTools/usr/bin"
+                environment["PATH"] = tools + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+                environment["HOME"] = launch.scratchDirectory.path
+                environment["ZDOTDIR"] = launch.scratchDirectory.path
+            }
+            if readOnlyProject { environment["GIT_OPTIONAL_LOCKS"] = "0" }
         } else {
             process.executableURL = URL(fileURLWithPath: "/bin/zsh")
             process.arguments = ["-lc", command]
@@ -91,6 +97,7 @@ actor NativeMCPTerminalStore {
             cwd: cwd,
             projectRoot: projectRoot.standardizedFileURL.resolvingSymlinksInPath(),
             ownerRunID: ownerRunID,
+            restrictedToWorkspace: restrictToWorkspace,
             process: process,
             input: input.fileHandleForWriting,
             output: output,
@@ -218,46 +225,6 @@ actor NativeMCPTerminalStore {
         return environment.filter { !gitLocationKeys.contains($0.key) }
     }
 
-    private static func readOnlySandboxLaunch(
-        command: String,
-        projectRoot: URL
-    ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL) {
-        let executable = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw NativeMCPTerminalError.invalidArguments("当前 macOS 无法提供只读项目隔离")
-        }
-        let project = NativePluginSandboxProfile.canonicalPath(projectRoot.path)
-        guard project != "/" else {
-            throw NativeMCPTerminalError.invalidArguments("只读项目隔离目录无效")
-        }
-        let temporaryRoot = NativePluginSandboxProfile.canonicalPath(FileManager.default.temporaryDirectory.path)
-        guard temporaryRoot != project, !temporaryRoot.hasPrefix(project + "/") else {
-            throw NativeMCPTerminalError.invalidArguments("只读项目不能包含终端临时目录")
-        }
-        let scratch = URL(fileURLWithPath: temporaryRoot, isDirectory: true)
-            .appendingPathComponent("chatos-terminal-\(UUID().uuidString.lowercased())", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(
-                at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
-            )
-        } catch {
-            throw NativeMCPTerminalError.invalidArguments("无法创建只读终端的临时目录")
-        }
-        let profile = """
-        (version 1)
-        (allow default)
-        (deny file-write*)
-        (allow file-write* (subpath "\(sandboxPath(scratch.path))") (literal "/dev/null"))
-        (deny file-write* (subpath "\(sandboxPath(project))"))
-        """
-        return (executable, ["-p", profile, "/bin/zsh", "-lc", command], scratch)
-    }
-
-    private static func sandboxPath(_ path: String) -> String {
-        path.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-    }
-
     private static func removeScratchDirectory(_ directory: URL?) {
         guard let directory else { return }
         DispatchQueue.global(qos: .utility).async {
@@ -270,13 +237,21 @@ actor NativeMCPTerminalStore {
         arguments: [String: NativeJSONValue],
         projectRoot: URL,
         ownerRunID: String? = nil,
-        allowsTaskInspection: Bool = false
+        allowsTaskInspection: Bool = false,
+        restrictToWorkspace: Bool = false
     ) async throws -> NativeJSONValue {
         try validateOwnership(
             name: name,
             arguments: arguments,
             ownerRunID: ownerRunID
         )
+        // A shell started before revocation cannot safely receive further input.
+        if restrictToWorkspace, let ownerRunID,
+           let id = arguments.terminalString("terminal_id")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let process = processes[id], process.ownerRunID == ownerRunID, !process.restrictedToWorkspace {
+            cancelProcess(id: id, reason: "file access revoked")
+            throw NativeMCPTerminalError.processNotFound
+        }
         switch name {
         case "get_recent_logs":
             return recentLogs(

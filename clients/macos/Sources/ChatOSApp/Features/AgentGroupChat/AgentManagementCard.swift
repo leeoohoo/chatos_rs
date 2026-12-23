@@ -17,7 +17,7 @@ struct AgentProfileDetails: View, Equatable {
 
     var body: some View {
         let canManageStaff = LocalAgentPermission.canManageStaff(agent.draft.permissionIDs)
-        let canReadComputerFiles = agent.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead)
+        let canReadWriteComputerFiles = agent.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite)
         let canAccessLocalProjects = LocalAgentPermission.canAccessLocalProjects(
             agent.draft.permissionIDs
         )
@@ -103,7 +103,7 @@ struct AgentProfileDetails: View, Equatable {
                         .textSelection(.enabled)
                 }
             }
-            if canManageStaff || canAccessLocalProjects || canReadComputerFiles {
+            if canManageStaff || canAccessLocalProjects || canReadWriteComputerFiles {
                 HStack(spacing: 6) {
                     if canManageStaff {
                         Label("人员管理", systemImage: "person.2.badge.gearshape")
@@ -111,8 +111,8 @@ struct AgentProfileDetails: View, Equatable {
                     if canAccessLocalProjects {
                         Label("项目与团队", systemImage: "folder.badge.gearshape")
                     }
-                    if canReadComputerFiles {
-                        Label("整机文件查询", systemImage: "externaldrive")
+                    if canReadWriteComputerFiles {
+                        Label("整机读写", systemImage: "externaldrive")
                     }
                 }
                 .font(.caption2)

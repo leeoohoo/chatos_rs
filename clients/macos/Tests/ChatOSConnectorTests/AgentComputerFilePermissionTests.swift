@@ -48,7 +48,7 @@ extension PostgresAgentGroupChatStoreTests {
             agentGroupChatService: service, localProjectsService: projects, localConnectorService: local,
             notepadService: .init(host: nil), directProjectTasks: nil
         )
-        let permission = LocalAgentPermission.computerFileRead
+        let permission = LocalAgentPermission.computerFileReadWrite
         func draft(_ enabled: Bool) -> LocalAgentProfileDraft {
             .init(name: "Coordinator", rolePrompt: "Help", modelConfigID: "model",
                   defaultSkillIDs: [permission], permissionIDs: enabled ? [permission] : [])

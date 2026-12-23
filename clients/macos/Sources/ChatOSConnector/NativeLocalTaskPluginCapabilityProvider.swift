@@ -168,16 +168,20 @@ extension NativeLocalConnectorService {
         }
         let ownerScope = NativePluginManifestLoader.sha256(ownerUserID)
         let conversationScope = NativePluginManifestLoader.sha256(conversationID)
-        let root = configuration.stateURL
-            .deletingLastPathComponent()
+        let base = configuration.stateURL.deletingLastPathComponent()
+        let root = URL(fileURLWithPath: NativePluginSandboxProfile.canonicalPath(base.path), isDirectory: true)
             .appendingPathComponent("LocalAgent/ConversationWorkspaces", isDirectory: true)
             .appendingPathComponent(ownerScope, isDirectory: true)
             .appendingPathComponent(conversationScope, isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: root,
-            withIntermediateDirectories: true
-        )
-        return root.standardizedFileURL
+        // A pre-existing symlink must never turn a private workspace into another directory.
+        guard NativePluginSandboxProfile.canonicalPath(root.path) == root.path else {
+            throw NativePluginRuntimeError.invalidRequest("任务工作目录无效")
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        guard NativePluginSandboxProfile.canonicalPath(root.path) == root.path else {
+            throw NativePluginRuntimeError.invalidRequest("任务工作目录无效")
+        }
+        return root
     }
 }
 

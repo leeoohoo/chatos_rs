@@ -6,7 +6,7 @@ public enum LocalAgentPermission {
     public static let staffTerminate = "agent.staff.terminate"
     public static let privateNoteRead = "private.notepad.read"
     public static let privateNoteWrite = "private.notepad.write"
-    public static let computerFileRead = "private.computer-files.read"
+    public static let computerFileReadWrite = "private.computer-files.read-write"
     public static let localProjectList = "local.project.list"
 
     /// Profiles created by the first 3.0.3 preview used this role-like capability. Keep it only
@@ -40,7 +40,7 @@ public enum LocalAgentPermission {
         preserving permissions: [String],
         canManageStaff: Bool,
         canAccessLocalProjects: Bool = false,
-        canReadComputerFiles: Bool? = nil,
+        canReadWriteComputerFiles: Bool? = nil,
         canReadNotes: Bool? = nil,
         canWriteNotes: Bool? = nil
     ) -> [String] {
@@ -54,9 +54,11 @@ public enum LocalAgentPermission {
             values.insert(staffTerminate)
         }
         if canAccessLocalProjects { values.insert(localProjectList) }
-        if let canReadComputerFiles {
-            values.remove(computerFileRead)
-            if canReadComputerFiles { values.insert(computerFileRead) }
+        if let canReadWriteComputerFiles {
+            // A previous read-only grant must not silently acquire write access.
+            values.remove("private.computer-files.read")
+            values.remove(computerFileReadWrite)
+            if canReadWriteComputerFiles { values.insert(computerFileReadWrite) }
         }
         if let canReadNotes {
             values.remove(privateNoteRead)

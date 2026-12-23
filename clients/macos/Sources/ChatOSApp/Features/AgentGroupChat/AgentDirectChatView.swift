@@ -404,10 +404,10 @@ struct AgentDirectChatView: View {
 
     private var projectPicker: some View {
         let names = viewModel.selectedProjectNames.joined(separator: "、")
-        let computerRead = viewModel.conversation?.defaultAgentID
-            .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead) == true
+        let computerReadWrite = viewModel.conversation?.defaultAgentID
+            .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) == true
         let title = if viewModel.selectedProjectIDs.isEmpty {
-            computerRead ? String(localized: "关联项目 · 整机文件查询") : String(localized: "关联项目")
+            computerReadWrite ? String(localized: "关联项目 · 整机读写") : String(localized: "关联项目")
         } else if names.isEmpty {
             String(localized: "已选项目")
         } else {
@@ -430,8 +430,8 @@ struct AgentDirectChatView: View {
                         .disabled(viewModel.selectedProjectIDs.isEmpty)
                 }
                 Group {
-                    if computerRead {
-                        Text("未关联项目时，文件工具可查询整机文件。选中项目后，文件查询、项目列表和团队任务仅限所选项目。清空后恢复整机文件查询。")
+                    if computerReadWrite {
+                        Text("未关联项目时可读写整机文件。选择项目后仅限所选项目。")
                     } else {
                         Text("选中后，项目列表、文件和团队任务仅限所选项目。清空后恢复原有授权范围。")
                     }

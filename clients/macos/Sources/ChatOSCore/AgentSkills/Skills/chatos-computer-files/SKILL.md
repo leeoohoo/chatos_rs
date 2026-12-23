@@ -5,7 +5,7 @@ description: Browse local and mounted drives, find files by name, search text, a
 
 # Read files on this Mac
 
-Use only for the current user's request. The user has already authorized read access. Start with the narrowest relevant path. Use `~` for the home folder, `/` for the startup disk and `/Volumes` to list mounted drives. Use returned absolute paths directly.
+Use only for the current user's request. The user has enabled file read and write access across drives. Use these tools for inspection. For requested changes, use the existing private chat task tool with the terminal capability. Include the exact paths and intended changes in the objective. Start with the narrowest relevant path. Use `~` for the home folder, `/` for the startup disk and `/Volumes` to list mounted drives. Use returned absolute paths directly.
 
 - `local_list_dir` lists a single directory.
 - `local_find_files` searches for a name or part of a path under a directory.

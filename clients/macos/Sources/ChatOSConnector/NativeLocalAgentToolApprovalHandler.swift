@@ -201,8 +201,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         let cwd: URL
         do {
             cwd = try Self.approvalWorkingDirectory(
-                for: invocation,
-                projectRoot: approvalScope.rootURL
+                for: invocation, projectRoot: approvalScope.rootURL,
+                allowComputerFiles: context.directFileScope == .computer
             )
         } catch {
             try await commit(
@@ -335,7 +335,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
 
     static func approvalWorkingDirectory(
         for invocation: LocalAgentToolInvocationRecord,
-        projectRoot: URL
+        projectRoot: URL,
+        allowComputerFiles: Bool = false
     ) throws -> URL {
         guard invocation.toolName == "execute_command" else { return projectRoot }
         guard case let .object(arguments) = invocation.arguments else {
@@ -343,7 +344,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         }
         return try NativeLocalAgentExecutionDirectoryResolver.resolve(
             string(arguments["path"]) ?? ".",
-            projectRoot: projectRoot
+            projectRoot: projectRoot, allowComputerFiles: allowComputerFiles
         )
     }
 

@@ -217,19 +217,20 @@ final class AgentModelSelectionTests: XCTestCase {
         let store = try await fixture.service.store()
         let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
             name: "Coordinator", rolePrompt: "Custom role", modelConfigID: Self.current.id,
-            defaultPluginIDs: ["plugin.keep"], defaultSkillIDs: ["skill.keep"], permissionIDs: ["future.grant"]
+            defaultPluginIDs: ["plugin.keep"], defaultSkillIDs: ["skill.keep"],
+            permissionIDs: ["future.grant", "private.computer-files.read"]
         ))
         let saved = await fixture.viewModel.saveAgent(
             existing: agent, name: "Renamed", avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: Self.current.id, thinkingLevel: "low",
-            canManageStaff: true, canAccessLocalProjects: true, canReadComputerFiles: true,
+            canManageStaff: true, canAccessLocalProjects: true, canReadWriteComputerFiles: true,
             canReadNotes: true, canWriteNotes: false,
             heartbeatEnabled: false, heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         )
         let granted = try XCTUnwrap(saved)
         XCTAssertEqual(granted.draft.permissionIDs, [
             "agent.staff.hire", "agent.staff.terminate", "future.grant", "local.project.list",
-            "private.computer-files.read", "private.notepad.read"
+            "private.computer-files.read-write", "private.notepad.read"
         ])
         let revoked = await save(agent: granted, modelID: Self.current.id, in: fixture.viewModel, computerFiles: false)
         XCTAssertTrue(revoked)
@@ -273,7 +274,7 @@ final class AgentModelSelectionTests: XCTestCase {
             existing: agent, name: agent.draft.name, avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: modelID, thinkingLevel: "low",
             canManageStaff: false,
-            canAccessLocalProjects: false, canReadComputerFiles: computerFiles, heartbeatEnabled: false,
+            canAccessLocalProjects: false, canReadWriteComputerFiles: computerFiles, heartbeatEnabled: false,
             heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         ) != nil
     }

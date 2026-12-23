@@ -6,6 +6,14 @@ import XCTest
 
 final class LocalAgentDirectTaskTests: XCTestCase {
     func testPrivateTaskUsesTerminalWithoutAgentPermissionsAndKeepsSourceAndCommandChecks() async throws {
+        try await exercise(computerFiles: false)
+    }
+
+    func testComputerFileGrantAllowsPrivateTaskWritesUntilRevoked() async throws {
+        try await exercise(computerFiles: true)
+    }
+
+    private func exercise(computerFiles: Bool) async throws {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
             throw XCTSkip("Requires a built Local Agent Host")
         }
@@ -18,7 +26,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         do {
             try await host.startForBootstrap(ownerUserID: "alice")
-            try await verifyTask(host: host, root: root)
+            try await verifyTask(host: host, root: root, computerFiles: computerFiles)
             await host.stop()
         } catch {
             await host.stop()
@@ -26,7 +34,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         }
     }
 
-    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL) async throws {
+    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool) async throws {
         let owner = "alice"
         let controls = NativeLocalAgentControlPlaneClient(host: host)
         try await controls.publishModel(directTaskModel)
@@ -60,10 +68,11 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             agentGroupChatService: service, localProjectsService: projects, localConnectorService: connector,
             notepadService: .init(host: nil), directProjectTasks: tasks
         )
-        let profile = try await store.createAgent(
-            ownerUserID: owner, draft: .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model")
-        )
-        XCTAssertTrue(profile.draft.permissionIDs.isEmpty)
+        func draft(_ enabled: Bool) -> LocalAgentProfileDraft {
+            .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model",
+                  permissionIDs: enabled ? [LocalAgentPermission.computerFileReadWrite] : [])
+        }
+        let profile = try await store.createAgent(ownerUserID: owner, draft: draft(computerFiles))
         let room = try await store.openHumanAgentDirect(ownerUserID: owner, agentID: profile.id)
         let members = try await store.listMembers(ownerUserID: owner, roomID: room.id)
         let member = try XCTUnwrap(members.first)
@@ -97,7 +106,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let taskTool = try XCTUnwrap(registry.definitions.first { $0.name == name })
         XCTAssertNil(taskTool.unavailableReason)
         XCTAssertNil(taskTool.unavailableAction)
-        XCTAssertFalse(registry.definitions.contains { $0.providerID == ProductToolProviderID.computerFiles })
+        XCTAssertEqual(registry.definitions.contains { $0.providerID == ProductToolProviderID.computerFiles }, computerFiles)
         XCTAssertEqual(taskTool.skillBindingID, ProductToolSkillBindingID.directProjectTask)
         let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: relay, saved: initial)
         _ = try await disclosure.restore()
@@ -168,15 +177,34 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         guard case let .object(fields) = activation else { return XCTFail("Expected a Skill result") }
         XCTAssertEqual(fields["is_error"], .bool(false), "\(activation)")
-        let first = root.appendingPathComponent("source.txt")
-        let moved = root.appendingPathComponent("target.txt")
-        try "sample".write(to: first, atomically: true, encoding: .utf8)
-        func command(approved: Bool) -> LocalAgentToolInvocationRecord {
+        let resolver = NativeLocalAgentProjectContextResolver(
+            host: host, projects: projects, connector: connector, groupChat: service
+        )
+        let scope = try await resolver.resolve(ownerUserID: owner, runID: runID)
+        XCTAssertEqual(scope.directFileScope, computerFiles ? .computer : .workspace)
+        let volume = ProcessInfo.processInfo.environment["CHATOS_TEST_SECOND_VOLUME_ROOT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
+        let cwd = computerFiles ? volume : scope.executionRootURL
+        let directory = cwd.appendingPathComponent("test folder \(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let operations = """
+        set -e
+        mkdir '\(directory.path)'
+        cd '\(directory.path)'
+        printf sample > source.txt
+        printf edited >> source.txt
+        mv source.txt target.txt
+        cat target.txt
+        rm target.txt
+        cd ..
+        rmdir '\(directory.path)'
+        """
+        func command(approved: Bool, script: String = operations, path: String = cwd.path) -> LocalAgentToolInvocationRecord {
             .init(
                 invocationID: "inv", runID: runID, batchID: "batch", callID: "cmd", toolName: "execute_command",
                 executionRoute: "platform", arguments: .object([
-                    "command": .string("/bin/mv '\(first.path)' '\(moved.path)'"),
-                    "purpose": .string("Move the test fixture")
+                    "command": .string(script), "path": .string(path),
+                    "purpose": .string("Exercise temporary files")
                 ]), sideEffecting: true, requiresApproval: true, approvalStatus: approved ? "approved" : "pending",
                 approvalDecidedBy: nil, approvalReason: nil, approvalDecidedAtUnixMs: nil,
                 status: "running", result: nil, error: nil, version: 1, claimToken: nil, claimUntilUnixMs: nil,
@@ -191,9 +219,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let durable = DurableApprovalStub(pending: [pending])
         let handler = NativeLocalAgentToolApprovalHandler(
             durableApprovals: durable,
-            contextResolver: NativeLocalAgentProjectContextResolver(
-                host: host, projects: projects, connector: connector, groupChat: service
-            ),
+            contextResolver: resolver,
             humanApprovals: connector
         )
         let resolved = try await handler.resolveNextPending(ownerUserID: owner)
@@ -202,20 +228,39 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let decision = try XCTUnwrap(decisions.first)
         XCTAssertTrue(decision.approve, decision.reason)
         let approved = command(approved: decision.approve)
-        _ = try await executor.execute(ownerUserID: owner, invocation: approved)
-        XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "sample")
-        try "later".write(to: first, atomically: true, encoding: .utf8)
+        let result = try await executor.execute(ownerUserID: owner, invocation: approved)
+        guard case let .object(output) = result else { return XCTFail("Missing terminal output") }
+        XCTAssertEqual(output["success"], .bool(true), "\(result)")
+        XCTAssertEqual(output["stdout"], .string("sampleedited"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        // Revocation takes effect on the next command. A new grant cannot broaden an old task.
+        _ = try await store.updateAgentProfile(ownerUserID: owner, agentID: profile.id, draft: draft(!computerFiles))
+        let changed = try await resolver.resolve(ownerUserID: owner, runID: runID)
+        XCTAssertEqual(changed.directFileScope, .workspace)
+        let outside = root.appendingPathComponent("outside.txt")
+        try "private".write(to: outside, atomically: true, encoding: .utf8)
+        let denial = command(approved: true, script: """
+        cat '\(outside.path)' && exit 41
+        (printf edited > '\(outside.path)') && exit 42
+        rm '\(outside.path)' && exit 43
+        printf scoped
+        """, path: ".")
+        let restricted = try await executor.execute(ownerUserID: owner, invocation: denial)
+        guard case let .object(blocked) = restricted else { return XCTFail("Missing restricted output") }
+        XCTAssertEqual(blocked["success"], .bool(true), "\(restricted)")
+        XCTAssertEqual(blocked["stdout"], .string("scoped"))
         _ = try await store.archiveAgent(
             ownerUserID: owner, agentID: profile.id, nowUnixMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
         let archivedRun = try XCTUnwrap(run)
-        let accepts = try await store.matchesDirectTaskSource(archivedRun, binding: .directRoom(room.id))
-        XCTAssertFalse(accepts)
+        let accepts = try await store.directTaskFileScope(archivedRun, binding: .directRoom(room.id))
+        XCTAssertNil(accepts)
         do {
             _ = try await executor.execute(ownerUserID: owner, invocation: approved)
             XCTFail("Archived agent must not execute")
         } catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .capabilityNotSelected) }
-        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "later")
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "private")
         await executor.reset()
     }
 }

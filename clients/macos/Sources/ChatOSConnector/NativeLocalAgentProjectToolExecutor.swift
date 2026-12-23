@@ -26,6 +26,7 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
     let remoteConnectionID: String?
     let requirementPlan: NativeMCPCodeWriteAuthoritativePlan?
     let sourceRunID: String?
+    let directFileScope: DirectTaskFileScope?
 
     init(
         conversationID: String,
@@ -37,7 +38,8 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         toolAuthorization: NativeLocalAgentTaskToolAuthorization,
         remoteConnectionID: String? = nil,
         requirementPlan: NativeMCPCodeWriteAuthoritativePlan? = nil,
-        sourceRunID: String? = nil
+        sourceRunID: String? = nil,
+        directFileScope: DirectTaskFileScope? = nil
     ) {
         self.conversationID = conversationID
         self.projectID = projectID
@@ -49,6 +51,7 @@ struct NativeLocalAgentTaskExecutionContext: Sendable {
         self.remoteConnectionID = remoteConnectionID
         self.requirementPlan = requirementPlan
         self.sourceRunID = sourceRunID
+        self.directFileScope = directFileScope
     }
 
     func requireProject() throws -> NativeResolvedProjectPath {
@@ -342,13 +345,16 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         } catch NativeLocalAgentPlatformToolError.invalidRunContext {
             throw NativeLocalAgentPlatformToolError.invalidTaskToolOptions
         }
+        var directFileScope: DirectTaskFileScope?
         if let binding = detail.conversation.resource, binding.isDirectRoom {
             guard let groupChat, await connector.state.user?.id == ownerUserID,
                   authorization.enabledBuiltinKinds == ["TerminalController"], authorization.requiresExecution,
-                  try await groupChat.store().matchesDirectTaskSource(run, binding: binding) else {
+                  let scope = try await groupChat.store().directTaskFileScope(run, binding: binding) else {
                 throw NativeLocalAgentPlatformToolError.capabilityNotSelected
             }
+            directFileScope = scope
         } else if input["agent_direct_room_id"] != nil {
+            directFileScope = .workspace
             guard let binding = detail.conversation.resource, binding.kind == .project,
                   input["project_id"] == .string(binding.resourceID) else {
                 throw NativeLocalAgentPlatformToolError.invalidRunContext
@@ -371,7 +377,8 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
                 ),
                 toolAuthorization: authorization,
                 remoteConnectionID: Self.string("remote_connection_id", in: input),
-                requirementPlan: requirementPlan
+                requirementPlan: requirementPlan,
+                directFileScope: directFileScope
             )
         }
         let projectID: String
@@ -403,7 +410,8 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             toolAuthorization: authorization,
             remoteConnectionID: Self.string("remote_connection_id", in: input),
             requirementPlan: requirementPlan,
-            sourceRunID: Self.string("source_run_id", in: input)
+            sourceRunID: Self.string("source_run_id", in: input),
+            directFileScope: directFileScope
         )
     }
 
@@ -688,7 +696,8 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 name: name,
                 arguments: arguments,
                 projectRoot: root,
-                ownerRunID: invocation.runID
+                ownerRunID: invocation.runID,
+                restrictToWorkspace: context.directFileScope == .workspace
             )
         }
         let command = NativeLocalAgentTerminalCommandResolver.resolve(arguments) ?? ""
@@ -700,7 +709,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         }
         let cwd = try NativeLocalAgentExecutionDirectoryResolver.resolve(
             Self.string(arguments["path"]) ?? ".",
-            projectRoot: root
+            projectRoot: root, allowComputerFiles: context.directFileScope == .computer
         )
         let timeout = Self.number(arguments["timeout_ms"]).map(Int.init)
             ?? Self.number(arguments["timeout"]).map { Int($0 * 1_000) }
@@ -712,6 +721,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             timeoutMilliseconds: timeout,
             ownerRunID: invocation.runID,
             readOnlyProject: context.projectID != nil && !context.toolAuthorization.allowsProjectWrite,
+            restrictToWorkspace: context.directFileScope == .workspace,
             purpose: purpose
         )
     }
