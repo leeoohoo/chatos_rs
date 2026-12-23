@@ -1,7 +1,7 @@
 import MCP
 
 extension MCPService {
-    static let tools: [Tool] = baseTools.map(skillGatedTool)
+    static let tools: [Tool] = (baseTools + WorkflowTools.tools).map(skillGatedTool)
 
     private static let baseTools: [Tool] = [
         VisualSteps.tool,
@@ -193,7 +193,8 @@ extension MCPService {
 
     private static func specialistSkill(for toolName: String) -> String {
         switch toolName {
-        case "check_permissions", "request_permissions":
+        case "check_permissions", "request_permissions", "workflow_upload", "workflow_commit", "workflow_verify",
+             "workflow_learn", "workflow_manage", "workflow_find":
             return "visual-safety-verification"
         case "observe_screen", "move_mouse":
             return "visual-observation-targeting"

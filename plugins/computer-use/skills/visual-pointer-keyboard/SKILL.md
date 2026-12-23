@@ -7,6 +7,8 @@ metadata:
 
 # Pointer and keyboard interaction
 
+On macOS, use `workflow_run` for a matching verified template or a requested typed demonstration. Follow the router's workflow reference. Supply all current bindings and the latest observation ID. Stop at external checkpoints. Never reinterpret a stored route as permission to write or send.
+
 For each pointer target, use a fresh screenshot to locate the control, move, visually confirm the cyan hotspot, act, and verify the returned screenshot. Leave motion settings at their fast defaults unless slower visible movement is requested. Use `speed: "smooth"` for demonstrations.
 
 - On macOS, pass the latest screenshot's `observationID` as `observation_id` on the next action. After `capture_after: false`, discard the old ID. If `windowSharingDisabled` is true, the screenshot may show pixels behind the active window. Never act through that window.

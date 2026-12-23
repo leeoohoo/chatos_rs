@@ -18,6 +18,7 @@ import {
   readDeclaredVersion,
   supportedWindowsRuntimes,
   windowsPlatformFromPortableExecutable,
+  workflowBuild,
 } from "./package-support.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -186,3 +187,7 @@ const artifactName = `${packageMetadata.name}-${packageMetadata.version}.tgz`;
 rmSync(path.join(artifactDirectory, artifactName), { force: true });
 run("npm", ["pack", stagingRoot, "--pack-destination", artifactDirectory]);
 console.log(`ChatOS ${platform} artifact: ${path.join(artifactDirectory, artifactName)}`);
+if (platform === "macos") {
+  const bytes = readFileSync(path.join(artifactDirectory, artifactName));
+  console.log(`Computer Use workflow build: ${JSON.stringify(workflowBuild(manifest, bytes))}`);
+}

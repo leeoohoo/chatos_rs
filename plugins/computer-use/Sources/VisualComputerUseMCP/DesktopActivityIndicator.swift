@@ -5,8 +5,9 @@ enum DesktopActivity: Equatable {
 
     init?(tool: String) {
         switch tool {
-        case "observe_screen": self = .observing
-        case "move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps", "key_press", "activate_application":
+        case "observe_screen", "workflow_verify": self = .observing
+        case "workflow_run", "workflow_upload", "workflow_commit",
+             "move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps", "key_press", "activate_application":
             self = .operating
         default: return nil
         }

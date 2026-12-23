@@ -18,6 +18,36 @@ macOS 主实现使用 Swift；独立的 Windows 原生核心位于 [`windows/`](
 
 动作工具只有一套，不再区分“普通版”和“and_observe 版”。虚拟鼠标采用明显区别于 macOS 系统箭头的 AI 环形准星：深色玻璃核心、青紫双轨、四向定位刻度和中心青色精确热点；移动轨迹是短尾、无圆点的蓝紫渐变光带，避免遮挡界面文字。它不仅出现在返回给 AI 的截图里，也通过透明、置顶、鼠标穿透的 macOS Overlay 实时显示在用户桌面上。第一次 `observe_screen` 就会初始化并显示 Overlay，不必等到第一次移动。`move_mouse` 只更新虚拟坐标；`click` 才在中心热点位置发送真实点击。`click` 刻意不接受 `x/y`，避免没有经过位置观察便直接点击。
 
+## 成功任务复用（macOS）
+
+用户希望记住某次任务时，调用 `workflow_learn` 开始学习。只有收到完整结果、画面证据通过检查后，才可用 `finish` 保存。中途失败或被打断时用 `discard` 丢弃草稿。具体工具参数见[工作流调用说明](skills/visual-computer-use/references/workflows.md)。
+
+| 模板 | 保存的内容 | 下次提供的变量 |
+|---|---|---|
+| `visual` | 同一窗口内连续成功的 1–4 段 `run_visual_steps` 导航或滚动操作 | 起点标题，各段的目标文字和失败文字 |
+| `obsidian` | 测试通过的侧栏文件夹、笔记和小节定位步骤，绑定库名摘要 | 当前库、文件夹、笔记名和可见小节 |
+| `release` | Chrome 中文管理页中更新已有插件的已验证步骤，绑定市场、发布者、插件、账号和权限的摘要 | 当次构建信息、授权文件、通道、停止目标 |
+
+普通任意点击、任意按键、登录与人工接管不会被保存成可自动执行的步骤。后两种模板使用专门的界面规则，学习时也要通过 `workflow_run` 执行。示例中的 `observation_id` 必须替换为最新截图编号。
+
+```json
+{"action":"start","kind":"obsidian","id":"open-note"}
+```
+
+在目标库可见时调用 `workflow_run`。
+
+```json
+{"id":"open-note","observation_id":"LATEST","notes":{"vault":"项目库","folder":"研发","note":"本周记录","section":"进度"}}
+```
+
+确认笔记和小节正确后调用 `workflow_learn`，传入 `{"action":"finish","id":"open-note"}`。下次可通过 `workflow_find` 查询并直接绑定新的笔记参数。加 `inspect_only=true` 只检查入口，既不执行也不学习。用 `workflow_manage` 可停用、启用、回滚和删除，最多保留 8 个修订版本。
+
+发布模板按 `select`、`preview`、`publish` 设置最远目标。只学过选包时不能调用模板上传。打包命令在最终产物生成后输出构建信息。使用 ChatOS 当前会话的文件授权，独立本地测试可使用已获授权的绝对路径。只接受已核实的 macOS arm64 包和可完整读取的短路径。缺少文件读取权限且无有效授权描述时停止。上传分析会在服务端保存文件，须单独调用 `workflow_upload`。正式发布还需要事先核对版本列表，并单独调用 `workflow_commit`。两者均声明高风险逐次审批，仅在托管的 ChatOS 环境开放。历史操作、模板或临时凭据都不能代替当次授权。结果未知时只用 `workflow_verify` 核实，禁止重试。
+
+模板库位于 `CHATOS_PLUGIN_DATA_DIR/workflows/v1`，按用户和插件隔离。其他本地 MCP 宿主可显式设置独立的绝对路径 `COMPUTER_USE_WORKFLOW_DIR`，未配置时只保留进程内记忆。只使用公开、非敏感的模板 ID。库中不保存截图、原始输入、完整路径、笔记内容或识别全文。操作记录仅存防重所需的摘要和状态，删除模板不会清除待核实的外部动作。宿主对会话和截图的保留策略独立。
+
+隔离测试可用 `COMPUTER_USE_TEST_VISION=1 swift test --no-parallel --filter workflow`。测试包含内存合成图、模拟事件和临时目录，不会操作生产页面。衡量提速时应另测真实任务的总耗时和调用间隔。
+
 ## 系统要求
 
 - macOS 13+

@@ -1,3 +1,21 @@
+import { createHash } from "node:crypto";
+
+export function workflowBuild(manifest, artifact) {
+  const platforms = manifest.dependencies.supportedPlatforms;
+  if (platforms.length !== 1 || platforms[0] !== "macos-arm64" || !artifact.length) {
+    throw new Error("Expected the final macOS arm64 package.");
+  }
+  return {
+    plugin: manifest.name,
+    version: manifest.version,
+    platform: platforms[0],
+    permissions: manifest.permissions.map(({ permission, required }) =>
+      required ? `${permission} · required` : permission,
+    ).sort(),
+    sha256: createHash("sha256").update(artifact).digest("hex"),
+  };
+}
+
 export const supportedWindowsRuntimes = Object.freeze({
   "win-x64": { directory: "windows-x64", machine: 0x8664 },
   "win-arm64": { directory: "windows-arm64", machine: 0xaa64 },

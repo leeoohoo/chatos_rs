@@ -3,21 +3,29 @@ import MCP
 
 actor MCPService {
     private let indicator: VirtualCursorOverlay?
+    let workflows: WorkflowStore
+    let workflowIO: any WorkflowGateway
+    var workflow = WorkflowSession()
     private var busy = false
+    private var workflowExpiry: Task<Void, Never>?
     private var previousCallEnd: ContinuousClock.Instant?
-    private var needsObservation = false
-    private var picker: FilePickerTransition?
-    private var observedDesktop: ObservedDesktop?
+    var needsObservation = false
+    var picker: FilePickerTransition?
+    var observedDesktop: ObservedDesktop?
     private var observedRegion: RectDTO?
-    private var observationID: String?
-    private let controller: ComputerController
+    var observationID: String?
+    let controller: ComputerController
     private let shortcuts: ShortcutCatalog
 
     init(
         controller: ComputerController = ComputerController(),
         shortcuts: ShortcutCatalog = ShortcutCatalog(),
-        indicator: VirtualCursorOverlay? = nil
+        indicator: VirtualCursorOverlay? = nil,
+        workflowIO: (any WorkflowGateway)? = nil,
+        workflowDataRoot: String? = WorkflowStore.configuredRoot
     ) {
+        self.workflows = WorkflowStore(root: workflowDataRoot)
+        self.workflowIO = workflowIO ?? controller
         self.controller = controller
         self.shortcuts = shortcuts
         self.indicator = indicator
@@ -29,6 +37,7 @@ actor MCPService {
             version: "0.9.2",
             title: "Visual Computer Use for macOS",
             instructions: """
+                For repeated tasks, check workflow_find. Learn only with permission. Never retry unresolved inputs.
                 Treat screenshots as the source of UI truth. Do not infer DOM or application internals.
                 Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID.
                 Check windowSharingDisabled before acting. Use the fresh image and activeApplication for foreground checks.
@@ -87,7 +96,9 @@ actor MCPService {
         busy = true
         defer { busy = false }
         let start = ContinuousClock.now
-        let activity = DesktopActivity(tool: name)
+        let activity = name == "workflow_learn" && arguments["kind"] == "visual"
+            ? DesktopActivity.observing : DesktopActivity(tool: name)
+        workflow.willCall(name)
         if let activity { await indicator?.begin(activity) }
         let result: CallTool.Result
         do {
@@ -95,6 +106,7 @@ actor MCPService {
                 try await dispatch(name: name, arguments: arguments)
             }
         } catch {
+            workflow.failed(name)
             await stopCapture()
             if await controller.hasPendingReceipt {
                 result = Self.failure(VisualComputerUseError.invalidArgument(
@@ -104,7 +116,14 @@ actor MCPService {
                 result = Self.failure(error)
             }
         }
-        if activity != nil { await indicator?.finishTool() }
+        if let ticket = workflow.ticket {
+            scheduleWorkflowExpiry(ticket.token, due: ticket.issued + .seconds(90))
+        }
+        if workflow.releaseDesktop {
+            workflow.releaseDesktop = false
+            await stopCapture()
+            await indicator?.endSession()
+        } else if activity != nil { await indicator?.finishTool() }
         let end = ContinuousClock.now
         let timed = Self.timedResult(result, previousEnd: previousCallEnd, start: start, end: end)
         previousCallEnd = end
@@ -143,7 +162,8 @@ actor MCPService {
         await controller.invalidateDisplayTargets()
     }
 
-    private func dispatch(name: String, arguments: [String: Value]) async throws -> CallTool.Result {
+    func dispatch(name: String, arguments: [String: Value]) async throws -> CallTool.Result {
+        if name.hasPrefix("workflow_") { return try await workflowCall(name, arguments) }
         if arguments["keep_live"] != nil {
             guard name == "observe_screen", case .bool(let enabled) = arguments["keep_live"] else {
                 throw VisualComputerUseError.invalidArgument("keep_live requires a boolean on observe_screen.")
@@ -259,6 +279,7 @@ actor MCPService {
             let result = try Self.observationResult(observation)
             record(observation)
             needsObservation = observation.metadata.visualSteps?.reason != .verified
+            workflow.learnVisual(steps, before: target, observation: observation)
             return result
 
         case "enter_file_path":
@@ -331,7 +352,7 @@ actor MCPService {
         }
     }
 
-    private func record(_ observation: ComputerController.CapturedObservation) {
+    func record(_ observation: ComputerController.CapturedObservation) {
         observedDesktop = observation.desktop
         observedRegion = observation.metadata.captureRegionGlobal
         observationID = observation.metadata.observationID
@@ -753,24 +774,22 @@ actor MCPService {
         return strings
     }
 
-    private static func jsonResult<T: Codable>(_ value: T) throws -> CallTool.Result {
-        CallTool.Result(
-            content: [.text(text: try jsonString(value), annotations: nil, _meta: nil)],
-            structuredContent: Optional.some(try Value(value)),
-            isError: false
-        )
+    private func scheduleWorkflowExpiry(_ token: String, due: ContinuousClock.Instant) {
+        workflowExpiry?.cancel()
+        workflowExpiry = Task { [weak self] in
+            do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+            guard let self else { return }
+            await self.expireWorkflow(token)
+        }
     }
 
-    private static func failure(_ error: Error) -> CallTool.Result {
-        .init(
-            content: [.text(text: error.localizedDescription, annotations: nil, _meta: nil)],
-            isError: true
-        )
-    }
-
-    private static func jsonString<T: Encodable>(_ value: T) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    private func expireWorkflow(_ token: String) async {
+        guard !busy, token == workflow.ticket?.token else { return }
+        busy = true
+        defer { busy = false }
+        workflow.ticket = nil
+        workflow.draft?.interrupted = true
+        await stopCapture()
+        await indicator?.endSession()
     }
 }

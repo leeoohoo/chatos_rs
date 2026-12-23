@@ -1,0 +1,188 @@
+import Foundation
+import MCP
+import Testing
+@testable import VisualComputerUseMCP
+
+@Test func workflowLearnsReleaseThenRebindsThirtyBuilds() async throws {
+    var allowed: [WorkflowStep]?
+    var first: WorkflowTemplate?
+    for n in 1...31 {
+        var args = sampleBuild("1.0.\(n)", channel: n.isMultiple(of: 2) ? "beta" : "stable")
+        args["sha256"] = .string(String(format: "%064x", n))
+        let build = try WorkflowBuild(args)
+        let screens = releaseScreens(build, swapped: n.isMultiple(of: 2))
+        let desktop = FixtureDesktop(screens)
+        var runner = WorkflowRunner(io: desktop, initial: screens[0].desktop, bundle: screens[0].bundle)
+        let selection = try await runner.select(build, allowed: allowed)
+        #expect(selection == screens[6])
+        #expect(await desktop.posted == ["click", "click", "slash", "path", "return", "click"])
+        let preview = try await runner.upload(build)
+        #expect(preview == screens[7])
+        #expect(await desktop.posted.count == 7)
+        let receipt = try await runner.commit(build)
+        #expect(receipt == screens[8])
+        #expect(await desktop.posted.count == 8)
+        var session = WorkflowSession()
+        session.draft = .init(id: "update", kind: .release, replacing: nil)
+        try session.finishTyped("update", kind: .release, scope: build.scope, view: receipt, steps: runner.steps)
+        let learned = try #require(session.draft?.template)
+        if let first { #expect(first == learned) } else { first = learned }
+        allowed = learned.steps
+        let text = String(decoding: try JSONEncoder().encode(learned), as: UTF8.self)
+        for value in [build.path ?? "", build.version, build.sha256, build.channel, build.account, build.publisher] {
+            #expect(!text.contains(value))
+        }
+    }
+}
+
+@Test func workflowDoesNotOverlearnAPartialRun() async throws {
+    let build = try WorkflowBuild(sampleBuild())
+    let views = releaseScreens(build)
+    var runner = WorkflowRunner(io: FixtureDesktop(views), initial: views[0].desktop, bundle: views[0].bundle)
+    _ = try await runner.select(build, allowed: nil)
+    let onlySelect = WorkflowTemplate(id: "select", kind: .release, bundle: views[0].bundle,
+                                      scope: build.scope, steps: runner.steps)
+    try onlySelect.validate()
+    #expect(onlySelect.permits(.select))
+    #expect(!onlySelect.permits(.preview))
+    #expect(!onlySelect.permits(.publish))
+    _ = try await runner.upload(build)
+    let preview = WorkflowTemplate(id: "preview", kind: .release, bundle: views[0].bundle,
+                                   scope: build.scope, steps: runner.steps)
+    try preview.validate()
+    #expect(preview.permits(.preview))
+    #expect(!preview.permits(.publish))
+    let invalid = WorkflowTemplate(id: "bad", kind: .release, bundle: views[0].bundle,
+                                   scope: build.scope, steps: runner.steps + [.init(.commit)])
+    #expect(throws: WorkflowError.self) { try invalid.validate() }
+}
+
+@Test func workflowStopsOnBadFramesWithoutExtraInput() async throws {
+    let build = try WorkflowBuild(sampleBuild())
+    let screens = releaseScreens(build)
+    var cases = [(Int, WorkflowView)]()
+    cases.append((0, screens[0].change { $0[0] = line("evil.test/admin.jgoool.com/plugins/catalog", 110, 45) }))
+    cases.append((1, screens[1].change { $0.append(line("点击或拖入 npm pack 生成的 .tgz 文件", 550, 399)) }))
+    cases.append((1, screens[1].change { $0.append(line("other.tgz", 560, 412)) }))
+    cases.append((2, workflowView(screens[2].lines, id: 102, frame: screens[2].window, clicks: 3)))
+    cases.append((3, screens[3].change { $0.removeAll() }))
+    cases.append((4, screens[4].change { $0[1] = line("/wrong/" + build.file, 11, 9) }))
+    cases.append((4, screens[4].change { $0.append(line(build.file, 111, 111)) }))
+    cases.append((5, screens[5].change { $0[2] = line(build.file, 185, 200, false) }))
+    cases.append((6, screens[6].change { $0.removeLast() }))
+    cases.append((7, screens[7].change { $0.append(line("new.permission", 732, 463)) }))
+    cases.append((7, screens[7].change { $0.removeAll { $0.text == build.sha256 }
+        $0.append(line(String(build.sha256.dropLast()) + "f", 325, 510)) }))
+    cases.append((7, screens[7].change { $0.removeAll { $0.text == build.publisher } }))
+    cases.append((7, screens[7].change { $0.append(line("确认发布", 1000, 928)) }))
+    cases.append((8, screens[8].change { $0.removeAll { $0.text == "有效" } }))
+    cases.append((8, screens[8].change { $0.removeAll { $0.text == build.sha256 }
+        $0.append(line(build.sha256, 480, 400)) }))
+    cases.append((8, screens[7])) // Lost receipt.
+    for (index, problem) in cases {
+        var sequence = screens
+        sequence[index] = problem
+        let desktop = FixtureDesktop(sequence)
+        var runner = WorkflowRunner(io: desktop, initial: screens[0].desktop, bundle: screens[0].bundle)
+        do {
+            _ = try await runner.select(build, allowed: nil)
+            _ = try await runner.upload(build)
+            _ = try await runner.commit(build)
+            Issue.record("Unexpected completion \(index)")
+        } catch {}
+        #expect(await desktop.posted.count == index)
+    }
+}
+
+@Test func workflowRechecksPixelsAndStopsAtForeignSession() async throws {
+    let build = try WorkflowBuild(sampleBuild())
+    let views = releaseScreens(build)
+    for n in [2, 3, 6, 7] {
+        let desktop = FixtureDesktop(views, changeOn: n)
+        var runner = WorkflowRunner(io: desktop, initial: views[0].desktop, bundle: views[0].bundle)
+        await #expect(throws: WorkflowError.self) { try await runner.select(build, allowed: nil) }
+        #expect(await desktop.posted.count == (n <= 3 ? 0 : 1))
+    }
+    let desktop = FixtureDesktop([views[0], workflowView(views[1].lines, clicks: 1, session: 2)])
+    var run = WorkflowRunner(io: desktop, initial: views[0].desktop, bundle: views[0].bundle)
+    await #expect(throws: WorkflowError.self) { try await run.select(build, allowed: nil) }
+    #expect(await desktop.posted.count == 1)
+}
+
+@Test func workflowDifferentNotesShareOneVerifiedSequence() async throws {
+    var saved: WorkflowTemplate?
+    for title in ["Note one", "Note two"] {
+        let values = try WorkflowNote(["vault": "Personal", "folder": "Folder", "note": .string(title), "section": "Overview"])
+        let sidebar = [line("Personal", 50, 962), line("Folder", 50, 105)]
+        let open = sidebar + [line(title, 71, 142)]
+        let page = open + [line(title, 525, 230), line("Overview", 525, 321)]
+        let screens = [sidebar, open, page].enumerated().map { i, lines in
+            workflowView(lines, digest: i, clicks: UInt64(i), bundle: "md.obsidian")
+        }
+        let desktop = FixtureDesktop(screens)
+        var runner = WorkflowRunner(io: desktop, initial: screens[0].desktop, bundle: "md.obsidian")
+        let end = try await runner.openNote(values, allowed: saved?.steps)
+        #expect(end == screens[2])
+        #expect(await desktop.posted == ["click", "click"])
+        let template = WorkflowTemplate(id: "read-note", kind: .obsidian, bundle: end.bundle, scope: values.scope, steps: runner.steps)
+        try template.validate()
+        if let saved { #expect(saved == template) } else { saved = template }
+        let text = String(decoding: try JSONEncoder().encode(template), as: UTF8.self)
+        for secret in [title, "Personal", "Overview", "Folder"] { #expect(!text.contains(secret)) }
+        let duplicate = screens[1].change { $0.append(line(title, 77, 188)) }
+        #expect(throws: WorkflowError.self) { try duplicate.noteTarget(values, folder: false) }
+        let wrong = screens[1].change { $0.append(line("Another folder", 50, 125)) }
+        #expect(throws: WorkflowError.self) { try wrong.noteTarget(values, folder: false) }
+    }
+}
+
+@Test func workflowUsesVerifiedPreviewScrollAndExactReleaseDetail() async throws {
+    let build = try WorkflowBuild(sampleBuild())
+    let screens = releaseScreens(build)
+    let top = screens[7].change { $0.removeAll { $0.rect.minY > 650 } }
+    let bottom = workflowView(screens[7].lines.filter { $0.rect.minY > 405 || $0.rect.minY < 180 },
+                              digest: 202, clicks: 5, keys: 2)
+    var table = screens[8].lines.filter { $0.text != build.sha256 }
+    table.append(contentsOf: [line("aaaa…aaaa", 480, 330), line("查看", 1010, 330), line("撤销", 1110, 330)])
+    let compact = workflowView(table, digest: 203, clicks: 6, keys: 2)
+    let detail = workflowView(table + [line("\(build.version) · Release 详情", 330, 430),
+        line("\"version\": \"\(build.version)\",", 420, 513),
+        line("\"release_channel\": \"\(build.channel)\",", 400, 557),
+        line("\"artifact_sha256\": \"\(build.sha256)\",", 340, 625)], digest: 204, clicks: 7, keys: 2)
+    #expect(throws: WorkflowError.self) { try compact.releaseRow(build) }
+    #expect(throws: WorkflowError.self) { try bottom.previewPackage(build) }
+    let desktop = FixtureDesktop([screens[6], top, bottom, compact, detail])
+    var runner = WorkflowRunner(io: desktop, initial: screens[6].desktop, bundle: screens[6].bundle)
+    _ = try await runner.start()
+    let preview = try await runner.upload(build)
+    #expect(preview == bottom)
+    let end = try await runner.commit(build)
+    #expect(end == detail)
+    #expect(await desktop.posted == ["click", "scroll", "click", "click"])
+    let danger = compact.change { $0.append(line("查看", 1088, 331)) }
+    #expect(throws: WorkflowError.self) { try danger.releaseDetailsButton(build) }
+}
+
+@Test func workflowMouseMovementStopsBeforeNextEvent() async throws {
+    let build = try WorkflowBuild(sampleBuild())
+    var screens = releaseScreens(build)
+    screens[1].movement = 1
+    let desktop = FixtureDesktop(screens)
+    var runner = WorkflowRunner(io: desktop, initial: screens[0].desktop, bundle: screens[0].bundle)
+    await #expect(throws: WorkflowError.self) { try await runner.select(build, allowed: nil) }
+    #expect(await desktop.posted.count == 1)
+}
+
+@Test func workflowPrecheckDoesNotAcceptRevokedUnknownOrCrossChannelRows() throws {
+    let build = try WorkflowBuild(sampleBuild())
+    let view = releaseScreens(build)[8]
+    let beta = try WorkflowBuild(sampleBuild(channel: "beta"))
+    #expect(throws: WorkflowError.self) { try view.releaseRow(beta) }
+    try view.requireVersionList()
+    let revoked = view.change { $0.append(line("已撤销", 923, 381)) }
+    #expect(throws: WorkflowError.self) { try revoked.safe() }
+    let missing = view.change { $0.removeAll { $0.text == build.version } }
+    #expect(throws: WorkflowError.self) { try missing.requireVersionList() }
+    let badSite = view.change { $0[0] = line("admin.jgoool.com/plugins/releases?plugin_id=wrong", 140, 46) }
+    #expect(throws: WorkflowError.self) { try badSite.releaseRow(build) }
+}

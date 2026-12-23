@@ -1,0 +1,101 @@
+import Foundation
+import MCP
+
+struct WorkflowSession: Sendable {
+    struct Checkpoint: Sendable {
+        let id: String
+        let revision: Int?
+        let build: WorkflowBuild
+        let goal: WorkflowGoal
+        let action: String
+        let desktop: ObservedDesktop
+        let digest: Int
+        let steps: [WorkflowStep]
+        var movement: UInt32 = 0
+        let token = UUID().uuidString
+        let issued = ContinuousClock.now
+
+        func matches(_ args: WorkflowArgs, name: String, current: WorkflowView, now: ContinuousClock.Instant = .now) throws {
+            guard args["ticket"]?.stringValue == token, args["id"]?.stringValue == id, action == name,
+                  let values = args["build"]?.objectValue, try WorkflowBuild(values) == build,
+                  desktop == current.desktop, digest == current.digest, movement == current.movement, issued.duration(to: now) < .seconds(90),
+                  action == "workflow_upload" ? goal != .select : goal == .publish else {
+                throw WorkflowError("Missing, stale or mismatched approval checkpoint. Do not repeat the action.")
+            }
+        }
+    }
+
+    var draft: WorkflowDraft?
+    var ticket: Checkpoint?
+    var checked: (binding: String, time: ContinuousClock.Instant)?
+    var releaseDesktop = false
+    var attemptedInput = false
+
+    mutating func willCall(_ name: String) {
+        attemptedInput = false
+        if let draft, draft.started.duration(to: .now) > .seconds(600) { self.draft = nil }
+        if let ticket, ticket.issued.duration(to: .now) >= .seconds(90) { self.ticket = nil }
+        if !WorkflowTools.external.contains(name), !["workflow_find", "check_permissions"].contains(name) { ticket = nil }
+        if name == "workflow_verify", draft?.template != nil { draft?.interrupted = true }
+        if !name.hasPrefix("workflow_"), !["observe_screen", "check_permissions", "active_application", "list_shortcuts",
+                                           "run_visual_steps"].contains(name) {
+            draft?.interrupted = true
+        }
+        if name == "run_visual_steps", draft?.kind != .visual { draft?.interrupted = true }
+    }
+
+    mutating func failed(_ name: String) {
+        if WorkflowTools.desktop.contains(name) || (name == "run_visual_steps" && draft != nil) {
+            ticket = nil
+            draft?.interrupted = true
+            releaseDesktop = true
+        }
+    }
+
+    mutating func learnVisual(_ steps: VisualSteps, before: ObservedDesktop, observation: ComputerController.CapturedObservation) {
+        guard let template = draft?.template, template.kind == .visual else { return }
+        draft?.record(steps, report: observation.metadata.visualSteps,
+                      bundle: observation.metadata.activeApplication.bundleIdentifier ?? "",
+                      before: before, after: observation.desktop, scope: template.scope)
+    }
+
+    mutating func finishTyped(_ id: String, kind: WorkflowKind, scope: String, view: WorkflowView,
+                              steps: [WorkflowStep]) throws {
+        releaseDesktop = true
+        guard var draft, draft.id == id, draft.kind == kind, !draft.interrupted else { return }
+        let template = WorkflowTemplate(id: id, kind: kind, bundle: view.bundle, scope: scope, steps: steps)
+        // Already at the destination is a valid run, but no proof of an unobserved click.
+        if steps.contains(where: { $0.role == .note || $0.role == .package }) {
+            try template.validate()
+            draft.template = template
+            draft.target = view.desktop
+        }
+        self.draft = draft
+    }
+}
+
+extension WorkflowLibrary {
+    mutating func claim(_ checkpoint: WorkflowSession.Checkpoint) throws {
+        let key = checkpoint.build.conflict
+        guard journal[key] == nil else { throw WorkflowError.blocked }
+        if let rev = checkpoint.revision {
+            guard let history = items[checkpoint.id], history.enabled, history.current.revision == rev,
+                  history.current.scope == checkpoint.build.scope, history.current.permits(checkpoint.goal)
+            else { throw WorkflowError.invalid }
+        }
+        journal[key] = .init(phase: checkpoint.action == "workflow_upload" ? .uploading : .committing,
+                             binding: checkpoint.build.binding)
+    }
+
+    mutating func resolve(_ build: WorkflowBuild, published: Bool) throws {
+        let key = build.conflict
+        guard let entry = journal[key] else { return }
+        guard entry.binding == build.binding else { throw WorkflowError.blocked }
+        if published {
+            journal[key] = .init(phase: .verified, binding: entry.binding)
+        } else {
+            guard entry.phase == .uploading else { throw WorkflowError.blocked }
+            journal[key] = nil
+        }
+    }
+}

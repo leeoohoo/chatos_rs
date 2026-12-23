@@ -1,0 +1,202 @@
+import Foundation
+
+/// One bounded segment. Only the final, freshly checked view may leave the worker.
+struct WorkflowRunner: Sendable {
+    let io: any WorkflowDesktop
+    let initial: ObservedDesktop
+    let bundle: String
+    var steps: [WorkflowStep] = []
+    var posted = 0
+    var samples = 0
+    let started = ContinuousClock.now
+    var last: WorkflowView?
+
+    private enum Transition {
+        case same
+        case picker
+        case sheet
+        case returning(ObservedDesktop)
+    }
+
+    private func fresh() throws {
+        try Task.checkCancellation()
+        guard started.duration(to: .now) < .seconds(12), posted <= 10, samples < 60 else {
+            throw WorkflowError("Local segment budget reached. Inspect current state without replay.")
+        }
+    }
+
+    private mutating func read(_ recognize: Bool) async throws -> WorkflowView {
+        try fresh()
+        samples += 1
+        let result = try await io.sample(recognize: recognize)
+        guard result.bundle == bundle, result.desktop.pid != nil, result.desktop.pid == initial.pid,
+              result.desktop.window != nil, result.desktop.sharingDisabled == false,
+              result.desktop.displays == initial.displays, result.desktop.revision.session == initial.revision.session,
+              result.window == result.desktop.frame else { throw WorkflowError.interrupted }
+        return result
+    }
+
+    // The recognizer can finish after the UI has changed. Recheck the entire
+    // window after two independent reads, then repeat just before dispatch.
+    mutating func start() async throws -> WorkflowView {
+        let first = try await read(true)
+        guard initial == first.desktop else { throw WorkflowError.interrupted }
+        return try await confirm(first)
+    }
+
+    private mutating func confirm(_ first: WorkflowView) async throws -> WorkflowView {
+        try first.safe()
+        try await io.delay(90)
+        let second = try await read(true)
+        guard second == first else { throw WorkflowError.interrupted }
+        let latest = try await read(false)
+        guard latest.sameFrame(second) else { throw WorkflowError.interrupted }
+        try fresh()
+        last = second
+        return second
+    }
+
+    private func arrived(_ view: WorkflowView, after source: WorkflowView, action: WorkflowInput,
+                         transition: Transition) throws -> Bool {
+        guard source.movement == view.movement else { throw WorkflowError.interrupted }
+        let old = source.desktop, new = view.desktop
+        let diff = new.revision.pointer &- old.revision.pointer
+        let keys = new.revision.input &- old.revision.input
+        switch action {
+        case .click, .scroll:
+            guard keys == 0, diff <= 1 else { throw WorkflowError.interrupted }
+            if diff == 0 { return false }
+        case .path:
+            guard keys == 0, diff == 0 else { throw WorkflowError.interrupted }
+        case .slash, .acceptCandidate:
+            guard keys <= 1, diff == 0 else { throw WorkflowError.interrupted }
+            if keys == 0 { return false }
+        }
+        if new.sameDestination(as: old) {
+            guard case .same = transition else { return false }
+            return view.digest != source.digest
+        }
+        switch transition {
+        case .same: throw WorkflowError.interrupted
+        case .picker:
+            guard old.window != new.window, ComputerController.contains(source.window, view.window),
+                  view.window.width >= 500, view.window.height >= 280 else { throw WorkflowError.interrupted }
+        case .sheet:
+            guard FilePickerSheet(parent: old, sheet: new) != nil else { throw WorkflowError.interrupted }
+        case .returning(let expected):
+            guard expected.sameDestination(as: new) else { throw WorkflowError.interrupted }
+        }
+        return true
+    }
+
+    private mutating func advance(_ action: WorkflowInput, transition: Transition = .same,
+                                  until accepts: @Sendable (WorkflowView) -> Bool) async throws -> WorkflowView {
+        try fresh()
+        guard let source = last, posted < 10 else { throw WorkflowError.interrupted }
+        last = nil
+        posted += 1 // Conservative even if the system throws during posting.
+        try await io.send(action, on: source)
+        let deadline = ContinuousClock.now + .milliseconds(3500)
+        var seen: Int?
+        while ContinuousClock.now < deadline {
+            try await io.delay(seen == nil ? 100 : 180)
+            let probe = try await read(false)
+            guard ContinuousClock.now < deadline else { break }
+            guard try arrived(probe, after: source, action: action, transition: transition), probe.digest != seen else { continue }
+            let view = try await read(true)
+            guard try arrived(view, after: source, action: action, transition: transition) else { continue }
+            seen = view.digest
+            if view.lines.contains(where: { VisualSteps.loadingLine($0.text) }) { continue }
+            try view.safe()
+            if accepts(view) {
+                let confirmed = try await confirm(view)
+                guard ContinuousClock.now < deadline else { throw WorkflowError.interrupted }
+                return confirmed
+            }
+        }
+        throw WorkflowError("Action may have been sent. No verified outcome. Observe without repeating input.")
+    }
+
+    mutating func openNote(_ values: WorkflowNote, allowed: [WorkflowStep]?) async throws -> WorkflowView {
+        var view = try await start()
+        let parent = try view.noteTarget(values, folder: true)
+        if !view.lines.contains(where: { $0.text == values.note && $0.rect.midX < min(view.window.width * 0.36, 340) }) {
+            guard allowed == nil || allowed?.first?.role == .folder else { throw WorkflowError.evidence }
+            view = try await advance(.click(view.hit(parent))) { (try? $0.noteTarget(values, folder: false)) != nil }
+            steps.append(.init(.folder))
+        }
+        let child = try view.noteTarget(values, folder: false)
+        if (try? view.noteReceipt(values, section: false)) == nil {
+            view = try await advance(.click(view.hit(child))) { (try? $0.noteReceipt(values, section: false)) != nil }
+            steps.append(.init(.note))
+        }
+        try view.noteReceipt(values, section: true)
+        steps.append(.init(.section))
+        return view
+    }
+
+    mutating func select(_ build: WorkflowBuild, allowed: [WorkflowStep]?) async throws -> WorkflowView {
+        var browser = try await start()
+        if (try? browser.form(build, selected: false)) == nil {
+            guard allowed == nil || allowed?.first?.role == .catalog else { throw WorkflowError.evidence }
+            let open = try browser.catalog(build)
+            browser = try await advance(.click(browser.hit(open))) { (try? $0.form(build, selected: false)) != nil }
+            steps.append(.init(.catalog))
+        }
+        let parent = browser.desktop
+        let drop = try browser.form(build, selected: false).drop
+        let picker = try await advance(.click(browser.hit(drop)), transition: .picker) { (try? $0.picker()) != nil }
+        steps.append(.init(.package))
+        let sheet = try await advance(.slash, transition: .sheet) { view in
+            view.lines.contains { FilePickerPath.isPickerLabel([$0.text]) }
+        }
+        guard let target = FilePickerSheet(parent: picker.desktop, sheet: sheet.desktop),
+              let path = build.path else { throw WorkflowError.evidence }
+        let candidate = try await advance(.path(try FilePickerPath(path, sheet: target))) {
+            (try? $0.candidate(build)) != nil
+        }
+        try candidate.candidate(build)
+        steps += [.init(.path), .init(.candidate)]
+        let selected = try await advance(.acceptCandidate, transition: .returning(picker.desktop)) {
+            (try? $0.picker(build.file)) != nil
+        }
+        steps.append(.init(.selection))
+        let button = try selected.picker(build.file)
+        let result = try await advance(.click(selected.hit(button)), transition: .returning(parent)) {
+            (try? $0.form(build, selected: true)) != nil
+        }
+        steps.append(.init(.fileEcho))
+        return result
+    }
+
+    mutating func upload(_ build: WorkflowBuild) async throws -> WorkflowView {
+        guard let view = last else { throw WorkflowError.interrupted }
+        let button = try view.form(build, selected: true).upload
+        var result = try await advance(.click(view.hit(button))) { (try? $0.previewPackage(build)) != nil }
+        let hash = try result.previewPackage(build)
+        if (try? result.previewDecision(build)) == nil {
+            // A missing policy or conflicting value must never be fixed by scrolling
+            // it out of sight. Scroll only to reveal offscreen controls.
+            guard !result.lines.contains(where: { $0.text == "确认发布" }), hash.rect.minY > 365 else {
+                throw WorkflowError.evidence
+            }
+            result = try await advance(.scroll(result.hit(hash))) { (try? $0.previewDecision(build)) != nil }
+        }
+        steps += [.init(.upload), .init(.preview)]
+        return result
+    }
+
+    mutating func commit(_ build: WorkflowBuild) async throws -> WorkflowView {
+        guard let view = last else { throw WorkflowError.interrupted }
+        let button = try view.previewDecision(build)
+        var result = try await advance(.click(view.hit(button))) {
+            (try? $0.releaseRow(build)) != nil || (try? $0.releaseDetailsButton(build)) != nil
+        }
+        if (try? result.releaseRow(build)) == nil {
+            let detail = try result.releaseDetailsButton(build)
+            result = try await advance(.click(result.hit(detail))) { (try? $0.releaseRow(build)) != nil }
+        }
+        steps += [.init(.commit), .init(.receipt)]
+        return result
+    }
+}

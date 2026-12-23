@@ -39,7 +39,7 @@ struct ObservationDTO: Codable, Sendable, Equatable {
     let globalPointsPerScreenshotPixelX: Double
     let globalPointsPerScreenshotPixelY: Double
     let imageFormat: String
-    let encodedByteCount: Int
+    var encodedByteCount: Int
     let cursorMarkerIncluded: Bool
     let capturedAt: String
     var frameCounts: FrameCounts

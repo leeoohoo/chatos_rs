@@ -104,3 +104,26 @@ extension ObservationDTO {
         return lines.joined(separator: "\n")
     }
 }
+
+extension MCPService {
+    static func jsonResult<T: Codable>(_ value: T) throws -> CallTool.Result {
+        CallTool.Result(
+            content: [.text(text: try jsonString(value), annotations: nil, _meta: nil)],
+            structuredContent: Optional.some(try Value(value)),
+            isError: false
+        )
+    }
+
+    static func failure(_ error: Error) -> CallTool.Result {
+        .init(
+            content: [.text(text: error.localizedDescription, annotations: nil, _meta: nil)],
+            isError: true
+        )
+    }
+
+    private static func jsonString<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+}

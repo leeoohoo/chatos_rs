@@ -18,6 +18,8 @@ Use this plugin only when a purpose-built connector, API, or CLI cannot complete
 
 ## Route the work
 
+For repeated tasks on macOS, check `workflow_find` and read [workflow instructions](references/workflows.md). Only start learning with the user's permission. Check current scope and fresh visual evidence on reuse. General navigation, Obsidian and existing ChatOS package updates have distinct boundaries. Never infer permission from a stored template.
+
 - Activate `visual-observation-targeting` for screenshot regions, coordinate scaling, Retina/DPI or multiple-display mapping, and virtual-cursor targeting.
 - Activate `visual-pointer-keyboard` for clicks, scrolling, typing, key chords, focus, and action recovery.
 - Activate `visual-application-focus` for foreground identity, application activation, window transitions, and shortcuts.
@@ -30,6 +32,8 @@ Activate only the leaves needed by the current visible workflow. ChatOS associat
 Activate this router and the chosen leaf through the host's advertised Skill tools. Main Chat and Task Execution use `agent_skill_activate` with the exact catalog `skill_ref`; its result already lists declared references, so read only a relevant one with `agent_skill_read_resource`. If that result is unavailable after resume, activate the same exact ref again. Other host surfaces use their advertised tool names and schemas. ChatOS manages activation evidence; never invent it or call an unadvertised alias. Call Visual Computer Use tools with visible-action arguments only; never add user, project, workspace, device, session, activation, or authentication fields.
 
 ## MCP tool directory
+
+- Workflows on macOS when advertised: use `workflow_find`, `workflow_learn` and `workflow_manage` with the safety skill. Use `workflow_run` with the pointer skill. The separate `workflow_upload`, `workflow_commit` and `workflow_verify` tools require the safety skill. Read the workflow instructions before use.
 
 - Permissions: `check_permissions` reads current authorization; `request_permissions` opens the bounded native onboarding UI when authorization is missing.
 - Observation and targeting: `observe_screen` captures current visible truth; `move_mouse` moves only the visible AI reticle and returns a verification screenshot.

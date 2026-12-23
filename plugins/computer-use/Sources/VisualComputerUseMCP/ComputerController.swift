@@ -36,6 +36,7 @@ actor ComputerController {
         let imageData: Data
         let mimeType: String
         var beforeNavigation: CGImage? = nil
+        var workflowFrame: CGImage? = nil
     }
 
     private let eventSource = CGEventSource(stateID: .hidSystemState)
@@ -123,6 +124,7 @@ actor ComputerController {
         previousFrame: CGImage? = nil,
         filePath: FilePickerPath? = nil,
         steps: (plan: VisualSteps, desktop: ObservedDesktop)? = nil,
+        workflowSample: Bool = false,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
@@ -455,7 +457,7 @@ actor ComputerController {
 
         // The first receipt of a verified pair stays inside this call. It needs
         // the raw image for verification, but no reticle rendering or encoding.
-        let imageData = try beforeNavigation == nil ? Self.renderObservation(
+        let imageData = try beforeNavigation == nil && !workflowSample ? Self.renderObservation(
             captured, region: captureRegion, width: targetWidth, height: targetHeight,
             cursor: cursor, trail: virtualCursorTrail, options: options
         ) : Data()
@@ -536,7 +538,7 @@ actor ComputerController {
             desktop: desktop,
             imageData: imageData,
             mimeType: options.format.mimeType,
-            beforeNavigation: beforeNavigation
+            beforeNavigation: beforeNavigation, workflowFrame: workflowSample ? captured : nil
         )
     }
 
@@ -626,7 +628,7 @@ actor ComputerController {
     }
 
     // One event per local step so extra physical activity cannot be mistaken for our own.
-    private func postVisualStep(_ action: VisualSteps.Action) async throws {
+    func postVisualStep(_ action: VisualSteps.Action) async throws {
         guard action.point == virtualCursor else { throw LabelNavigation.unavailable }
         switch action {
         case .click:

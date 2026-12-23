@@ -7,6 +7,8 @@ metadata:
 
 # Safety and verification
 
+For the macOS workflow tools, read the router's workflow reference. Use `workflow_find` for known tasks and `workflow_learn` or `workflow_manage` only for requested memory changes. Treat `workflow_upload` and `workflow_commit` as separate external effects, each requiring current authority. Use `workflow_verify` for read-only reconciliation. Never replace a blocked workflow effect with a manual retry.
+
 Computer-use events affect the user's real desktop. Inspection or navigation does not authorize a materially different mutation.
 
 Before sending or publishing content, purchase, deletion, permission change, credential submission, account change, installation, or another hard-to-reverse action:

@@ -9,9 +9,22 @@ import {
   assertWindowsPackagingHost,
   readDeclaredVersion,
   windowsPlatformFromPortableExecutable,
+  workflowBuild,
 } from "./package-support.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("workflow manifest binds the final artifact without paths or release authority", () => {
+  const manifest = JSON.parse(readFileSync(path.join(projectRoot, "chatos.plugin.json"), "utf8"));
+  const record = workflowBuild(manifest, Buffer.from("abc"));
+  assert.deepEqual(record, {
+    plugin: manifest.name, version: manifest.version, platform: "macos-arm64",
+    permissions: ["computer.control · required", "process.spawn · required"],
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  });
+  assert.notEqual(workflowBuild(manifest, Buffer.from("abcd")).sha256, record.sha256);
+  assert.throws(() => workflowBuild(manifest, Buffer.alloc(0)));
+});
 
 test("platform packages require only their native host", () => {
   assertMacPackagingHost("darwin");

@@ -37,10 +37,15 @@ import Testing
     #expect(throws: VisualComputerUseError.self) {
         try MCPService.requireCurrentObservation(.string(id), current: nil)
     }
-    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps", "key_press", "activate_application"]
+    let workflows = ["workflow_run", "workflow_upload", "workflow_commit", "workflow_verify"]
+    let allowed = ["move_mouse", "click", "scroll", "type_text", "enter_file_path", "run_visual_steps",
+                   "key_press", "activate_application", "workflow_learn"] + workflows
     for tool in MCPService.tools {
         let fields = try #require(tool.inputSchema.objectValue?["properties"]?.objectValue)
         #expect((fields["observation_id"] != nil) == allowed.contains(tool.name))
+        if workflows.contains(tool.name) {
+            #expect(tool.inputSchema.objectValue?["required"]?.arrayValue?.contains("observation_id") == true)
+        }
     }
 }
 
