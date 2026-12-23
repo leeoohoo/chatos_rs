@@ -119,8 +119,12 @@ pub(super) fn normalized_agent_execution_context(
         "profession_skill_sha256",
         "profession_skill_markdown",
     ];
-    let valid_size = values.len() == expected_keys.len()
-        || (values.len() == expected_keys.len() + LEGACY_FIELDS.len()
+    // Keep accepting pre-split clients and saved runs. An explicit empty list
+    // must stay distinguishable from a missing permission field.
+    let has_permissions = values.contains_key("permission_ids");
+    let expected_size = expected_keys.len() + usize::from(has_permissions);
+    let valid_size = values.len() == expected_size
+        || (values.len() == expected_size + LEGACY_FIELDS.len()
             && LEGACY_FIELDS.iter().all(|key| values.contains_key(*key)));
     if !valid_size || !expected_keys.iter().all(|key| values.contains_key(*key)) {
         return Err(invalid_agent_context(
@@ -190,6 +194,9 @@ pub(super) fn normalized_agent_execution_context(
         "default_plugin_ids": default_plugin_ids,
         "default_skill_ids": default_skill_ids,
     });
+    if has_permissions {
+        normalized["permission_ids"] = json!(agent_context_identifiers(values, "permission_ids")?);
+    }
     if source == "native_agent_team" {
         let project_id = agent_context_string(values, "project_id", 512, true)?;
         if let Some(executor) = team_executor_context {

@@ -53,6 +53,10 @@ final class LocalAgentDirectProjectCommunicationTests: XCTestCase {
             deliveryID: firstDelivery.id, triggerMessageID: first.message.id, rootMessageID: first.message.id,
             runID: "first-run", hopCount: 0, selectedProjects: [a]
         )
+        // Read the full history without the normal before-trigger cursor. A prior unscoped
+        // answer may contain results from outside the current project.
+        let scoped = try await store.agentHistory(context: context, roomID: room.id, includeUnassigned: true, limit: 20)
+        XCTAssertEqual(scoped.map { $0.message.id }, [first.message.id])
         let provider = try await LocalAgentRelayMCPServer(service: service).connect(
             context: context, progressiveCommunication: true
         )

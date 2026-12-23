@@ -509,7 +509,10 @@ extension LocalAgentChatToolProvider {
             ownerUserID: context.ownerUserID,
             includeArchived: true
         )
-        let teamNames = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.draft.name) })
+        let visibleRooms = rooms.filter { context.includesProject($0.projectID) }
+        let teamNames = Dictionary(uniqueKeysWithValues: visibleRooms.map { ($0.id, $0.draft.name) })
+        let todos = todos.filter { teamNames[$0.teamRoomID] != nil }
+        guard !todos.isEmpty else { return [] }
         let profiles = try await store.listAgents(
             ownerUserID: context.ownerUserID,
             includeArchived: true

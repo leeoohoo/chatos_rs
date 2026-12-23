@@ -32,7 +32,7 @@ extension PostgresAgentGroupChatStore {
                   let profile = try readAgent(
                     ownerUserID: ownerUserID,
                     agentID: proposerAgentID
-                  ), LocalAgentPermission.canAccessLocalProjects(profile.draft.defaultSkillIDs),
+                  ), LocalAgentPermission.canAccessLocalProjects(profile.draft.permissionIDs),
                   let delivery = try readDelivery(
                     ownerUserID: ownerUserID,
                     deliveryID: sourceDeliveryID
@@ -40,6 +40,14 @@ extension PostgresAgentGroupChatStore {
                      delivery.targetAgentID == proposerAgentID,
                      delivery.status == .running else {
                 throw AgentGroupChatError.permissionDenied
+            }
+            guard let trigger = try readMessage(ownerUserID: ownerUserID, messageID: delivery.messageID),
+                  trigger.roomID == sourceRoomID else { throw AgentGroupChatError.permissionDenied }
+            if let selection = trigger.selectedProjects, !selection.isEmpty {
+                guard let projectID = draft.existingProjectID,
+                      selection.contains(where: { $0.id == projectID }) else {
+                    throw AgentGroupChatError.permissionDenied
+                }
             }
             if let existing = try readTeamProposal(
                 ownerUserID: ownerUserID,

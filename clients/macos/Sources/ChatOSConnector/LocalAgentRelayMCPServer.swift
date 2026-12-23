@@ -50,6 +50,18 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
     public let lane: LocalAgentRunLane
     public let selectedProjects: [ProjectAgentMessageProject]?
 
+    /// A nonempty selection narrows existing project grants for this message.
+    /// An empty selection never grants file access by itself.
+    var projectFilter: [String]? {
+        guard let selectedProjects, !selectedProjects.isEmpty else { return nil }
+        return selectedProjects.map(\.id)
+    }
+
+    func includesProject(_ id: String) -> Bool {
+        guard let selectedProjects, !selectedProjects.isEmpty else { return true }
+        return selectedProjects.contains { $0.id == id }
+    }
+
     public init(
         ownerUserID: String,
         projectID: String,

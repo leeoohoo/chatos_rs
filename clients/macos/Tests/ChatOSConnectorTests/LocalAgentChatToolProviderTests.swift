@@ -77,7 +77,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
                 modelConfigID: "model",
                 thinkingLevel: "medium",
 
-                defaultSkillIDs: LocalAgentPermission.normalized(
+                permissionIDs: LocalAgentPermission.normalized(
                     preserving: [],
                     canManageStaff: true
                 )

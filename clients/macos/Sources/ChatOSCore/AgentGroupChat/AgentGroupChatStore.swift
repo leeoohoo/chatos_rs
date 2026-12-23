@@ -482,12 +482,14 @@ public protocol AgentGroupChatStore: Sendable {
     ) async throws -> LocalAgentTodo?
     func agentTodoScheduleState(
         ownerUserID: String,
-        agentID: String
+        agentID: String,
+        projectIDs: [String]?
     ) async throws -> LocalAgentTodoScheduleState
     func startNextReadyAgentTodo(
         ownerUserID: String,
         agentID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        projectIDs: [String]?
     ) async throws -> ProjectAgentDelivery?
     func enqueueAgentTodoStatus(
         ownerUserID: String,

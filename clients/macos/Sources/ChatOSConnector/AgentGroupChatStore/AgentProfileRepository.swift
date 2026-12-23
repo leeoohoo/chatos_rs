@@ -171,7 +171,7 @@ enum AgentProfileRepository {
         )
     }
 
-    private static let columns = "owner_user_id, id, name, description, role_prompt, model_config_id, thinking_level, default_plugin_ids_json, default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt, last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, status, created_at_unix_ms, updated_at_unix_ms, avatar_data"
+    private static let columns = "owner_user_id, id, name, description, role_prompt, model_config_id, thinking_level, default_plugin_ids_json, default_skill_ids_json, heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt, last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms, status, created_at_unix_ms, updated_at_unix_ms, avatar_data, permission_ids_json"
 
     private static func string(_ statement: PGRow, _ index: Int32) -> String {
         statement.text(index) ?? ""

@@ -21,11 +21,16 @@ extension LocalAgentGroupChatScheduler {
         if delivery.triggerKind == .todoStatus { guidance.append(AgentWorkPrompt.recovery.text(language)) }
         let work = guidance.joined(separator: "\n")
         let staffingInstructions = LocalAgentPermission.canManageStaff(
-            profile.draft.defaultSkillIDs
+            profile.draft.permissionIDs
         ) ? render(.permissionStaffManagement) : ""
-        let projectInstructions = LocalAgentPermission.canAccessLocalProjects(
-            profile.draft.defaultSkillIDs
-        ) ? render(.permissionLocalProjects) : ""
+        let projectInstructions: String
+        if !LocalAgentPermission.canAccessLocalProjects(profile.draft.permissionIDs) {
+            projectInstructions = ""
+        } else if directProjects?.isEmpty == false {
+            projectInstructions = render(.permissionSelectedProjects)
+        } else {
+            projectInstructions = render(.permissionLocalProjects)
+        }
         let heartbeatDirective: String
         if delivery.triggerKind == .heartbeat {
             heartbeatDirective = render(
@@ -59,7 +64,7 @@ extension LocalAgentGroupChatScheduler {
                 (english ? "Role: " : "角色指令：") + profile.draft.rolePrompt,
                 work, inboxGuidance, render(.directConversationStyle), AgentWorkPrompt.direct.text(language),
                 (english ? "Project labels: " : "项目标签：") + String(decoding: labels, as: UTF8.self),
-                staffingInstructions,
+                staffingInstructions, projectInstructions,
             ].joined(separator: "\n\n")
             return [
                 .init(role: .system, content: system),

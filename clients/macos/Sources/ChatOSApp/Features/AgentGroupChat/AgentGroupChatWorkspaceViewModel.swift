@@ -264,7 +264,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             return nil
         }
         let permissions = LocalAgentPermission.normalized(
-            preserving: existing?.draft.defaultSkillIDs ?? [],
+            preserving: existing?.draft.permissionIDs ?? [],
             canManageStaff: canManageStaff,
             canAccessLocalProjects: canAccessLocalProjects,
             canReadNotes: canReadNotes,
@@ -278,7 +278,8 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             modelConfigID: modelConfigID,
             thinkingLevel: normalizedThinkingLevel,
             defaultPluginIDs: existing?.draft.defaultPluginIDs ?? [],
-            defaultSkillIDs: permissions,
+            defaultSkillIDs: existing?.draft.defaultSkillIDs ?? [],
+            permissionIDs: permissions,
             heartbeatEnabled: heartbeatEnabled,
             heartbeatIntervalSeconds: heartbeatIntervalSeconds,
             heartbeatPrompt: heartbeatPrompt.trimmingCharacters(in: .whitespacesAndNewlines)

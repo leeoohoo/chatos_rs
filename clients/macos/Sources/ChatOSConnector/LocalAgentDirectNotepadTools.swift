@@ -14,7 +14,7 @@ extension PostgresAgentGroupChatStore {
               trigger.senderKind == .human, trigger.selectedProjects == context.selectedProjects,
               let run = try run(ownerUserID: owner, deliveryID: context.deliveryID),
               run.context == context, run.checkpoint.toolVisibility != nil else { return nil }
-        return try activeDirectProfile(owner: owner, room: context.roomID, agent: context.agentID).draft.defaultSkillIDs
+        return try activeDirectProfile(owner: owner, room: context.roomID, agent: context.agentID).draft.permissionIDs
     }
 }
 

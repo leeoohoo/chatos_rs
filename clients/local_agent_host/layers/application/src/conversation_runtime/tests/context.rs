@@ -46,6 +46,39 @@ fn agent_context_requires_a_matching_contact_resource() {
 }
 
 #[test]
+fn agent_context_preserves_explicit_grants_separately_and_checks_identifiers() {
+    let resource = LocalConversationResourceBinding {
+        kind: LocalConversationResourceKind::Contact,
+        resource_id: "agent-1".into(),
+    };
+    let normalize = |input: &serde_json::Value| {
+        normalized_agent_execution_context(
+            input,
+            "agent-team-v2-team-1-agent-1",
+            Some(&resource),
+            None,
+        )
+    };
+    let mut input = team_agent_context();
+    input["agent_execution_context"]["permission_ids"] = json!([]);
+    let normalized = normalize(&input).unwrap().unwrap();
+    assert_eq!(
+        normalized["default_skill_ids"],
+        json!(["local.project.list"])
+    );
+    assert_eq!(normalized["permission_ids"], json!([]));
+    input["agent_execution_context"]["permission_ids"] = json!(["agent.staff.hire"]);
+    assert_eq!(
+        normalize(&input).unwrap().unwrap()["permission_ids"],
+        json!(["agent.staff.hire"])
+    );
+    for invalid in [json!(null), json!("grant"), json!(["a", "a"]), json!([""])] {
+        input["agent_execution_context"]["permission_ids"] = invalid;
+        assert!(normalize(&input).is_err());
+    }
+}
+
+#[test]
 fn ordinary_conversation_identity_comes_from_the_client_and_matches_its_resource() {
     let jiguli = normalized_conversation_agent_identity(
         &json!({"agent_id": "jiguli", "agent_name": "叽咕狸"}),

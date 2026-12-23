@@ -6,7 +6,7 @@ extension LocalAgentChatToolProvider {
     static let toolDefinitions: [AgentToolDefinition] = [
         .init(
             name: workspaceSnapshotToolName,
-            description: "读取当前账户的活跃 Agent、团队和人员关系。team_scope 为 joined_teams 时仅列出自己加入的群，selected_projects 时仅列出所选项目，account 时列出账户团队。is_current_agent_member 表示自己是否在群。读取群历史用 conversation_ref，邀请成员用 team_ref。需求调研可使用这里返回的 project_ref 绑定项目；主动联系另一个 Agent 时，把其 agent_ref 直接传给 chat_send_message，通讯层会自动创建或复用私聊并唤醒对方。项目真实 ID 不暴露给模型，所有引用仅在同一 Run 内有效。",
+            description: "读取当前账户的活跃 Agent、团队和人员关系。team_scope 为 joined_teams 时仅列出自己加入的群，joined_and_created_teams 还包括本轮创建的群，selected_projects 时仅列出所选项目，account 时列出账户团队。is_current_agent_member 表示自己是否在群。读取群历史用 conversation_ref，邀请成员用 team_ref。需求调研可使用这里返回的 project_ref 绑定项目；主动联系另一个 Agent 时，把其 agent_ref 直接传给 chat_send_message，通讯层会自动创建或复用私聊并唤醒对方。项目真实 ID 不暴露给模型，所有引用仅在同一 Run 内有效。",
             schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
         ),
         .init(

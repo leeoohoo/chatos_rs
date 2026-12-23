@@ -27,11 +27,11 @@ extension PostgresAgentGroupChatStore {
             """
             INSERT INTO local_agent_profiles (
                 owner_user_id, id, name, description, role_prompt, model_config_id,
-                thinking_level, default_plugin_ids_json, default_skill_ids_json,
+                thinking_level, default_plugin_ids_json, default_skill_ids_json, permission_ids_json,
                 heartbeat_enabled, heartbeat_interval_seconds, heartbeat_prompt,
                 last_heartbeat_at_unix_ms, next_heartbeat_at_unix_ms,
                 status, created_at_unix_ms, updated_at_unix_ms, avatar_data
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
             """,
             [
                 .text(ownerUserID), .text(record.id), .text(draft.name),
@@ -39,6 +39,7 @@ extension PostgresAgentGroupChatStore {
                 draft.thinkingLevel.map(Value.text) ?? .null,
                 .text(try encodeStrings(draft.defaultPluginIDs)),
                 .text(try encodeStrings(draft.defaultSkillIDs)),
+                .text(try encodeStrings(draft.permissionIDs)),
                 .integer(draft.heartbeatEnabled ? 1 : 0),
                 .integer(Int64(draft.heartbeatIntervalSeconds)), .text(draft.heartbeatPrompt),
                 nextHeartbeatAtUnixMs.map(Value.integer) ?? .null, .text(record.status.rawValue),
@@ -232,7 +233,7 @@ extension PostgresAgentGroupChatStore {
                 UPDATE local_agent_profiles
                 SET name = ?, description = ?, role_prompt = ?, model_config_id = ?,
                     thinking_level = ?, default_plugin_ids_json = ?,
-                    default_skill_ids_json = ?, heartbeat_enabled = ?,
+                    default_skill_ids_json = ?, permission_ids_json = ?, heartbeat_enabled = ?,
                     heartbeat_interval_seconds = ?, heartbeat_prompt = ?,
                     next_heartbeat_at_unix_ms = ?, avatar_data = ?, updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND id = ? AND status = 'active'
@@ -242,6 +243,7 @@ extension PostgresAgentGroupChatStore {
                     .text(draft.modelConfigID), draft.thinkingLevel.map(Value.text) ?? .null,
                     .text(try encodeStrings(draft.defaultPluginIDs)),
                     .text(try encodeStrings(draft.defaultSkillIDs)),
+                    .text(try encodeStrings(draft.permissionIDs)),
                     .integer(draft.heartbeatEnabled ? 1 : 0),
                     .integer(Int64(draft.heartbeatIntervalSeconds)), .text(draft.heartbeatPrompt),
                     nextHeartbeatAtUnixMs.map(Value.integer) ?? .null,

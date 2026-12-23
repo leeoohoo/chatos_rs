@@ -42,7 +42,7 @@ extension LocalAgentChatToolProviderTests {
         let alice = "alice"
         let coordinator = try await store.createAgent(ownerUserID: alice, draft: .init(
             name: "Coordinator", rolePrompt: "Manage", modelConfigID: "model",
-            defaultSkillIDs: LocalAgentPermission.normalized(preserving: [], canManageStaff: true)
+            permissionIDs: LocalAgentPermission.normalized(preserving: [], canManageStaff: true)
         ))
         let author = try await store.createAgent(ownerUserID: alice, draft: .init(
             name: "Author", rolePrompt: "Write", modelConfigID: "model"

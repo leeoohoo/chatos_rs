@@ -7,9 +7,35 @@ enum AgentGroupChatDatabase {
     static func open(at databaseURL: URL) throws -> DesktopPostgres {
         do {
             return try DesktopPostgres(at: databaseURL, component: "agent_group_chat",
-                schema: DesktopPostgres.schemaResource("AgentGroupChat"))
+                schema: DesktopPostgres.schemaResource("AgentGroupChat"),
+                migrations: [migrateAgentPermissions])
         } catch {
             throw AgentGroupChatError.storage(error.localizedDescription)
+        }
+    }
+
+    private static func migrateAgentPermissions(_ database: DesktopPostgres) throws {
+        try database.run("ALTER TABLE local_agent_profiles ADD COLUMN permission_ids_json TEXT NOT NULL DEFAULT '[]'")
+        let profiles = try database.run("SELECT owner_user_id, id, default_skill_ids_json, role_prompt FROM local_agent_profiles")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        for row in profiles {
+            guard let owner = row.text(0), let id = row.text(1), let raw = row.text(2), let role = row.text(3) else {
+                throw AgentGroupChatError.storage("Invalid legacy Agent profile")
+            }
+            let ids = try decoder.decode([String].self, from: Data(raw.utf8))
+            let split = LocalAgentPermission.splitLegacySkills(ids)
+            let prompt = LocalAgentProfileDraft.migratedRolePrompt(role)
+            guard !split.permissions.isEmpty || prompt != role else { continue }
+            try database.run("""
+                UPDATE local_agent_profiles
+                SET default_skill_ids_json = ?, permission_ids_json = ?, role_prompt = ?
+                WHERE owner_user_id = ? AND id = ?
+                """, [
+                    .text(String(decoding: try encoder.encode(split.skills), as: UTF8.self)),
+                    .text(String(decoding: try encoder.encode(split.permissions), as: UTF8.self)),
+                    .text(prompt), .text(owner), .text(id),
+                ])
         }
     }
 

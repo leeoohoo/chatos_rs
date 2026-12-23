@@ -130,7 +130,7 @@ final class PostgresAgentGroupChatStoreTests: XCTestCase {
                 name: name,
                 rolePrompt: "你是\(name)，只处理当前项目中明确交给你的工作。",
                 modelConfigID: "model-1",
-                defaultSkillIDs: LocalAgentPermission.normalized(
+                permissionIDs: LocalAgentPermission.normalized(
                     preserving: [],
                     canManageStaff: canManageStaff,
                     canAccessLocalProjects: canAccessLocalProjects

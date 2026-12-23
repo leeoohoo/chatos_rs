@@ -16,6 +16,7 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
     case roomGoalUnset = "AgentPrompt.Conversation.RoomGoalUnset"
     case permissionStaffManagement = "AgentPrompt.Permission.StaffManagement"
     case permissionLocalProjects = "AgentPrompt.Permission.LocalProjects"
+    case permissionSelectedProjects = "AgentPrompt.Permission.SelectedProjects"
     case managerCycle = "AgentPrompt.Cycle.Manager"
     case heartbeatDefault = "AgentPrompt.Cycle.HeartbeatDefault"
     case heartbeatDirective = "AgentPrompt.Cycle.HeartbeatDirective"
@@ -79,7 +80,7 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
         case .directConversationStyle, .conversationRoleProjectTeam, .conversationRoleHumanAgentDirect,
              .conversationRoleAgentAgentDirect, .conversationHumanAgentDirect,
              .conversationAgentAgentDirect, .roomGoalUnset,
-             .permissionStaffManagement, .permissionLocalProjects,
+             .permissionStaffManagement, .permissionLocalProjects, .permissionSelectedProjects,
              .heartbeatDefault,
              .executorCycle, .todoStatusCycle,
              .actionHeartbeat, .actionTodo,

@@ -87,9 +87,9 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         XCTAssertFalse(rendered.contains("{{room_goal}}"))
     }
 
-    func testLocalProjectPermissionIsAnExplicitNonManagerSkillWithExclusiveToolRoutes() {
+    func testLocalProjectPermissionIsIndependentOfSkillsAndManagerAppointment() {
         let rendered = LocalAgentPromptCatalog.render(.permissionLocalProjects, language: .simplifiedChinese)
-        XCTAssertTrue(rendered.contains(#"<skill name="chatos-local-project-team-management""#))
+        XCTAssertFalse(rendered.contains("<skill "))
         XCTAssertTrue(rendered.contains("即使没有担任团队项目经理"))
         XCTAssertTrue(rendered.contains("project_catalog"))
         XCTAssertTrue(rendered.contains("team_propose_existing"))

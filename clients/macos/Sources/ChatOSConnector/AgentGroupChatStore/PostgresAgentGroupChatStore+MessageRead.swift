@@ -159,7 +159,9 @@ extension PostgresAgentGroupChatStore {
                    project_selection_json, conversation_name, project_provenance
             FROM history
             WHERE ?8::text IS NULL OR (
-                (project_provenance IS NOT NULL OR ?9 = 1)
+                CASE WHEN json_array_length(?8::json) > 0
+                     THEN json_array_length(project_provenance::json) > 0
+                     ELSE project_provenance IS NOT NULL OR ?9 = 1 END
                 AND NOT EXISTS (
                     SELECT 1 FROM json_array_elements(project_provenance::json) AS project
                     WHERE project.value->>'id' NOT IN (SELECT value FROM json_array_elements_text(?8::json))

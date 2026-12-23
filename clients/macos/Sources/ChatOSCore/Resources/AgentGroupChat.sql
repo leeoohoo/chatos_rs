@@ -8,6 +8,7 @@ CREATE TABLE local_agent_profiles (
     thinking_level TEXT,
     default_plugin_ids_json TEXT NOT NULL,
     default_skill_ids_json TEXT NOT NULL,
+    permission_ids_json TEXT NOT NULL DEFAULT '[]',
     heartbeat_enabled BIGINT NOT NULL DEFAULT 0 CHECK(heartbeat_enabled IN (0, 1)),
     heartbeat_interval_seconds BIGINT NOT NULL DEFAULT 900
         CHECK(heartbeat_interval_seconds BETWEEN 60 AND 86400),

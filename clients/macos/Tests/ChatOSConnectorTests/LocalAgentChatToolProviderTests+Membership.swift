@@ -16,7 +16,7 @@ extension LocalAgentChatToolProviderTests {
                 name: "管理员",
                 rolePrompt: "管理团队。",
                 modelConfigID: "model",
-                defaultSkillIDs: LocalAgentPermission.normalized(
+                permissionIDs: LocalAgentPermission.normalized(
                     preserving: [],
                     canManageStaff: true
                 )

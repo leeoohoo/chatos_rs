@@ -160,7 +160,10 @@ package final class DesktopPostgres {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    package init(at location: URL, component: String, schema: String) throws {
+    /// Fresh stores use the latest schema. Each migration upgrades one older version
+    /// under the same schema lock and transaction as the version update.
+    package init(at location: URL, component: String, schema: String,
+                 migrations: [(DesktopPostgres) throws -> Void] = []) throws {
         let parent = location.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         // Match Rust std::fs::canonicalize, including /private/var and /private/tmp.
@@ -180,11 +183,17 @@ package final class DesktopPostgres {
         try run("SET client_min_messages TO warning; CREATE SCHEMA IF NOT EXISTS \(name); SET search_path TO \(name); SET lock_timeout TO '30s'; SET bytea_output TO hex")
         try run("CREATE TABLE IF NOT EXISTS desktop_components (component TEXT PRIMARY KEY, version BIGINT NOT NULL)")
         let rows = try run("SELECT version FROM desktop_components WHERE component = $1", [.text(component)])
+        let latest = Int64(migrations.count + 1)
         if let version = rows.first?.integer(0) {
-            guard version == 1 else { throw PGFailure(message: "Unsupported PostgreSQL schema version") }
+            guard (1...latest).contains(version) else { throw PGFailure(message: "Unsupported PostgreSQL schema version") }
+            if version < latest {
+                for migrate in migrations.dropFirst(Int(version - 1)) { try migrate(self) }
+                try run("UPDATE desktop_components SET version = $2 WHERE component = $1",
+                        [.text(component), .integer(latest)])
+            }
         } else {
             try run(schema)
-            try run("INSERT INTO desktop_components VALUES ($1, 1)", [.text(component)])
+            try run("INSERT INTO desktop_components VALUES ($1, $2)", [.text(component), .integer(latest)])
         }
         try run("COMMIT")
         totalChanges = 0

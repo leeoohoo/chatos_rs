@@ -40,7 +40,7 @@ extension PostgresAgentGroupChatStore {
                   let profile = try readAgent(
                     ownerUserID: ownerUserID,
                     agentID: proposerAgentID
-                  ), LocalAgentPermission.canManageStaff(profile.draft.defaultSkillIDs),
+                  ), LocalAgentPermission.canManageStaff(profile.draft.permissionIDs),
                   let delivery = try readDelivery(
                     ownerUserID: ownerUserID,
                     deliveryID: sourceDeliveryID

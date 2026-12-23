@@ -113,7 +113,7 @@ extension LocalAgentChatToolProvider {
                   let team = try await store.room(
                     ownerUserID: context.ownerUserID,
                     roomID: teamRoomID
-                  ), team.status == .active,
+                  ), team.status == .active, context.includesProject(team.projectID),
                   team.conversationKind == .projectTeam else {
                 return Self.structuredFailure(
                     code: "invalid_team_ref",

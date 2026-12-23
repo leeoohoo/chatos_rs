@@ -52,7 +52,7 @@ extension LocalAgentChatToolProvider {
             }
             let scheduling = try await store.agentTodoScheduleState(
                 ownerUserID: context.ownerUserID,
-                agentID: context.agentID
+                agentID: context.agentID, projectIDs: context.projectFilter
             )
             if scheduling.readyTodo != nil {
                 return Self.structuredFailure(

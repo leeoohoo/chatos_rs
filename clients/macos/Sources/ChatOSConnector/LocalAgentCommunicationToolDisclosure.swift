@@ -261,7 +261,7 @@ actor LocalAgentCommunicationToolDisclosure {
             let start = LocalAgentChatToolProvider.todoStartNextToolName
             let reviews = LocalAgentChatToolProvider.teamAssetReviewListToolName
             let status = try await chat.store.agentTodoScheduleState(
-                ownerUserID: context.ownerUserID, agentID: context.agentID
+                ownerUserID: context.ownerUserID, agentID: context.agentID, projectIDs: context.projectFilter
             )
             if status.readyTodo != nil {
                 try await activateRequiredSkills(for: [start])

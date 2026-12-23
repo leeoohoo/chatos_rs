@@ -14,6 +14,7 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
     public let thinkingLevel: String?
     public let defaultPluginIDs: [String]
     public let defaultSkillIDs: [String]
+    public let permissionIDs: [String]
     public let heartbeatEnabled: Bool
     public let heartbeatIntervalSeconds: Int
     public let heartbeatPrompt: String
@@ -27,6 +28,7 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
         thinkingLevel: String? = nil,
         defaultPluginIDs: [String] = [],
         defaultSkillIDs: [String] = [],
+        permissionIDs: [String] = [],
         heartbeatEnabled: Bool = false,
         heartbeatIntervalSeconds: Int = 900,
         heartbeatPrompt: String = ""
@@ -39,6 +41,7 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
         self.thinkingLevel = thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.defaultPluginIDs = defaultPluginIDs
         self.defaultSkillIDs = defaultSkillIDs
+        self.permissionIDs = permissionIDs
         self.heartbeatEnabled = heartbeatEnabled
         self.heartbeatIntervalSeconds = heartbeatIntervalSeconds
         self.heartbeatPrompt = heartbeatPrompt
@@ -59,6 +62,7 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
         }
         try AgentGroupChatValidation.identifiers(defaultPluginIDs, field: "defaultPluginIDs", maximumCount: 100)
         try AgentGroupChatValidation.identifiers(defaultSkillIDs, field: "defaultSkillIDs", maximumCount: 100)
+        try AgentGroupChatValidation.identifiers(permissionIDs, field: "permissionIDs", maximumCount: 100)
         guard (60...86_400).contains(heartbeatIntervalSeconds) else {
             throw AgentGroupChatError.invalidField("heartbeatIntervalSeconds")
         }
@@ -71,21 +75,33 @@ public struct LocalAgentProfileDraft: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case name, avatarData, description, rolePrompt, modelConfigID, thinkingLevel
-        case defaultPluginIDs, defaultSkillIDs
+        case defaultPluginIDs, defaultSkillIDs, permissionIDs
         case heartbeatEnabled, heartbeatIntervalSeconds, heartbeatPrompt
+    }
+
+    /// Replace only the exact default shipped before the preauthorization model.
+    package static func migratedRolePrompt(_ text: String) -> String {
+        guard text == "只处理用户和项目团队明确交给你的工作。先通过 Relay MCP 理解当前项目、团队和群聊上下文，再按职责行动并回复；涉及项目创建或人员变更时必须等待 Human 确认。" else {
+            return text
+        }
+        return LocalAgentPromptCatalog.render(.agentDefaultRole, language: .simplifiedChinese)
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let skills = try values.decodeIfPresent([String].self, forKey: .defaultSkillIDs) ?? []
+        let role = try values.decode(String.self, forKey: .rolePrompt)
+        let legacy = values.contains(.permissionIDs) ? nil : LocalAgentPermission.splitLegacySkills(skills)
         self.init(
             name: try values.decode(String.self, forKey: .name),
             avatarData: try values.decodeIfPresent(Data.self, forKey: .avatarData),
             description: try values.decodeIfPresent(String.self, forKey: .description) ?? "",
-            rolePrompt: try values.decode(String.self, forKey: .rolePrompt),
+            rolePrompt: legacy == nil ? role : Self.migratedRolePrompt(role),
             modelConfigID: try values.decode(String.self, forKey: .modelConfigID),
             thinkingLevel: try values.decodeIfPresent(String.self, forKey: .thinkingLevel),
             defaultPluginIDs: try values.decodeIfPresent([String].self, forKey: .defaultPluginIDs) ?? [],
-            defaultSkillIDs: try values.decodeIfPresent([String].self, forKey: .defaultSkillIDs) ?? [],
+            defaultSkillIDs: legacy?.skills ?? skills,
+            permissionIDs: try legacy?.permissions ?? values.decode([String].self, forKey: .permissionIDs),
             heartbeatEnabled: try values.decodeIfPresent(Bool.self, forKey: .heartbeatEnabled) ?? false,
             heartbeatIntervalSeconds: try values.decodeIfPresent(
                 Int.self,

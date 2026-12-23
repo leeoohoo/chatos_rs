@@ -48,12 +48,12 @@ struct AgentProfileEditorSheet: View {
         _modelConfigID = State(initialValue: profile?.draft.modelConfigID ?? "")
         _thinkingLevel = State(initialValue: profile?.draft.thinkingLevel ?? "")
         _canManageStaff = State(initialValue: profile.map {
-            LocalAgentPermission.canManageStaff($0.draft.defaultSkillIDs)
+            LocalAgentPermission.canManageStaff($0.draft.permissionIDs)
         } ?? false)
         _canAccessLocalProjects = State(initialValue: profile.map {
-            LocalAgentPermission.canAccessLocalProjects($0.draft.defaultSkillIDs)
+            LocalAgentPermission.canAccessLocalProjects($0.draft.permissionIDs)
         } ?? false)
-        let grants = profile?.draft.defaultSkillIDs ?? []
+        let grants = profile?.draft.permissionIDs ?? []
         _canReadNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteRead))
         _canWriteNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteWrite))
         _heartbeatEnabled = State(initialValue: profile?.draft.heartbeatEnabled ?? false)
@@ -137,7 +137,7 @@ struct AgentProfileEditorSheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("允许招募和解雇成员")
                                 .font(.subheadline.weight(.medium))
-                            Text("授权后，Agent 可通过 Relay MCP 提交招募或移出团队提案；所有人员变更仍需你确认。")
+                            Text("授权后，Agent 可直接创建、邀请、移出和归档其他 Agent，无需再次确认。归档会取消未完成的任务，并将该 Agent 移出所有团队。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -146,7 +146,7 @@ struct AgentProfileEditorSheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("允许查看项目并创建团队")
                                 .font(.subheadline.weight(.medium))
-                            Text("Agent 只看到项目名称和临时单选项；真实项目 ID 与路径由 ChatOS 内部透传。也可以在默认工作区新建项目。")
+                            Text("授权后，Agent 可直接查看项目列表、为已有项目建群，或新建、导入项目并建群，无需再次确认。私聊选中项目后，仅能查看所选项目并为其建群。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

@@ -73,7 +73,19 @@ extension LocalAgentChatToolProvider {
             includeArchived: false
         )
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
-        let allowedProjects = context.selectedProjects.map { Set($0.map(\.id)) }
+        // A team is created empty. The creating turn can verify it and invite members
+        // without turning the creator into a member or granting it access to chat history.
+        var createdTeams = Set<String>()
+        if context.selectedProjects?.isEmpty == true, let agent = profilesByID[context.agentID],
+           LocalAgentPermission.canAccessLocalProjects(agent.draft.permissionIDs) {
+            let approvals = try await store.listTeamProposals(
+                ownerUserID: context.ownerUserID, sourceRoomID: context.roomID, status: .approved
+            )
+            for approval in approvals where approval.proposerAgentID == context.agentID
+                && approval.sourceDeliveryID == context.deliveryID {
+                if let roomID = approval.createdRoomID { createdTeams.insert(roomID) }
+            }
+        }
         let rooms = try await store.listRooms(
             ownerUserID: context.ownerUserID,
             includeArchived: false
@@ -85,11 +97,8 @@ extension LocalAgentChatToolProvider {
         for room in rooms {
             let members = membersByRoomID[room.id] ?? []
             let isMember = members.contains { $0.agentID == context.agentID }
-            // An unlinked direct message has no project file grant. Its sender can still
-            // address teams they belong to. A nonempty selection remains an explicit filter.
-            if let allowedProjects {
-                guard allowedProjects.isEmpty ? isMember : allowedProjects.contains(room.projectID) else { continue }
-            }
+            guard context.includesProject(room.projectID) else { continue }
+            if context.selectedProjects?.isEmpty == true, !isMember, !createdTeams.contains(room.id) { continue }
             var memberResponses: [WorkspaceTeamMemberResponse] = []
             for member in members {
                 let profile = profilesByID[member.agentID]
@@ -125,10 +134,14 @@ extension LocalAgentChatToolProvider {
                 teams: (teamNamesByAgentID[profile.id] ?? []).sorted()
             ))
         }
+        let teamScope = context.selectedProjects.map { projects in
+            if !projects.isEmpty { return "selected_projects" }
+            return createdTeams.isEmpty ? "joined_teams" : "joined_and_created_teams"
+        } ?? "account"
         return try Self.outcome(WorkspaceSnapshotResponse(
             agents: agentResponses,
             teams: teamResponses,
-            teamScope: allowedProjects.map { $0.isEmpty ? "joined_teams" : "selected_projects" } ?? "account"
+            teamScope: teamScope
         ))
     }
 

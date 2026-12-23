@@ -45,6 +45,28 @@ fn project_task_tools_require_the_persisted_agent_permission() {
 }
 
 #[test]
+fn explicit_permissions_are_independent_of_skills_and_override_legacy_values() {
+    let tools = vec![json!({"name": "create_task"})];
+    let mut current = input(&[AGENT_PROJECT_PERMISSION, "skill.custom"]);
+    current["agent_execution_context"]["permission_ids"] = json!([]);
+    assert!(scope_agent_direct_tools(tools.clone(), &current).is_empty());
+    let prompt = agent_direct_instructions(&current).unwrap().unwrap();
+    assert!(prompt.contains("Bound permission ids: []"));
+    assert!(!prompt.contains("skill.custom"));
+    current["agent_execution_context"]["permission_ids"] = Value::Null;
+    assert!(scope_agent_direct_tools(tools.clone(), &current).is_empty());
+    current["agent_execution_context"]["default_skill_ids"] = json!([]);
+    current["agent_execution_context"]["permission_ids"] = json!([AGENT_PROJECT_PERMISSION]);
+    assert_eq!(scope_agent_direct_tools(tools.clone(), &current), tools);
+    let legacy = input(&[LEGACY_AGENT_PROJECT_PERMISSION, "skill.custom"]);
+    assert_eq!(scope_agent_direct_tools(tools.clone(), &legacy), tools);
+    assert!(!agent_direct_instructions(&legacy)
+        .unwrap()
+        .unwrap()
+        .contains("skill.custom"));
+}
+
+#[test]
 fn team_agent_identity_includes_scoped_role_without_claiming_manager_authority() {
     let mut team_input = input(&[AGENT_PROJECT_PERMISSION]);
     let context = team_input["agent_execution_context"]

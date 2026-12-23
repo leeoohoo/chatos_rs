@@ -16,7 +16,7 @@ extension LocalAgentChatToolProvider {
         _ = try Self.arguments(call)
         let state = try await store.agentTodoScheduleState(
             ownerUserID: context.ownerUserID,
-            agentID: context.agentID
+            agentID: context.agentID, projectIDs: context.projectFilter
         )
         var stateTodos: [LocalAgentTodo] = []
         if let runningTodo = state.runningTodo { stateTodos.append(runningTodo) }
@@ -46,7 +46,7 @@ extension LocalAgentChatToolProvider {
         let delivery = try await store.startNextReadyAgentTodo(
             ownerUserID: context.ownerUserID,
             agentID: context.agentID,
-            nowUnixMs: now()
+            nowUnixMs: now(), projectIDs: context.projectFilter
         )
         if let delivery, let todo = try await todoBoundToDelivery(delivery) {
             await roomChangeHandler(todo.teamRoomID)
@@ -57,7 +57,7 @@ extension LocalAgentChatToolProvider {
         }
         let state = try await store.agentTodoScheduleState(
             ownerUserID: context.ownerUserID,
-            agentID: context.agentID
+            agentID: context.agentID, projectIDs: context.projectFilter
         )
         let runningResponse: TodoResponse?
         if let runningTodo = state.runningTodo {
@@ -84,6 +84,7 @@ extension LocalAgentChatToolProvider {
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
         let managedRooms = rooms.filter {
             $0.conversationKind == .projectTeam && $0.projectManagerAgentID == context.agentID
+                && context.includesProject($0.projectID)
         }
         let activeMembers = if managedRooms.isEmpty {
             [ProjectAgentRoomMember]()

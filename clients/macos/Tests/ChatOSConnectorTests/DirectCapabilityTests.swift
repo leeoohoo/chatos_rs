@@ -12,7 +12,7 @@ final class DirectCapabilityTests: XCTestCase {
         let store = try await chat.store()
         let owner = "user-1"
         func draft(_ grants: [String]) -> LocalAgentProfileDraft {
-            .init(name: "Agent", rolePrompt: "用中文回复", modelConfigID: "model", defaultSkillIDs: grants)
+            .init(name: "Agent", rolePrompt: "用中文回复", modelConfigID: "model", permissionIDs: grants)
         }
         let profile = try await store.createAgent(ownerUserID: owner, draft: draft([]))
         let room = try await store.openHumanAgentDirect(ownerUserID: owner, agentID: profile.id)

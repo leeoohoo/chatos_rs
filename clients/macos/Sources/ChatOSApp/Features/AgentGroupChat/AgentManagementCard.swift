@@ -16,9 +16,9 @@ struct AgentProfileDetails: View, Equatable {
     }
 
     var body: some View {
-        let canManageStaff = LocalAgentPermission.canManageStaff(agent.draft.defaultSkillIDs)
+        let canManageStaff = LocalAgentPermission.canManageStaff(agent.draft.permissionIDs)
         let canAccessLocalProjects = LocalAgentPermission.canAccessLocalProjects(
-            agent.draft.defaultSkillIDs
+            agent.draft.permissionIDs
         )
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {

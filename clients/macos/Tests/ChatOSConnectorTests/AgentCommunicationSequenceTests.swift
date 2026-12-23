@@ -1,5 +1,5 @@
 import ChatOSCore
-import ChatOSConnector
+@testable import ChatOSConnector
 import Foundation
 import XCTest
 
@@ -45,8 +45,7 @@ final class AgentCommunicationSequenceTests: XCTestCase {
         XCTAssertEqual(metric.totalValue, 2)
         XCTAssertEqual(metric.maximumValue, 2)
 
-        let db = try DesktopPostgres(at: url, component: "agent_group_chat",
-            schema: DesktopPostgres.schemaResource("AgentGroupChat"))
+        let db = try AgentGroupChatDatabase.open(at: url)
         let entries = try db.run("SELECT run_fingerprint,character_count,document_count FROM local_agent_message_sequence_events ORDER BY sequence")
         let rows = entries.count
         for entry in entries {

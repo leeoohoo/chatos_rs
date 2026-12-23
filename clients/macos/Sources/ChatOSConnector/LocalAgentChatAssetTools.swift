@@ -331,6 +331,11 @@ extension LocalAgentChatToolProvider {
             status: .pending,
             limit: 500
         )
+        if context.projectFilter != nil {
+            let teams = try await store.listRooms(ownerUserID: context.ownerUserID, includeArchived: false)
+            let visible = Set(teams.filter { context.includesProject($0.projectID) }.map(\.id))
+            return try Self.outcome(try await teamAssetReviewResponses(reviews.filter { visible.contains($0.teamRoomID) }))
+        }
         return try Self.outcome(try await teamAssetReviewResponses(reviews))
     }
 

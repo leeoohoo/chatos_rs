@@ -244,7 +244,7 @@ extension LocalAgentChatToolProvider {
         guard let current = profiles.first(where: { $0.id == context.agentID }) else {
             throw AgentGroupChatError.notFound
         }
-        return LocalAgentPermission.canManageStaff(current.draft.defaultSkillIDs)
+        return LocalAgentPermission.canManageStaff(current.draft.permissionIDs)
     }
 
     func managesAnyProjectTeam() async throws -> Bool {
@@ -253,6 +253,7 @@ extension LocalAgentChatToolProvider {
             includeArchived: false
         ).contains {
             $0.conversationKind == .projectTeam
+                && context.includesProject($0.projectID)
                 && $0.projectManagerAgentID == context.agentID
         }
     }
@@ -262,7 +263,7 @@ extension LocalAgentChatToolProvider {
             ownerUserID: context.ownerUserID,
             roomID: teamRoomID
         ), room.status == .active, room.conversationKind == .projectTeam,
-        room.projectManagerAgentID == context.agentID else { return false }
+        context.includesProject(room.projectID), room.projectManagerAgentID == context.agentID else { return false }
         return try await store.listMembers(
             ownerUserID: context.ownerUserID,
             roomID: teamRoomID
@@ -270,7 +271,11 @@ extension LocalAgentChatToolProvider {
     }
 
     func isTeamMember(teamRoomID: String) async throws -> Bool {
-        try await store.listMembers(
+        if context.projectFilter != nil {
+            guard let room = try await store.room(ownerUserID: context.ownerUserID, roomID: teamRoomID),
+                  context.includesProject(room.projectID) else { return false }
+        }
+        return try await store.listMembers(
             ownerUserID: context.ownerUserID,
             roomID: teamRoomID
         ).contains { $0.agentID == context.agentID && $0.status == .active }

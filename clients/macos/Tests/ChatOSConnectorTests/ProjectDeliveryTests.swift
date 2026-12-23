@@ -44,7 +44,7 @@ final class ProjectDeliveryTests: XCTestCase {
         let agents = try await store.listAgents(ownerUserID: "a")
         XCTAssertEqual(Set(agents.map(\.id)), Set(members.map(\.agentID)))
         XCTAssertTrue(agents.allSatisfy {
-            !$0.draft.heartbeatEnabled && $0.draft.defaultSkillIDs.isEmpty &&
+            !$0.draft.heartbeatEnabled && $0.draft.defaultSkillIDs.isEmpty && $0.draft.permissionIDs.isEmpty &&
             $0.draft.defaultPluginIDs.isEmpty && $0.draft.modelConfigID == "model"
         })
     }

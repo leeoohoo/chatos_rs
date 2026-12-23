@@ -167,15 +167,18 @@ extension PostgresAgentGroupChatStore {
 
     public func agentTodoScheduleState(
         ownerUserID: String,
-        agentID: String
+        agentID: String,
+        projectIDs: [String]? = nil
     ) throws -> LocalAgentTodoScheduleState {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(agentID, field: "agentID")
         return try transaction {
+            let filter = try projectIDs.map(encodeStrings)
             let startState = try AgentTodoRepository.startState(
                 database,
                 ownerUserID: ownerUserID,
                 agentID: agentID,
+                projectIDsJSON: filter,
                 preparedStatement: recordPreparedStatement
             )
             guard startState.agentIsActive else {
@@ -185,6 +188,7 @@ extension PostgresAgentGroupChatStore {
                 database,
                 ownerUserID: ownerUserID,
                 agentID: agentID,
+                projectIDsJSON: filter,
                 preparedStatement: recordPreparedStatement
             )
             // A running executor in one team must not hide an independently startable Todo in
@@ -198,16 +202,19 @@ extension PostgresAgentGroupChatStore {
     public func startNextReadyAgentTodo(
         ownerUserID: String,
         agentID: String,
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        projectIDs: [String]? = nil
     ) throws -> ProjectAgentDelivery? {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(agentID, field: "agentID")
         guard nowUnixMs >= 0 else { throw AgentGroupChatError.invalidField("nowUnixMs") }
         return try transaction {
+            let filter = try projectIDs.map(encodeStrings)
             let startState = try AgentTodoRepository.startState(
                 database,
                 ownerUserID: ownerUserID,
                 agentID: agentID,
+                projectIDsJSON: filter,
                 preparedStatement: recordPreparedStatement
             )
             guard startState.agentIsActive else {

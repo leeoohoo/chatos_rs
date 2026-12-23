@@ -282,6 +282,7 @@ enum AgentTodoRepository {
         _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
+        projectIDsJSON: String? = nil,
         preparedStatement: () -> Void
     ) throws -> LocalAgentTodo? {
         preparedStatement()
@@ -290,10 +291,15 @@ enum AgentTodoRepository {
             """
             SELECT \(columns) FROM local_agent_todos t
             WHERE t.owner_user_id = ? AND t.agent_id = ? AND t.status = 'in_progress'
+              AND (?3::text IS NULL OR EXISTS (
+                SELECT 1 FROM project_agent_rooms r
+                WHERE r.owner_user_id = t.owner_user_id AND r.id = t.team_room_id
+                  AND r.project_id IN (SELECT value FROM json_array_elements_text(?3::json))
+              ))
             ORDER BY t.updated_at_unix_ms, t.id
             LIMIT 1
             """,
-            [.text(ownerUserID), .text(agentID)],
+            [.text(ownerUserID), .text(agentID), .optionalText(projectIDsJSON)],
             row: AgentGroupChatRowMapper.todo
         ).first
     }
@@ -360,6 +366,7 @@ enum AgentTodoRepository {
         _ handle: DesktopPostgres,
         ownerUserID: String,
         agentID: String,
+        projectIDsJSON: String? = nil,
         preparedStatement: () -> Void
     ) throws -> StartState {
         preparedStatement()
@@ -390,6 +397,7 @@ enum AgentTodoRepository {
                       ON m.owner_user_id = r.owner_user_id AND m.room_id = r.id
                     WHERE r.owner_user_id = t.owner_user_id AND r.id = t.team_room_id
                       AND r.status = 'active' AND m.agent_id = t.agent_id
+                      AND (?3::text IS NULL OR r.project_id IN (SELECT value FROM json_array_elements_text(?3::json)))
                       AND m.status = 'active'
                   )
                   AND NOT EXISTS (
@@ -413,7 +421,7 @@ enum AgentTodoRepository {
             FROM (SELECT 1) anchor
             LEFT JOIN candidate ON 1 = 1
             """,
-            [.text(ownerUserID), .text(agentID), .text(ownerUserID), .text(agentID)],
+            [.text(ownerUserID), .text(agentID), .optionalText(projectIDsJSON), .text(ownerUserID), .text(agentID)],
             row: { statement in
                 let todo: LocalAgentTodo? = if statement.text(1) == nil {
                     nil

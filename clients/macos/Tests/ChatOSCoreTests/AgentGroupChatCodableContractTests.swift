@@ -61,6 +61,24 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
         XCTAssertEqual(ProjectAgentMessageAttachmentSyncStatus.localOnly.rawValue, "local_only")
     }
 
+    func testLegacyPermissionsDecodeOnlyWhenTheNewFieldIsMissing() throws {
+        func decoded(_ extra: String) throws -> LocalAgentProfileDraft {
+            let data = Data("""
+                {"name":"Agent","rolePrompt":"Custom","modelConfigID":"model",
+                 "defaultSkillIDs":["skill.keep","local.project.list","private.notepad.read","private.notepad.write"]\(extra)}
+                """.utf8)
+            return try JSONDecoder().decode(LocalAgentProfileDraft.self, from: data)
+        }
+        let old = try decoded("")
+        XCTAssertEqual(old.defaultSkillIDs, ["skill.keep"])
+        XCTAssertEqual(old.permissionIDs, ["local.project.list", "private.notepad.read", "private.notepad.write"])
+        let revoked = try decoded(#","permissionIDs":[]"#)
+        XCTAssertEqual(revoked.permissionIDs, [])
+        XCTAssertTrue(revoked.defaultSkillIDs.contains("local.project.list"))
+        XCTAssertThrowsError(try decoded(#","permissionIDs":null"#))
+        XCTAssertEqual(try JSONDecoder().decode(LocalAgentProfileDraft.self, from: JSONEncoder().encode(old)), old)
+    }
+
     func testProfileAndConversationCodableKeysRemainStable() throws {
         let profile = LocalAgentProfile(
             id: "agent-1",
@@ -91,7 +109,7 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
         let draftObject = try XCTUnwrap(profileObject["draft"] as? [String: Any])
         XCTAssertEqual(Set(draftObject.keys), [
             "name", "description", "rolePrompt", "modelConfigID", "thinkingLevel",
-            "defaultPluginIDs", "defaultSkillIDs", "heartbeatEnabled",
+            "defaultPluginIDs", "defaultSkillIDs", "permissionIDs", "heartbeatEnabled",
             "heartbeatIntervalSeconds", "heartbeatPrompt",
         ])
 

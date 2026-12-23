@@ -18,6 +18,7 @@ enum AgentGroupChatRowMapper {
                 thinkingLevel: optionalString(statement, 6),
                 defaultPluginIDs: try decodeStrings(string(statement, 7)),
                 defaultSkillIDs: try decodeStrings(string(statement, 8)),
+                permissionIDs: try decodeStrings(string(statement, 18)),
                 heartbeatEnabled: statement.integer(9) != 0,
                 heartbeatIntervalSeconds: Int(statement.integer(10)),
                 heartbeatPrompt: string(statement, 11)

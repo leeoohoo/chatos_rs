@@ -427,6 +427,10 @@ struct AgentDirectChatView: View {
                     Button("清空") { viewModel.clearProjectSelection() }
                         .disabled(viewModel.selectedProjectIDs.isEmpty)
                 }
+                Text("选中后，项目列表、文件和团队任务仅限所选项目。清空后恢复原有授权范围。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Group {
                     if viewModel.availableProjects.isEmpty {
                         Text("没有可选项目").foregroundStyle(.secondary)

@@ -2,7 +2,7 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
-/// Host-owned project tools available to project-team Agents. The model only receives
+/// Account project management for authorized Agent conversations. The model only receives
 /// display labels and run-scoped opaque options. Real project identifiers stay inside the client,
 /// where the selected option is resolved and copied into the durable proposal without a model hop.
 public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
@@ -31,7 +31,10 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         }
     ) {
         self.store = store
-        self.projects = projects.sorted {
+        // Filter before assigning opaque options so even the tool schema and counts stay scoped.
+        self.projects = projects.filter {
+            $0.ownerUserID == context.ownerUserID && $0.status == .active && context.includesProject($0.id)
+        }.sorted {
             ($0.draft.name.localizedStandardCompare($1.draft.name) == .orderedAscending)
                 || ($0.draft.name == $1.draft.name && $0.id < $1.id)
         }
@@ -99,10 +102,11 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             "properties": [:],
             "additionalProperties": false,
         ], options: [.sortedKeys])
+        let catalogScope = context.projectFilter == nil ? "当前账户的全部活跃项目" : "本轮所选的活跃项目（不代表账户总数）"
         var definitions: [AgentToolDefinition] = [
             .init(
                 name: Self.catalogToolName,
-                description: "读取当前账户的全部活跃项目概况，返回准确总数、项目显示名称、是否已有活跃团队、可用于 team_propose_existing 的本轮临时选项，以及提交任何团队提案前必须激活的 Skill 目录。拥有‘查看项目并创建团队’权限即可调用，不要求当前 Agent 是项目经理或任何团队成员。不会返回真实项目 ID 或路径。回答项目总数、项目清单或哪些项目尚未建团队前必须调用。",
+                description: "读取\(catalogScope)概况，返回准确总数、项目显示名称、是否已有活跃团队、可用于 team_propose_existing 的本轮临时选项，以及提交任何团队提案前必须激活的 Skill 目录。拥有‘查看项目并创建团队’权限即可调用，不要求当前 Agent 是项目经理或任何团队成员。不会返回真实项目 ID 或路径。回答项目总数、项目清单或哪些项目尚未建团队前必须调用。",
                 schema: emptyObjectSchema,
                 providerID: ProductToolProviderID.localProjectTeam,
                 skillBindingID: ProductToolSkillBindingID.projectTeamCatalog
@@ -121,6 +125,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
                 skillBindingID: ProductToolSkillBindingID.projectTeamProposal
             ))
         }
+        guard context.projectFilter == nil else { return definitions }
         definitions.append(.init(
             name: Self.proposeNewProjectTeamToolName,
             description: "在 Human 明确要求新建 ChatOS 项目并同时创建团队时直接执行，目录由 ChatOS 在默认工作区创建。只传该工具 schema 中的新项目与团队字段；不得传 project_option、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
@@ -156,6 +161,9 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         try await registerSkillBindings()
         if call.name == Self.catalogToolName {
             return try outcome(try await projectCatalog())
+        }
+        guard context.projectFilter == nil || call.name == Self.proposeExistingTeamToolName else {
+            throw AgentGroupChatError.permissionDenied
         }
         let missingSkills = try await productSkills.missingSkills(
             providerID: ProductToolProviderID.localProjectTeam,
@@ -317,6 +325,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
     }
 
     private struct ProjectCatalogResponse: Encodable {
+        let scope: String
         let totalProjectCount: Int
         let availableForTeamCount: Int
         let projects: [ProjectCatalogEntry]
@@ -353,17 +362,26 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
     }
 
     private func projectCatalog() async throws -> ProjectCatalogResponse {
+        // A direct request may create a project and verify it in the same turn.
+        // Refresh the list without reassigning tokens already issued to the model.
+        let current: [LocalProjectRecord]
+        if let projectsService, context.selectedProjects != nil {
+            current = try await projectsService.registry().list(ownerUserID: context.ownerUserID)
+                .filter { context.includesProject($0.id) }
+        } else {
+            current = projects
+        }
         let occupied = try await occupiedProjectIDs()
-        let available = projects.filter { !occupied.contains($0.id) }
         let optionPairs: [(String, String)] = projects.enumerated().compactMap {
             guard !occupied.contains($0.element.id) else { return nil }
             return ($0.element.id, "existing_\($0.offset + 1)")
         }
         let optionByProjectID = Dictionary(uniqueKeysWithValues: optionPairs)
         return .init(
-            totalProjectCount: projects.count,
-            availableForTeamCount: available.count,
-            projects: projects.map {
+            scope: context.projectFilter == nil ? "account" : "selected_projects",
+            totalProjectCount: current.count,
+            availableForTeamCount: current.filter { optionByProjectID[$0.id] != nil }.count,
+            projects: current.map {
                 .init(
                     name: $0.draft.name,
                     hasActiveTeam: occupied.contains($0.id),
@@ -443,7 +461,17 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         guard let current = profiles.first(where: { $0.id == context.agentID }) else {
             throw AgentGroupChatError.notFound
         }
-        return LocalAgentPermission.canAccessLocalProjects(current.draft.defaultSkillIDs)
+        guard LocalAgentPermission.canAccessLocalProjects(current.draft.permissionIDs) else { return false }
+        if context.projectID.hasPrefix("direct:") || context.selectedProjects != nil {
+            guard let delivery = try await store.delivery(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
+                  delivery.status == .running, delivery.lane == .manager, delivery.roomID == context.roomID,
+                  delivery.targetAgentID == context.agentID, delivery.messageID == context.triggerMessageID,
+                  let trigger = try await store.message(ownerUserID: context.ownerUserID,
+                                                        roomID: context.roomID, messageID: delivery.messageID),
+                  trigger.selectedProjects == context.selectedProjects,
+                  trigger.selectedProjects == nil || trigger.senderKind == .human else { return false }
+        }
+        return true
     }
 
     private func decode<Value: Decodable>(_ type: Value.Type, from json: String) throws -> Value {

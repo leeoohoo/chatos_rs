@@ -107,7 +107,7 @@ extension LocalAgentChatToolProvider {
 
     func getProjectDashboard(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
-        guard let team = try await resolveDashboardTeam(arguments: arguments) else {
+        guard let team = try await resolveDashboardTeam(arguments: arguments), context.includesProject(team.projectID) else {
             return Self.structuredFailure(
                 code: "team_ref_required",
                 field: "team_ref",
@@ -180,7 +180,8 @@ extension LocalAgentChatToolProvider {
     func updateProjectDashboard(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let arguments = try Self.arguments(call)
         let teamReference = try Self.requiredString(arguments, key: "team_ref")
-        guard let teamID = await references.teamID(reference: teamReference) else {
+        guard let teamID = await references.teamID(reference: teamReference),
+              try await isProjectManager(teamRoomID: teamID) else {
             return Self.structuredFailure(
                 code: "invalid_team_ref",
                 field: "team_ref",

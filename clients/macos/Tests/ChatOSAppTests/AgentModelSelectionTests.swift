@@ -210,6 +210,33 @@ final class AgentModelSelectionTests: XCTestCase {
         XCTAssertFalse(fixture.viewModel.isSavingAgent)
     }
 
+    func testEditorSavesAndRevokesGrantsWithoutChangingSkillsOrPlugins() async throws {
+        let catalog = LocalAgentBuilderResources(models: [Self.current], plugins: [])
+        let fixture = try makeFixture(probe: ModelSelectionCatalogProbe(results: [.success(catalog), .success(catalog)]))
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.service.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Coordinator", rolePrompt: "Custom role", modelConfigID: Self.current.id,
+            defaultPluginIDs: ["plugin.keep"], defaultSkillIDs: ["skill.keep"], permissionIDs: ["future.grant"]
+        ))
+        let saved = await fixture.viewModel.saveAgent(
+            existing: agent, name: "Renamed", avatarData: nil, description: "",
+            rolePrompt: agent.draft.rolePrompt, modelConfigID: Self.current.id, thinkingLevel: "low",
+            canManageStaff: true, canAccessLocalProjects: true, canReadNotes: true, canWriteNotes: false,
+            heartbeatEnabled: false, heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
+        )
+        let granted = try XCTUnwrap(saved)
+        XCTAssertEqual(granted.draft.permissionIDs, [
+            "agent.staff.hire", "agent.staff.terminate", "future.grant", "local.project.list", "private.notepad.read"
+        ])
+        let revoked = await save(agent: granted, modelID: Self.current.id, in: fixture.viewModel)
+        XCTAssertTrue(revoked)
+        let agents = try await store.listAgents(ownerUserID: "alice")
+        XCTAssertEqual(agents.first?.draft.permissionIDs, ["future.grant", "private.notepad.read"])
+        XCTAssertEqual(agents.first?.draft.defaultSkillIDs, ["skill.keep"])
+        XCTAssertEqual(agents.first?.draft.defaultPluginIDs, ["plugin.keep"])
+    }
+
     func testExplicitlyChoosingAvailableModelRepairsConfiguration() async throws {
         let probe = ModelSelectionCatalogProbe(results: [
             .success(.init(models: [Self.current], plugins: [])),

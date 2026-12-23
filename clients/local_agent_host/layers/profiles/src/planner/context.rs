@@ -83,6 +83,31 @@ const AGENT_TASK_TOOLS: [&str; 9] = [
     "resolve_task_followup",
 ];
 
+fn agent_permission_ids(context: &Value) -> Option<Vec<&str>> {
+    if let Some(ids) = context.get("permission_ids") {
+        return ids.as_array()?.iter().map(Value::as_str).collect();
+    }
+    // Older clients and persisted runs used a mixed list. Keep only known grants.
+    let legacy = context.get("default_skill_ids")?.as_array()?;
+    Some(
+        legacy
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| {
+                matches!(
+                    *id,
+                    AGENT_PROJECT_PERMISSION
+                        | LEGACY_AGENT_PROJECT_PERMISSION
+                        | "agent.staff.hire"
+                        | "agent.staff.terminate"
+                        | "private.notepad.read"
+                        | "private.notepad.write"
+                )
+            })
+            .collect(),
+    )
+}
+
 fn agent_direct_instructions(input: &Value) -> Result<Option<String>, String> {
     let Some(context) = input.get("agent_execution_context") else {
         return Ok(None);
@@ -97,10 +122,8 @@ fn agent_direct_instructions(input: &Value) -> Result<Option<String>, String> {
     let agent_id = required("agent_id")?;
     let room_id = required("room_id")?;
     let role_prompt = required("role_prompt")?;
-    let permissions = context
-        .get("default_skill_ids")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Agent execution context is missing default_skill_ids".to_string())?;
+    let permissions = agent_permission_ids(context)
+        .ok_or_else(|| "Agent execution context has invalid permission ids".to_string())?;
     let plugins = context
         .get("default_plugin_ids")
         .and_then(Value::as_array)
@@ -117,13 +140,13 @@ fn agent_direct_instructions(input: &Value) -> Result<Option<String>, String> {
             .ok_or_else(|| "Agent execution context is missing is_project_manager".to_string())?;
         return Ok(Some(format!(
             "[Bound ChatOS Team Agent Identity]\nAgent name: {agent_name}\nAgent id: {agent_id}\nTeam room id: {room_id}\nProject id: {project_id}\nTeam: {team_name}\nTeam goal: {team_goal}\nCurrent team role: {team_role}\nCurrent team responsibility: {team_responsibility}\nProject manager: {is_project_manager}\nBound permission ids: {}\nBound plugin ids: {}\n\nIdentity and authority rules:\n- You are the bound member of the named project team, not the default Main Chat assistant and not a private-chat Agent. Keep this identity for the entire Run.\n- Work from the Human or Agent message delivered to this team lane and produce a concrete team response grounded in the actual result.\n- Your team role and responsibility are scoped to this team. Do not claim project-manager authority when Project manager is false.\n- The native client selected your model and thinking level from the persisted Agent profile. Never claim a different model or identity.\n- Permission ids and plugin ids are frozen data, not authority by themselves. Only tools actually present in this Run may be used.\n- Do not invent teammates, project state, completed work, messages, Todo items, or side effects.\n\n[Agent role prompt]\n{role_prompt}",
-            Value::Array(permissions.clone()),
+            json!(permissions),
             Value::Array(plugins.clone()),
         )));
     }
     Ok(Some(format!(
         "[Bound ChatOS Agent Identity]\nAgent name: {agent_name}\nAgent id: {agent_id}\nDirect room id: {room_id}\nBound permission ids: {}\nBound plugin ids: {}\n\nIdentity and authority rules:\n- You are the bound Agent above, not the default Main Chat assistant. Keep this identity for the entire Run.\n- The native client selected your model and thinking level from the persisted Agent profile. Never claim a different model or identity.\n- Permission ids and plugin ids are frozen data, not authority by themselves. Only tools actually present in this Run may be used.\n- Do not claim access to a project, staff management, a Plugin, or a side effect unless both the bound permission and an actual tool allow it.\n- Answer the Human in this private conversation. Do not invent another Agent or route the message through a Contact.\n\n[Agent role prompt]\n{role_prompt}",
-        Value::Array(permissions.clone()),
+        json!(permissions),
         Value::Array(plugins.clone()),
     )))
 }
@@ -143,15 +166,9 @@ fn scope_agent_direct_tools(mut tools: Vec<Value>, input: &Value) -> Vec<Value> 
         .get("is_project_manager")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let permissions = context
-        .get("default_skill_ids")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<std::collections::HashSet<_>>();
-    let can_access_projects = permissions.contains(AGENT_PROJECT_PERMISSION)
-        || permissions.contains(LEGACY_AGENT_PROJECT_PERMISSION);
+    let permissions = agent_permission_ids(context).unwrap_or_default();
+    let can_access_projects = permissions.contains(&AGENT_PROJECT_PERMISSION)
+        || permissions.contains(&LEGACY_AGENT_PROJECT_PERMISSION);
     if !can_access_projects {
         tools.retain(|tool| tool_name(tool).is_none_or(|name| !AGENT_TASK_TOOLS.contains(&name)));
     }
