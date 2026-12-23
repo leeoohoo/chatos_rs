@@ -444,7 +444,7 @@ private enum ApprovalWritebackStubError: Error {
     case unavailable
 }
 
-private struct DurableApprovalCommit: Sendable, Equatable {
+struct DurableApprovalCommit: Sendable, Equatable {
     let ownerUserID: String
     let invocationID: String
     let invocationVersion: UInt64
@@ -453,7 +453,7 @@ private struct DurableApprovalCommit: Sendable, Equatable {
     let reason: String
 }
 
-private actor DurableApprovalStub: NativeLocalAgentDurableApprovalServicing {
+actor DurableApprovalStub: NativeLocalAgentDurableApprovalServicing {
     let pending: [LocalAgentToolInvocationRecord]
     private(set) var commits: [DurableApprovalCommit] = []
 

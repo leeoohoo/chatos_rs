@@ -179,12 +179,6 @@ public actor NativeLocalAgentDirectProjectTasks {
               trigger.selectedProjects == selection else {
             return .failure("任务范围与当前私聊消息不匹配。")
         }
-        if project == nil {
-            guard try await store.directMessageGrants(context)?.contains(LocalAgentPermission.localTerminal) == true,
-                  try await projectService.deviceID(ownerUserID: context.ownerUserID) != nil else {
-                return .failure("当前私聊没有本机终端授权。")
-            }
-        }
 
         let key = NativePluginManifestLoader.sha256(context.runID + "\n" + call.id)
         let graphID = "agent-direct-graph-\(key)"
@@ -378,8 +372,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         } catch NativeLocalAgentHostError.hostError("not_found", _, _) where createIfMissing {
             if request.project == nil {
                 let store = try await groupChat.store()
-                guard try await projectService.deviceID(ownerUserID: owner) != nil,
-                      try await store.permitsTerminalTask(request) else {
+                guard try await store.hasActiveDirectTaskSource(request) else {
                     throw AgentGroupChatError.permissionDenied
                 }
             }
@@ -473,7 +466,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         do {
             graph = try await ensureGraph(request, createIfMissing: publication.status == nil)
         } catch AgentGroupChatError.permissionDenied where request.project == nil {
-            try await publish(request, status: "revoked", content: "本机终端授权已失效，任务未提交。", store: store)
+            // An archived room cannot receive a cancellation message.
             try await store.recordDirectTaskPublication(
                 ownerUserID: owner, graphID: request.graphID, status: "cancelled", version: 1, finished: true
             )

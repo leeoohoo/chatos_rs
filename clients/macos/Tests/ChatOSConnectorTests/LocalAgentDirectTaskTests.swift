@@ -5,7 +5,7 @@ import Foundation
 import XCTest
 
 final class LocalAgentDirectTaskTests: XCTestCase {
-    func testPrivateTaskUsesSameToolAndChecksLiveGrantAtDispatchAndExecution() async throws {
+    func testPrivateTaskUsesTerminalWithoutAgentPermissionsAndKeepsSourceAndCommandChecks() async throws {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
             throw XCTSkip("Requires a built Local Agent Host")
         }
@@ -44,7 +44,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let stateURL = root.appendingPathComponent("state.json")
         var state = NativeConnectorPersistentState.empty
         state.user = .init(id: owner, username: owner, displayName: nil, role: "user")
-        state.deviceID = "device"
+        state.approvalMode = .fullControl
         try NativeConnectorStateStore(stateURL: stateURL).save(state)
         let connector = try NativeLocalConnectorService(
             configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL),
@@ -60,11 +60,10 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             agentGroupChatService: service, localProjectsService: projects, localConnectorService: connector,
             notepadService: .init(host: nil), directProjectTasks: tasks
         )
-        func draft(_ allowed: Bool) -> LocalAgentProfileDraft {
-            .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model", defaultSkillIDs: [LocalAgentPermission.localTerminal],
-                  permissionIDs: allowed ? [LocalAgentPermission.localTerminal] : [LocalAgentPermission.computerFileRead])
-        }
-        let profile = try await store.createAgent(ownerUserID: owner, draft: draft(false))
+        let profile = try await store.createAgent(
+            ownerUserID: owner, draft: .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model")
+        )
+        XCTAssertTrue(profile.draft.permissionIDs.isEmpty)
         let room = try await store.openHumanAgentDirect(ownerUserID: owner, agentID: profile.id)
         let members = try await store.listMembers(ownerUserID: owner, roomID: room.id)
         let member = try XCTUnwrap(members.first)
@@ -88,21 +87,17 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let name = LocalAgentDirectProjectTools.startTaskName
         let call = AgentToolCall(id: "run-local", name: name,
             arguments: #"{"title":"Check","objective":"Test temporary file\n","capabilities":["terminal"]}"#)
-        let denied = try await tasks.start(context: context, project: nil, call: call)
-        XCTAssertTrue(denied.isError)
-        let restricted = try await assemble(profile, member, context, ProductToolSkillSession())
-        let restrictedRegistry = try await AgentToolProviderRegistry(providers: restricted)
-        let unavailable = try XCTUnwrap(restrictedRegistry.definitions.first { $0.name == name })
-        XCTAssertEqual(unavailable.unavailableReason, "permission_required")
-        let allowed = try await store.updateAgentProfile(ownerUserID: owner, agentID: profile.id, draft: draft(true))
         let skills = ProductToolSkillSession()
-        let providers = try await assemble(allowed, member, context, skills)
+        let providers = try await assemble(profile, member, context, skills)
         let relay = try await LocalAgentRelayMCPServer(service: service).connect(
             context: context, progressiveCommunication: true, productSkillSession: skills
         )
         let registry = try await AgentToolProviderRegistry(providers: [relay] + providers)
         XCTAssertFalse(registry.definitions.contains { $0.name == "execute_command" || $0.name == "read_file_range" })
         let taskTool = try XCTUnwrap(registry.definitions.first { $0.name == name })
+        XCTAssertNil(taskTool.unavailableReason)
+        XCTAssertNil(taskTool.unavailableAction)
+        XCTAssertFalse(registry.definitions.contains { $0.providerID == ProductToolProviderID.computerFiles })
         XCTAssertEqual(taskTool.skillBindingID, ProductToolSkillBindingID.directProjectTask)
         let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: relay, saved: initial)
         _ = try await disclosure.restore()
@@ -138,8 +133,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         XCTAssertFalse(cancelReceipt.isError, cancelReceipt.content)
         let cancelID = try XCTUnwrap(cancelReceipt.content.split(separator: "：").last.map(String.init))
-        let pending = try await client.graph(ownerUserID: owner, graphID: cancelID)
-        let other = try XCTUnwrap(pending.tasks.first)
+        let pendingGraph = try await client.graph(ownerUserID: owner, graphID: cancelID)
+        let other = try XCTUnwrap(pendingGraph.tasks.first)
         _ = try await client.cancel(ownerUserID: owner, taskID: other.taskID, expectedVersion: other.version, reason: "test")
         _ = try await store.completeManagerCycleDelivery(ownerUserID: owner, deliveryID: delivery.id, agentID: profile.id,
                                                        readThroughMessageIDsByRoom: [room.id: post.message.id], nowUnixMs: 200)
@@ -176,8 +171,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let first = root.appendingPathComponent("source.txt")
         let moved = root.appendingPathComponent("target.txt")
         try "sample".write(to: first, atomically: true, encoding: .utf8)
-        func execute(approved: Bool) async throws {
-            _ = try await executor.execute(ownerUserID: owner, invocation: .init(
+        func command(approved: Bool) -> LocalAgentToolInvocationRecord {
+            .init(
                 invocationID: "inv", runID: runID, batchID: "batch", callID: "cmd", toolName: "execute_command",
                 executionRoute: "platform", arguments: .object([
                     "command": .string("/bin/mv '\(first.path)' '\(moved.path)'"),
@@ -186,16 +181,40 @@ final class LocalAgentDirectTaskTests: XCTestCase {
                 approvalDecidedBy: nil, approvalReason: nil, approvalDecidedAtUnixMs: nil,
                 status: "running", result: nil, error: nil, version: 1, claimToken: nil, claimUntilUnixMs: nil,
                 createdAtUnixMs: 1, updatedAtUnixMs: 1
-            ))
+            )
         }
-        do { try await execute(approved: false); XCTFail("Expected approval gate") }
-        catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .approvalRequired) }
-        try await execute(approved: true)
+        let pending = command(approved: false)
+        do {
+            _ = try await executor.execute(ownerUserID: owner, invocation: pending)
+            XCTFail("Expected the shared command policy to run first")
+        } catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .approvalRequired) }
+        let durable = DurableApprovalStub(pending: [pending])
+        let handler = NativeLocalAgentToolApprovalHandler(
+            durableApprovals: durable,
+            contextResolver: NativeLocalAgentProjectContextResolver(
+                host: host, projects: projects, connector: connector, groupChat: service
+            ),
+            humanApprovals: connector
+        )
+        let resolved = try await handler.resolveNextPending(ownerUserID: owner)
+        let decisions = await durable.commits
+        XCTAssertTrue(resolved)
+        let decision = try XCTUnwrap(decisions.first)
+        XCTAssertTrue(decision.approve, decision.reason)
+        let approved = command(approved: decision.approve)
+        _ = try await executor.execute(ownerUserID: owner, invocation: approved)
         XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "sample")
         try "later".write(to: first, atomically: true, encoding: .utf8)
-        _ = try await store.updateAgentProfile(ownerUserID: owner, agentID: profile.id, draft: draft(false))
-        do { try await execute(approved: true); XCTFail("Expected grant revocation") }
-        catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .capabilityNotSelected) }
+        _ = try await store.archiveAgent(
+            ownerUserID: owner, agentID: profile.id, nowUnixMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        let archivedRun = try XCTUnwrap(run)
+        let accepts = try await store.matchesDirectTaskSource(archivedRun, binding: .directRoom(room.id))
+        XCTAssertFalse(accepts)
+        do {
+            _ = try await executor.execute(ownerUserID: owner, invocation: approved)
+            XCTFail("Archived agent must not execute")
+        } catch let error as NativeLocalAgentPlatformToolError { XCTAssertEqual(error, .capabilityNotSelected) }
         XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "later")
         await executor.reset()
     }

@@ -240,7 +240,6 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         canManageStaff: Bool,
         canAccessLocalProjects: Bool,
         canReadComputerFiles: Bool? = nil,
-        canUseLocalTerminal: Bool? = nil,
         canReadNotes: Bool? = nil,
         canWriteNotes: Bool? = nil,
         heartbeatEnabled: Bool,
@@ -270,7 +269,6 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             canManageStaff: canManageStaff,
             canAccessLocalProjects: canAccessLocalProjects,
             canReadComputerFiles: canReadComputerFiles,
-            canUseLocalTerminal: canUseLocalTerminal,
             canReadNotes: canReadNotes,
             canWriteNotes: canWriteNotes
         )

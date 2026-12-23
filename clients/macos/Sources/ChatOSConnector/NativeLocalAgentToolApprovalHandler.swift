@@ -179,7 +179,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         } catch NativeLocalAgentPlatformToolError.capabilityNotSelected {
             try await commit(
                 writebackDecision(ownerUserID: ownerUserID, invocation: invocation, approve: false,
-                                  reason: "本次任务的终端授权已失效。"),
+                                  reason: "当前任务的来源或执行范围已失效。"),
                 ownerUserID: ownerUserID, invocation: invocation
             )
             return true

@@ -404,16 +404,10 @@ struct AgentDirectChatView: View {
 
     private var projectPicker: some View {
         let names = viewModel.selectedProjectNames.joined(separator: "、")
-        let grants = viewModel.conversation?.defaultAgentID
-            .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs ?? []
-        let computerRead = grants.contains(LocalAgentPermission.computerFileRead)
-        let terminal = grants.contains(LocalAgentPermission.localTerminal)
+        let computerRead = viewModel.conversation?.defaultAgentID
+            .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead) == true
         let title = if viewModel.selectedProjectIDs.isEmpty {
-            if terminal {
-                String(localized: "关联项目 · 本机终端")
-            } else {
-                computerRead ? String(localized: "关联项目 · 整机只读") : String(localized: "关联项目")
-            }
+            computerRead ? String(localized: "关联项目 · 整机文件查询") : String(localized: "关联项目")
         } else if names.isEmpty {
             String(localized: "已选项目")
         } else {
@@ -436,10 +430,8 @@ struct AgentDirectChatView: View {
                         .disabled(viewModel.selectedProjectIDs.isEmpty)
                 }
                 Group {
-                    if terminal {
-                        Text("未关联项目时，后台任务可使用本机终端。选中项目后，任务绑定所选项目。清空后恢复本机授权。")
-                    } else if computerRead {
-                        Text("未关联项目时可读取整机文件。选中项目后，文件、项目列表和团队任务仅限所选项目。清空后恢复整机只读。")
+                    if computerRead {
+                        Text("未关联项目时，文件工具可查询整机文件。选中项目后，文件查询、项目列表和团队任务仅限所选项目。清空后恢复整机文件查询。")
                     } else {
                         Text("选中后，项目列表、文件和团队任务仅限所选项目。清空后恢复原有授权范围。")
                     }

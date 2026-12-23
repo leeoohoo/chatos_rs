@@ -222,14 +222,14 @@ final class AgentModelSelectionTests: XCTestCase {
         let saved = await fixture.viewModel.saveAgent(
             existing: agent, name: "Renamed", avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: Self.current.id, thinkingLevel: "low",
-            canManageStaff: true, canAccessLocalProjects: true, canReadComputerFiles: true, canUseLocalTerminal: true,
+            canManageStaff: true, canAccessLocalProjects: true, canReadComputerFiles: true,
             canReadNotes: true, canWriteNotes: false,
             heartbeatEnabled: false, heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         )
         let granted = try XCTUnwrap(saved)
         XCTAssertEqual(granted.draft.permissionIDs, [
             "agent.staff.hire", "agent.staff.terminate", "future.grant", "local.project.list",
-            "private.computer-files.read", "private.notepad.read", "private.terminal.execute"
+            "private.computer-files.read", "private.notepad.read"
         ])
         let revoked = await save(agent: granted, modelID: Self.current.id, in: fixture.viewModel, computerFiles: false)
         XCTAssertTrue(revoked)
@@ -273,8 +273,7 @@ final class AgentModelSelectionTests: XCTestCase {
             existing: agent, name: agent.draft.name, avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: modelID, thinkingLevel: "low",
             canManageStaff: false,
-            canAccessLocalProjects: false, canReadComputerFiles: computerFiles, canUseLocalTerminal: false,
-            heartbeatEnabled: false,
+            canAccessLocalProjects: false, canReadComputerFiles: computerFiles, heartbeatEnabled: false,
             heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         ) != nil
     }

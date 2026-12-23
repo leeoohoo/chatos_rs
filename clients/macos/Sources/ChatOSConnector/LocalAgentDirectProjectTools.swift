@@ -9,7 +9,6 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     let projectsService: NativeLocalProjectsService
     let connector: NativeLocalConnectorService
     let productSkills: ProductToolSkillSession
-    let canUseLocalTerminal: Bool
     let startTask: (@Sendable (LocalAgentChatRunContext, ProjectAgentMessageProject?, AgentToolCall) async throws -> AgentToolOutcome)?
 
     public init(
@@ -17,14 +16,12 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         projectsService: NativeLocalProjectsService,
         connector: NativeLocalConnectorService,
         productSkills: ProductToolSkillSession,
-        canUseLocalTerminal: Bool = false,
         startTask: (@Sendable (LocalAgentChatRunContext, ProjectAgentMessageProject?, AgentToolCall) async throws -> AgentToolOutcome)? = nil
     ) {
         self.context = context
         self.projectsService = projectsService
         self.connector = connector
         self.productSkills = productSkills
-        self.canUseLocalTerminal = canUseLocalTerminal
         self.startTask = startTask
     }
 
@@ -57,16 +54,12 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         var task = AgentToolDefinition(
             name: Self.startTaskName,
             description: selection.isEmpty
-                ? "按本轮私聊委托发起后台任务，使用本机终端执行命令和文件操作。说明目标、授权范围和完整路径。无需关联项目。"
+                ? "按本轮私聊委托发起后台任务。执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。"
                 : "按本轮私聊委托发起后台任务。多选项目时按项目编号选择唯一目标。仅要求解释或查看时先用只读工具。",
             schema: schema, effect: .write,
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
         task.discoveryKeywords = ["任务", "执行", "终端", "命令", "文件", "task", "terminal", "command", "files"]
-        if selection.isEmpty && !canUseLocalTerminal {
-            task.unavailableReason = "permission_required"
-            task.unavailableAction = "编辑 Agent → 允许私聊使用本机终端 / Allow local terminal commands in private chat"
-        }
         tools.append(task)
         return tools
     }
@@ -115,10 +108,8 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
             guard resolved.count <= 1 else {
                 return .failure("多项目消息必须明确后台任务的目标项目编号。")
             }
-            if selection.isEmpty {
-                guard canUseLocalTerminal, await connector.state.user?.id == context.ownerUserID else {
-                    return .failure("当前私聊没有本机终端授权。")
-                }
+            guard await connector.state.user?.id == context.ownerUserID else {
+                return .failure("当前账户与私聊消息不匹配。")
             }
             return try await startTask(context, resolved.first?.element, call)
         }

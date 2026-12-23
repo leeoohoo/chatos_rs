@@ -32,23 +32,22 @@ extension LocalAgentDirectTaskRequest {
 
 extension PostgresAgentGroupChatStore {
     // A background task can outlive the manager delivery. Validate its durable
-    // receipt and originating human message, then read the current profile.
-    func permitsTerminalTask(_ request: LocalAgentDirectTaskRequest) throws -> Bool {
+    // receipt, originating human message and current room membership.
+    func hasActiveDirectTaskSource(_ request: LocalAgentDirectTaskRequest) throws -> Bool {
         let source = request.source
-        guard request.matchesSelection, request.project == nil, source.lane == .manager,
-              let trigger = try message(ownerUserID: source.ownerUserID, roomID: source.roomID,
-                                        messageID: source.triggerMessageID),
-              trigger.senderKind == .human, trigger.senderID == source.ownerUserID, trigger.selectedProjects == [],
-              request.input?["source_user_message"] == .string(trigger.content) else { return false }
+        guard request.matchesSelection, request.project == nil, source.lane == .manager else { return false }
         do {
-            let profile = try activeDirectProfile(owner: source.ownerUserID, room: source.roomID, agent: source.agentID)
-            return profile.draft.permissionIDs.contains(LocalAgentPermission.localTerminal)
-        } catch AgentGroupChatError.permissionDenied {
+            _ = try activeDirectProfile(owner: source.ownerUserID, room: source.roomID, agent: source.agentID)
+            guard let trigger = try message(ownerUserID: source.ownerUserID, roomID: source.roomID,
+                                            messageID: source.triggerMessageID) else { return false }
+            return trigger.senderKind == .human && trigger.senderID == source.ownerUserID
+                && trigger.selectedProjects == [] && request.input?["source_user_message"] == .string(trigger.content)
+        } catch AgentGroupChatError.permissionDenied, AgentGroupChatError.notFound {
             return false
         }
     }
 
-    func permitsTerminalRun(_ run: LocalAgentRunRecord, binding: LocalAgentConversationResourceBinding) throws -> Bool {
+    func matchesDirectTaskSource(_ run: LocalAgentRunRecord, binding: LocalAgentConversationResourceBinding) throws -> Bool {
         let prefix = "agent-direct-task-"
         guard run.ownerEntityType == "task", run.profileKey == "task_execution", run.ownerEntityID.hasPrefix(prefix),
               case let .object(input) = run.input, input["project_id"] == nil,
@@ -63,6 +62,6 @@ extension PostgresAgentGroupChatStore {
               // Host may add task_graph_context but must preserve the submitted fields.
               submitted.allSatisfy({ input[$0.key] == $0.value }),
               input["remote_connection_id"] == nil else { return false }
-        return try permitsTerminalTask(request)
+        return try hasActiveDirectTaskSource(request)
     }
 }

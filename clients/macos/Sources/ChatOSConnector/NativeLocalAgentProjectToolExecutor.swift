@@ -345,7 +345,7 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         if let binding = detail.conversation.resource, binding.isDirectRoom {
             guard let groupChat, await connector.state.user?.id == ownerUserID,
                   authorization.enabledBuiltinKinds == ["TerminalController"], authorization.requiresExecution,
-                  try await groupChat.store().permitsTerminalRun(run, binding: binding) else {
+                  try await groupChat.store().matchesDirectTaskSource(run, binding: binding) else {
                 throw NativeLocalAgentPlatformToolError.capabilityNotSelected
             }
         } else if input["agent_direct_room_id"] != nil {
