@@ -68,7 +68,7 @@ Windows Marketplace `.tgz` 在 Windows 上独立构建：
 npm run pack:windows
 ```
 
-产物是 `dist/chatos-artifacts/open-computer-use-windows-0.9.5.tgz`，CI 入口是 `.github/workflows/computer-use-windows-package.yml`。MCP 的源码构建入口仍是 `visual-computer-use-mcp.exe`。
+产物是 `dist/chatos-artifacts/open-computer-use-windows-0.9.6.tgz`，CI 入口是 `.github/workflows/computer-use-windows-package.yml`。MCP 的源码构建入口仍是 `visual-computer-use-mcp.exe`。
 
 ## MCP 工具
 

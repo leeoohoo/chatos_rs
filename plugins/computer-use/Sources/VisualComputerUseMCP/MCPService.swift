@@ -36,7 +36,7 @@ actor MCPService {
     func makeServer() async -> Server {
         let server = Server(
             name: "visual-computer-use",
-            version: "0.9.5",
+            version: "0.9.6",
             title: "Visual Computer Use for macOS",
             instructions: """
                 For a known goal prefer workflow_run WITHOUT id: current observation_id, visible workspace context,
