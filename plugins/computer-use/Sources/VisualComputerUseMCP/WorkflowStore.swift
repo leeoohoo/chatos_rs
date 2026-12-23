@@ -19,29 +19,40 @@ func workflowDigest(_ values: [String]) -> String {
     for value in values {
         digest.update(data: Data("\(value.utf8.count):\(value)".utf8))
     }
-    return digest.finalize().map { String(format: "%02x", $0) }.joined()
+    let digits = Array("0123456789abcdef".utf8)
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(64)
+    for byte in digest.finalize() {
+        bytes.append(digits[Int(byte >> 4)])
+        bytes.append(digits[Int(byte & 15)])
+    }
+    return String(decoding: bytes, as: UTF8.self)
 }
 
-enum WorkflowKind: String, Codable, Sendable { case visual, obsidian, release }
+enum WorkflowKind: String, Codable, Sendable { case task, visual, obsidian, release }
 enum WorkflowGoal: String, Codable, Sendable, CaseIterable { case select, preview, publish }
 
-// No free text in persisted steps. A label must be in the navigation allowlist.
-// The caller binds the actual destination and (if applicable) failure line afresh.
+// Only allowlisted legacy navigation labels can be stored verbatim.
 struct WorkflowStep: Codable, Equatable, Sendable {
     enum Role: String, Codable, Sendable {
         case navigate, scroll, folder, note, section, catalog, package, path, candidate, selection, fileEcho
-        case upload, preview, commit, receipt
+        case upload, preview, commit, receipt, learned
     }
     let role: Role
     var labels: [String] = []
     var delta: Int?
     var limit: Int?
     var failureLine = false
+    var rule: TaskRule?
 
     init(_ role: Role) { self.role = role }
 
     func validate() throws {
+        if role != .learned && rule != nil { throw WorkflowError.invalid }
         switch role {
+        case .learned:
+            guard labels.isEmpty, delta == nil, limit == nil, !failureLine, let rule else { throw WorkflowError.invalid }
+            try rule.validate()
         case .navigate:
             guard (1...4).contains(labels.count), Set(labels).count == labels.count,
                   labels.allSatisfy(LabelNavigation.labels.contains), delta == nil, limit == nil else { throw WorkflowError.invalid }
@@ -67,12 +78,14 @@ struct WorkflowTemplate: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard Self.validID(id), (1...16).contains(steps.count),
+        guard Self.validID(id), (1...(kind == .task ? 64 : 16)).contains(steps.count),
               bundle.wholeMatch(of: /[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+/) != nil,
               scope.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw WorkflowError.invalid }
         for step in steps { try step.validate() }
         let roles = steps.map(\.role)
         switch kind {
+        case .task:
+            try validateTask()
         case .visual:
             guard steps.count <= 4, roles.allSatisfy({ $0 == .navigate || $0 == .scroll }) else { throw WorkflowError.invalid }
         case .obsidian:
@@ -216,6 +229,7 @@ final class WorkflowStore {
             if write {
                 try library.validate()
                 let bytes = try JSONEncoder().encode(library)
+                guard bytes.count < 8_388_608 else { throw WorkflowError.storage }
                 let temp = directory.appendingPathComponent(UUID().uuidString)
                 let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
                 guard fd >= 0 else { throw WorkflowError.storage }

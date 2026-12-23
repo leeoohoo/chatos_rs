@@ -82,6 +82,7 @@ actor FixtureDesktop: WorkflowDesktop {
     var index = 0
     var scans = 0
     var posted: [String] = []
+    var points: [PointDTO] = []
     let changeOn: Int?
     init(_ screens: [WorkflowView], changeOn: Int? = nil) { self.screens = screens; self.changeOn = changeOn }
     func delay(_ ms: Int) {}
@@ -92,9 +93,11 @@ actor FixtureDesktop: WorkflowDesktop {
     }
     func send(_ action: WorkflowInput, on view: WorkflowView) throws {
         guard view == screens[index] else { throw WorkflowError.interrupted }
+        if let p = action.point { points.append(p) }
         switch action {
+        case .field(let field): posted.append(field.value)
         case .click: posted.append("click")
-        case .scroll: posted.append("scroll")
+        case .scroll, .scrollBy: posted.append("scroll")
         case .slash: posted.append("slash")
         case .path: posted.append("path")
         case .acceptCandidate: posted.append("return")
@@ -104,6 +107,7 @@ actor FixtureDesktop: WorkflowDesktop {
 }
 
 extension FixtureDesktop: WorkflowGateway {
+    func teachingView() -> WorkflowView { screens[index] }
     func workflowTarget() -> ObservedDesktop { screens[index].desktop }
 
     func workflowResult(_ view: WorkflowView) throws -> ComputerController.CapturedObservation {

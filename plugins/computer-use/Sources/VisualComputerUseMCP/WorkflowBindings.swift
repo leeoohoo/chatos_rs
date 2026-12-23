@@ -133,6 +133,7 @@ struct WorkflowDraft: Sendable {
     var target: ObservedDesktop?
     let started = ContinuousClock.now
     var interrupted = false
+    var trace: TaskTrace?
 
     mutating func record(_ step: VisualSteps, report: VisualStepsReport?, bundle: String, before: ObservedDesktop,
                          after: ObservedDesktop, scope: String) {

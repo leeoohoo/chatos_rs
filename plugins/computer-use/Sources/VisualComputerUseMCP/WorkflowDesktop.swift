@@ -2,11 +2,13 @@
 import Foundation
 
 enum WorkflowInput: Sendable {
-    case click(PointDTO), scroll(PointDTO), slash, path(FilePickerPath), acceptCandidate
+    case field(TaskField)
+    case click(PointDTO), scroll(PointDTO), scrollBy(PointDTO, Int32), slash, path(FilePickerPath), acceptCandidate
 
     var point: PointDTO? {
         switch self {
-        case .click(let point), .scroll(let point): point
+        case .click(let point), .scroll(let point), .scrollBy(let point, _): point
+        case .field(let field): field.center
         case .path(let entry): entry.sheet.fieldPoint
         default: nil
         }
@@ -21,6 +23,7 @@ protocol WorkflowDesktop: Actor {
 
 protocol WorkflowGateway: WorkflowDesktop {
     func workflowTarget() async throws -> ObservedDesktop
+    func teachingView() async throws -> WorkflowView
     func workflowResult(_ view: WorkflowView) async throws -> ComputerController.CapturedObservation
 }
 
@@ -85,8 +88,10 @@ extension ComputerController: WorkflowGateway {
         try Task.checkCancellation()
         try Keyboard.ModifierState.current.requireReleased()
         switch action {
+        case .field(let field): try await sendField(field, view: view)
         case .click(let p): try await postVisualStep(.click(p))
         case .scroll(let p): try await postVisualStep(.scroll(p, -240))
+        case .scrollBy(let p, let delta): try await postVisualStep(.scroll(p, delta))
         case .slash: try pressKeys(["/"])
         case .acceptCandidate: try pressKeys(["return"])
         case .path(let path):

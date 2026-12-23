@@ -11,6 +11,33 @@ Only use the advertised workflow tools. Before a repeated task, use `workflow_fi
 - `workflow_manage` accepts `disable`, `enable`, `rollback` with a specific revision, or `delete` for one ID. Keep pending effects until verified. Memory-only mode lasts for this MCP process.
 - Use the latest `observation_id` for every desktop call. Keep the target window fully visible on one display. Unexpected activity invalidates the run. If the plugin stops, inspect the current state with `observe_screen` before further input. Do not replay the segment.
 
+## Learning an unfamiliar task
+
+Use `kind=task` by default for a new business process. No advance list of steps is needed. Follow the specialized instructions below when the exact release workflow applies. Do not use task learning to bypass its checks.
+
+1. After login and any manual preparation, start with `workflow_learn`, `action=start`, a public `id`, the latest `observation_id` and `context` set to a unique stable public line identifying this workspace or site. Verify the returned image. Stay inside an unobscured window on one display. Never teach authentication, secrets or sensitive data.
+2. Do the requested task normally using ordinary tools. Pass the latest observation ID for each action, keep capture enabled and visually verify each result. For teaching prefer individual clicks after checking the reticle on the text itself. When known, supply `wait_for_text` for an exact new result. Use `verify_field` for an empty, already focused, non-sensitive single-line field. Recheck uncertain results read-only. Moves and observations do not count as actions. Discard on interference or failure.
+3. Once the intended result is visible, use `workflow_learn` with `action=review`, the same ID, latest observation ID and `expect_text` set to an exact new terminal line independent of any typed echo. An already verified final text expectation can supply this line. Check the proposed modes, action numbers and slot dependencies. Review is optional and saves nothing. The tool does not return OCR transcripts.
+4. Use `action=finish` with the same evidence. Include `reversible` as an array of **1-based original action numbers**, following `firstAction` in the preview. Include only single clicks you verified as reversible navigation. Never include edits, confirmations, submissions, downloads, deletions, payments, permission changes or external effects. An already verified navigation label or explicit remembered navigation can be recognized directly. The plugin can still demote a click to a checkpoint.
+5. Inputs, linked item names, shared reference numbers and filename echoes can generate slots automatically. Use `variables` on review and finish to give values meaningful public names or identify additional changing values. Supply the demonstrated values, with one name per distinct value. Use only identifiers like `region_code` and never include secrets in names. A second demonstration with the active revision can reveal a changed item when the surrounding steps and receipt agree. Stable captions stay pinned. If meanings or evidence are unclear, retain checkpoints or discard.
+
+For example, if action 1 revealed a list and action 2 opened item A17 with a new result, a possible finish call is
+
+```json
+{"action":"finish","id":"item-lookup","observation_id":"<latest>","expect_text":"Details for A17","variables":{"item_code":"A17"},"reversible":[1,2]}
+```
+
+To reuse, inspect `workflow_find` and match the task, app, scope, roles and intended depth. Use only fresh data from this request. Supply the slot names returned by the plugin. The start context is checked against the current window automatically. A repeated control must still belong to the same unambiguous row. Set `through` to the last authorized **step** (1-based) to stop early. When limiting the run, bind just the slots used through that step. Stopping a prefix proves only that prefix.
+
+```json
+{"id":"item-lookup","observation_id":"<latest>","variables":{"item_code":"B23"}}
+```
+
+- Only when the very next step is `field`, visually confirm focus, emptiness and the correct non-sensitive single-line field. Supply a fresh tight `field` object with global point `x`, `y`, `width` and `height`. It must be next to the same left-hand label. The plugin verifies emptiness and the exact new echo. Never reuse an old crop. Without this argument, handle the field as a checkpoint with `type_text` and `verify_field`.
+- At a checkpoint read the current image, check the target and the user's authority afresh. Reconcile each indicated action using the ordinary tool once and verify each result. Never infer a shortcut, recipient, file or authorization from the template. A checkpoint does not mean that anything has been submitted. If the task does not authorize the effect, stop.
+- When the outcome is known, call `workflow_run` with the latest observation ID, same ID, variables and limit, plus the returned `resume` token. At a segment boundary with no pending events, just resume. Tokens last three minutes within this process. An expired, failed or uncertain action requires read-only reconciliation. Never restart or skip a step.
+- Report what was verified visually. A matching line alone cannot establish server-side success. Do not promise unattended completion for applications with ambiguous controls, unsupported languages, protected content or results without a unique visible receipt.
+
 ## Visual navigation
 
 Start with `kind=visual`, latest `observation_id` and `context` set to a unique public page heading. Verify the returned image. Demonstrate 1–4 contiguous successful `run_visual_steps` calls for reversible navigation or bounded scroll search, using each returned observation ID. Verify the reticle inside the intended list before scrolling. The template stores allowed navigation labels or scroll bounds. It omits literal receipt text.

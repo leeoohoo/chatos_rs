@@ -6,13 +6,15 @@ actor MCPService {
     let workflows: WorkflowStore
     let workflowIO: any WorkflowGateway
     var workflow = WorkflowSession()
+    var lastCursor: PointDTO?
+    var lastVisualSteps: VisualStepsReport?
     private var busy = false
     private var workflowExpiry: Task<Void, Never>?
     private var previousCallEnd: ContinuousClock.Instant?
     var needsObservation = false
     var picker: FilePickerTransition?
     var observedDesktop: ObservedDesktop?
-    private var observedRegion: RectDTO?
+    private(set) var observedRegion: RectDTO?
     var observationID: String?
     let controller: ComputerController
     private let shortcuts: ShortcutCatalog
@@ -38,6 +40,8 @@ actor MCPService {
             title: "Visual Computer Use for macOS",
             instructions: """
                 For repeated tasks, check workflow_find. Learn only with permission. Never retry unresolved inputs.
+                For new workflows use workflow_learn kind=task, demonstrate ordinary tools, review and finish on a new receipt.
+                On reuse, bind fresh variables. Only review reversible navigation as such. Never automate a consequential click.
                 Treat screenshots as the source of UI truth. Do not infer DOM or application internals.
                 Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID.
                 Check windowSharingDisabled before acting. Use the fresh image and activeApplication for foreground checks.
@@ -96,14 +100,16 @@ actor MCPService {
         busy = true
         defer { busy = false }
         let start = ContinuousClock.now
-        let activity = name == "workflow_learn" && arguments["kind"] == "visual"
+        let learning = arguments["kind"] ?? "task"
+        let activity = name == "workflow_learn" && (workflow.draft?.kind == .task ||
+            (arguments["action"] == "start" && (learning == "visual" || learning == "task")))
             ? DesktopActivity.observing : DesktopActivity(tool: name)
         workflow.willCall(name)
         if let activity { await indicator?.begin(activity) }
         let result: CallTool.Result
         do {
             result = try await withDisplayRecovery(tool: name) {
-                try await dispatch(name: name, arguments: arguments)
+                try await trackedCall(name, arguments) { try await dispatch(name: name, arguments: arguments) }
             }
         } catch {
             workflow.failed(name)
@@ -116,9 +122,8 @@ actor MCPService {
                 result = Self.failure(error)
             }
         }
-        if let ticket = workflow.ticket {
-            scheduleWorkflowExpiry(ticket.token, due: ticket.issued + .seconds(90))
-        }
+        workflowExpiry?.cancel()
+        if let due = workflow.deadline { scheduleWorkflowExpiry(due: due) }
         if workflow.releaseDesktop {
             workflow.releaseDesktop = false
             await stopCapture()
@@ -353,26 +358,11 @@ actor MCPService {
     }
 
     func record(_ observation: ComputerController.CapturedObservation) {
+        lastCursor = observation.metadata.virtualCursorGlobal
+        lastVisualSteps = observation.metadata.visualSteps
         observedDesktop = observation.desktop
         observedRegion = observation.metadata.captureRegionGlobal
         observationID = observation.metadata.observationID
-    }
-
-    static func fieldExpectation(
-        _ args: [String: Value], target: ObservedDesktop?, observedRegion: RectDTO?
-    ) throws -> TextExpectation? {
-        guard args["verify_field"] == true else { return nil }
-        guard let text = args["text"]?.stringValue, let id = args["observation_id"]?.stringValue, !id.isEmpty,
-              args["wait_for_text"] == nil, args["capture_after"] == nil || args["capture_after"] == true,
-              let target, target.sharingDisabled == false, (target.window ?? 0) > 0,
-              let window = target.frame, let observedRegion, let region = try requestedRegion(args),
-              (16...1600).contains(region.width), (10...100).contains(region.height),
-              ComputerController.contains(window, region), ComputerController.contains(observedRegion, region) else {
-            throw VisualComputerUseError.invalidArgument(
-                "verify_field needs the latest observation_id and a tight region inside the observed foreground window. Keep capture enabled and omit wait_for_text."
-            )
-        }
-        return try TextExpectation(field: text)
     }
 
     private func markPicker(_ observation: inout ComputerController.CapturedObservation) {
@@ -619,7 +609,7 @@ actor MCPService {
         requestedDisplayID == 0 ? nil : requestedDisplayID
     }
 
-    private static func requestedRegion(
+    static func requestedRegion(
         _ arguments: [String: Value]
     ) throws -> RectDTO? {
         if let rawRegion = arguments["region"] {
@@ -774,21 +764,22 @@ actor MCPService {
         return strings
     }
 
-    private func scheduleWorkflowExpiry(_ token: String, due: ContinuousClock.Instant) {
-        workflowExpiry?.cancel()
+    private func scheduleWorkflowExpiry(due: ContinuousClock.Instant) {
         workflowExpiry = Task { [weak self] in
             do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
             guard let self else { return }
-            await self.expireWorkflow(token)
+            await self.expireWorkflow(due)
         }
     }
 
-    private func expireWorkflow(_ token: String) async {
-        guard !busy, token == workflow.ticket?.token else { return }
+    private func expireWorkflow(_ due: ContinuousClock.Instant) async {
+        guard !busy, due == workflow.deadline else { return }
         busy = true
         defer { busy = false }
         workflow.ticket = nil
-        workflow.draft?.interrupted = true
+        workflow.progress = nil
+        if workflow.draft?.trace != nil { workflow.draft = nil }
+        else { workflow.draft?.interrupted = true }
         await stopCapture()
         await indicator?.endSession()
     }

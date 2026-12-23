@@ -112,6 +112,14 @@ actor ComputerController {
         return PointDTO(x: event.location.x, y: event.location.y)
     }
 
+    func teachingView() async throws -> WorkflowView {
+        // A local OCR probe must not consume the reticle or the navigation
+        // reference which the model just verified in its own observation.
+        let state = (clickTarget, labelReference, navigationHistory)
+        defer { (clickTarget, labelReference, navigationHistory) = state }
+        return try await sample(recognize: true)
+    }
+
     typealias InputAction = @Sendable (ComputerController) async throws -> Void
 
     func observe(

@@ -26,7 +26,8 @@ extension MCPService {
                     "id": .string(key), "enabled": .bool(history.enabled), "kind": .string(t.kind.rawValue),
                     "bundle": .string(t.bundle), "revision": .int(t.revision),
                     "versions": .array(history.versions.map { .int($0.revision) }),
-                    "steps": try Value(t.steps), "verifiedRuns": .int(history.verifiedRuns),
+                    "steps": t.kind == .task ? .array(t.taskSummary()) : try Value(t.steps),
+                    "variables": .array(t.slots.sorted().map(Value.string)), "verifiedRuns": .int(history.verifiedRuns),
                     "interruptions": .int(history.interruptions)
                 ])
             }
@@ -53,7 +54,8 @@ extension MCPService {
             case "workflow_verify": result = try await verifyWorkflow(args, before)
             default: throw WorkflowError.invalid
             }
-            if workflow.draft == nil, workflow.releaseDesktop, name != "workflow_verify", args["inspect_only"] != true {
+            if workflow.draft == nil, workflow.releaseDesktop, name != "workflow_verify",
+               args["inspect_only"] != true, args["through"] == nil {
                 updateWorkflowStats(id, success: true)
             }
             return result
@@ -75,7 +77,7 @@ extension MCPService {
         }
     }
 
-    private func workflowTarget(_ args: WorkflowArgs) async throws -> ObservedDesktop {
+    func workflowTarget(_ args: WorkflowArgs) async throws -> ObservedDesktop {
         guard !needsObservation, picker == nil, let before = observedDesktop, let id = observationID,
               args["observation_id"]?.stringValue == id, before.sharingDisabled == false,
               !(await controller.hasPendingReceipt) else { throw WorkflowError.interrupted }
@@ -86,11 +88,13 @@ extension MCPService {
     private func learnWorkflow(_ id: String, _ args: WorkflowArgs) async throws -> CallTool.Result {
         let action = try args.line("action")
         if action == "start" {
-            guard workflow.draft == nil, let kind = WorkflowKind(rawValue: try args.line("kind")),
+            guard workflow.draft == nil, let kind = WorkflowKind(rawValue: args["kind"]?.stringValue ?? "task"),
                   try workflows.read().items[id]?.current.revision == args["revision"]?.intValue else {
                 throw WorkflowError("Draft already active, invalid kind or revision conflict.")
             }
             var draft = WorkflowDraft(id: id, kind: kind, replacing: args["revision"]?.intValue)
+            if kind == .task { return try await beginTask(args, draft: draft) }
+            guard args["variables"] == nil, args["reversible"] == nil, args["expect_text"] == nil else { throw WorkflowError.invalid }
             if kind == .visual {
                 let before = try await workflowTarget(args)
                 let context = try args.line("context")
@@ -107,7 +111,9 @@ extension MCPService {
             workflow.draft = draft
             return try Self.jsonResult(["learning": id, "next": "workflow_run"])
         }
-        guard let draft = workflow.draft, draft.id == id, args.count == 2 else { throw WorkflowError.invalid }
+        guard let draft = workflow.draft, draft.id == id else { throw WorkflowError.invalid }
+        if draft.kind == .task && action != "discard" { return try await endTask(action, args, draft: draft) }
+        guard args.count == 2 else { throw WorkflowError.invalid }
         if action == "discard" {
             workflow.draft = nil
             workflow.releaseDesktop = true
@@ -130,7 +136,7 @@ extension MCPService {
         let kind: WorkflowKind
         let template: WorkflowTemplate?
         if let draft = workflow.draft {
-            guard draft.id == id, !draft.interrupted, draft.kind != .visual, draft.template == nil else {
+            guard draft.id == id, !draft.interrupted, draft.kind != .visual, draft.kind != .task, draft.template == nil else {
                 throw WorkflowError.invalid
             }
             kind = draft.kind
@@ -146,6 +152,9 @@ extension MCPService {
         let bundle = template?.bundle ?? (kind == .obsidian ? "md.obsidian" : "com.google.Chrome")
         var runner = WorkflowRunner(io: workflowIO, initial: before, bundle: bundle)
         switch kind {
+        case .task:
+            guard let template else { throw WorkflowError.invalid }
+            return try await runTask(template, args, before)
         case .visual:
             guard let template, bindings == ["context", "destinations"],
                   let destinations = args["destinations"]?.arrayValue,
@@ -217,12 +226,13 @@ extension MCPService {
         }
     }
 
-    private func workflowResult(_ view: WorkflowView, _ status: String, _ runner: WorkflowRunner) async throws -> CallTool.Result {
+    func workflowResult(_ view: WorkflowView, _ status: String, _ runner: WorkflowRunner) async throws -> CallTool.Result {
         let observation = try await workflowIO.workflowResult(view)
         let result = try Self.observationResult(observation)
         var content = result.content
         let next = workflow.ticket.map { " next=\($0.action) ticket=\($0.token)" } ?? ""
-        let summary = "workflow=\(status) actions=\(runner.posted) samples=\(runner.samples)\(next)"
+        let resume = workflow.progress.map { " resume=\($0.token)" } ?? ""
+        let summary = "workflow=\(status) actions=\(runner.posted) samples=\(runner.samples)\(next)\(resume)"
         content[0] = .text(text: summary + "\n" + observation.metadata.modelSummary, annotations: nil, _meta: nil)
         var fields = result.structuredContent?.objectValue ?? [:]
         fields["workflow"] = .string(summary)
@@ -230,6 +240,8 @@ extension MCPService {
             "status": .string(status), "actions": .int(runner.posted), "samples": .int(runner.samples),
             "verified": .array(runner.steps.map { .string($0.role.rawValue) }),
             "next": workflow.ticket.map { .string($0.action) } ?? .null,
+            "resume": workflow.progress.map { .string($0.token) } ?? .null,
+            "pending": .array((workflow.progress?.pending ?? []).map { .string($0.kind.rawValue) }),
             "ticket": workflow.ticket.map { .string($0.token) } ?? .null
         ])
         record(observation)

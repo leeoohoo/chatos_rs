@@ -26,16 +26,32 @@ struct WorkflowSession: Sendable {
     }
 
     var draft: WorkflowDraft?
+    var progress: TaskProgress?
     var ticket: Checkpoint?
     var checked: (binding: String, time: ContinuousClock.Instant)?
     var releaseDesktop = false
     var attemptedInput = false
+
+    var deadline: ContinuousClock.Instant? {
+        if let ticket { return ticket.issued + .seconds(90) }
+        if let progress { return progress.started + .seconds(180) }
+        if let draft, draft.trace != nil { return draft.started + .seconds(600) }
+        return nil
+    }
 
     mutating func willCall(_ name: String) {
         attemptedInput = false
         if let draft, draft.started.duration(to: .now) > .seconds(600) { self.draft = nil }
         if let ticket, ticket.issued.duration(to: .now) >= .seconds(90) { self.ticket = nil }
         if !WorkflowTools.external.contains(name), !["workflow_find", "check_permissions"].contains(name) { ticket = nil }
+        if let progress, progress.started.duration(to: .now) > .seconds(180) ||
+            (name.hasPrefix("workflow_") && !["workflow_find", "workflow_run"].contains(name)) {
+            self.progress = nil
+        }
+        if draft?.kind == .task {
+            if WorkflowTools.desktop.contains(name) || name == "request_permissions" { interruptTeaching() }
+            return
+        }
         if name == "workflow_verify", draft?.template != nil { draft?.interrupted = true }
         if !name.hasPrefix("workflow_"), !["observe_screen", "check_permissions", "active_application", "list_shortcuts",
                                            "run_visual_steps"].contains(name) {
@@ -44,7 +60,14 @@ struct WorkflowSession: Sendable {
         if name == "run_visual_steps", draft?.kind != .visual { draft?.interrupted = true }
     }
 
+    mutating func interruptTeaching() {
+        draft?.interrupted = true
+        draft?.trace = nil
+    }
+
     mutating func failed(_ name: String) {
+        if draft?.kind == .task, !name.hasPrefix("workflow_") { interruptTeaching() }
+        if name != "workflow_find" { progress = nil }
         if WorkflowTools.desktop.contains(name) || (name == "run_visual_steps" && draft != nil) {
             ticket = nil
             draft?.interrupted = true

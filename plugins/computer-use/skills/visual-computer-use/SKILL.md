@@ -18,7 +18,7 @@ Use this plugin only when a purpose-built connector, API, or CLI cannot complete
 
 ## Route the work
 
-For repeated tasks on macOS, check `workflow_find` and read [workflow instructions](references/workflows.md). Only start learning with the user's permission. Check current scope and fresh visual evidence on reuse. General navigation, Obsidian and existing ChatOS package updates have distinct boundaries. Never infer permission from a stored template.
+For repeated tasks on macOS, check `workflow_find` and read [workflow instructions](references/workflows.md). Only start learning with the user's permission. Check current scope and fresh visual evidence on reuse. For a new business process, default to `kind=task` and demonstrate ordinary tools. Use the specialized recipe for a supported package update. Check every proposed reversible step before saving. Never infer permission from a stored template.
 
 - Activate `visual-observation-targeting` for screenshot regions, coordinate scaling, Retina/DPI or multiple-display mapping, and virtual-cursor targeting.
 - Activate `visual-pointer-keyboard` for clicks, scrolling, typing, key chords, focus, and action recovery.

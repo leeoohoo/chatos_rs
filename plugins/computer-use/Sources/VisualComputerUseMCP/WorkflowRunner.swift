@@ -63,10 +63,10 @@ struct WorkflowRunner: Sendable {
         let diff = new.revision.pointer &- old.revision.pointer
         let keys = new.revision.input &- old.revision.input
         switch action {
-        case .click, .scroll:
+        case .click, .scroll, .scrollBy:
             guard keys == 0, diff <= 1 else { throw WorkflowError.interrupted }
             if diff == 0 { return false }
-        case .path:
+        case .path, .field:
             guard keys == 0, diff == 0 else { throw WorkflowError.interrupted }
         case .slash, .acceptCandidate:
             guard keys <= 1, diff == 0 else { throw WorkflowError.interrupted }
@@ -115,6 +115,16 @@ struct WorkflowRunner: Sendable {
             }
         }
         throw WorkflowError("Action may have been sent. No verified outcome. Observe without repeating input.")
+    }
+
+    mutating func perform(_ action: WorkflowInput, receipt: TaskPattern, values: TaskValues,
+                          step: WorkflowStep) async throws -> WorkflowView {
+        let view = try await advance(action) { view in
+            if case .field(let field) = action, !field.hasEcho(in: view) { return false }
+            return (try? receipt.unique(in: view, values)) != nil
+        }
+        steps.append(step)
+        return view
     }
 
     mutating func openNote(_ values: WorkflowNote, allowed: [WorkflowStep]?) async throws -> WorkflowView {

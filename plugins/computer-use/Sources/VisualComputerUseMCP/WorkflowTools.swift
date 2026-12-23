@@ -9,7 +9,9 @@ enum WorkflowTools {
     private static let version: Value = .object(["type": "integer", "minimum": 1])
     private static let id: Value = .object(["type": "string", "pattern": "^[a-z][a-z0-9_-]{1,47}$",
                                             "description": "Public non-sensitive workflow slug, not a note, path or account."])
-    private static let kind = choices(["visual", "obsidian", "release"])
+    private static let coordinate: Value = .object(["type": "number"])
+    private static let variables: Value = .object(["type": "object", "maxProperties": 32, "additionalProperties": text])
+    private static let kind = choices(["task", "visual", "obsidian", "release"])
     private static func choices(_ strings: [String]) -> Value {
         .object(["type": "string", "enum": .array(strings.map(Value.string))])
     }
@@ -34,9 +36,9 @@ enum WorkflowTools {
             policy["chatos/approvalMode"] = "per_call"
             policy["chatos/riskLevel"] = "high"
         }
-        if desktop.contains(name) { policy["chatos/requiredPermissions"] = ["computer.control"] }
+        if desktop.contains(name) || name == "workflow_learn" { policy["chatos/requiredPermissions"] = ["computer.control"] }
         return Tool(name: name, description: description, inputSchema: schema(fields, required),
-                    annotations: .init(readOnlyHint: read, destructiveHint: effect, idempotentHint: read,
+                    annotations: .init(readOnlyHint: read, destructiveHint: effect || name == "workflow_run", idempotentHint: read,
                                        openWorldHint: desktop.contains(name)),
                     _meta: Metadata(additionalFields: policy))
     }
@@ -45,22 +47,33 @@ enum WorkflowTools {
         tool("workflow_find", "List or inspect local workflow templates, version history, binding roles and storage. No screen access.",
              ["id": id, "kind": kind], [], read: true),
         tool("workflow_learn", """
-             Only with permission to remember this task. start with id and kind. For visual, include observation_id
-             and one exact visible non-sensitive context line, then demonstrate verified run_visual_steps.
+             Only with permission to remember this task. For ANY new task start with id, kind=task (default), observation_id,
+             and a unique public context line. Demonstrate ordinary tools with latest observation_id, no macros.
+             review or finish with observation_id, expect_text (new terminal line), optional variables mapping semantic names
+             to demonstrated values, and reversible (1-based ordinary action numbers for reviewed reversible clicks only,
+             excluding moves and observations). The plugin infers slots, targets and receipts. Uncertain actions stay manual.
+             For visual, include observation_id and one visible context line, then demonstrate verified run_visual_steps.
              For obsidian or release, use workflow_run in the draft. Finish only on verified success, or discard.
-             To revise, include the active revision when starting. Never record raw input.
-             """, ["action": choices(["start", "finish", "discard"]), "id": id, "kind": kind,
-                    "revision": version, "observation_id": text, "context": text], ["action", "id"]),
+             To revise, include the active revision when starting. Never demonstrate secrets.
+             """, ["action": choices(["start", "review", "finish", "discard"]), "id": id, "kind": kind,
+                    "revision": version, "observation_id": text, "context": text, "expect_text": text,
+                    "variables": variables, "reversible": .object(["type": "array", "items": version, "maxItems": 64])], ["action", "id"]),
         tool("workflow_manage", "Manage a named template. Deletion does not clear pending effects. Supply revision for rollback.",
              ["id": id, "action": choices(["enable", "disable", "delete", "rollback"]), "revision": version], ["id", "action"]),
         tool("workflow_run", """
              Run a learned segment or teach a typed recipe on the latest observation. Rebind every value.
+             Task: variables by slot. Entry context is visually matched. Optional through limits the last step. At a checkpoint check current
+             authority and complete the indicated ordinary actions once, then pass resume with unchanged bindings and limit.
+             Only for a field step at entry, supply field from the latest image after checking empty, focused, non-sensitive input.
              Visual: context and one destinations object per recorded segment. Obsidian: notes in visible sidebar.
              Release: trusted build with session file_grant_id (standalone: authorized path) and explicit goal, on the Chinese ChatOS catalog in Chrome.
              A publish goal needs workflow_verify precheck first. Stops BEFORE upload or commit. inspect_only sends no input.
              Never restart an uncertain action.
              """, [
                  "observation_id": text, "id": id, "context": text, "inspect_only": .object(["type": "boolean"]),
+                 "field": schema(["x": coordinate, "y": coordinate, "width": coordinate, "height": coordinate],
+                                 ["x", "y", "width", "height"]),
+                 "variables": variables, "resume": text, "through": version,
                  "destinations": .object(["type": "array", "minItems": 1, "maxItems": 4,
                                            "items": schema(["expect_text": text, "stop_on_text": text], ["expect_text"])]),
                  "notes": schema(["vault": text, "folder": text, "note": text, "section": text], ["vault", "folder", "note", "section"]),

@@ -41,3 +41,31 @@ func workflowNativeVisionFindsNoteAndForm() async throws {
     _ = try screen.form(build, selected: false)
     print("Note + form OCR time", started.duration(to: .now))
 }
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["COMPUTER_USE_TEST_VISION"] == "1"))
+func workflowNativeVisionLearnsUnregisteredTask() async throws {
+    let start = ContinuousClock.now
+    func read(_ data: [(String, Int, Int)], _ index: Int) async throws -> WorkflowView {
+        let lines = try await WorkflowLine.scan(renderWorkflow(data), window: workflowWindow)
+        return workflowView(lines, digest: index + 1, clicks: UInt64(index), bundle: "example.reader")
+    }
+    let entry = ("Research Library", 85, 60)
+    let old = try await read([entry, ("Boston", 290, 180)], 0)
+    let after = try await read([entry, ("Boston weather", 210, 290)], 1)
+    let context = try old.unique([entry.0]).text
+    var trace = try TaskTrace(context: context, entry: old)
+    let target = try old.hit(old.unique(["Boston"]))
+    trace.samples.append(try TaskSample(.click, args: [:], view: old, cursor: target))
+    trace.last = after.desktop
+    let template = try trace.compile(id: "weather", final: after, terminal: "Boston weather",
+                                     variables: nil, reversible: [1])
+    let fresh = try await read([entry, ("Denver", 820, 330)], 0)
+    let receipt = try await read([entry, ("Denver weather", 620, 460)], 1)
+    let rule = try #require(template.rules.first)
+    let values = try TaskValues(["item_1": "Denver"])
+    let label = try #require(try rule.resolve(in: fresh, values: values))
+    #expect(rule.mode == .navigate && label.rect.midX > 800)
+    #expect(try rule.receipt.unique(in: receipt, values).text == "Denver weather")
+    #expect(!rule.receipt.present(in: after, values))
+    print("New task four-frame OCR time", start.duration(to: .now))
+}
