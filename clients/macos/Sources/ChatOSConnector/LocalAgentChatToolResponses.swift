@@ -153,12 +153,14 @@ extension LocalAgentChatToolProvider {
     struct InboxWakeContext: Codable {
         let trigger: MessageResponse
         let recentHistory: [MessageResponse]
+        let recentTasks: [DirectTaskInboxItem]?
         let quotedMessage: MessageResponse?
         let voiceContext: String?
 
         enum CodingKeys: String, CodingKey {
             case trigger
             case recentHistory = "recent_history"
+            case recentTasks = "recent_tasks"
             case quotedMessage = "quoted_message"
             case voiceContext = "voice_context"
         }

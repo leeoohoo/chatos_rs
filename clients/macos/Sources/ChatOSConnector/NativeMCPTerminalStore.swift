@@ -48,6 +48,7 @@ actor NativeMCPTerminalStore {
         ownerRunID: String? = nil,
         readOnlyProject: Bool = false,
         restrictToWorkspace: Bool = false,
+        projectDocker: Bool = false,
         purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let id = UUID().uuidString
@@ -57,9 +58,11 @@ actor NativeMCPTerminalStore {
         let error = Pipe()
         var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
         let scratchDirectory: URL?
+        let docker = restrictToWorkspace && projectDocker ? ProjectDockerSession.local(project: projectRoot) : nil
         if readOnlyProject || restrictToWorkspace {
             let launch = try NativeTerminalSandbox.launch(
-                command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: restrictToWorkspace
+                command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: restrictToWorkspace,
+                docker: docker
             )
             process.executableURL = launch.executableURL
             process.arguments = launch.arguments
@@ -73,6 +76,7 @@ actor NativeMCPTerminalStore {
                 environment["PATH"] = tools + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
                 environment["HOME"] = launch.scratchDirectory.path
                 environment["ZDOTDIR"] = launch.scratchDirectory.path
+                docker?.configure(&environment)
             }
             if readOnlyProject { environment["GIT_OPTIONAL_LOCKS"] = "0" }
         } else {
@@ -132,6 +136,7 @@ actor NativeMCPTerminalStore {
             onEOF: { managed.stderrDrain.complete() }
         )
         process.terminationHandler = { [weak self] terminated in
+            docker?.stop()
             Self.removeScratchDirectory(scratchDirectory)
             Task { await self?.finish(id: id, exitCode: Int(terminated.terminationStatus)) }
         }
@@ -140,6 +145,7 @@ actor NativeMCPTerminalStore {
             try process.run()
         } catch {
             processes.removeValue(forKey: id)
+            docker?.stop()
             Self.removeScratchDirectory(scratchDirectory)
             throw NativeMCPTerminalError.launchFailed(error.localizedDescription)
         }

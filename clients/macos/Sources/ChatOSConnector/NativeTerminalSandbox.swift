@@ -4,7 +4,8 @@ import Foundation
 /// paths and symlinks. A working directory alone cannot constrain a shell.
 enum NativeTerminalSandbox {
     static func launch(
-        command: String, root: URL, readOnly: Bool, restrictToWorkspace: Bool
+        command: String, root: URL, readOnly: Bool, restrictToWorkspace: Bool,
+        docker: ProjectDockerSession? = nil
     ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL) {
         let executable = NativePluginSandboxProfile.executableURL
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -31,11 +32,18 @@ enum NativeTerminalSandbox {
         } else {
             profile += "\n(allow file-write* (subpath (param \"WORKSPACE\")))"
         }
-        let args = [
+        var args = [
             "-D", "WORKSPACE=" + workspace, "-D", "SCRATCH=" + scratch.path,
-            "-D", "PARENT=" + (workspace as NSString).deletingLastPathComponent,
-            "-p", profile, "/bin/zsh", restrictToWorkspace ? "-fc" : "-lc", command
+            "-D", "PARENT=" + (workspace as NSString).deletingLastPathComponent
         ]
+        if restrictToWorkspace, let docker {
+            args += ["-D", "DOCKER_CLI=" + docker.cli, "-D", "PROJECT_SOCKET=" + docker.socketPath]
+            profile += "\n(allow file-read* process-exec (literal (param \"DOCKER_CLI\")))"
+            profile += "\n(allow network-outbound (remote unix-socket (literal (param \"PROJECT_SOCKET\"))))"
+        }
+        args += ["-p", profile, "/bin/zsh"]
+        if restrictToWorkspace { args += ["-o", "PIPE_FAIL"] }
+        args += [restrictToWorkspace ? "-fc" : "-lc", command]
         return (executable, args, scratch)
     }
 

@@ -17,6 +17,7 @@ actor NativeLocalAgentTerminalStore {
         ownerRunID: String,
         readOnlyProject: Bool = false,
         restrictToWorkspace: Bool = false,
+        projectDocker: Bool = false,
         purpose: String? = nil
     ) async throws -> NativeJSONValue {
         let result: NativeJSONValue
@@ -30,6 +31,7 @@ actor NativeLocalAgentTerminalStore {
                 ownerRunID: ownerRunID,
                 readOnlyProject: readOnlyProject,
                 restrictToWorkspace: restrictToWorkspace,
+                projectDocker: projectDocker,
                 purpose: purpose
             )
         } catch let error as NativeMCPTerminalError where error.isKnownPreEffectFailure {

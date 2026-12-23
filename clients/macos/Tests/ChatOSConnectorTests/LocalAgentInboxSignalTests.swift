@@ -191,8 +191,14 @@ final class LocalAgentInboxSignalTests: XCTestCase {
                 let legacyArguments = String(decoding: try JSONEncoder().encode(["conversation_ref": ref]), as: UTF8.self)
                 let legacy = try await registry.execute(.init(id: "legacy", name: LocalAgentChatToolProvider.readMessagesToolName,
                     arguments: legacyArguments))
-                XCTAssertTrue(legacy.content.contains("Unrelated peer conversation"))
-                XCTAssertTrue(legacy.content.contains(#""project_assigned":false"#))
+                // An explicit room narrows the search, but cannot widen the
+                // project scope of this turn to include unassigned messages.
+                XCTAssertFalse(legacy.isError, legacy.content)
+                let scoped = Set(["Handoff: change the Discover page", "Reply: confirmed the scope"])
+                let peerPage = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(legacy.content.utf8)) as? [String: Any])
+                let peerMessages = try XCTUnwrap(peerPage["messages"] as? [[String: Any]])
+                XCTAssertEqual(Set(peerMessages.compactMap { $0["content"] as? String }), scoped)
+                XCTAssertTrue(peerMessages.allSatisfy { $0["project_assigned"] as? Bool == true })
                 try await store.execute(
                     "UPDATE project_agent_room_members SET status = 'removed' WHERE owner_user_id = ? AND room_id = ? AND agent_id = ?",
                     [.text(alice), .text(peerRoom.id), .text(recipient.id)]

@@ -425,7 +425,8 @@ extension LocalAgentChatToolProvider {
         let includeUnassigned = context.selectedProjects?.isEmpty != false
         // Explicit replies may quote a message. Automatic history must not
         // reintroduce raw evidence excluded by the device Memory projection.
-        let history = if await managerInboxSession.usesDeviceHistory {
+        let deviceHistory = await managerInboxSession.usesDeviceHistory
+        let history = if deviceHistory {
             [] as [LocalAgentHistoryEntry]
         } else {
             try await store.agentHistory(
@@ -461,6 +462,7 @@ extension LocalAgentChatToolProvider {
         return .init(
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent.reversed(),
+            recentTasks: deviceHistory ? try await store.directTaskInbox(context) : nil,
             quotedMessage: quote,
             voiceContext: try await store.voiceReference(context: context, trigger: trigger)
         )

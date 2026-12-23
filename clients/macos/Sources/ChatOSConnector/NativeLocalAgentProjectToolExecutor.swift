@@ -730,6 +730,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             ownerRunID: invocation.runID,
             readOnlyProject: context.projectID != nil && !context.toolAuthorization.allowsProjectWrite,
             restrictToWorkspace: context.directFileScope == .workspace,
+            projectDocker: context.projectID != nil,
             purpose: purpose
         )
     }

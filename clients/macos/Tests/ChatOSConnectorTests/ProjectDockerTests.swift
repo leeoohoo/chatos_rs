@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+@testable import ChatOSConnector
+
+struct ProjectDockerTests {
+    @Test
+    func scopedReadOnlyProjectionHidesOtherProjectsAndSecrets() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let outside = root.appendingPathExtension("other")
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: root.deletingLastPathComponent())
+        let id = String(repeating: "a", count: 64)
+        let api = ProjectDockerAPI(project: root) { path in
+            func labels(_ directory: URL) -> [String: String] {
+                ["com.docker.compose.project": "demo", "com.docker.compose.service": "api",
+                 "com.docker.compose.project.working_dir": directory.path,
+                 "com.docker.compose.project.config_files": directory.appendingPathComponent("compose.yaml").path,
+                 "secret": "hidden"]
+            }
+            let mounts = [
+                ["Type": "bind", "Source": "/host_mnt" + root.path, "Destination": "/data"],
+                ["Type": "bind", "Source": outside.path, "Destination": "/data/private"],
+            ]
+            let data: Any
+            switch path {
+            case "/containers/json", "/containers/json?all=1":
+                data = [
+                    ["Id": id, "Labels": labels(root), "Names": ["/api"], "Mounts": mounts, "Command": "hidden"],
+                    ["Id": "other", "Labels": labels(outside)],
+                    ["Id": "other", "Labels": labels(root.appendingPathComponent("escape"))]
+                ] as [ProjectDockerAPI.Object]
+            case "/containers/\(id)/json":
+                data = ["Id": id, "Mounts": mounts, "Config": ["Labels": labels(root), "Env": ["secret=hidden"]] as ProjectDockerAPI.Object] as ProjectDockerAPI.Object
+            case "/containers/\(id)/top?ps_args=-eo%20pid%2Ccomm%2Cargs":
+                data = ["Processes": [["11", "app", "app --password hidden /data/app.bin"]]]
+            default:
+                Issue.record("Unexpected engine request \(path)")
+                throw ProjectDockerAPI.Failure.denied
+            }
+            return try JSONSerialization.data(withJSONObject: data)
+        }
+        for suffix in ["json", "api/json", "aaaaaaaaaaaa/top"] {
+            let response = api.respond(method: "GET", target: "/v1.55/containers/" + suffix)
+            #expect(response.status == "200 OK")
+            let body = String(decoding: response.body, as: UTF8.self)
+            #expect(!body.contains("hidden"))
+            #expect(!body.contains("other"))
+            #expect(!body.contains("private\""))
+            if suffix.hasSuffix("top") { #expect(body.contains("app.bin")) }
+            else { #expect(body.contains(id)) }
+        }
+        for target in ["/containers/other/json", "/containers/api/logs", "/images/json",
+                       "/containers/api/archive?path=/data/../x", "/containers/api/archive?path=/data/private/file",
+                       "/containers/api/archive?path=/data/escape/file", "/containers/json?filters=invalid",
+                       "/containers/api/exec", "//localhost/containers/json"] {
+            #expect(api.respond(method: "GET", target: target).status == "403 Forbidden")
+        }
+        for method in ["PUT", "POST", "DELETE", "PATCH"] {
+            #expect(api.respond(method: method, target: "/containers/json").status == "403 Forbidden")
+        }
+    }
+
+    @Test
+    func pipelinePreservesEarlierFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let result = try await NativeMCPTerminalStore().execute(
+            command: "(echo matched; exit 17) | grep matched", cwd: root, projectRoot: root,
+            background: false, readOnlyProject: true, restrictToWorkspace: true
+        )
+        guard case let .object(fields) = result else {
+            Issue.record("Missing terminal response")
+            return
+        }
+        #expect(fields["exit_code"] == .number(17))
+        #expect(fields["success"] == .bool(false))
+    }
+
+    // Explicitly opt into reading a local Compose fixture. The command runs in
+    // exactly the same sandbox and terminal store as a project-bound direct task.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CHATOS_TEST_DOCKER_ROOT"] != nil))
+    func realDockerCLIUsesProjectSocket() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let root = URL(fileURLWithPath: try #require(env["CHATOS_TEST_DOCKER_ROOT"]))
+        let project = try #require(env["CHATOS_TEST_DOCKER_PROJECT"])
+        let service = try #require(env["CHATOS_TEST_DOCKER_SERVICE"])
+        let path = try #require(env["CHATOS_TEST_DOCKER_FILE"])
+        let digest = try #require(env["CHATOS_TEST_DOCKER_SHA256"])
+        try #require(project.wholeMatch(of: /^[a-zA-Z0-9_.-]+$/) != nil)
+        try #require(service.wholeMatch(of: /^[a-zA-Z0-9_.-]+$/) != nil)
+        try #require(path.wholeMatch(of: /^\/[a-zA-Z0-9_.\/-]+$/) != nil)
+        try #require(digest.wholeMatch(of: /^[a-f0-9]{64}$/) != nil)
+        let command = """
+            set -e
+            docker context show
+            docker version --format '{{.Server.Version}}'
+            cid=$(docker ps --filter 'label=com.docker.compose.project=\(project)' --filter 'label=com.docker.compose.service=\(service)' -q)
+            [[ -n "$cid" ]] || exit 11
+            docker inspect "$cid" --format '{{.State.Running}}' | grep true
+            docker top "$cid" | grep -F '\(path)' >/dev/null
+            docker cp "$cid:\(path)" - | /usr/bin/tar -xOf - | shasum -a 256 | grep -F '\(digest)'
+            # Even a permitted container must not disclose its environment.
+            docker inspect "$cid" --format '{{json .Config.Env}}' | grep -x null
+            echo verified
+            """
+        let result = try await NativeMCPTerminalStore().execute(
+            command: command, cwd: root, projectRoot: root,
+            background: false, readOnlyProject: true, restrictToWorkspace: true, projectDocker: true
+        )
+        guard case let .object(fields) = result, case let .string(output) = fields["output"] else {
+            Issue.record("Missing terminal output")
+            return
+        }
+
+        #expect(fields["success"] == .bool(true), "\(output.prefix(500))")
+        #expect(output.contains("verified"))
+        let isolated = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: isolated) }
+        let check = try await NativeMCPTerminalStore().execute(
+            command: "docker ps --filter 'label=com.docker.compose.project=\(project)' -q",
+            cwd: isolated, projectRoot: isolated, background: false, readOnlyProject: true,
+            restrictToWorkspace: true, projectDocker: true
+        )
+        guard case let .object(filtered) = check else {
+            Issue.record("Missing second project response")
+            return
+        }
+        #expect(filtered["success"] == .bool(true))
+        #expect(filtered["stdout"] == .string(""))
+    }
+}
