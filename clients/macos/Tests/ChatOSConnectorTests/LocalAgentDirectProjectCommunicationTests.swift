@@ -204,7 +204,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: true)
     }
 
-    func testDirectTaskRetriesOnceWithSameIdentityAndDoesNotRepublishOldBlocks() async throws {
+    func testDirectTaskRetriesNewMethodsWithSameIdentityAndDoesNotRepublishOldBlocks() async throws {
         try await exerciseProjectTask(overlappingReconcile: false, recovery: true)
     }
 
@@ -579,12 +579,14 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     private(set) var creates = 0
     private(set) var retries: [String] = []
     private var blocker: [String: String]?
+    private var pastBlockers: [[String: String]] = []
     private var review = false
-    func block(_ classification: String, question: String? = nil, review: Bool = false, version: UInt64) {
+    func block(_ classification: String, question: String? = nil, review: Bool = false,
+               nextMethod: String = "inspect output files", version: UInt64) {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         self.review = review
         blocker = ["classification": classification, "evidence": "CLI unavailable", "previous_method": "CLI",
-                   "next_method": "inspect output files"]
+                   "next_method": nextMethod]
         blocker?["user_question"] = question
         tasks[0]["status"] = "blocked"
         tasks[0].removeValue(forKey: "active_run_id")
@@ -657,6 +659,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             XCTAssertEqual(version, tasks[0]["version"] as? UInt64)
             XCTAssertEqual(input["task_id"] as? String, tasks[0]["task_id"] as? String)
             XCTAssertEqual(tasks[0]["status"] as? String, "blocked")
+            pastBlockers.append(try XCTUnwrap(blocker))
             retries.append(try XCTUnwrap(input["retry_instruction"] as? String))
             original["retry_instructions"] = retries
             tasks[0]["input"] = original
@@ -691,7 +694,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             ]
             graph = saved
             result = ["type": "task_graph", "graph": saved]
-        case "get_run":
+        case "get_run", "get_task_runs":
             let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
             let task = try XCTUnwrap(tasks.first)
             var record: [String: Any] = [
@@ -699,20 +702,24 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
                 "owner_entity_id": task["task_id"] as? String ?? "", "profile_key": "task_execution",
                 "capability_policy_revision": "cap", "input": task["input"] ?? [:], "version": 1,
                 "status": "waiting_tool_result", "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
+                "iteration": 3, "max_iterations": 600,
             ]
             if let blocker {
                 record["status"] = review ? "needs_review" : "succeeded"
-                record["terminal_outcome"] = ["content": "Run it yourself",
+                record["terminal_outcome"] = ["content": "Saved changes. CLI unavailable, validation pending.",
                     "task_acceptance": ["result_status": "blocked", "blocker": blocker]]
             }
-            result = ["type": "run", "run": record]
-        case "get_task_runs":
-            result = ["type": "task_runs", "task_id": input["task_id"] as? String ?? "", "runs": [[
-                "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",
-                "owner_entity_id": input["task_id"] as? String ?? "", "profile_key": "task_execution",
-                "capability_policy_revision": "cap", "input": [:], "version": 1,
-                "status": "succeeded", "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
-            ]]]
+            if input["type"] as? String == "get_task_runs" {
+                let history = pastBlockers.enumerated().reversed().map { index, past in
+                    var earlier = record
+                    earlier["run_id"] = "older-\(index)"
+                    earlier["terminal_outcome"] = ["task_acceptance": ["blocker": past]]
+                    return earlier
+                }
+                result = ["type": "task_runs", "task_id": input["task_id"] as? String ?? "", "runs": [record] + history]
+            } else {
+                result = ["type": "run", "run": record]
+            }
         case "list_events":
             XCTAssertEqual(input["run_id"] as? String, "task-run")
             if (input["after_cursor"] as? Int64 ?? 0) < 17 {

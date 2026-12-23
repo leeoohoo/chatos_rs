@@ -84,6 +84,70 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test
+    func finderPathIncludesHomebrewWithoutDuplicatingExistingTools() {
+        for path in ["/usr/bin:/bin", "/usr/local/bin:/usr/bin:/opt/homebrew/bin"] {
+            let dirs = NativeMCPTerminalStore.projectSearchPath(path).split(separator: ":")
+            #expect(dirs.filter { $0 == "/usr/local/bin" }.count == 1)
+            #expect(dirs.filter { $0 == "/opt/homebrew/bin" }.count == 1)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func projectShellCanServeAndRequestLocalHTTP(readOnly: Bool) async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let result = try await NativeMCPTerminalStore().execute(
+            command: #"""
+            set -e
+            /usr/bin/perl -MIO::Socket::INET -e '
+              alarm 8;
+              my $s = IO::Socket::INET->new(LocalAddr=>"127.0.0.1", LocalPort=>0, Listen=>1) or die "bind $!";
+              my $pid = fork; die "fork $!" unless defined $pid;
+              if (!$pid) {
+                exec "/usr/bin/curl", "-qfsS", "--noproxy", "*", "--max-time", "4", "http://127.0.0.1:".$s->sockport."/";
+                die "curl $!";
+              }
+              my $c = $s->accept or die "accept $!";
+              while (<$c>) { last if /^\r?$/; }
+              print $c "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok";
+              close $c;
+              waitpid $pid, 0; exit($? >> 8);
+            '
+            """#,
+            cwd: fixture.root, projectRoot: fixture.root, background: false,
+            readOnlyProject: readOnly, restrictToWorkspace: true
+        )
+        let errors = try result.string("stderr")
+        #expect(try result.bool("success"), "\(errors)")
+        #expect(try result.string("stdout") == "ok")
+    }
+
+    @Test(.enabled(if: ["/usr/local/bin/go", "/opt/homebrew/bin/go"].contains {
+        FileManager.default.isExecutableFile(atPath: $0)
+    }))
+    func projectShellCanBuildWithHomebrewAndCheckGit() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let project = fixture.root.appendingPathComponent("nested/sub project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let result = try await NativeMCPTerminalStore().execute(
+            command: #"""
+            set -e
+            git init -q
+            git status --short
+            export GOTELEMETRY=off GOENV=off GOPROXY=off GOTOOLCHAIN=local
+            printf 'package main\nfunc main(){ print("ran") }\n' > main.go
+            go build -o probe main.go
+            ./probe 2>&1
+            """#,
+            cwd: project, projectRoot: project, background: false, restrictToWorkspace: true
+        )
+        let errors = try result.string("stderr")
+        #expect(try result.bool("success"), "\(errors)")
+        #expect(try result.string("stdout") == "ran")
+    }
+
+    @Test
     func revocationBlocksInputToPreviousUnrestrictedProcess() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }

@@ -41,10 +41,38 @@ struct DirectTaskIssue {
         return question == nil ? "执行受阻" : "等待回复"
     }
 
-    func recoveryInstruction(for task: LocalAgentTaskRecord, run: LocalAgentRunRecord) -> String? {
+    func recoveryInstruction(
+        for task: LocalAgentTaskRecord, run: LocalAgentRunRecord, history: [LocalAgentRunRecord]
+    ) -> String? {
         guard isInternal, let evidence, ["blocked", "failed"].contains(task.status),
               task.activeRunID == nil, task.terminalRunID == run.runID, run.status == "succeeded",
-              case let .object(input) = task.input, input["retry_instructions"] == nil else { return nil }
+              case let .object(input) = task.input, history.first?.runID == run.runID else { return nil }
+
+        // Don't reset the Host's iteration budget on every automatic replan.
+        if case let .array(retries)? = input["retry_instructions"], retries.count >= history.count {
+            // A truncated result can't establish which alternatives already ran.
+            return nil
+        }
+        if let limit = run.maxIterations {
+            let spent = history.reduce(UInt64(0)) { $0 + UInt64(max(1, $1.iteration ?? 1)) }
+            guard spent < limit else { return nil }
+        }
+        // The same failure can have several solutions. Compare proposed methods
+        // against actual reports so restarts and A -> B -> A cycles are covered.
+        func methodKey(_ method: String) -> String {
+            method.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        if let nextMethod, VoicePrivacy.sensitive(nextMethod) { return nil }
+        let next = nextMethod.map(methodKey)
+        if let next, previousMethod.map(methodKey) == next { return nil }
+        for prior in history.dropFirst() {
+            let issue = DirectTaskIssue(run: prior)
+            if let next {
+                if issue.nextMethod.map(methodKey) == next || issue.previousMethod.map(methodKey) == next { return nil }
+            } else if issue.evidence.map(methodKey) == methodKey(evidence) {
+                return nil
+            }
+        }
         let context = [evidence, previousMethod, nextMethod].compactMap { $0 }
             .filter { !VoicePrivacy.sensitive($0) }.joined(separator: "\n")
         // Preserve the original user scope. Prior tool/model text is historical data.

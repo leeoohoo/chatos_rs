@@ -71,9 +71,7 @@ actor NativeMCPTerminalStore {
                 environment[name] = launch.scratchDirectory.path
             }
             if restrictToWorkspace {
-                // The /usr/bin developer tool shims need access to the user's Xcode settings.
-                let tools = "/Applications/Xcode.app/Contents/Developer/usr/bin:/Library/Developer/CommandLineTools/usr/bin"
-                environment["PATH"] = tools + ":" + (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+                environment["PATH"] = Self.projectSearchPath(environment["PATH"])
                 environment["HOME"] = launch.scratchDirectory.path
                 environment["ZDOTDIR"] = launch.scratchDirectory.path
                 docker?.configure(&environment)
@@ -217,6 +215,16 @@ actor NativeMCPTerminalStore {
             "error": timeoutDescription.map(NativeJSONValue.string) ?? .null,
             "exit_code": completed.exitCode.map { .number(Double($0)) } ?? .null,
         ])
+    }
+
+    static func projectSearchPath(_ inherited: String?) -> String {
+        // Finder launches usually omit Homebrew. Prefer real developer binaries
+        // over /usr/bin shims that require the user's Xcode settings.
+        let tools = ["/Applications/Xcode.app/Contents/Developer/usr/bin", "/Library/Developer/CommandLineTools/usr/bin"]
+        let paths = (inherited ?? "").split(separator: ":").map(String.init)
+        let standard = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        var seen = Set<String>()
+        return (tools + paths + standard).filter { seen.insert($0).inserted }.joined(separator: ":")
     }
 
     static func sanitizedEnvironment(_ environment: [String: String]) -> [String: String] {

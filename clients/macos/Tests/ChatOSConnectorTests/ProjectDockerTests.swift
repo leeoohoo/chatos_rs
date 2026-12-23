@@ -4,7 +4,7 @@ import Testing
 
 struct ProjectDockerTests {
     @Test
-    func scopedReadOnlyProjectionHidesOtherProjectsAndSecrets() throws {
+    func localServicesAreVisibleButOnlyProjectFilesAndProcessesAreAccessible() throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         let outside = root.appendingPathExtension("other")
         let manager = FileManager.default
@@ -12,6 +12,7 @@ struct ProjectDockerTests {
         defer { try? manager.removeItem(at: root) }
         try manager.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: root.deletingLastPathComponent())
         let id = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
         let api = ProjectDockerAPI(project: root) { path in
             func labels(_ directory: URL) -> [String: String] {
                 ["com.docker.compose.project": "demo", "com.docker.compose.service": "api",
@@ -28,11 +29,16 @@ struct ProjectDockerTests {
             case "/containers/json", "/containers/json?all=1":
                 data = [
                     ["Id": id, "Labels": labels(root), "Names": ["/api"], "Mounts": mounts, "Command": "hidden"],
-                    ["Id": "other", "Labels": labels(outside)],
-                    ["Id": "other", "Labels": labels(root.appendingPathComponent("escape"))]
+                    ["Id": other, "Names": ["/other"], "State": "running", "Ports": [["PublicPort": 12345]],
+                     "Labels": labels(outside), "Mounts": mounts, "Command": "hidden"],
+                    ["Id": "escape", "Labels": labels(root.appendingPathComponent("escape")), "Mounts": mounts],
+                    ["Id": "standalone", "Labels": NSNull(), "Mounts": mounts]
                 ] as [ProjectDockerAPI.Object]
             case "/containers/\(id)/json":
                 data = ["Id": id, "Mounts": mounts, "Config": ["Labels": labels(root), "Env": ["secret=hidden"]] as ProjectDockerAPI.Object] as ProjectDockerAPI.Object
+            case "/containers/\(other)/json":
+                data = ["Id": other, "Mounts": mounts, "State": ["Running": true, "Error": "hidden"],
+                        "Config": ["Labels": labels(outside), "Env": ["secret=hidden"]] as ProjectDockerAPI.Object] as ProjectDockerAPI.Object
             case "/containers/\(id)/top?ps_args=-eo%20pid%2Ccomm%2Cargs":
                 data = ["Processes": [["11", "app", "app --password hidden /data/app.bin"]]]
             default:
@@ -41,17 +47,27 @@ struct ProjectDockerTests {
             }
             return try JSONSerialization.data(withJSONObject: data)
         }
-        for suffix in ["json", "api/json", "aaaaaaaaaaaa/top"] {
+        for suffix in ["json", "api/json", "other/json", "aaaaaaaaaaaa/top"] {
             let response = api.respond(method: "GET", target: "/v1.55/containers/" + suffix)
             #expect(response.status == "200 OK")
             let body = String(decoding: response.body, as: UTF8.self)
             #expect(!body.contains("hidden"))
-            #expect(!body.contains("other"))
             #expect(!body.contains("private\""))
-            if suffix.hasSuffix("top") { #expect(body.contains("app.bin")) }
+            #expect(!body.contains("working_dir"))
+            if suffix == "json" {
+                let rows = try #require(JSONSerialization.jsonObject(with: response.body) as? [ProjectDockerAPI.Object])
+                #expect(rows.count == 4)
+                #expect(body.contains("12345"))
+                #expect(body.contains("other"))
+                for row in rows.dropFirst() { #expect((row["Mounts"] as? [ProjectDockerAPI.Object])?.isEmpty == true) }
+            } else if suffix == "other/json" {
+                #expect(body.contains(other))
+                #expect(body.contains("Running"))
+                #expect(!body.contains("Source"))
+            } else if suffix.hasSuffix("top") { #expect(body.contains("app.bin")) }
             else { #expect(body.contains(id)) }
         }
-        for target in ["/containers/other/json", "/containers/api/logs", "/images/json",
+        for target in ["/containers/other/top", "/containers/other/archive?path=/data/file", "/containers/api/logs", "/images/json",
                        "/containers/api/archive?path=/data/../x", "/containers/api/archive?path=/data/private/file",
                        "/containers/api/archive?path=/data/escape/file", "/containers/json?filters=invalid",
                        "/containers/api/exec", "//localhost/containers/json"] {
@@ -121,7 +137,14 @@ struct ProjectDockerTests {
         try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: isolated) }
         let check = try await NativeMCPTerminalStore().execute(
-            command: "docker ps --filter 'label=com.docker.compose.project=\(project)' -q",
+            command: """
+                set -e
+                cid=$(docker ps --filter 'label=com.docker.compose.project=\(project)' --filter 'label=com.docker.compose.service=\(service)' -q | head -1)
+                [[ -n "$cid" ]] || exit 12
+                docker inspect "$cid" --format '{{.State.Running}} {{len .Mounts}} {{len .Config.Env}}'
+                if docker top "$cid" >/dev/null 2>&1; then exit 13; fi
+                if docker cp "$cid:\(path)" - >/dev/null 2>&1; then exit 14; fi
+                """,
             cwd: isolated, projectRoot: isolated, background: false, readOnlyProject: true,
             restrictToWorkspace: true, projectDocker: true
         )
@@ -130,6 +153,6 @@ struct ProjectDockerTests {
             return
         }
         #expect(filtered["success"] == .bool(true))
-        #expect(filtered["stdout"] == .string(""))
+        #expect(filtered["stdout"] == .string("true 0 0\n"))
     }
 }

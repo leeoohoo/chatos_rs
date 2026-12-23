@@ -539,9 +539,11 @@ public actor NativeLocalAgentDirectProjectTasks {
             run = nil
         }
         let issue = DirectTaskIssue(run: run)
-        if !publication.finished, let run, let instruction = issue.recoveryInstruction(for: task, run: run),
+        if !publication.finished, let run, issue.isInternal, ["blocked", "failed"].contains(task.status),
            try await canResume(request, store: store),
-           try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 2).map(\.runID) == [run.runID] {
+           let instruction = issue.recoveryInstruction(
+               for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
+           ) {
             // A lost reply is reconciled on the next drain. Never publish the stale block
             // after a concurrent retry has advanced the Host version.
             do {
@@ -565,9 +567,8 @@ public actor NativeLocalAgentDirectProjectTasks {
         if task.status == "blocked" || task.status == "failed" {
             if let question = issue.question, finalText?.contains(question) != true {
                 finalText = [finalText, question].compactMap { $0 }.joined(separator: "\n\n")
-            } else if issue.isInternal, let evidence = issue.evidence {
-                // Do not forward a request to run commands on behalf of the Agent.
-                finalText = evidence
+            } else if finalText?.isEmpty != false {
+                finalText = issue.evidence
             }
         }
         let content = ["**\(task.title) · \(label)**", finalText].compactMap { $0 }.joined(separator: "\n\n")

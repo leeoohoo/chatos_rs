@@ -1,7 +1,7 @@
 import Foundation
 
 /// A read-only projection for the standard Docker CLI, not a pass-through proxy.
-/// Resolve names against the scoped list and address the engine only by full ID.
+/// Service discovery is local to this Mac. Files and processes remain project scoped.
 struct ProjectDockerAPI: Sendable {
     typealias Object = [String: Any]
     struct Response {
@@ -78,20 +78,21 @@ struct ProjectDockerAPI: Sendable {
             guard matches.count == 1, let id = matches[0]["Id"] as? String,
                   id.wholeMatch(of: /^[0-9a-f]{64}$/) != nil else { throw Failure.denied }
             let info = try object("/containers/\(id)/json")
-            guard info["Id"] as? String == id,
-                  let config = info["Config"] as? Object,
-                  let labels = scopedLabels(config["Labels"]) else { throw Failure.denied }
-            let mounts = info["Mounts"] as? [Object] ?? []
+            guard info["Id"] as? String == id, let config = info["Config"] as? Object else { throw Failure.denied }
+            let labels = config["Labels"] as? [String: String] ?? [:]
+            let inProject = belongsToProject(labels)
+            let mounts = inProject ? (info["Mounts"] as? [Object] ?? []) : []
             let visible = mounts.compactMap(projectMount)
             switch parts[2] {
             case "archive":
-                guard let path = url.queryItems?.first(where: { $0.name == "path" })?.value else { throw Failure.denied }
+                guard inProject, let path = url.queryItems?.first(where: { $0.name == "path" })?.value else { throw Failure.denied }
                 return try archive(id: id, path: path, mounts: mounts)
             case "top":
+                guard inProject else { throw Failure.denied }
                 return try top(id: id, mounts: visible)
             default:
                 var result = info.filter { ["Id", "Name", "Image", "Created", "RestartCount", "Platform"].contains($0.key) }
-                result["Config"] = ["Labels": labels, "Image": config["Image"] as? String ?? ""] as Object
+                result["Config"] = ["Labels": Self.serviceLabels(labels), "Image": config["Image"] as? String ?? ""] as Object
                 result["State"] = (info["State"] as? Object)?.filter {
                     ["Status", "Running", "Paused", "Restarting", "ExitCode", "StartedAt", "FinishedAt"].contains($0.key)
                 }
@@ -126,11 +127,11 @@ struct ProjectDockerAPI: Sendable {
         if !args.isEmpty { url.queryItems = args }
         guard let endpoint = url.string,
               let rows = try JSONSerialization.jsonObject(with: fetch(endpoint)) as? [Object] else { throw Failure.unavailable }
-        return rows.compactMap { row in
-            guard let labels = scopedLabels(row["Labels"]) else { return nil }
+        return rows.map { row in
+            let labels = row["Labels"] as? [String: String] ?? [:]
             var result = row.filter { ["Id", "Names", "Image", "ImageID", "Created", "State", "Status", "Ports"].contains($0.key) }
-            result["Labels"] = labels
-            result["Mounts"] = (row["Mounts"] as? [Object] ?? []).compactMap(projectMount)
+            result["Labels"] = Self.serviceLabels(labels)
+            result["Mounts"] = belongsToProject(labels) ? (row["Mounts"] as? [Object] ?? []).compactMap(projectMount) : []
             return result
         }
     }
@@ -138,12 +139,14 @@ struct ProjectDockerAPI: Sendable {
     private static let labelNames = ["com.docker.compose.project", "com.docker.compose.service",
                                      "com.docker.compose.container-number", "com.docker.compose.oneoff"]
 
-    private func scopedLabels(_ value: Any?) -> [String: String]? {
-        guard let labels = value as? [String: String],
-              let working = labels["com.docker.compose.project.working_dir"], projectPath(working) != nil,
-              let files = labels["com.docker.compose.project.config_files"], !files.isEmpty,
-              files.split(separator: ",", omittingEmptySubsequences: false).allSatisfy({ projectPath(String($0)) != nil }) else { return nil }
-        return labels.filter { Self.labelNames.contains($0.key) }
+    private static func serviceLabels(_ labels: [String: String]) -> [String: String] {
+        labels.filter { labelNames.contains($0.key) }
+    }
+
+    private func belongsToProject(_ labels: [String: String]) -> Bool {
+        guard let working = labels["com.docker.compose.project.working_dir"], projectPath(working) != nil,
+              let files = labels["com.docker.compose.project.config_files"], !files.isEmpty else { return false }
+        return files.split(separator: ",", omittingEmptySubsequences: false).allSatisfy { projectPath(String($0)) != nil }
     }
 
     func projectPath(_ path: String) -> String? {

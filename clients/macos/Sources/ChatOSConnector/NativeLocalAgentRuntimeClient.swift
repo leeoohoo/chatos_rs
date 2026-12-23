@@ -10,6 +10,8 @@ public struct LocalAgentRunRecord: Decodable, Sendable, Equatable {
     public let capabilityPolicyRevision: String
     public let input: LocalAgentJSONValue
     public let status: String
+    public let iteration: UInt32?
+    public let maxIterations: UInt32?
     public let version: UInt64
     public let terminalOutcome: LocalAgentJSONValue?
     public let pendingToolBatch: LocalAgentJSONValue?
@@ -26,7 +28,8 @@ public struct LocalAgentRunRecord: Decodable, Sendable, Equatable {
         case ownerEntityID = "owner_entity_id"
         case profileKey = "profile_key"
         case capabilityPolicyRevision = "capability_policy_revision"
-        case input, status, version
+        case input, status, version, iteration
+        case maxIterations = "max_iterations"
         case terminalOutcome = "terminal_outcome"
         case pendingToolBatch = "pending_tool_batch"
         case checkpoint

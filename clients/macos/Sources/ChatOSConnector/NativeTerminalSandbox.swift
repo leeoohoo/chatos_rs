@@ -32,10 +32,22 @@ enum NativeTerminalSandbox {
         } else {
             profile += "\n(allow file-write* (subpath (param \"WORKSPACE\")))"
         }
-        var args = [
-            "-D", "WORKSPACE=" + workspace, "-D", "SCRATCH=" + scratch.path,
-            "-D", "PARENT=" + (workspace as NSString).deletingLastPathComponent
-        ]
+        var args = ["-D", "WORKSPACE=" + workspace, "-D", "SCRATCH=" + scratch.path]
+        if restrictToWorkspace {
+            // Git and toolchain launchers stat each component of an absolute path.
+            // Allow that walk without allowing directory listings or sibling files.
+            var ancestors = Set<String>()
+            for path in [workspace, scratch.path] {
+                var current = path
+                while current != "/" {
+                    current = (current as NSString).deletingLastPathComponent
+                    guard !current.isEmpty, ancestors.insert(current).inserted else { break }
+                    let key = "ANCESTOR_\(ancestors.count)"
+                    args += ["-D", key + "=" + current]
+                    profile += "\n(allow file-read-metadata (literal (param \"\(key)\")))"
+                }
+            }
+        }
         if restrictToWorkspace, let docker {
             args += ["-D", "DOCKER_CLI=" + docker.cli, "-D", "PROJECT_SOCKET=" + docker.socketPath]
             profile += "\n(allow file-read* process-exec (literal (param \"DOCKER_CLI\")))"
@@ -58,9 +70,11 @@ enum NativeTerminalSandbox {
     (deny default)
     (import "system.sb")
     (allow process-fork sysctl-read)
-    (allow file-read-metadata (literal (param "PARENT")))
+    (allow file-read-metadata (literal "/usr") (literal "/usr/local") (literal "/opt") (literal "/opt/homebrew"))
     (allow signal (target same-sandbox))
     (allow network-outbound (remote ip "*:*"))
+    (allow network-bind network-inbound (local ip "localhost:*"))
+    (allow file-read* (literal "/private/etc/ssl/openssl.cnf") (literal "/private/etc/ssl/cert.pem"))
     (allow mach-lookup (global-name "com.apple.system.logger")
                        (global-name "com.apple.system.opendirectoryd.libinfo"))
     (allow file-read* process-exec
@@ -68,7 +82,8 @@ enum NativeTerminalSandbox {
         (subpath "/Library/Developer/CommandLineTools") (subpath "/Applications/Xcode.app")
         (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec")
         (subpath "/usr/share") (subpath "/bin") (subpath "/sbin")
-        (subpath "/usr/local/bin") (subpath "/opt/homebrew/bin") (subpath "/opt/homebrew/Cellar")
+        (subpath "/usr/local/bin") (subpath "/usr/local/Cellar") (subpath "/usr/local/opt")
+        (subpath "/opt/homebrew/bin") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt")
         (subpath (param "WORKSPACE")) (subpath (param "SCRATCH")))
     (allow file-read* file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))
     (allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
