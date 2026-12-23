@@ -2,22 +2,6 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
-extension PostgresAgentGroupChatStore {
-    /// Recheck the stored run, trigger and membership together on the store actor.
-    func privateNoteGrants(_ context: LocalAgentChatRunContext) throws -> [String]? {
-        let owner = context.ownerUserID
-        guard context.lane == .manager, context.selectedProjects != nil,
-              let delivery = try delivery(ownerUserID: owner, deliveryID: context.deliveryID),
-              delivery.status == .running, delivery.roomID == context.roomID,
-              delivery.targetAgentID == context.agentID, delivery.messageID == context.triggerMessageID,
-              let trigger = try message(ownerUserID: owner, roomID: context.roomID, messageID: delivery.messageID),
-              trigger.senderKind == .human, trigger.selectedProjects == context.selectedProjects,
-              let run = try run(ownerUserID: owner, deliveryID: context.deliveryID),
-              run.context == context, run.checkpoint.toolVisibility != nil else { return nil }
-        return try activeDirectProfile(owner: owner, room: context.roomID, agent: context.agentID).draft.permissionIDs
-    }
-}
-
 public struct LocalAgentDirectNotepadTools: AgentToolProvider {
     private typealias Codec = LocalAgentChatToolProvider
     private static let provider = ProductToolProviderID.notepad
@@ -81,7 +65,7 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
     }
 
     public func definitions() async throws -> [AgentToolDefinition] {
-        guard let grants = try await store.privateNoteGrants(context) else { return [] }
+        guard let grants = try await store.directMessageGrants(context) else { return [] }
         try await productSkills.register(providerID: Self.provider, skillBindingID: Self.binding)
         let connected = await service.agentClient(owner: context.ownerUserID) != nil
         return try Operation.allCases.map { op in
@@ -105,7 +89,7 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let owner = context.ownerUserID
         guard let op = Operation(rawValue: call.name),
-              let grants = try await store.privateNoteGrants(context), op.allowed(grants) else {
+              let grants = try await store.directMessageGrants(context), op.allowed(grants) else {
             return .failure("permission_required: Check the active private chat and this Agent’s Notepad permissions.")
         }
         guard try await productSkills.missingSkills(providerID: Self.provider, skillBindingID: Self.binding).isEmpty

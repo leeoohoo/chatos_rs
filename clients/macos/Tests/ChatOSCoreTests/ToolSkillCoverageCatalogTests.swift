@@ -195,7 +195,10 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             $0.providerID == ProductToolProviderID.localAgentChat
         }.flatMap(\.toolNames)
 
-        XCTAssertEqual(providerTools.count, 103)
+        XCTAssertEqual(providerTools.count, 107)
+        XCTAssertEqual(Set(bindings.filter { $0.providerID == ProductToolProviderID.computerFiles }.flatMap(\.toolNames)), [
+            "local_list_dir", "local_find_files", "local_search_text", "local_read_file_range"
+        ])
         XCTAssertNil(providersByToolName["profession_list"])
         XCTAssertEqual(Set(providerTools).count, providerTools.count)
         // The two agent_skill_* names are intentionally shared by Main Chat and the
@@ -208,7 +211,7 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
                 [ProductToolProviderID.localAgentChat, ProductToolProviderID.capabilityBroker]
             )
         }
-        XCTAssertEqual(nativeBuiltinTools.count, 34)
+        XCTAssertEqual(nativeBuiltinTools.count, 38)
         XCTAssertEqual(localAgentChatTools.count, 39)
         XCTAssertEqual(Set(localAgentChatTools).count, localAgentChatTools.count)
         for (tool, bindingID) in [

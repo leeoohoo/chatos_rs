@@ -128,6 +128,12 @@ public enum BundledAgentSkillCatalog {
             requiresFrontmatter: true
         ),
         .init(
+            name: "chatos-computer-files",
+            role: .specialist,
+            relativeDirectory: "chatos-computer-files",
+            requiresFrontmatter: true
+        ),
+        .init(
             name: "chatos-notepad",
             role: .specialist,
             relativeDirectory: "chatos-notepad",

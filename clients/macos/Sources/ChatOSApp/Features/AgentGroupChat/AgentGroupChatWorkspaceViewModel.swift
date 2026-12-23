@@ -239,6 +239,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         thinkingLevel: String?,
         canManageStaff: Bool,
         canAccessLocalProjects: Bool,
+        canReadComputerFiles: Bool? = nil,
         canReadNotes: Bool? = nil,
         canWriteNotes: Bool? = nil,
         heartbeatEnabled: Bool,
@@ -267,6 +268,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             preserving: existing?.draft.permissionIDs ?? [],
             canManageStaff: canManageStaff,
             canAccessLocalProjects: canAccessLocalProjects,
+            canReadComputerFiles: canReadComputerFiles,
             canReadNotes: canReadNotes,
             canWriteNotes: canWriteNotes
         )

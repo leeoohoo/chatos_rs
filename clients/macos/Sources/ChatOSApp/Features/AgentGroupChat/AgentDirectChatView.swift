@@ -404,8 +404,10 @@ struct AgentDirectChatView: View {
 
     private var projectPicker: some View {
         let names = viewModel.selectedProjectNames.joined(separator: "、")
+        let computerRead = viewModel.conversation?.defaultAgentID
+            .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead) == true
         let title = if viewModel.selectedProjectIDs.isEmpty {
-            String(localized: "关联项目")
+            computerRead ? String(localized: "关联项目 · 整机只读") : String(localized: "关联项目")
         } else if names.isEmpty {
             String(localized: "已选项目")
         } else {
@@ -427,10 +429,16 @@ struct AgentDirectChatView: View {
                     Button("清空") { viewModel.clearProjectSelection() }
                         .disabled(viewModel.selectedProjectIDs.isEmpty)
                 }
-                Text("选中后，项目列表、文件和团队任务仅限所选项目。清空后恢复原有授权范围。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if computerRead {
+                        Text("未关联项目时可读取整机文件。选中项目后，文件、项目列表和团队任务仅限所选项目。清空后恢复整机只读。")
+                    } else {
+                        Text("选中后，项目列表、文件和团队任务仅限所选项目。清空后恢复原有授权范围。")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 Group {
                     if viewModel.availableProjects.isEmpty {
                         Text("没有可选项目").foregroundStyle(.secondary)

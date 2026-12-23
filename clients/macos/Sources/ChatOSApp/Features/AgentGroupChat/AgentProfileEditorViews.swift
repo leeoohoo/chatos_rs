@@ -19,6 +19,7 @@ struct AgentProfileEditorSheet: View {
     @State private var thinkingLevel: String
     @State private var canManageStaff: Bool
     @State private var canAccessLocalProjects: Bool
+    @State private var canReadComputerFiles: Bool
     @State private var canReadNotes: Bool
     @State private var canWriteNotes: Bool
     @State private var heartbeatEnabled: Bool
@@ -54,6 +55,7 @@ struct AgentProfileEditorSheet: View {
             LocalAgentPermission.canAccessLocalProjects($0.draft.permissionIDs)
         } ?? false)
         let grants = profile?.draft.permissionIDs ?? []
+        _canReadComputerFiles = State(initialValue: grants.contains(LocalAgentPermission.computerFileRead))
         _canReadNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteRead))
         _canWriteNotes = State(initialValue: grants.contains(LocalAgentPermission.privateNoteWrite))
         _heartbeatEnabled = State(initialValue: profile?.draft.heartbeatEnabled ?? false)
@@ -151,6 +153,16 @@ struct AgentProfileEditorSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Toggle(isOn: $canReadComputerFiles) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("允许私聊读取整台电脑的文件")
+                                .font(.subheadline.weight(.medium))
+                            Text("未关联项目时，可浏览本机和外接硬盘、查找文件并读取文本。关联项目后仅限所选项目。读取结果会发送给所选模型，访问范围受 macOS 权限限制。此授权不允许写入或删除。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     Toggle("允许私聊读取记事本", isOn: $canReadNotes)
                         .onChange(of: canReadNotes) { _, enabled in
                             if !enabled { canWriteNotes = false }
@@ -213,6 +225,7 @@ struct AgentProfileEditorSheet: View {
                             thinkingLevel: thinkingLevel,
                             canManageStaff: canManageStaff,
                             canAccessLocalProjects: canAccessLocalProjects,
+                            canReadComputerFiles: canReadComputerFiles,
                             canReadNotes: canReadNotes,
                             canWriteNotes: canWriteNotes,
                             heartbeatEnabled: heartbeatEnabled,

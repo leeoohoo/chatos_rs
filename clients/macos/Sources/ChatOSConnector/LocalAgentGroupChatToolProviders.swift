@@ -1,6 +1,22 @@
 import ChatOSAgentRuntime
 import ChatOSCore
 
+extension PostgresAgentGroupChatStore {
+    /// Recheck the stored run, trigger and membership together on the store actor.
+    func directMessageGrants(_ context: LocalAgentChatRunContext) throws -> [String]? {
+        let owner = context.ownerUserID
+        guard context.lane == .manager, context.selectedProjects != nil,
+              let delivery = try delivery(ownerUserID: owner, deliveryID: context.deliveryID),
+              delivery.status == .running, delivery.lane == .manager, delivery.roomID == context.roomID,
+              delivery.targetAgentID == context.agentID, delivery.messageID == context.triggerMessageID,
+              let trigger = try message(ownerUserID: owner, roomID: context.roomID, messageID: delivery.messageID),
+              trigger.senderKind == .human, trigger.senderID == owner, trigger.selectedProjects == context.selectedProjects,
+              let run = try run(ownerUserID: owner, deliveryID: context.deliveryID),
+              run.context == context, run.checkpoint.toolVisibility != nil else { return nil }
+        return try activeDirectProfile(owner: owner, room: context.roomID, agent: context.agentID).draft.permissionIDs
+    }
+}
+
 extension LocalAgentGroupChatScheduler {
     public static func additionalProviders(
         agentGroupChatService: NativeAgentGroupChatService,
@@ -25,8 +41,15 @@ extension LocalAgentGroupChatScheduler {
                 ))
             }
             if runContext.lane == .manager, runContext.selectedProjects != nil {
+                let store = try await agentGroupChatService.store()
+                if runContext.selectedProjects?.isEmpty == true,
+                   profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileRead) {
+                    providers.append(LocalAgentDirectComputerFiles(
+                        context: runContext, store: store, connector: localConnectorService, productSkills: productSkillSession
+                    ))
+                }
                 providers.append(LocalAgentDirectNotepadTools(
-                    context: runContext, store: try await agentGroupChatService.store(),
+                    context: runContext, store: store,
                     service: notepadService, productSkills: productSkillSession
                 ))
             }

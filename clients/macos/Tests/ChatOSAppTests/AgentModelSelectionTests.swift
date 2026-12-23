@@ -222,14 +222,16 @@ final class AgentModelSelectionTests: XCTestCase {
         let saved = await fixture.viewModel.saveAgent(
             existing: agent, name: "Renamed", avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: Self.current.id, thinkingLevel: "low",
-            canManageStaff: true, canAccessLocalProjects: true, canReadNotes: true, canWriteNotes: false,
+            canManageStaff: true, canAccessLocalProjects: true, canReadComputerFiles: true,
+            canReadNotes: true, canWriteNotes: false,
             heartbeatEnabled: false, heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         )
         let granted = try XCTUnwrap(saved)
         XCTAssertEqual(granted.draft.permissionIDs, [
-            "agent.staff.hire", "agent.staff.terminate", "future.grant", "local.project.list", "private.notepad.read"
+            "agent.staff.hire", "agent.staff.terminate", "future.grant", "local.project.list",
+            "private.computer-files.read", "private.notepad.read"
         ])
-        let revoked = await save(agent: granted, modelID: Self.current.id, in: fixture.viewModel)
+        let revoked = await save(agent: granted, modelID: Self.current.id, in: fixture.viewModel, computerFiles: false)
         XCTAssertTrue(revoked)
         let agents = try await store.listAgents(ownerUserID: "alice")
         XCTAssertEqual(agents.first?.draft.permissionIDs, ["future.grant", "private.notepad.read"])
@@ -265,13 +267,13 @@ final class AgentModelSelectionTests: XCTestCase {
     }
 
     private func save(
-        agent: LocalAgentProfile, modelID: String, in viewModel: AgentGroupChatWorkspaceViewModel
+        agent: LocalAgentProfile, modelID: String, in viewModel: AgentGroupChatWorkspaceViewModel, computerFiles: Bool? = nil
     ) async -> Bool {
         await viewModel.saveAgent(
             existing: agent, name: agent.draft.name, avatarData: nil, description: "",
             rolePrompt: agent.draft.rolePrompt, modelConfigID: modelID, thinkingLevel: "low",
             canManageStaff: false,
-            canAccessLocalProjects: false, heartbeatEnabled: false,
+            canAccessLocalProjects: false, canReadComputerFiles: computerFiles, heartbeatEnabled: false,
             heartbeatIntervalSeconds: 900, heartbeatPrompt: ""
         ) != nil
     }

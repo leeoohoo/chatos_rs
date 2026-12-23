@@ -508,6 +508,11 @@
 "授权后，Agent 可直接查看项目列表、为已有项目建群，或新建、导入项目并建群，无需再次确认。私聊选中项目后，仅能查看所选项目并为其建群。" = "The agent can list projects, create teams for existing projects, or create or import a project with a team without further confirmation. In a private chat, selecting projects limits this access to those projects.";
 "人员管理" = "Staff Management";
 "允许招募和解雇成员" = "Allow Recruiting and Dismissing Members";
+"允许私聊读取整台电脑的文件" = "Allow read-only access to all drives in private chat";
+"未关联项目时，可浏览本机和外接硬盘、查找文件并读取文本。关联项目后仅限所选项目。读取结果会发送给所选模型，访问范围受 macOS 权限限制。此授权不允许写入或删除。" = "With no project selected, the agent can browse internal and external drives, find files, and read text. Selecting projects limits access to those projects. Results are sent to the selected model. macOS permissions apply. This grant does not allow writing or deleting files.";
+"整机文件只读" = "All drives (read only)";
+"关联项目 · 整机只读" = "Link project · All drives (read only)";
+"未关联项目时可读取整机文件。选中项目后，文件、项目列表和团队任务仅限所选项目。清空后恢复整机只读。" = "With no project selected, the agent can read files across all drives. Selecting projects limits files, project lists, and team tasks to those projects. Clear the selection to restore read-only access to all drives.";
 "允许查看项目并创建团队" = "Allow Project Access and Team Creation";
 "先创建 Agent，再把它加入需要协作的项目团队。" = "Create an agent, then add it to the project teams where it should collaborate.";
 "只会移出当前项目团队；Agent、独立 Memory 和其他团队关系都会保留。" = "This removes the agent only from the current project team. Its profile, private memory, and other team memberships are preserved.";

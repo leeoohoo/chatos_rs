@@ -9,6 +9,7 @@ public enum ProductToolProviderID {
     public static let requirementSurvey = "chatos.local.requirement-survey"
     public static let localProjectTeam = "chatos.local.project-team"
     public static let notepad = "chatos.builtin.notepad"
+    public static let computerFiles = "chatos.builtin.computer-files"
     public static let projectRead = "chatos.builtin.project-read"
     public static let projectWrite = "chatos.builtin.project-write"
     public static let remoteConnection = "chatos.builtin.remote-connection"
@@ -26,6 +27,7 @@ public enum ProductToolSkillBindingID {
     public static let todoPlanning = "agent-chat.todo-planning"
     public static let todoExecution = "agent-chat.todo-execution"
     public static let privateNotepad = "agent-chat.private-notepad"
+    public static let computerFiles = "agent-chat.computer-files"
     public static let teamKnowledge = "agent-chat.team-knowledge"
     public static let projectDashboard = "agent-chat.project-dashboard"
     public static let taskOrchestration = "main-chat.task-orchestration"
@@ -182,6 +184,13 @@ public extension ToolSkillCoverageCatalog {
                     routerSkillName: "chatos-todo-execution",
                     specialistSkillName: "chatos-todo-execution",
                     activationPolicy: .runBound
+                ),
+                .init(
+                    id: ProductToolSkillBindingID.computerFiles,
+                    providerID: ProductToolProviderID.computerFiles,
+                    toolNames: ["local_list_dir", "local_find_files", "local_search_text", "local_read_file_range"],
+                    routerSkillName: "chatos-computer-files",
+                    specialistSkillName: "chatos-computer-files"
                 ),
                 .init(
                     id: ProductToolSkillBindingID.privateNotepad,
