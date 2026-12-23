@@ -15,7 +15,7 @@ extension PostgresAgentGroupChatStoreTests {
         return (room.id, manager, worker)
     }
 
-    func testReopenedTodoArchivesEvidenceAndRequiresNewChecksAndSnapshot() async throws {
+    func testReopenedTodoArchivesResultAndRefreshesSnapshot() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try PostgresAgentGroupChatStore(databaseURL: url)
@@ -31,13 +31,9 @@ extension PostgresAgentGroupChatStoreTests {
         let batch = try await store.enqueuePendingAgentTodos(ownerUserID: "a", nowUnixMs: 102)
         let first = try XCTUnwrap(batch.first)
         _ = try await store.claimNextDelivery(ownerUserID: "a", agentID: worker, nowUnixMs: 103)
-        _ = try await store.updateAgentTodoAcceptanceCheck(
-            ownerUserID: "a", agentID: worker, todoID: todo.id, position: 1, status: .passed,
-            evidence: "v1 已复核", blockedReason: "", requiresHuman: false, nowUnixMs: 104
-        )
         _ = try await store.updateAgentTodo(
             ownerUserID: "a", agentID: worker, todoID: todo.id,
-            update: .init(status: .completed, result: "v1"), nowUnixMs: 105
+            update: .init(status: .completed, result: "v1 已复核"), nowUnixMs: 105
         )
         _ = try await store.completeHeartbeatDelivery(ownerUserID: "a", deliveryID: first.id, nowUnixMs: 106)
         _ = try await store.upsertTeamAsset(
@@ -50,9 +46,6 @@ extension PostgresAgentGroupChatStoreTests {
         )
         XCTAssertEqual(reopened.executionContract.scope, "只留姓名")
         XCTAssertEqual(reopened.result, "")
-        XCTAssertEqual(reopened.acceptanceChecks.map(\.status), [.pending])
-        XCTAssertEqual(reopened.acceptanceChecks.map(\.evidence), [""])
-        XCTAssertFalse(AgentExecutionAcceptanceGate.canComplete(reopened.acceptanceChecks.map(\.gateCheck)))
         XCTAssertEqual(try postgresInt(url, sql: """
             SELECT COUNT(*) FROM local_agent_todo_attempt_history
             WHERE todo_json LIKE '%v1 已复核%' AND snapshots_json LIKE '%v1 姓名和电话%'
@@ -63,12 +56,8 @@ extension PostgresAgentGroupChatStoreTests {
         let snapshots = try await store.listTodoTeamAssetSnapshots(ownerUserID: "a", todoID: todo.id)
         XCTAssertEqual(snapshots.map(\.revision), [2])
         _ = try await store.claimNextDelivery(ownerUserID: "a", agentID: worker, nowUnixMs: 110)
-        _ = try await store.updateAgentTodoAcceptanceCheck(
-            ownerUserID: "a", agentID: worker, todoID: todo.id, position: 1, status: .passed,
-            evidence: "已核实只剩姓名", blockedReason: "", requiresHuman: false, nowUnixMs: 111
-        )
         let current = try await store.todoForDelivery(ownerUserID: "a", deliveryID: second.id)
-        XCTAssertTrue(AgentExecutionAcceptanceGate.canComplete(try XCTUnwrap(current).acceptanceChecks.map(\.gateCheck)))
+        XCTAssertEqual(current?.status, .inProgress)
     }
 
     func testFailedRunResumesUntilRequirementsChange() async throws {
@@ -83,15 +72,11 @@ extension PostgresAgentGroupChatStoreTests {
         let firstBatch = try await store.enqueuePendingAgentTodos(ownerUserID: "a", nowUnixMs: 102)
         let first = try XCTUnwrap(firstBatch.first)
         _ = try await store.claimNextDelivery(ownerUserID: "a", agentID: worker, nowUnixMs: 103)
-        _ = try await store.updateAgentTodoAcceptanceCheck(
-            ownerUserID: "a", agentID: worker, todoID: todo.id, position: 1, status: .passed,
-            evidence: "已核实", blockedReason: "", requiresHuman: false, nowUnixMs: 104
-        )
         _ = try await store.failDelivery(ownerUserID: "a", deliveryID: first.id, error: "timeout", nowUnixMs: 105)
         let retry = try await store.updateAgentTodo(
             ownerUserID: "a", agentID: worker, todoID: todo.id, update: .init(status: .pending), nowUnixMs: 106
         )
-        XCTAssertEqual(retry.acceptanceChecks.map(\.evidence), ["已核实"])
+        XCTAssertTrue(retry.blockedReason.isEmpty)
         let resumed = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: worker, nowUnixMs: 107)
         XCTAssertEqual(resumed?.id, first.id)
         _ = try await store.claimNextDelivery(ownerUserID: "a", agentID: worker, nowUnixMs: 108)
@@ -100,7 +85,7 @@ extension PostgresAgentGroupChatStoreTests {
             ownerUserID: "a", agentID: worker, todoID: todo.id,
             update: .init(detail: "改查二月报表", status: .pending), nowUnixMs: 110
         )
-        XCTAssertEqual(revised.acceptanceChecks.map(\.status), [.pending])
+        XCTAssertEqual(revised.detail, "改查二月报表")
         let restarted = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: worker, nowUnixMs: 111)
         XCTAssertNotEqual(try XCTUnwrap(restarted).id, first.id)
     }

@@ -41,7 +41,6 @@ fn team_executor_tools_require_the_normalized_team_execution_context() {
     let tools = [
         "todo_get_context",
         "todo_progress_append",
-        "todo_acceptance_update",
         "todo_complete",
         "todo_block",
         "team_asset_list",
@@ -78,7 +77,6 @@ fn team_executor_tools_require_the_normalized_team_execution_context() {
         vec![
             "todo_get_context",
             "todo_progress_append",
-            "todo_acceptance_update",
             "todo_complete",
             "todo_block",
             "team_asset_list",

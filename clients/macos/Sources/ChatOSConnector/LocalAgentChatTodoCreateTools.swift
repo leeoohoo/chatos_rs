@@ -216,23 +216,10 @@ extension LocalAgentChatToolProvider {
             ))
         }
         let expectedOutputs = try Self.optionalStringArray(arguments, key: "expected_outputs")
-        let acceptanceCriteria = try Self.optionalStringArray(
-            arguments,
-            key: "acceptance_criteria"
-        )
-        guard !expectedOutputs.isEmpty, !acceptanceCriteria.isEmpty else {
-            return Self.structuredFailure(
-                code: "incomplete_execution_contract",
-                field: expectedOutputs.isEmpty ? "expected_outputs" : "acceptance_criteria",
-                message: "创建 Todo 必须明确交付物和可核验的验收条件。",
-                retryable: true
-            )
-        }
         let executionContract = LocalAgentTodoExecutionContract(
             objective: try Self.requiredString(arguments, key: "objective"),
             scope: try Self.requiredString(arguments, key: "scope"),
             expectedOutputs: expectedOutputs,
-            acceptanceCriteria: acceptanceCriteria,
             constraints: try Self.optionalStringArray(arguments, key: "constraints")
         )
         let createdAt = now()

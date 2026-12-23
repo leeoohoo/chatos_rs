@@ -4,6 +4,7 @@ import Foundation
 /// A snapshot of the last published facts, separate from the person's messages
 /// and from long-term Memory. A fresh inbox read can observe a later attempt.
 struct DirectTaskInboxItem: Codable, Sendable {
+    let taskRef: String
     let status: String
     let finished: Bool
     let updatedAtUnixMs: Int64
@@ -12,11 +13,13 @@ struct DirectTaskInboxItem: Codable, Sendable {
     let detail: String?
 
     enum CodingKeys: String, CodingKey {
+        case taskRef = "task_ref"
         case status, finished, project, title, detail
         case updatedAtUnixMs = "updated_at_unix_ms"
     }
 
     init(_ notice: DirectTaskNotice) {
+        taskRef = notice.graphID
         status = notice.kind.rawValue
         finished = notice.kind.isFinal
         updatedAtUnixMs = notice.createdAtUnixMs

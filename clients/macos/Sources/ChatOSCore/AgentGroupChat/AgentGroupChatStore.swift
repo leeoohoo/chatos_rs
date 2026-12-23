@@ -388,17 +388,6 @@ public protocol AgentGroupChatStore: Sendable {
         update: LocalAgentTodoUpdate,
         nowUnixMs: Int64
     ) async throws -> LocalAgentTodo
-    func updateAgentTodoAcceptanceCheck(
-        ownerUserID: String,
-        agentID: String,
-        todoID: String,
-        position: Int,
-        status: LocalAgentTodoAcceptanceStatus,
-        evidence: String,
-        blockedReason: String,
-        requiresHuman: Bool,
-        nowUnixMs: Int64
-    ) async throws -> LocalAgentTodo
     func agentTodoRequiresHumanRetry(
         ownerUserID: String,
         agentID: String,

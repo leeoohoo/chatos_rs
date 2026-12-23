@@ -75,14 +75,11 @@ final class ProjectDeliveryTests: XCTestCase {
         let running = try await first(store)
         XCTAssertEqual(running.stage, .working)
         XCTAssertFalse(running.canApprove)
-        _ = try await store.updateAgentTodoAcceptanceCheck(
-            ownerUserID: "a", agentID: worker, todoID: todo.id, position: 1,
-            status: .passed, evidence: "export.csv", blockedReason: "", requiresHuman: false, nowUnixMs: 103
-        )
         _ = try await store.updateAgentTodo(ownerUserID: "a", agentID: worker, todoID: todo.id,
                                              update: .init(status: .completed, result: "v1"), nowUnixMs: 104)
         let ready = try await first(store)
         XCTAssertEqual(ready.stage, .ready)
+        XCTAssertEqual(ready.stage.rawValue, "已完成")
         _ = try await store.upsertTeamAsset(
             ownerUserID: "a", teamRoomID: room.id, assetID: asset.id, editorAgentID: manager, category: .decision,
             title: "导出字段", markdown: "只允许姓名", expectedRevision: 1, nowUnixMs: 105
@@ -92,15 +89,15 @@ final class ProjectDeliveryTests: XCTestCase {
             XCTFail("Stale sheet")
         } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
         let changed = try await first(store)
-        XCTAssertEqual(changed.stage, .review)
+        XCTAssertEqual(changed.stage, .ready)
         XCTAssertEqual(changed.changedAssets, ["导出字段 · v1 → v2"])
         try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: changed, approve: true, note: "checked CSV v2")
         let reopened = try PostgresAgentGroupChatStore(databaseURL: url)
         let approved = try await first(reopened)
-        XCTAssertEqual(approved.stage, .delivered)
+        XCTAssertEqual(approved.stage, .ready)
         try await reopened.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "禁用发布")
         let revised = try await first(store)
-        XCTAssertEqual(revised.stage, .review)
+        XCTAssertEqual(revised.stage, .ready)
         XCTAssertEqual(revised.reviews.map(\.note), ["checked CSV v2", "禁用发布"])
         do {
             try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "dup")

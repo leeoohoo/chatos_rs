@@ -429,7 +429,7 @@ enum AgentTodoRepository {
                     try AgentGroupChatRowMapper.todo(statement)
                 }
                 return StartState(
-                    agentIsActive: statement.integer(19) != 0,
+                    agentIsActive: statement.integer(todoColumnCount) != 0,
                     todo: todo
                 )
             }

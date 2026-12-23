@@ -565,6 +565,13 @@ public actor NativeLocalAgentPlatformToolWorker {
         ownerUserID: ownerUserID,
         invocation: claim.invocation
       )
+      // A known nonzero exit is a command result, never an ambiguous side effect.
+      // Return the original streams and exit code so the model can interpret them.
+      if case let .object(values) = output, values["success"] == .bool(false),
+         ["execute_command", "process_wait", "process_poll"].contains(claim.invocation.toolName) {
+        let error = values["timed_out"] == .bool(true) ? "command_timed_out" : "command_exited_nonzero"
+        return .failed(error: error, detail: output)
+      }
       if case let .object(values) = output,
          values["is_error"] == .bool(true) || values["isError"] == .bool(true) {
         // A returned tool error is a known failure, unlike a thrown transport error

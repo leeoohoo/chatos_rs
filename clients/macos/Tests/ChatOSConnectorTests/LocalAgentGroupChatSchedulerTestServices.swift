@@ -133,7 +133,6 @@ struct TodoRetrySchedulerTestServices: AgentServiceProviding {
 
 actor TodoRetrySchedulerTestModel: MemoryCapableTestModel {
     private var requestCount = 0
-    private var acceptanceRecorded = false
 
     func complete(
         messages: [AgentMessage],
@@ -143,14 +142,6 @@ actor TodoRetrySchedulerTestModel: MemoryCapableTestModel {
         requestCount += 1
         if requestCount == 1 {
             throw AgentRuntimeError.invalidResponse
-        }
-        if !acceptanceRecorded {
-            acceptanceRecorded = true
-            return .init(role: .assistant, toolCalls: [.init(
-                id: "accept-retried-todo",
-                name: LocalAgentChatToolProvider.todoAcceptanceUpdateToolName,
-                arguments: #"{"criterion_index":1,"status":"passed","evidence":"恢复后验证通过。","requires_human":false}"#
-            )])
         }
         XCTAssertTrue(tools.contains {
             $0.name == LocalAgentChatToolProvider.todoCompleteToolName

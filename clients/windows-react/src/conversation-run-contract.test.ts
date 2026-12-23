@@ -20,7 +20,7 @@ describe("Conversation and Run shared Host v53 fixtures", () => {
     expect(graph.nodes[0]?.task).toMatchObject({ status: "running", display_status: "reviewing_followup" });
     expect(graph.nodes.map((node) => node.presentation?.status)).toEqual([
       "reviewing_followup", "execution_failed", "result_blocked", "dependency_delivery_blocked",
-      "waiting_project_lock", "evidence_incomplete",
+      "waiting_project_lock", "execution_failed",
     ]);
     expect(graph.nodes[1]?.presentation).toMatchObject({
       can_retry: true, can_cancel: false, can_force_restart: true,

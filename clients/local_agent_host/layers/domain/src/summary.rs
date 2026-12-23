@@ -14,29 +14,15 @@ pub fn task_display_status(
     run_status: Option<&str>,
     terminal_outcome: Option<&Value>,
 ) -> &'static str {
-    // Callback consumers use "completed" for a passed check, and keep
-    // scheduler blocks distinct from a completed task with a blocked result.
-    let acceptance = || {
-        terminal_outcome
-            .and_then(|v| v.get("task_acceptance"))
-            .and_then(super::task_presentation::acceptance_status)
-    };
+    let failure = || terminal_outcome
+        .and_then(|v| v.get("task_acceptance"))
+        .and_then(super::task_presentation::reported_failure);
     match task_status {
-        "succeeded" => match acceptance() {
-            Some("acceptance_passed") | None => "completed",
-            Some(status) => status,
-        },
+        "succeeded" => failure().unwrap_or("completed"),
         "blocked" => "blocked",
         "cancelled" => "cancelled",
         "failed" if run_status == Some("failed") => "execution_failed",
-        "failed" if run_status == Some("succeeded") => acceptance()
-            .filter(|status| {
-                matches!(
-                    *status,
-                    "acceptance_failed" | "evidence_incomplete" | "result_blocked"
-                )
-            })
-            .unwrap_or("failed"),
+        "failed" if run_status == Some("succeeded") => failure().unwrap_or("failed"),
         "failed" => "failed",
         _ => "running",
     }
@@ -69,31 +55,16 @@ pub fn graph_summary_text(status: LocalTaskGraphStatus, tasks: &[Value], english
     let result_blocked = tasks
         .iter()
         .any(|task| task.get("display_status").and_then(Value::as_str) == Some("result_blocked"));
-    let evidence_incomplete = tasks.iter().any(|task| {
-        task.get("display_status").and_then(Value::as_str) == Some("evidence_incomplete")
-    });
-    let acceptance_failed = tasks.iter().any(|task| {
-        task.get("display_status").and_then(Value::as_str) == Some("acceptance_failed")
-    });
     let headline = if english {
         match status {
             LocalTaskGraphStatus::Succeeded if result_blocked => {
                 "All tasks finished, but at least one delivery is blocked.".to_string()
-            }
-            LocalTaskGraphStatus::Succeeded if acceptance_failed => {
-                "All tasks finished; acceptance found unmet requirements.".to_string()
-            }
-            LocalTaskGraphStatus::Succeeded if evidence_incomplete => {
-                "All tasks finished; some acceptance evidence is still incomplete.".to_string()
             }
             LocalTaskGraphStatus::Succeeded => {
                 format!("All {succeeded} tasks completed successfully.")
             }
             LocalTaskGraphStatus::Failed if result_blocked => {
                 "The work stopped because a prerequisite delivery was blocked; dependent tasks did not start.".to_string()
-            }
-            LocalTaskGraphStatus::Failed if evidence_incomplete => {
-                "The work has partial results; some items still need verification.".to_string()
             }
             LocalTaskGraphStatus::Failed if succeeded > 0 => format!(
                 "The work finished with partial results: {succeeded} succeeded, {failed} failed, and {blocked} blocked."
@@ -113,18 +84,9 @@ pub fn graph_summary_text(status: LocalTaskGraphStatus, tasks: &[Value], english
             LocalTaskGraphStatus::Succeeded if result_blocked => {
                 "全部任务均已执行结束，但至少一项交付仍处于阻塞状态。".to_string()
             }
-            LocalTaskGraphStatus::Succeeded if acceptance_failed => {
-                "全部任务均已执行完成，但验收发现了未满足的要求。".to_string()
-            }
-            LocalTaskGraphStatus::Succeeded if evidence_incomplete => {
-                "全部任务均已执行完成，但仍有验收证据不完整。".to_string()
-            }
             LocalTaskGraphStatus::Succeeded => format!("全部 {succeeded} 个任务均已完成。"),
             LocalTaskGraphStatus::Failed if result_blocked => {
                 "任务组因前置任务交付阻塞而停止，依赖任务没有启动。".to_string()
-            }
-            LocalTaskGraphStatus::Failed if evidence_incomplete => {
-                "这组工作已有部分结果，但还有内容未核验。".to_string()
             }
             LocalTaskGraphStatus::Failed if succeeded > 0 => format!(
                 "任务组已结束，但只有部分完成：{succeeded} 个成功，{failed} 个失败，{blocked} 个阻塞。"

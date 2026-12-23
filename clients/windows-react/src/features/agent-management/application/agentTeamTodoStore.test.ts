@@ -91,7 +91,7 @@ function todo(teamId: string): AgentTeamTodo {
     priority: 80, sortOrder: 0, status: "pending", blockedReason: "", result: "",
     executionContract: {
       objective: "第一个任务", scope: "实现底座", expectedOutputs: ["第一个任务"],
-      acceptanceCriteria: ["完成并核验"], constraints: [],
+      constraints: [],
     },
     executionPlan: {
       requiresExecution: true, builtinCapabilities: ["project_read"], plugins: [],

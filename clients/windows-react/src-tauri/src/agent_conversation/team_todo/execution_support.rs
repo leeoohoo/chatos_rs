@@ -287,36 +287,6 @@ pub(super) fn load_todo_asset_summaries(
         .map_err(|_| team_todo_store_error())
 }
 
-pub(super) fn todo_has_terminal_receipt(
-    connection: &Connection,
-    owner_user_id: &str,
-    delivery_id: &str,
-    run_id: &str,
-) -> Result<bool, String> {
-    connection
-        .query_row(
-            r#"
-            SELECT EXISTS(
-                SELECT 1
-                FROM local_agent_todo_events event
-                JOIN local_agent_todos todo
-                  ON todo.owner_user_id = event.owner_user_id AND todo.id = event.todo_id
-                JOIN project_agent_deliveries delivery
-                  ON delivery.owner_user_id = todo.owner_user_id
-                 AND delivery.target_agent_id = todo.agent_id
-                 AND delivery.trigger_kind = 'todo'
-                 AND (delivery.deduplication_key = 'todo:' || todo.id
-                      OR delivery.deduplication_key LIKE 'todo:' || todo.id || ':attempt:%')
-                WHERE event.owner_user_id = $1 AND delivery.id = $2 AND event.run_id = $3
-                  AND event.kind IN ('completed', 'blocked')
-            )
-            "#,
-            params![owner_user_id, delivery_id, run_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| team_todo_store_error())
-}
-
 pub(super) fn executor_todo_message(
     title: &str,
     detail: &str,
@@ -330,13 +300,12 @@ pub(super) fn executor_todo_message(
             .join("\n")
     }
     format!(
-        "你正在执行项目经理分配的独立 Todo。只处理以下工作契约，不要把团队聊天当作任务范围。\n\n\
+        "你正在执行项目经理分配的独立 Todo。只处理以下工作契约，不要把团队聊天当作任务范围。自行判断是否完成。最终答复会保存为任务结果，也可以用 todo_complete。无法继续时用 todo_block 说明原因。\n\n\
          # {title}\n\n{detail}\n\n## 目标\n{}\n\n## 范围\n{}\n\n\
-         ## 预期产出\n{}\n\n## 验收标准\n{}\n\n## 约束\n{}",
+         ## 预期产出\n{}\n\n## 约束\n{}",
         contract.objective,
         contract.scope,
         list(&contract.expected_outputs),
-        list(&contract.acceptance_criteria),
         if contract.constraints.is_empty() {
             "- 无额外约束".into()
         } else {

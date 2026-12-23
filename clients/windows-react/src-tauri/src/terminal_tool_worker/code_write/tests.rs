@@ -63,9 +63,6 @@ fn stages_in_memory_and_commits_only_after_baseline_validation() {
         fs::read_to_string(root.join("nested/new.txt")).unwrap(),
         "new"
     );
-    assert!(!store.completion_verified("owner-1", "run-1"));
-    store.record_project_read(&scope("run-1"));
-    assert!(store.completion_verified("owner-1", "run-1"));
 }
 
 #[test]

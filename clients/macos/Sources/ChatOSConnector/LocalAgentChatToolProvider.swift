@@ -33,7 +33,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     public static let todoDependencyOptionsToolName = "todo_dependency_options"
     public static let todoGetContextToolName = "todo_get_context"
     public static let todoProgressAppendToolName = "todo_progress_append"
-    public static let todoAcceptanceUpdateToolName = "todo_acceptance_update"
     public static let todoReadProgressToolName = "todo_read_progress"
     public static let todoCompleteToolName = "todo_complete"
     public static let todoBlockToolName = "todo_block"
@@ -103,7 +102,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             let executorTools: Set<String> = [
                 Self.todoGetContextToolName,
                 Self.todoProgressAppendToolName,
-                Self.todoAcceptanceUpdateToolName,
                 Self.todoCompleteToolName,
                 Self.todoBlockToolName,
                 Self.teamAssetListToolName,
@@ -118,7 +116,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         let executorOnly: Set<String> = [
             Self.todoGetContextToolName,
             Self.todoProgressAppendToolName,
-            Self.todoAcceptanceUpdateToolName,
             Self.todoCompleteToolName,
             Self.todoBlockToolName,
         ]
@@ -203,7 +200,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
 
     /// Executes a team Executor tool after the Rust Host has already applied its immutable
     /// run-bound Product Skill policy. The native bridge still applies every identity, Todo,
-    /// acceptance and optimistic-concurrency check owned by this provider.
+    /// and optimistic-concurrency check owned by this provider.
     func executeFromNativeTeamExecutor(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         guard NativeLocalAgentPlatformToolCatalog.teamExecutorToolNames.contains(call.name) else {
             return Self.structuredFailure(
@@ -284,8 +281,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             return try await todoGetContext(call)
         case Self.todoProgressAppendToolName:
             return try await appendTodoProgress(call)
-        case Self.todoAcceptanceUpdateToolName:
-            return try await updateTodoAcceptance(call)
         case Self.todoReadProgressToolName:
             return try await readTodoProgress(call)
         case Self.todoCompleteToolName:
@@ -411,7 +406,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
              todoAddToolName, todoUpdateToolName, todoReorderToolName,
              todoExecutionOptionsToolName, todoDependencyOptionsToolName:
             ProductToolSkillBindingID.todoPlanning
-        case todoGetContextToolName, todoProgressAppendToolName, todoAcceptanceUpdateToolName,
+        case todoGetContextToolName, todoProgressAppendToolName,
              todoReadProgressToolName,
              todoCompleteToolName, todoBlockToolName:
             ProductToolSkillBindingID.todoExecution

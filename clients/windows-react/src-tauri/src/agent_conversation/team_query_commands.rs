@@ -116,6 +116,42 @@ pub(crate) async fn load_agent_team_conversation(
     Ok(snapshot)
 }
 
+// GetConversationContext returns turns without messages. The Run is the source
+// of the optional reply and an unavailable summary cannot undo a successful turn.
+async fn team_final_reply(
+    manager: &HostManager,
+    owner: &str,
+    turn: &LocalConversationTurnRecord,
+) -> String {
+    if turn.status != LocalConversationTurnStatus::Succeeded {
+        return String::new();
+    }
+    let Ok(HostResult::Run { run }) = manager
+        .execute(HostCommand::GetRun(GetRunCommand {
+            owner_user_id: owner.to_owned(),
+            run_id: turn.run_id.clone(),
+        }))
+        .await
+    else {
+        return String::new();
+    };
+    if run.owner_user_id != owner
+        || run.run_id != turn.run_id
+        || run.status != LocalAgentRunStatus::Succeeded
+    {
+        return String::new();
+    }
+    run.terminal_outcome
+        .as_ref()
+        .map(|outcome| {
+            runtime_support::projected_message_text(outcome)
+                .chars()
+                .take(16_000)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub(crate) async fn load_agent_team_runs(
     owner_user_id: String,
@@ -123,7 +159,6 @@ pub(crate) async fn load_agent_team_runs(
     authentication: State<'_, AuthenticationManager>,
     conversations: State<'_, AgentConversationStore>,
     manager: State<'_, HostManager>,
-    terminal_worker: State<'_, TerminalToolWorker>,
 ) -> Result<AgentTeamRunHistorySnapshot, String> {
     validate_owner(&owner_user_id)?;
     validate_identifier(&team_id).map_err(|_| invalid_team_input())?;
@@ -166,8 +201,7 @@ pub(crate) async fn load_agent_team_runs(
             status: turn.status,
             created_at_unix_ms: turn.created_at_unix_ms,
             updated_at_unix_ms: turn.updated_at_unix_ms,
-            project_write_evidence_verified: terminal_worker
-                .project_write_completion_verified(&owner_user_id, &turn.run_id),
+            final_reply: team_final_reply(manager.inner(), &owner_user_id, turn).await,
         });
     }
     authentication
@@ -256,6 +290,7 @@ pub(crate) async fn cancel_agent_team_run(
         "用户已结束这个未完成的 Agent Run。",
     )
     .await?;
+    let final_reply = team_final_reply(manager.inner(), &input.owner_user_id, &turn).await;
     let reconciliation = team_todo::TeamRunReconciliation {
         delivery_id: binding.delivery_id,
         turn_id: turn.turn_id,
@@ -263,7 +298,7 @@ pub(crate) async fn cancel_agent_team_run(
         status: turn.status,
         created_at_unix_ms: turn.created_at_unix_ms,
         updated_at_unix_ms: turn.updated_at_unix_ms,
-        project_write_evidence_verified: false,
+        final_reply,
     };
     let reconcile_store = conversations.inner().clone();
     let reconcile_owner = input.owner_user_id.clone();

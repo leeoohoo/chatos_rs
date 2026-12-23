@@ -118,8 +118,11 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: relay, saved: initial)
         _ = try await disclosure.restore()
         let opened = try await disclosure.execute(.init(id: "open", name: "agent_skill_activate",
-            arguments: #"{"skill_ref":"product-skill:chatos-async-task-orchestration","tool_names":["agent_project_start_task"]}"#))
+            arguments: #"{"skill_ref":"product-skill:chatos-async-task-orchestration","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task"]}"#))
         XCTAssertTrue(opened.toolVisibility?.names.contains(name) == true, opened.content)
+        for tool in [LocalAgentDirectProjectTools.getTaskName, LocalAgentDirectProjectTools.retryTaskName] {
+            XCTAssertTrue(opened.toolVisibility?.names.contains(tool) == true, opened.content)
+        }
         let injected = try await tasks.start(context: context, project: .init(id: "outside", name: "outside"), call: call)
         XCTAssertTrue(injected.isError)
         for extra in [#""project_slot":1,"#, #""project_id":"outside","#, #""path":"/","#] {

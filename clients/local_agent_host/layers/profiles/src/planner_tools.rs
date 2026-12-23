@@ -151,7 +151,6 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
                 name.as_str(),
                 "todo_get_context"
                     | "todo_progress_append"
-                    | "todo_acceptance_update"
                     | "todo_complete"
                     | "todo_block"
             ) {

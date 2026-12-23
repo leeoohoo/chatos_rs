@@ -133,6 +133,25 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test
+    func backgroundPipelineReturnsTheCommandFailureAfterWaitingAndPolling() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let start = try await store.execute(
+            command: "(echo matched; exit 17) | grep matched", cwd: fixture.root,
+            projectRoot: fixture.root, background: true
+        )
+        let id = try start.string("terminal_id")
+        for tool in ["process_wait", "process_poll"] {
+            let result = try await store.call(
+                name: tool, arguments: ["terminal_id": .string(id)], projectRoot: fixture.root
+            )
+            #expect(try result.number("exit_code") == 17)
+            #expect(try !result.bool("success"))
+        }
+    }
+
+    @Test
     func oneExitEventResumesAllConcurrentWaiters() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }

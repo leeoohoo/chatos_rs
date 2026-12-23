@@ -204,7 +204,19 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: true)
     }
 
-    private func exerciseProjectTask(overlappingReconcile: Bool) async throws {
+    func testDirectTaskRetriesOnceWithSameIdentityAndDoesNotRepublishOldBlocks() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, recovery: true)
+    }
+
+    func testFirstAttemptWaitsForActualUserInputOrUncertainEffectsWithoutRetrying() async throws {
+        for classification in ["user_action_required", "unknown_side_effects_needs_review", "replan_required"] {
+            try await exerciseProjectTask(overlappingReconcile: false, waitingFor: classification)
+        }
+    }
+
+    private func exerciseProjectTask(
+        overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil
+    ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
         }
@@ -254,6 +266,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         )
         var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
         checkpoint.id = runID
+        checkpoint.toolVisibility = AgentToolVisibility(names: LocalAgentCommunicationToolDisclosure.coreNames)
         try await store.saveRun(.init(
             id: runID, context: context, modelConfigID: "model", policy: .init(), checkpoint: checkpoint,
             createdAtUnixMs: 100, updatedAtUnixMs: 100
@@ -268,7 +281,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         )
         let tools = LocalAgentDirectProjectTools(
             context: context, projectsService: projects, connector: connector, productSkills: .init(),
-            startTask: { try await taskService.start(context: $0, project: $1, call: $2) }
+            taskService: taskService
         )
         let registry = try await AgentToolProviderRegistry(providers: [tools])
         let privateTask = try XCTUnwrap(registry.definitions.first { $0.name == LocalAgentDirectProjectTools.startTaskName })
@@ -307,6 +320,24 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(running.first?.runStatus, "waiting_tool_result")
         XCTAssertEqual(running.first?.activity?.detail, "正在执行本地工具")
         XCTAssertEqual(running.first?.activity?.route.runID, "task-run")
+        if let waitingFor {
+            let userInput = waitingFor == "user_action_required"
+            await host.block(waitingFor, question: userInput ? "Which account?" : nil,
+                             review: waitingFor == "replan_required", version: 3)
+            for _ in 0..<2 { try await taskService.drain(ownerUserID: "alice", reconcileFinished: true) }
+            let retries = await host.retries
+            XCTAssertTrue(retries.isEmpty)
+            let notices = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+                .compactMap(DirectTaskNotice.init).filter { $0.kind == .blocked }
+            XCTAssertEqual(notices.count, 1)
+            XCTAssertEqual(notices.first?.stateHint, userInput ? .userInput : .review)
+            return
+        }
+        if recovery {
+            try await exerciseRecovery(host: host, service: taskService, store: store,
+                                       context: context, registry: registry, graphID: XCTUnwrap(queued.first?.id))
+            return
+        }
         await host.finish()
         let switched = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
             senderKind: .human, senderID: "alice", content: "Back to Alpha", selectedProjects: [selected[0]]
@@ -542,10 +573,28 @@ struct DirectTaskTicketProvider: LocalConnectorPairingTicketProviding {
     func issueLocalConnectorPairingTicket() async throws -> String { "unused" }
 }
 
-private actor DirectTaskHostStub: LocalAgentHostClientServicing {
+actor DirectTaskHostStub: LocalAgentHostClientServicing {
     let projectID: String
     private var graph: [String: Any]?
     private(set) var creates = 0
+    private(set) var retries: [String] = []
+    private var blocker: [String: String]?
+    private var review = false
+    func block(_ classification: String, question: String? = nil, review: Bool = false, version: UInt64) {
+        guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
+        self.review = review
+        blocker = ["classification": classification, "evidence": "CLI unavailable", "previous_method": "CLI",
+                   "next_method": "inspect output files"]
+        blocker?["user_question"] = question
+        tasks[0]["status"] = "blocked"
+        tasks[0].removeValue(forKey: "active_run_id")
+        tasks[0]["terminal_run_id"] = "task-run"
+        tasks[0]["version"] = version
+        graph["status"] = "failed"
+        graph["tasks"] = tasks
+        self.graph = graph
+    }
+
     private var nextGraphRead: (@Sendable () async throws -> Void)?
 
     func onNextGraphRead(_ callback: @escaping @Sendable () async throws -> Void) {
@@ -600,6 +649,24 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
                 nextGraphRead = nil
                 try await callback()
             }
+        case "retry_task":
+            var saved = try XCTUnwrap(graph)
+            var tasks = try XCTUnwrap(saved["tasks"] as? [[String: Any]])
+            var original = try XCTUnwrap(tasks[0]["input"] as? [String: Any])
+            let version = try XCTUnwrap(input["expected_version"] as? UInt64)
+            XCTAssertEqual(version, tasks[0]["version"] as? UInt64)
+            XCTAssertEqual(input["task_id"] as? String, tasks[0]["task_id"] as? String)
+            XCTAssertEqual(tasks[0]["status"] as? String, "blocked")
+            retries.append(try XCTUnwrap(input["retry_instruction"] as? String))
+            original["retry_instructions"] = retries
+            tasks[0]["input"] = original
+            tasks[0]["version"] = version + 1
+            tasks[0]["status"] = "ready"
+            tasks[0].removeValue(forKey: "terminal_run_id")
+            saved["tasks"] = tasks
+            saved["status"] = "pending"
+            graph = saved
+            result = ["type": "task_graph", "graph": saved]
         case "create_direct_project_task_graph":
             creates += 1
             let specs = try XCTUnwrap(input["tasks"] as? [[String: Any]])
@@ -627,12 +694,18 @@ private actor DirectTaskHostStub: LocalAgentHostClientServicing {
         case "get_run":
             let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
             let task = try XCTUnwrap(tasks.first)
-            result = ["type": "run", "run": [
+            var record: [String: Any] = [
                 "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",
                 "owner_entity_id": task["task_id"] as? String ?? "", "profile_key": "task_execution",
                 "capability_policy_revision": "cap", "input": task["input"] ?? [:], "version": 1,
                 "status": "waiting_tool_result", "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
-            ]]
+            ]
+            if let blocker {
+                record["status"] = review ? "needs_review" : "succeeded"
+                record["terminal_outcome"] = ["content": "Run it yourself",
+                    "task_acceptance": ["result_status": "blocked", "blocker": blocker]]
+            }
+            result = ["type": "run", "run": record]
         case "get_task_runs":
             result = ["type": "task_runs", "task_id": input["task_id"] as? String ?? "", "runs": [[
                 "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",

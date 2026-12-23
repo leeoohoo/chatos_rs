@@ -34,11 +34,7 @@ extension LocalAgentGroupChatScheduler {
                     projectsService: localProjectsService,
                     connector: localConnectorService,
                     productSkills: productSkillSession,
-                    startTask: directProjectTasks.map { taskService in
-                        { @Sendable context, project, call in
-                            try await taskService.start(context: context, project: project, call: call)
-                        }
-                    }
+                    taskService: directProjectTasks
                 ))
                 if selection.isEmpty,
                    profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) {

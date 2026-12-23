@@ -59,7 +59,6 @@ fn manager_todo_planning_tools_create_update_and_reorder_transactionally() {
         objective: "实现核心功能".into(),
         scope: "只修改项目内代码".into(),
         expected_outputs: vec!["可运行实现".into()],
-        acceptance_criteria: vec!["测试通过".into()],
         constraints: vec!["不得伪造完成".into()],
     };
     let (binding, first) = store
@@ -115,7 +114,6 @@ fn manager_todo_planning_tools_create_update_and_reorder_transactionally() {
                     objective: "验证交付".into(),
                     scope: "运行真实测试".into(),
                     expected_outputs: vec!["测试记录".into()],
-                    acceptance_criteria: vec!["结果可复现".into()],
                     constraints: vec![],
                 },
                 requires_execution: true,
@@ -141,7 +139,6 @@ fn manager_todo_planning_tools_create_update_and_reorder_transactionally() {
                 objective: None,
                 scope: None,
                 expected_outputs: None,
-                acceptance_criteria: None,
                 constraints: None,
             },
             13,
@@ -184,7 +181,7 @@ fn manager_todo_planning_tools_create_update_and_reorder_transactionally() {
                 status: LocalConversationTurnStatus::Succeeded,
                 created_at_unix_ms: 10,
                 updated_at_unix_ms: 15,
-                project_write_evidence_verified: false,
+                final_reply: String::new(),
             }],
         )
         .unwrap();

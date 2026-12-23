@@ -66,16 +66,7 @@ struct RecordProcessArgs {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
-    acceptance_checks: Vec<ProcessAcceptanceCheck>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProcessAcceptanceCheck {
-    criterion_index: u64,
-    status: String,
-    #[serde(default)]
-    evidence: Option<String>,
+    acceptance_checks: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,11 +178,12 @@ enum ReportedResultStatus {
 struct ReportOutcomeArgs {
     #[serde(alias = "status")]
     result_status: ReportedResultStatus,
+    #[serde(default)]
     reason: String,
     #[serde(default)]
     final_response: Option<String>,
     #[serde(default)]
-    acceptance_checks: Option<Vec<AcceptanceCheck>>,
+    acceptance_checks: Option<Value>,
     #[serde(default)]
     verification_report: Option<Value>,
     #[serde(default)]
@@ -224,12 +216,4 @@ struct BlockerReport {
     _legacy_affected_task_ids: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     user_question: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AcceptanceCheck {
-    criterion_index: u64,
-    status: String,
-    evidence: String,
 }

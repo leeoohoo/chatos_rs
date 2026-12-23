@@ -97,7 +97,7 @@ extension LocalAgentChatToolProviderTests {
         ))
         let executorDefinitions = try await executor.definitions()
         XCTAssertEqual(Set(executorDefinitions.map(\.name)), Set([
-            "todo_get_context", "todo_progress_append", "todo_acceptance_update",
+            "todo_get_context", "todo_progress_append",
             "todo_complete", "todo_block",
             "team_asset_list", "team_asset_get",
             "agent_skill_activate", "agent_skill_read_resource",
@@ -140,6 +140,8 @@ extension LocalAgentChatToolProviderTests {
             try JSONSerialization.jsonObject(with: Data(executionContext.content.utf8))
                 as? [String: Any]
         )
+        XCTAssertNil(executionContextJSON["acceptance_checks"])
+        XCTAssertNil(executionContextJSON["acceptance_criteria"])
         let contextProgress = try XCTUnwrap(
             executionContextJSON["progress"] as? [[String: Any]]
         )
@@ -156,68 +158,8 @@ extension LocalAgentChatToolProviderTests {
                 "detail": "已完成验证。",
             ])
         ))
-        let rejectedBeforeAcceptance = try await executor.execute(.init(
-            id: "complete-before-acceptance",
-            name: LocalAgentChatToolProvider.todoCompleteToolName,
-            arguments: try toolArguments(["summary": "不能用总结代替验收。"])
-        ))
-        XCTAssertTrue(rejectedBeforeAcceptance.isError)
-        XCTAssertTrue(rejectedBeforeAcceptance.content.contains("acceptance_checks_incomplete"))
-        let accepted = try await executor.execute(.init(
-            id: "accept-default-criterion",
-            name: LocalAgentChatToolProvider.todoAcceptanceUpdateToolName,
-            arguments: try toolArguments([
-                "criterion_index": 1,
-                "status": "passed",
-                "evidence": "已执行验证并读取结果。",
-                "requires_human": false,
-            ])
-        ))
-        XCTAssertFalse(accepted.isError, accepted.content)
-        let missingCommit = try await executor.execute(.init(
-            id: "complete-without-write-evidence",
-            name: LocalAgentChatToolProvider.todoCompleteToolName,
-            arguments: try toolArguments(["summary": "任务已经完成并通过验证。"])
-        ))
-        XCTAssertTrue(missingCommit.isError)
-        XCTAssertTrue(
-            missingCommit.content.contains("project_write_commit_evidence_missing"),
-            missingCommit.content
-        )
-        _ = try await store.appendAgentTodoProgress(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: todo.id,
-            kind: .progress,
-            runID: "executor-run",
-            stage: "builtin.edit_committed",
-            detail: "已提交事务编辑：Sources/Feature.swift",
-            assetUpdateSuggestions: [],
-            nowUnixMs: source.createdAtUnixMs + 5
-        )
-        let missingReadback = try await executor.execute(.init(
-            id: "complete-without-readback-evidence",
-            name: LocalAgentChatToolProvider.todoCompleteToolName,
-            arguments: try toolArguments(["summary": "任务已经完成并通过验证。"])
-        ))
-        XCTAssertTrue(missingReadback.isError)
-        XCTAssertTrue(
-            missingReadback.content.contains("project_write_readback_evidence_missing"),
-            missingReadback.content
-        )
-        _ = try await store.appendAgentTodoProgress(
-            ownerUserID: "alice",
-            agentID: agent.id,
-            todoID: todo.id,
-            kind: .progress,
-            runID: "executor-run",
-            stage: "builtin.file_read",
-            detail: "已读取 Sources/Feature.swift 并核验哈希。",
-            assetUpdateSuggestions: [],
-            nowUnixMs: source.createdAtUnixMs + 6
-        )
         let completed = try await executor.execute(.init(
-            id: "complete-with-write-evidence",
+            id: "complete-without-mandatory-checks",
             name: LocalAgentChatToolProvider.todoCompleteToolName,
             arguments: try toolArguments(["summary": "任务已经完成并通过验证。"])
         ))
@@ -234,6 +176,11 @@ extension LocalAgentChatToolProviderTests {
             todoID: todo.id
         )
         XCTAssertEqual(completedTodo?.status, .completed)
+        let duplicate = try await executor.execute(.init(
+            id: "late-block", name: LocalAgentChatToolProvider.todoBlockToolName,
+            arguments: #"{"reason":"late"}"#
+        ))
+        XCTAssertTrue(duplicate.isError)
         let managerDeliveryValue = try await store.claimNextDelivery(
             ownerUserID: "alice",
             agentID: agent.id,

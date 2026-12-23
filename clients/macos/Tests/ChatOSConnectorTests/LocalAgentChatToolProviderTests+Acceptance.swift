@@ -5,19 +5,32 @@ import Foundation
 import XCTest
 
 extension LocalAgentChatToolProviderTests {
-    func testHumanBlockedAcceptanceDoesNotSkipIndependentChecks() async throws {
+    func testExecutorCanBlockWithoutPrerequisiteSteps() async throws {
+        try await checkTerminalTool(
+            name: LocalAgentChatToolProvider.todoBlockToolName,
+            arguments: #"{"reason":"测试环境暂时不可用"}"#, status: .blocked
+        )
+    }
+
+    func testExecutorCanCompleteWithoutSummaryOrPrerequisiteSteps() async throws {
+        try await checkTerminalTool(
+            name: LocalAgentChatToolProvider.todoCompleteToolName, arguments: "{}", status: .completed
+        )
+    }
+
+    private func checkTerminalTool(name: String, arguments: String, status: LocalAgentTodoStatus) async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let service = NativeAgentGroupChatService(databaseURL: url)
         let store = try await service.store()
         let agent = try await store.createAgent(
             ownerUserID: "alice",
-            draft: .init(name: "验收执行者", rolePrompt: "逐项验收。", modelConfigID: "model")
+            draft: .init(name: "执行者", rolePrompt: "检查环境。", modelConfigID: "model")
         )
         let room = try await store.createRoom(
             ownerUserID: "alice",
             projectID: "acceptance-block-project",
-            draft: .init(name: "验收项目")
+            draft: .init(name: "测试项目")
         )
         _ = try await store.addMember(
             ownerUserID: "alice",
@@ -28,7 +41,7 @@ extension LocalAgentChatToolProviderTests {
         let source = try await store.postMessage(
             ownerUserID: "alice",
             roomID: room.id,
-            draft: .init(senderKind: .human, senderID: "alice", content: "执行两项验收"),
+            draft: .init(senderKind: .human, senderID: "alice", content: "执行环境检查"),
             limits: .init()
         ).message
         let todo = try await store.createAgentTodo(
@@ -36,16 +49,10 @@ extension LocalAgentChatToolProviderTests {
             agentID: agent.id,
             requestKey: "acceptance-block-todo",
             draft: .init(
-                title: "逐项验收",
+                title: "检查环境",
                 teamRoomID: room.id,
                 sourceRoomID: room.id,
-                sourceMessageID: source.id,
-                executionContract: .init(
-                    objective: "完成两项独立验收",
-                    scope: "测试",
-                    expectedOutputs: ["验收记录"],
-                    acceptanceCriteria: ["自动检查通过", "Human 提供测试账号"]
-                )
+                sourceMessageID: source.id
             ),
             nowUnixMs: source.createdAtUnixMs + 1
         )
@@ -76,46 +83,14 @@ extension LocalAgentChatToolProviderTests {
             hopCount: 0,
             lane: .executor
         ))
-        let humanBlocked = try await provider.execute(.init(
-            id: "block-human-check",
-            name: LocalAgentChatToolProvider.todoAcceptanceUpdateToolName,
-            arguments: try toolArguments([
-                "criterion_index": 2,
-                "status": "blocked",
-                "evidence": "当前没有测试账号。",
-                "blocked_reason": "需要 Human 提供测试账号。",
-                "requires_human": true,
-            ])
-        ))
-        XCTAssertFalse(humanBlocked.isError, humanBlocked.content)
-        let prematureBlock = try await provider.execute(.init(
-            id: "premature-block",
-            name: LocalAgentChatToolProvider.todoBlockToolName,
-            arguments: #"{"reason":"等待测试账号"}"#
-        ))
-        XCTAssertTrue(prematureBlock.isError)
-        XCTAssertTrue(prematureBlock.content.contains("actionable_acceptance_checks_remaining"))
-        XCTAssertTrue(prematureBlock.content.contains("自动检查通过"))
-
-        let independentPassed = try await provider.execute(.init(
-            id: "pass-independent-check",
-            name: LocalAgentChatToolProvider.todoAcceptanceUpdateToolName,
-            arguments: try toolArguments([
-                "criterion_index": 1,
-                "status": "passed",
-                "evidence": "自动化检查返回 0。",
-                "requires_human": false,
-            ])
-        ))
-        XCTAssertFalse(independentPassed.isError, independentPassed.content)
-        XCTAssertTrue(independentPassed.content.contains(#""status":"blocked""#))
+        let outcome = try await provider.execute(.init(id: "end", name: name, arguments: arguments))
+        XCTAssertFalse(outcome.isError, outcome.content)
         let persisted = try await store.agentTodo(
             ownerUserID: "alice",
             agentID: agent.id,
             todoID: todo.id
         )
-        XCTAssertEqual(persisted?.status, .blocked)
-        XCTAssertEqual(persisted?.acceptanceChecks.map(\.status), [.passed, .blocked])
+        XCTAssertEqual(persisted?.status, status)
     }
 
     func testTodoAssigneeRoutesPrivateSourceReportToTeamWithoutInterrupting() async throws {

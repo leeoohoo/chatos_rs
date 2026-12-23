@@ -26,8 +26,8 @@ use domain_support::*;
 pub(super) use execution_support::insert_todo_progress;
 use execution_support::{
     executor_todo_message, load_dependencies, load_todo_asset_summaries, load_todo_prerequisites,
-    load_todo_progress, project_team_todo, require_running_todo_tool_binding,
-    todo_has_terminal_receipt, todo_progress_for_ui, validate_asset_update_suggestions,
+    load_todo_progress, project_team_todo, require_running_todo_tool_binding, todo_progress_for_ui,
+    validate_asset_update_suggestions,
 };
 pub(crate) use planning_projection::todo_planning_reference;
 use planning_projection::{load_todo_assignee_options, todo_planning_response};
@@ -80,7 +80,8 @@ pub(crate) struct AgentTodoExecutionPlan {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+// Old stored contracts may contain retired checklist fields.
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AgentTodoExecutionContract {
     #[serde(default)]
     pub(crate) objective: String,
@@ -88,8 +89,6 @@ pub(crate) struct AgentTodoExecutionContract {
     pub(crate) scope: String,
     #[serde(default)]
     pub(crate) expected_outputs: Vec<String>,
-    #[serde(default)]
-    pub(crate) acceptance_criteria: Vec<String>,
     #[serde(default)]
     pub(crate) constraints: Vec<String>,
 }
@@ -197,7 +196,6 @@ pub(crate) struct TodoPlanningUpdateInput {
     pub(crate) objective: Option<String>,
     pub(crate) scope: Option<String>,
     pub(crate) expected_outputs: Option<Vec<String>>,
-    pub(crate) acceptance_criteria: Option<Vec<String>>,
     pub(crate) constraints: Option<Vec<String>>,
 }
 
@@ -266,7 +264,7 @@ pub(super) struct TeamRunReconciliation {
     pub(super) status: LocalConversationTurnStatus,
     pub(super) created_at_unix_ms: i64,
     pub(super) updated_at_unix_ms: i64,
-    pub(super) project_write_evidence_verified: bool,
+    pub(super) final_reply: String,
 }
 
 #[tauri::command]

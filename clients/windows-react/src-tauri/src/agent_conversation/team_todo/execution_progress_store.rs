@@ -28,7 +28,6 @@ impl AgentConversationStore {
             "objective": todo.execution_contract.objective,
             "scope": todo.execution_contract.scope,
             "expected_outputs": todo.execution_contract.expected_outputs,
-            "acceptance_criteria": todo.execution_contract.acceptance_criteria,
             "constraints": todo.execution_contract.constraints,
             "priority": todo.priority,
             "builtin_capabilities": todo.execution_plan.builtin_capabilities,
@@ -85,11 +84,10 @@ impl AgentConversationStore {
         completed: bool,
         detail: &str,
         asset_update_suggestions: &[AgentTeamAssetUpdateSuggestion],
-        project_write_evidence_verified: bool,
         now_unix_ms: i64,
     ) -> Result<(AgentAssetToolBinding, Value), String> {
         validate_identifier(run_id).map_err(|_| team_todo_store_error())?;
-        validate_text(detail, if completed { 16_000 } else { 8_000 }, false)
+        validate_text(detail, if completed { 16_000 } else { 8_000 }, completed)
             .map_err(|_| invalid_team_todo_input())?;
         if now_unix_ms < 0 {
             return Err(invalid_team_todo_input());
@@ -108,28 +106,16 @@ impl AgentConversationStore {
             .todo_id
             .as_deref()
             .ok_or_else(team_todo_store_error)?;
-        let (agent_id, status, plan_json): (String, String, String) = transaction
+        let (agent_id, status): (String, String) = transaction
             .query_row(
-                "SELECT agent_id, status, execution_plan_json FROM local_agent_todos \
+                "SELECT agent_id, status FROM local_agent_todos \
                  WHERE owner_user_id = $1 AND team_room_id = $2 AND id = $3",
                 params![owner_user_id, binding.team_id, todo_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|_| team_todo_store_error())?;
         if agent_id != binding.agent_id {
             return Err(team_todo_conflict());
-        }
-        let plan: AgentTodoExecutionPlan =
-            serde_json::from_str(&plan_json).map_err(|_| team_todo_store_error())?;
-        validate_execution_plan(&plan)?;
-        if completed
-            && plan
-                .builtin_capabilities
-                .iter()
-                .any(|capability| capability == "project_write")
-            && !project_write_evidence_verified
-        {
-            return Err("当前运行缺少事务提交后的项目读取回执；请先提交并重新读取文件。".into());
         }
         let target_status = if completed { "completed" } else { "blocked" };
         if status == target_status {

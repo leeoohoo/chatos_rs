@@ -273,7 +273,6 @@ pub(crate) fn schedule_team_todo_drain(app: AppHandle, owner_user_id: String, te
                 app.state::<AuthenticationManager>(),
                 app.state::<AgentConversationStore>(),
                 app.state::<HostManager>(),
-                app.state::<TerminalToolWorker>(),
             )
             .await
             .is_ok();

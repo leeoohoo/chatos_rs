@@ -10,75 +10,6 @@ public enum LocalAgentTodoStatus: String, Codable, Sendable, CaseIterable {
     public var isTerminal: Bool { self == .completed || self == .cancelled }
 }
 
-public typealias LocalAgentTodoAcceptanceStatus = AgentExecutionAcceptanceStatus
-
-/// Durable, program-owned verification state for one immutable acceptance criterion. Executors
-/// update these records explicitly; a free-form completion summary cannot make them pass.
-public struct LocalAgentTodoAcceptanceCheck: Codable, Sendable, Equatable, Identifiable {
-    public var id: Int { position }
-    public let position: Int
-    public let criterion: String
-    public let status: LocalAgentTodoAcceptanceStatus
-    public let evidence: String
-    public let blockedReason: String
-    public let requiresHuman: Bool
-    public let updatedAtUnixMs: Int64
-
-    public init(
-        position: Int,
-        criterion: String,
-        status: LocalAgentTodoAcceptanceStatus = .pending,
-        evidence: String = "",
-        blockedReason: String = "",
-        requiresHuman: Bool = false,
-        updatedAtUnixMs: Int64 = 0
-    ) {
-        self.position = position
-        self.criterion = criterion
-        self.status = status
-        self.evidence = evidence
-        self.blockedReason = blockedReason
-        self.requiresHuman = requiresHuman
-        self.updatedAtUnixMs = updatedAtUnixMs
-    }
-
-    public func validate() throws {
-        guard position > 0, updatedAtUnixMs >= 0,
-              requiresHuman == (status == .blocked && requiresHuman) else {
-            throw AgentGroupChatError.invalidField("todoAcceptanceCheck")
-        }
-        try AgentGroupChatValidation.text(
-            criterion,
-            field: "todoAcceptanceCriterion",
-            maximumLength: 4_000
-        )
-        try AgentGroupChatValidation.optionalText(
-            evidence,
-            field: "todoAcceptanceEvidence",
-            maximumLength: 16_000
-        )
-        try AgentGroupChatValidation.optionalText(
-            blockedReason,
-            field: "todoAcceptanceBlockedReason",
-            maximumLength: 8_000
-        )
-        if status == .passed && evidence.isEmpty {
-            throw AgentGroupChatError.invalidField("todoAcceptanceEvidence")
-        }
-        if status == .blocked && blockedReason.isEmpty {
-            throw AgentGroupChatError.invalidField("todoAcceptanceBlockedReason")
-        }
-    }
-
-    public var gateCheck: AgentExecutionAcceptanceGateCheck {
-        .init(
-            criterionIndex: position - 1,
-            status: status,
-            requiresHuman: requiresHuman
-        )
-    }
-}
-
 /// Stable semantic capabilities which a model may request without learning any project, MCP or
 /// Plugin identifier. The client resolves these values against the bound team project.
 public enum LocalAgentTodoBuiltinCapability: String, Codable, Sendable, CaseIterable, Hashable {
@@ -306,20 +237,17 @@ public struct LocalAgentTodoExecutionContract: Codable, Sendable, Equatable {
     public let objective: String
     public let scope: String
     public let expectedOutputs: [String]
-    public let acceptanceCriteria: [String]
     public let constraints: [String]
 
     public init(
         objective: String = "",
         scope: String = "",
         expectedOutputs: [String] = [],
-        acceptanceCriteria: [String] = [],
         constraints: [String] = []
     ) {
         self.objective = objective
         self.scope = scope
         self.expectedOutputs = expectedOutputs
-        self.acceptanceCriteria = acceptanceCriteria
         self.constraints = constraints
     }
 
@@ -328,9 +256,6 @@ public struct LocalAgentTodoExecutionContract: Codable, Sendable, Equatable {
             objective: objective.isEmpty ? title : objective,
             scope: scope.isEmpty ? detail : scope,
             expectedOutputs: expectedOutputs.isEmpty ? [title] : expectedOutputs,
-            acceptanceCriteria: acceptanceCriteria.isEmpty
-                ? ["完成任务目标并输出可核验的结果总结。"]
-                : acceptanceCriteria,
             constraints: constraints
         )
     }
@@ -343,7 +268,6 @@ public struct LocalAgentTodoExecutionContract: Codable, Sendable, Equatable {
         )
         try AgentGroupChatValidation.optionalText(scope, field: "todoScope", maximumLength: 16_000)
         try Self.validateList(expectedOutputs, field: "todoExpectedOutputs")
-        try Self.validateList(acceptanceCriteria, field: "todoAcceptanceCriteria")
         try Self.validateList(constraints, field: "todoConstraints", allowEmpty: true)
     }
 
@@ -361,7 +285,7 @@ public struct LocalAgentTodoExecutionContract: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case objective, scope, expectedOutputs, acceptanceCriteria, constraints
+        case objective, scope, expectedOutputs, constraints
     }
 
     public init(from decoder: Decoder) throws {
@@ -369,10 +293,6 @@ public struct LocalAgentTodoExecutionContract: Codable, Sendable, Equatable {
         objective = try container.decodeIfPresent(String.self, forKey: .objective) ?? ""
         scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? ""
         expectedOutputs = try container.decodeIfPresent([String].self, forKey: .expectedOutputs) ?? []
-        acceptanceCriteria = try container.decodeIfPresent(
-            [String].self,
-            forKey: .acceptanceCriteria
-        ) ?? []
         constraints = try container.decodeIfPresent([String].self, forKey: .constraints) ?? []
     }
 }
@@ -396,7 +316,6 @@ public struct LocalAgentTodo: Codable, Sendable, Equatable, Identifiable {
     public let result: String
     public let executionContract: LocalAgentTodoExecutionContract
     public let executionPlan: LocalAgentTodoExecutionPlan
-    public let acceptanceChecks: [LocalAgentTodoAcceptanceCheck]
     public let createdAtUnixMs: Int64
     public let updatedAtUnixMs: Int64
 
@@ -416,7 +335,6 @@ public struct LocalAgentTodo: Codable, Sendable, Equatable, Identifiable {
         result: String = "",
         executionContract: LocalAgentTodoExecutionContract = .init(),
         executionPlan: LocalAgentTodoExecutionPlan = .init(),
-        acceptanceChecks: [LocalAgentTodoAcceptanceCheck] = [],
         createdAtUnixMs: Int64,
         updatedAtUnixMs: Int64
     ) {
@@ -435,7 +353,6 @@ public struct LocalAgentTodo: Codable, Sendable, Equatable, Identifiable {
         self.result = result
         self.executionContract = executionContract
         self.executionPlan = executionPlan
-        self.acceptanceChecks = acceptanceChecks
         self.createdAtUnixMs = createdAtUnixMs
         self.updatedAtUnixMs = updatedAtUnixMs
     }
@@ -464,14 +381,6 @@ public struct LocalAgentTodo: Codable, Sendable, Equatable, Identifiable {
         try AgentGroupChatValidation.optionalText(result, field: "todoResult", maximumLength: 16_000)
         try executionContract.validate()
         try executionPlan.validate()
-        guard acceptanceChecks.count == executionContract.acceptanceCriteria.count,
-              acceptanceChecks.enumerated().allSatisfy({ offset, check in
-                  check.position == offset + 1
-                      && check.criterion == executionContract.acceptanceCriteria[offset]
-              }) else {
-            throw AgentGroupChatError.invalidField("todoAcceptanceChecks")
-        }
-        for check in acceptanceChecks { try check.validate() }
         try AgentGroupChatValidation.timestamps(createdAtUnixMs, updatedAtUnixMs)
     }
 }

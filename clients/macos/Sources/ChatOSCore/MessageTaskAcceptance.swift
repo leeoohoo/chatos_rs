@@ -2,7 +2,7 @@ import Foundation
 
 /// Presentation only: never changes scheduling, dependency gates, or Task status.
 public enum MessageTaskResultDisposition: String, Sendable, Equatable {
-    case executionFailed, blocked, evidenceIncomplete, acceptanceFailed, acceptancePassed
+    case executionFailed, blocked
 }
 
 /// One presentation truth for Task graph nodes, details, Run inspectors and
@@ -51,16 +51,6 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
             case criterionIndex = "criterion_index", status, evidence
         }
 
-        /// Ordinary Tasks do not yet persist a separate `requires_human` bit. A blocked
-        /// Task acceptance verdict therefore keeps its existing protocol meaning: external
-        /// intervention is required. The shared gate can consume it without changing storage.
-        public var gateCheck: AgentExecutionAcceptanceGateCheck {
-            .init(
-                criterionIndex: criterionIndex,
-                status: status,
-                requiresHuman: status == .blocked
-            )
-        }
     }
     public let resultStatus: String
     public let reason: String
@@ -75,11 +65,9 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         resultStatus = try container.decodeIfPresent(String.self, forKey: .resultStatus)
             ?? container.decode(String.self, forKey: .status)
-        reason = try container.decode(String.self, forKey: .reason)
-        let reportedChecks = try container.decodeIfPresent([Check].self, forKey: .checks)
-        checks = reportedChecks ?? []
-        withoutExplicitCriteria = try container.decodeIfPresent(Bool.self, forKey: .withoutExplicitCriteria) == true
-            && reportedChecks?.isEmpty == true
+        reason = (try? container.decode(String.self, forKey: .reason)) ?? ""
+        checks = (try? container.decode([Check].self, forKey: .checks)) ?? []
+        withoutExplicitCriteria = (try? container.decode(Bool.self, forKey: .withoutExplicitCriteria)) == true
     }
 
     /// Compatibility name for older call sites and persisted payloads. This is
@@ -89,50 +77,17 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
     public static func decode(json: String?) -> Self? {
         guard let data = json?.data(using: .utf8),
               let report = try? JSONDecoder().decode(Self.self, from: data),
-              ["succeeded", "failed", "blocked"].contains(report.resultStatus),
-              !report.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              report.resultStatus != "succeeded" || report.withoutExplicitCriteria || !report.checks.isEmpty,
-              report.checks.isEmpty || report.checks.contains(where: { $0.status != .notApplicable }),
-              Set(report.checks.map(\.criterionIndex)) == Set(0..<report.checks.count),
-              report.checks.allSatisfy({ [.passed, .failed, .notVerified, .blocked, .notApplicable].contains($0.status)
-                  && !$0.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+              ["succeeded", "failed", "blocked"].contains(report.resultStatus)
         else { return nil }
         return report
     }
 
-    public var disposition: MessageTaskResultDisposition {
-        if resultStatus == "blocked" || checks.contains(where: { $0.status == .blocked }) {
-            return .blocked
+    public var disposition: MessageTaskResultDisposition? {
+        switch resultStatus {
+        case "blocked": .blocked
+        case "failed": .executionFailed
+        default: nil
         }
-        if checks.contains(where: { $0.status == .failed }) { return .acceptanceFailed }
-        if checks.contains(where: { $0.status == .notVerified }) { return .evidenceIncomplete }
-        if resultStatus == "failed" { return .acceptanceFailed }
-        return .acceptancePassed
-    }
-
-    public var gateChecks: [AgentExecutionAcceptanceGateCheck] {
-        checks.map(\.gateCheck)
-    }
-
-    private var applicableGateChecks: [AgentExecutionAcceptanceGateCheck] {
-        gateChecks.filter { $0.status != .notApplicable }
-    }
-
-    public var acceptanceCanComplete: Bool {
-        resultStatus == "succeeded" && (withoutExplicitCriteria
-            || AgentExecutionAcceptanceGate.canComplete(applicableGateChecks))
-    }
-
-    public var acceptanceCanFinishBlocked: Bool {
-        resultStatus == "blocked" && (withoutExplicitCriteria
-            || AgentExecutionAcceptanceGate.canFinishBlocked(applicableGateChecks))
-    }
-
-    public var actionableChecks: [Check] {
-        let actionableIndices = Set(
-            AgentExecutionAcceptanceGate.actionableChecks(applicableGateChecks).map(\.criterionIndex)
-        )
-        return checks.filter { actionableIndices.contains($0.criterionIndex) }
     }
 }
 
@@ -141,9 +96,7 @@ public extension MessageTask {
         let runtimeStatus = lastRun?.status?.lowercased()
         if ["failed", "error"].contains(runtimeStatus ?? "") { return .executionFailed }
         guard runtimeStatus == "succeeded" else { return nil }
-        guard let report = lastRun?.acceptanceReport else { return nil }
-        if report.withoutExplicitCriteria && report.resultStatus == "succeeded" { return nil }
-        return report.disposition
+        return lastRun?.acceptanceReport?.disposition
     }
 
     var dependencyBlockingPrerequisites: [MessageTaskReference] {
@@ -176,9 +129,6 @@ public extension MessageTask {
             return switch disposition {
             case .executionFailed: .executionFailed
             case .blocked: .resultBlocked
-            case .evidenceIncomplete: .evidenceIncomplete
-            case .acceptanceFailed: .acceptanceFailed
-            case .acceptancePassed: .acceptancePassed
             }
         }
         if wasPreventedFromStartingByPrerequisite { return .dependencyBlocked }

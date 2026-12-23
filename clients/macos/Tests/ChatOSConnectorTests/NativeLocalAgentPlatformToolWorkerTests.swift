@@ -52,6 +52,29 @@ final class NativeLocalAgentPlatformToolWorkerTests: XCTestCase {
         await worker.reset()
     }
 
+    func testNonzeroTerminalExitReturnsEvidenceWithoutPausingTheRunForReview() async throws {
+        for tool in ["execute_command", "process_wait", "process_poll"] {
+            let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: tool)
+            let output: LocalAgentJSONValue = .object([
+                "success": .bool(false), "exit_code": .number(17), "output": .string("matched")
+            ])
+            let worker = NativeLocalAgentPlatformToolWorker(
+                client: .init(host: host), executor: ReturnedErrorPlatformToolExecutor(output: output),
+                workerID: "worker-1"
+            )
+            await worker.configure(ownerUserID: "user-1")
+            await worker.wake()
+            for _ in 0..<200 {
+                if await host.commitCount() > 0 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let outcome = try await host.committedOutcome()
+            XCTAssertEqual(outcome?["type"], .string("failed"))
+            XCTAssertEqual(outcome?["detail"], output)
+            await worker.reset()
+        }
+    }
+
     func testWaitingForApprovalDoesNotBlockApprovedClaimExecution() async throws {
         let host = PlatformToolHostStub(mode: .oneSideEffectingClaim)
         let executor = CountingPlatformToolExecutor()
@@ -350,8 +373,9 @@ struct PluginInstallerIntentFailingPlatformToolExecutor:
 }
 
 private struct ReturnedErrorPlatformToolExecutor: NativeLocalAgentPlatformToolExecuting {
+    var output: LocalAgentJSONValue = .object(["is_error": .bool(true), "content": .object(["error": .string("skill rejected")])])
     func execute(ownerUserID: String, invocation: LocalAgentToolInvocationRecord) async throws -> LocalAgentJSONValue {
-        .object(["is_error": .bool(true), "content": .object(["error": .string("skill rejected")])])
+        output
     }
 }
 

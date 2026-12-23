@@ -115,6 +115,8 @@ fn project_team_todos_are_transactional_account_scoped_and_mac_compatible() {
         .unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].id, "todo-active");
+    let contract = serde_json::to_value(&active[0].execution_contract).unwrap();
+    assert!(contract.get("acceptanceCriteria").is_none());
     assert_eq!(active[0].agent_name, "测试 Agent");
     assert_eq!(active[0].dependency_ids, vec!["todo-prerequisite"]);
     assert_eq!(active[0].execution_contract.objective, "实现任务看板");

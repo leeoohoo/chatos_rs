@@ -43,7 +43,7 @@ struct MessageTaskDetailSections: View {
                 }
             }
         }
-        if let report = task.lastRun?.acceptanceReport, report.checks.isEmpty {
+        if let report = task.lastRun?.acceptanceReport, !report.reason.isEmpty {
             TaskDetailDisclosureSection(title: "交付结果", defaultExpanded: true) {
                 TaskDetailMarkdownText(
                     text: report.reason,
@@ -76,24 +76,11 @@ struct MessageTaskDetailSections: View {
                     )
                 }
                 if !task.acceptanceCriteria.isEmpty {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("验收项目")
-                                .appFont(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text(acceptanceProgressSummary)
-                                .appFont(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(Array(task.acceptanceCriteria.enumerated()), id: \.offset) { index, criterion in
-                            acceptanceCriterionRow(
-                                index: index,
-                                criterion: criterion,
-                                check: currentAcceptanceCheck(at: index)
-                            )
-                        }
-                    }
+                    TaskDetailNamedText(
+                        label: "补充要求",
+                        value: task.acceptanceCriteria.joined(separator: "\n"),
+                        allowsTextSelection: allowsTextSelection
+                    )
                 }
             }
         }
@@ -244,44 +231,6 @@ struct MessageTaskDetailSections: View {
         }
     }
 
-    @ViewBuilder
-    private func acceptanceCriterionRow(
-        index: Int,
-        criterion: String,
-        check: MessageTaskAcceptanceReport.Check?
-    ) -> some View {
-        let status = check?.status ?? .pending
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: acceptanceStatusIcon(status))
-                .appFont(.system(size: 13, weight: .semibold))
-                .foregroundStyle(acceptanceStatusColor(status))
-                .frame(width: 22, height: 22)
-                .background(
-                    acceptanceStatusColor(status).opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(index + 1). \(criterion)")
-                        .appFont(.callout.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(acceptanceStatusTitle(status))
-                        .appFont(.caption2.weight(.semibold))
-                        .foregroundStyle(acceptanceStatusColor(status))
-                }
-                if let evidence = check?.evidence
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyTaskDetail {
-                    Text(evidence)
-                        .appFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .appTextSelection(allowsTextSelection)
-                }
-            }
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.38), in: RoundedRectangle(cornerRadius: 9))
-    }
-
     private var basicInformation: some View {
         LazyVGrid(
             columns: [GridItem(.adaptive(minimum: 132), spacing: 10)],
@@ -392,64 +341,6 @@ struct MessageTaskDetailSections: View {
         }
         guard summary != modelOutput else { return nil }
         return summary
-    }
-
-    private func currentAcceptanceCheck(at index: Int) -> MessageTaskAcceptanceReport.Check? {
-        if let checks = task.hostAcceptance?.checks, checks.indices.contains(index) {
-            return checks[index]
-        }
-        if let terminal = task.lastRun?.acceptanceReport?.checks.first(where: {
-            $0.criterionIndex == index
-        }) {
-            return terminal
-        }
-        return task.acceptanceProgress.first { $0.criterionIndex == index }
-    }
-
-    private var acceptanceProgressSummary: String {
-        if let progress = task.hostAcceptance {
-            return "\(progress.passed) / \(progress.applicable) 已通过"
-        }
-        let statuses = task.acceptanceCriteria.indices.map { currentAcceptanceCheck(at: $0)?.status }
-        let passed = statuses.filter { $0 == .passed }.count
-        let applicable = statuses.filter { $0 != .notApplicable }.count
-        return "\(passed) / \(applicable) 已通过"
-    }
-
-    private func acceptanceStatusTitle(_ status: AgentExecutionAcceptanceStatus) -> String {
-        switch status {
-        case .passed: "已通过"
-        case .failed: "未通过"
-        case .notVerified: "未核验"
-        case .notApplicable: model.localized("不适用", english: "Not applicable")
-        case .blocked: "阻塞"
-        case .inProgress: "校验中"
-        case .pending: "待校验"
-        }
-    }
-
-    private func acceptanceStatusIcon(_ status: AgentExecutionAcceptanceStatus) -> String {
-        switch status {
-        case .passed: "checkmark"
-        case .failed: "xmark"
-        case .notVerified: "questionmark"
-        case .notApplicable: "minus"
-        case .blocked: "hand.raised"
-        case .inProgress: "ellipsis"
-        case .pending: "circle"
-        }
-    }
-
-    private func acceptanceStatusColor(_ status: AgentExecutionAcceptanceStatus) -> Color {
-        switch status {
-        case .passed: .green
-        case .failed: .red
-        case .notVerified: .orange
-        case .notApplicable: .secondary
-        case .blocked: .orange
-        case .inProgress: AppPalette.ai
-        case .pending: .secondary
-        }
     }
 
     private var isActiveTask: Bool {

@@ -98,10 +98,10 @@ struct ProjectDeliveryCenter: View {
                                 if let todoID = item.todoID, let openTodo {
                                     Button("任务详情") { openTodo(todoID) }
                                 }
-                                if item.execution != .cancelled {
+                                if item.todoID == nil, item.execution != .cancelled {
                                     Button("变更要求") { edit(item, approve: false) }
                                 }
-                                if item.canApprove {
+                                if item.todoID == nil, item.canApprove {
                                     Button(item.stage == .review ? "重新验收" : "验收交付") { edit(item, approve: true) }
                                         .buttonStyle(.borderedProminent)
                                 }

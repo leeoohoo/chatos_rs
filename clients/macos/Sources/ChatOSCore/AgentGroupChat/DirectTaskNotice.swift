@@ -11,6 +11,8 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
     public let id: String
     public let graphID: String
     public let kind: Kind
+    public enum StateHint: Sendable { case retrying, userInput, review }
+    public let stateHint: StateHint?
     public let title: String
     public let text: String
     public let createdAtUnixMs: Int64
@@ -25,18 +27,21 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
               let match = key.wholeMatch(of: /^(agent-direct-graph-[0-9a-f]{64})-(progress-[0-9]+|(?:running|succeeded|failed|cancelled|blocked)-v[0-9]+)$/),
               let status = match.2.split(separator: "-").first,
               let kind = Kind(rawValue: String(status)) else { return nil }
-        let label: String = switch kind {
-        case .running: "开始执行"
-        case .progress: "进度"
-        case .succeeded: "已完成"
-        case .failed: "执行失败"
-        case .cancelled: "已取消"
-        case .blocked: "需要处理阻塞"
+        let labels: [(String, StateHint?)] = switch kind {
+        case .running: [("开始执行", nil), ("准备重试", .retrying)]
+        case .progress: [("进度", nil)]
+        case .succeeded: [("已完成", nil)]
+        case .failed: [("执行失败", nil)]
+        case .cancelled: [("已取消", nil)]
+        case .blocked: [("需要处理阻塞", nil), ("执行受阻", nil), ("等待回复", .userInput), ("需要复核", .review)]
         }
-        let suffix = " · \(label)**"
         let content = message.content
-        guard content.hasPrefix("**"), let marker = content.range(of: suffix),
+        guard content.hasPrefix("**"),
+              let (marker, hint) = labels.compactMap({ label, hint in
+                  content.range(of: " · \(label)**").map { ($0, hint) }
+              }).min(by: { $0.0.lowerBound < $1.0.lowerBound }),
               marker.lowerBound > content.index(content.startIndex, offsetBy: 2) else { return nil }
+        stateHint = hint
         let remainder = content[marker.upperBound...]
         guard remainder.isEmpty || remainder.hasPrefix("\n\n") else { return nil }
         let body = remainder.trimmingCharacters(in: .whitespacesAndNewlines)

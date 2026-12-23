@@ -32,6 +32,7 @@ extension NativeMCPTerminalStore {
             "completed": .bool(result == .exited),
             "timed_out": .bool(timedOut),
             "finished_by": .string(result == .exited ? "exit" : result.rawValue),
+            "success": process.exitCode.map { .bool($0 == 0) } ?? .null,
             "exit_code": process.exitCode.map { .number(Double($0)) } ?? .null,
             "timeout_ms": .number(Double(timeoutMilliseconds)),
             "waited_ms": .number(Double(waited)),

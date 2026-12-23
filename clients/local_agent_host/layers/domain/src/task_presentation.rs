@@ -25,17 +25,11 @@ impl<'a> TaskDependencies<'a> {
         let blocked: HashSet<_> = nodes
             .iter()
             .filter(|node| {
-                // macOS uses the linked Run's validated report for the delivery label.
                 linked_summary(node)
                     .and_then(|run| run.terminal_outcome.as_ref())
                     .and_then(|outcome| outcome.get("task_acceptance"))
-                    .is_some_and(|report| {
-                        report["result_status"]
-                            .as_str()
-                            .or_else(|| report["status"].as_str())
-                            == Some("blocked")
-                            && acceptance_status(report).is_some()
-                    })
+                    .and_then(reported_failure)
+                    == Some("result_blocked")
             })
             .map(|node| node.task.task_id.as_str())
             .collect();
@@ -329,7 +323,7 @@ fn presentation_status(
         Some(LocalAgentRunStatus::Succeeded) => {
             if let Some(status) = outcome
                 .and_then(|v| v.get("task_acceptance"))
-                .and_then(acceptance_status)
+                .and_then(reported_failure)
             {
                 return status.into();
             }
@@ -345,62 +339,19 @@ fn presentation_status(
     display_status(task)
 }
 
-pub(crate) fn acceptance_status(report: &Value) -> Option<&'static str> {
-    let result = match &report["result_status"] {
-        Value::Null => report["status"].as_str()?,
-        value => value.as_str()?,
-    };
-    if !matches!(
-        report["acceptance_without_criteria"],
-        Value::Null | Value::Bool(_)
-    ) {
-        return None;
-    }
-    if !matches!(result, "succeeded" | "failed" | "blocked")
-        || report["reason"].as_str()?.trim().is_empty()
+/// Only the Agent's explicit outcome can qualify a successful Run.
+/// Historical checklists are detail data, never a second decision.
+pub(crate) fn reported_failure(report: &Value) -> Option<&'static str> {
+    match report["result_status"]
+        .as_str()
+        .or_else(|| report["status"].as_str())
     {
-        return None;
-    }
-    let checks = match &report["acceptance_checks"] {
-        Value::Array(checks) => checks.as_slice(),
-        Value::Null => &[],
-        _ => return None,
-    };
-    let mut seen = vec![false; checks.len()];
-    for check in checks {
-        let index = usize::try_from(check["criterion_index"].as_u64()?).ok()?;
-        if *seen.get(index)?
-            || check["evidence"].as_str()?.trim().is_empty()
-            || !matches!(
-                check["status"].as_str()?,
-                "blocked" | "failed" | "passed" | "not_verified" | "not_applicable"
-            )
-        {
-            return None;
-        }
-        seen[index] = true;
-    }
-    if !checks.is_empty()
-        && checks
-            .iter()
-            .all(|check| check["status"] == "not_applicable")
-    {
-        return None;
-    }
-    let has = |status: &str| checks.iter().any(|check| check["status"] == status);
-    match result {
-        "blocked" => Some("result_blocked"),
-        _ if has("blocked") => Some("result_blocked"),
-        _ if has("failed") => Some("acceptance_failed"),
-        _ if has("not_verified") => Some("evidence_incomplete"),
-        "failed" => Some("acceptance_failed"),
-        _ if !checks.is_empty() => Some("acceptance_passed"),
+        Some("blocked") => Some("result_blocked"),
+        Some("failed") => Some("execution_failed"),
         _ => None,
     }
 }
 
-/// A review belongs to one execution version. A failed check cannot be
-/// turned into a successful delivery by a client with a stale projection.
 pub fn allows_delivery_review(
     status: LocalTaskStatus,
     outcome: Option<&Value>,
@@ -416,8 +367,7 @@ pub fn allows_delivery_review(
 fn delivery_blocker(outcome: Option<&Value>) -> Option<&'static str> {
     outcome
         .and_then(|v| v.get("task_acceptance"))
-        .and_then(acceptance_status)
-        .filter(|gate| matches!(*gate, "result_blocked" | "acceptance_failed"))
+        .and_then(reported_failure)
 }
 
 /// Use the same gate for the compact project list and the write transaction.

@@ -5,6 +5,13 @@ import Foundation
 import XCTest
 
 final class NativeLocalAgentTeamExecutorTests: XCTestCase {
+    func testPlainFinalReplyCompletesWithoutAnExtraToolCall() {
+        XCTAssertEqual(NativeLocalAgentTeamExecutor.finalReply(.object(["content": .string(" done ")])), "done")
+        XCTAssertNil(NativeLocalAgentTeamExecutor.finalReply(.object(["error": .string("cancelled")])))
+        XCTAssertNil(NativeLocalAgentTeamExecutor.finalReply(.object(["content": .string("  ")])))
+        XCTAssertNil(NativeLocalAgentTeamExecutor.finalReply(nil))
+    }
+
     func testConfigurationWaitsForStartupHandshake() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("native-team-configuration-tests-\(UUID().uuidString)")
@@ -23,52 +30,6 @@ final class NativeLocalAgentTeamExecutorTests: XCTestCase {
         let configuration = try await pending
         XCTAssertEqual(configuration.ownerUserID, "alice")
         XCTAssertEqual(configuration.models.keys.sorted(), ["model-1"])
-    }
-
-    func testHumanOnlyBlockDoesNotContinueHostRun() {
-        XCTAssertFalse(NativeLocalAgentTeamExecutor.shouldContinueAfterSuccessfulHostRun(
-            acceptanceChecks: [
-                .init(
-                    position: 1,
-                    criterion: "需要 Human 提供生产账号",
-                    status: .blocked,
-                    blockedReason: "只有 Human 可以提供账号。",
-                    requiresHuman: true
-                ),
-            ]
-        ))
-    }
-
-    func testHumanBlockDoesNotHideAnotherActionableAcceptanceCheck() {
-        XCTAssertTrue(NativeLocalAgentTeamExecutor.shouldContinueAfterSuccessfulHostRun(
-            acceptanceChecks: [
-                .init(
-                    position: 1,
-                    criterion: "需要 Human 提供生产账号",
-                    status: .blocked,
-                    blockedReason: "只有 Human 可以提供账号。",
-                    requiresHuman: true
-                ),
-                .init(
-                    position: 2,
-                    criterion: "完成本地回归测试",
-                    status: .notVerified
-                ),
-            ]
-        ))
-    }
-
-    func testPassedChecksDoNotCauseAnotherHostRun() {
-        XCTAssertFalse(NativeLocalAgentTeamExecutor.shouldContinueAfterSuccessfulHostRun(
-            acceptanceChecks: [
-                .init(
-                    position: 1,
-                    criterion: "完成本地回归测试",
-                    status: .passed,
-                    evidence: "测试全部通过。"
-                ),
-            ]
-        ))
     }
 
     func testTeamToolRouterRejectsOrdinaryTaskRun() async throws {

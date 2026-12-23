@@ -264,8 +264,6 @@ extension LocalAgentChatToolProvider {
         let objective: String
         let scope: String
         let expectedOutputs: [String]
-        let acceptanceCriteria: [String]
-        let acceptanceChecks: [TodoAcceptanceCheckResponse]
         let constraints: [String]
         let priority: Int
         let status: String
@@ -283,8 +281,6 @@ extension LocalAgentChatToolProvider {
             case assignedToCurrentAgent = "assigned_to_current_agent"
             case title, detail, objective, scope, constraints, priority, status
             case expectedOutputs = "expected_outputs"
-            case acceptanceCriteria = "acceptance_criteria"
-            case acceptanceChecks = "acceptance_checks"
             case blockedReason = "blocked_reason"
             case result
             case builtinCapabilities = "builtin_capabilities"
@@ -479,8 +475,6 @@ extension LocalAgentChatToolProvider {
         let objective: String
         let scope: String
         let expectedOutputs: [String]
-        let acceptanceCriteria: [String]
-        let acceptanceChecks: [TodoAcceptanceCheckResponse]
         let constraints: [String]
         let priority: Int
         let builtinCapabilities: [String]
@@ -493,41 +487,11 @@ extension LocalAgentChatToolProvider {
         enum CodingKeys: String, CodingKey {
             case title, detail, objective, scope, constraints, priority
             case expectedOutputs = "expected_outputs"
-            case acceptanceCriteria = "acceptance_criteria"
-            case acceptanceChecks = "acceptance_checks"
             case builtinCapabilities = "builtin_capabilities"
             case plugins, prerequisites
             case sourceMessages = "source_messages"
             case teamAssets = "team_assets"
             case progress
-        }
-    }
-
-    struct TodoAcceptanceCheckResponse: Encodable {
-        let criterionIndex: Int
-        let criterion: String
-        let status: String
-        let evidence: String
-        let blockedReason: String
-        let requiresHuman: Bool
-        let updatedAtUnixMs: Int64
-
-        init(check: LocalAgentTodoAcceptanceCheck) {
-            criterionIndex = check.position
-            criterion = check.criterion
-            status = check.status.rawValue
-            evidence = check.evidence
-            blockedReason = check.blockedReason
-            requiresHuman = check.requiresHuman
-            updatedAtUnixMs = check.updatedAtUnixMs
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case criterionIndex = "criterion_index"
-            case criterion, status, evidence
-            case blockedReason = "blocked_reason"
-            case requiresHuman = "requires_human"
-            case updatedAtUnixMs = "updated_at_unix_ms"
         }
     }
 

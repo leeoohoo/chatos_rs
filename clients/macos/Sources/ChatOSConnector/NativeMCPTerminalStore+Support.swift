@@ -27,6 +27,7 @@ extension NativeMCPTerminalStore {
             "output_preview": .string(output.text),
             "output_tail": .string(output.text),
             "output_tail_chars": .number(Double(output.characters)),
+            "success": process.exitCode.map { .bool($0 == 0) } ?? .null,
             "exit_code": process.exitCode.map { .number(Double($0)) } ?? .null,
         ])
     }

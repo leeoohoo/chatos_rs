@@ -139,7 +139,7 @@ extension LocalAgentChatToolProvider {
         let title = try Self.optionalString(arguments, key: "title")
         let detail = try Self.optionalString(arguments, key: "detail")
         let contractKeys = [
-            "objective", "scope", "expected_outputs", "acceptance_criteria", "constraints",
+            "objective", "scope", "expected_outputs", "constraints",
         ]
         let executionContract: LocalAgentTodoExecutionContract?
         if contractKeys.contains(where: { arguments[$0] != nil }) {
@@ -154,9 +154,6 @@ extension LocalAgentChatToolProvider {
                 expectedOutputs: arguments["expected_outputs"] == nil
                     ? current.expectedOutputs
                     : try Self.optionalStringArray(arguments, key: "expected_outputs"),
-                acceptanceCriteria: arguments["acceptance_criteria"] == nil
-                    ? current.acceptanceCriteria
-                    : try Self.optionalStringArray(arguments, key: "acceptance_criteria"),
                 constraints: arguments["constraints"] == nil
                     ? current.constraints
                     : try Self.optionalStringArray(arguments, key: "constraints")

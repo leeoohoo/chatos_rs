@@ -18,20 +18,12 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                 };
                 let heading = normalized(args.heading, 240, "heading")?;
                 let content = normalized(args.content, PROCESS_ENTRY_MAX_CHARS, "content")?;
-                let acceptance_checks =
-                    validate_process_acceptance_checks(&run.input, args.acceptance_checks)?;
-                if operation != "clear" && content.is_none() && acceptance_checks.is_empty() {
-                    return Err(
-                        "Task process content or acceptance_checks is required unless operation is clear"
-                            .to_string()
-                    );
-                }
                 json!({
                     "recorded": true,
                     "operation": operation,
                     "heading": heading,
                     "content_chars": content.as_deref().map(str::chars).map(Iterator::count).unwrap_or(0),
-                    "acceptance_checks": acceptance_checks
+                    "acceptance_checks": args.acceptance_checks
                 })
             }
             TASK_PROCESS_ALLOCATE_SERVICE_TOOL => {
@@ -105,15 +97,26 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                         })
                     }
                 };
+                // Preserve the report and evidence even if a model labels an internal
+                // problem as user-owned without identifying anything the user can supply.
+                let blocker = args.blocker.map(|mut blocker| {
+                    if blocker.classification == BlockerClassification::UserActionRequired
+                        && blocker
+                            .user_question
+                            .as_deref()
+                            .is_none_or(|q| q.trim().is_empty())
+                    {
+                        blocker.classification = BlockerClassification::ReplanRequired;
+                        blocker.user_question = None;
+                    }
+                    blocker
+                });
                 let reason = args.reason;
                 let result_status = match args.result_status {
                     ReportedResultStatus::Succeeded => "succeeded",
                     ReportedResultStatus::Failed => "failed",
                     ReportedResultStatus::Blocked => "blocked",
                 };
-                let checks = args.acceptance_checks.map(|checks| checks.into_iter().map(|check| json!({
-                    "criterion_index": check.criterion_index, "status": check.status, "evidence": check.evidence
-                })).collect::<Vec<_>>());
                 json!({
                     "reported": true,
                     "result_status": result_status,
@@ -121,11 +124,11 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                     // internal result, never the Host-owned execution status.
                     "status": result_status,
                     "reason": reason,
-                    "acceptance_checks": checks,
+                    "acceptance_checks": args.acceptance_checks,
                     "final_response_chars": args.final_response.as_ref().map(|text| text.chars().count()),
                     "final_response": args.final_response,
                     "verification_report": args.verification_report,
-                    "blocker": args.blocker,
+                    "blocker": blocker,
                     "acceptance_report_version": run.input.get("acceptance_report_version")
                 })
             }
@@ -151,62 +154,4 @@ fn normalized(
         ));
     }
     Ok(value)
-}
-
-fn validate_process_acceptance_checks(
-    input: &Value,
-    checks: Vec<ProcessAcceptanceCheck>,
-) -> Result<Vec<Value>, String> {
-    if checks.is_empty() {
-        return Ok(Vec::new());
-    }
-    let criteria_count = input
-        .get("acceptance_criteria")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .ok_or_else(|| "Task has no bound acceptance criteria".to_string())?;
-    let mut seen = BTreeSet::new();
-    let mut normalized_checks = Vec::with_capacity(checks.len());
-    for check in checks {
-        let index = usize::try_from(check.criterion_index)
-            .map_err(|_| "criterion_index is out of range (zero-based)".to_string())?;
-        if index >= criteria_count {
-            return Err("criterion_index is out of range (zero-based)".to_string());
-        }
-        if !seen.insert(index) {
-            return Err("acceptance_checks contains a duplicate criterion_index".to_string());
-        }
-        if !matches!(
-            check.status.as_str(),
-            "pending"
-                | "in_progress"
-                | "passed"
-                | "failed"
-                | "not_verified"
-                | "blocked"
-                | "not_applicable"
-        ) {
-            return Err(
-                "process acceptance status must be pending, in_progress, passed, failed, not_verified, blocked, or not_applicable"
-                    .to_string(),
-            );
-        }
-        let evidence = normalized(check.evidence, 2_000, "acceptance evidence")?;
-        if matches!(
-            check.status.as_str(),
-            "passed" | "failed" | "not_verified" | "blocked" | "not_applicable"
-        ) && evidence.is_none()
-        {
-            return Err(format!(
-                "acceptance check {index} requires concrete evidence for status {}",
-                check.status
-            ));
-        }
-        normalized_checks.push(json!({
-            "criterion_index": index,
-            "status": check.status,
-            "evidence": evidence,
-        }));
-    }
-    Ok(normalized_checks)
 }

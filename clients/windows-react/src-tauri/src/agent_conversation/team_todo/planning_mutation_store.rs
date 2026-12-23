@@ -249,9 +249,6 @@ impl AgentConversationStore {
         if let Some(value) = input.expected_outputs {
             contract.expected_outputs = value;
         }
-        if let Some(value) = input.acceptance_criteria {
-            contract.acceptance_criteria = value;
-        }
         if let Some(value) = input.constraints {
             contract.constraints = value;
         }

@@ -128,13 +128,10 @@ extension PostgresAgentGroupChatStore {
 
     private static func delivery(_ todo: LocalAgentTodo, project: String, name: String) throws -> ProjectDelivery {
         let stage: ProjectDelivery.Stage
-        let checks = todo.acceptanceChecks
         switch todo.status {
         case .cancelled: stage = .cancelled
-        case _ where checks.contains(where: { $0.requiresHuman && $0.status == .blocked }): stage = .decision
         case .blocked: stage = .blocked
-        case .completed:
-            stage = checks.contains(where: { $0.status == .failed || $0.status == .blocked }) ? .blocked : .ready
+        case .completed: stage = .ready
         default: stage = .working
         }
         let encoder = JSONEncoder()
@@ -143,18 +140,7 @@ extension PostgresAgentGroupChatStore {
         return .init(
             id: "todo:" + todo.id, title: todo.title, assignee: name,
             objective: todo.executionContract.objective, outputs: todo.executionContract.expectedOutputs,
-            criteria: todo.executionContract.acceptanceCriteria,
-            evidence: checks.map { check in
-                let label = switch check.status {
-                case .passed: "通过"
-                case .failed: "未通过"
-                case .blocked: "阻塞"
-                case .notApplicable: "不适用"
-                case .inProgress: "核验中"
-                default: "待核验"
-                }
-                return ["#\(check.position) \(label)", check.evidence, check.blockedReason].filter { !$0.isEmpty }.joined(separator: " · ")
-            },
+            criteria: [], evidence: [],
             result: todo.result, blocker: todo.blockedReason, updated: todo.updatedAtUnixMs,
             execution: stage, todoID: todo.id, roomID: todo.teamRoomID, version: digest,
             owner: todo.ownerUserID, project: project

@@ -15,7 +15,7 @@ struct NativeLocalAgentTeamExecutorOutcome: Sendable, Equatable {
   let detail: String?
 }
 /// Starts Agent-team Todo work on the same durable Rust Local Agent Host used by normal Tasks.
-/// Team boards, members, deliveries and acceptance gates remain native collaboration objects.
+/// Team boards, members, deliveries and progress remain native collaboration objects.
 public actor NativeLocalAgentTeamExecutor {
   struct Configuration: Sendable {
     let ownerUserID: String
@@ -93,7 +93,7 @@ public actor NativeLocalAgentTeamExecutor {
     }
 
     let conversationID = "agent-team-executor-\(delivery.id)"
-    var conversation = try await ensureConversation(
+    let conversation = try await ensureConversation(
       ownerUserID: room.ownerUserID,
       conversationID: conversationID,
       title: "\(room.draft.name) · \(todo.title)"
@@ -101,150 +101,130 @@ public actor NativeLocalAgentTeamExecutor {
     let baseRunID = "agent-team-run-\(groupRun.id.uuidString.lowercased())"
     // Reconcile the latest deterministic Host Run after an app restart instead of creating a
     // duplicate turn. A conversation with N turns resumes attempt N; a fresh one starts at 1.
-    var attempts = max(0, conversation.turns.count - 1)
-    while attempts < 8 {
-      try Task.checkCancellation()
-      let attempt = attempts + 1
-      let hostRunID = attempt == 1 ? baseRunID : "\(baseRunID)-\(attempt)"
-      let turnID = "agent-team-turn-\(groupRun.id.uuidString.lowercased())-\(attempt)"
-      let hostRun: LocalAgentRunRecord
-      if let existing = try await existingRun(
+    let attempt = max(1, conversation.turns.count)
+    try Task.checkCancellation()
+    let hostRunID = attempt == 1 ? baseRunID : "\(baseRunID)-\(attempt)"
+    let turnID = "agent-team-turn-\(groupRun.id.uuidString.lowercased())-\(attempt)"
+    let hostRun: LocalAgentRunRecord
+    if let existing = try await existingRun(
+      ownerUserID: room.ownerUserID,
+      runID: hostRunID
+    ) {
+      hostRun = try await resumeHostRunIfRequested(
         ownerUserID: room.ownerUserID,
-        runID: hostRunID
-      ) {
-        hostRun = try await resumeHostRunIfRequested(
-          ownerUserID: room.ownerUserID,
-          conversationID: conversationID,
-          run: existing,
-          resumeRequested: resumeRequested
-        )
-      } else {
-        let metadata = try messageMetadata(
-          profile: profile,
-          room: room,
-          member: member,
-          delivery: delivery,
-          todo: todo
-        )
-        let message = attempt == 1
-          ? Self.initialPrompt(todo: todo, groupRun: groupRun)
-          : Self.continuationPrompt
-        let mutation = try await conversations.startTurn(.init(
-          ownerUserID: room.ownerUserID,
-          conversationID: conversationID,
-          expectedConversationVersion: conversation.conversation.version,
-          conversationIfMissing: conversation.conversation.version == 1
-            && conversation.turns.isEmpty
-            ? .init(
-              title: "\(room.draft.name) · \(todo.title)"
-            )
-            : nil,
-          turnID: turnID,
-          messageID: "agent-team-message-\(groupRun.id.uuidString.lowercased())-\(attempt)",
-          runID: hostRunID,
-          message: message,
-          messageMetadata: metadata,
-          modelConfigRef: model.modelConfigRef,
-          modelConfigRevision: model.modelConfigRevision,
-          capabilityPolicyRevision: capability.capabilityPolicyRevision,
-          maxIterations: UInt32(min(10_000, max(2, groupRun.policy.maximumModelCalls)))
-        ))
-        await platformToolWorker?.wake()
-        hostRun = try await runtime.run(
-          ownerUserID: room.ownerUserID,
-          runID: mutation.turn.runID
-        )
-        conversation = try await conversations.context(
-          ownerUserID: room.ownerUserID,
-          conversationID: conversationID
-        )
-      }
-
-      let terminal: LocalAgentRunRecord
-      do {
-        terminal = try await waitForTerminal(
-          ownerUserID: room.ownerUserID,
-          run: hostRun
-        )
-      } catch is CancellationError {
-        let detail = try? await conversations.context(
-          ownerUserID: room.ownerUserID,
-          conversationID: conversationID
-        )
-        if let turn = detail?.turns.first(where: { $0.runID == hostRunID }) {
-          _ = try? await conversations.cancelTurn(
-            ownerUserID: room.ownerUserID,
-            conversationID: conversationID,
-            expectedConversationVersion: detail?.conversation.version ?? 0,
-            turnID: turn.turnID,
-            expectedRunVersion: nil,
-            reason: "Agent team delivery cancelled"
-          )
-        }
-        throw CancellationError()
-      }
-      let store = try await groupChatService.store()
-      let currentDelivery = try await store.delivery(
-        ownerUserID: room.ownerUserID,
-        deliveryID: delivery.id
+        conversationID: conversationID,
+        run: existing,
+        resumeRequested: resumeRequested
       )
-      let currentTodo = try await store.todoForDelivery(
-        ownerUserID: room.ownerUserID,
-        deliveryID: delivery.id
+    } else {
+      let metadata = try messageMetadata(
+        profile: profile,
+        room: room,
+        member: member,
+        delivery: delivery,
+        todo: todo
       )
-      if currentDelivery?.status == .completed || currentDelivery?.status == .cancelled {
-        let detail = Self.nonempty(currentTodo?.result)
-          ?? Self.nonempty(currentTodo?.blockedReason)
-          ?? Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
-        return .init(state: .completed, detail: detail)
-      }
-      switch terminal.status {
-      case "succeeded":
-        guard let currentTodo else {
-          return .init(state: .failed, detail: "Host Run 结束后无法重新读取绑定 Todo。")
-        }
-        if Self.shouldContinueAfterSuccessfulHostRun(
-          acceptanceChecks: currentTodo.acceptanceChecks
-        ) {
-          attempts = attempt
-          conversation = try await conversations.context(
-            ownerUserID: room.ownerUserID,
-            conversationID: conversationID
+      let message = Self.initialPrompt(todo: todo, groupRun: groupRun)
+      let mutation = try await conversations.startTurn(.init(
+        ownerUserID: room.ownerUserID,
+        conversationID: conversationID,
+        expectedConversationVersion: conversation.conversation.version,
+        conversationIfMissing: conversation.conversation.version == 1
+          && conversation.turns.isEmpty
+          ? .init(
+            title: "\(room.draft.name) · \(todo.title)"
           )
-          continue
-        }
-        return .init(
-          state: .failed,
-          detail: "Agent 已结束 Host Run，但没有通过 todo_complete 或 todo_block 结束绑定任务。"
-        )
-      case "needs_review":
-        return .init(
-          state: .needsReview,
-          detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
-            ?? "团队 Executor 的当前步骤已中断，需要确认后重试。"
-        )
-      case "waiting_user":
-        return .init(state: .waitingForUser, detail: "等待需求调研或方案决定。")
-      case "paused":
-        return .init(
-          state: .suspended,
-          detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
-            ?? "团队 Executor 已暂停，等待恢复或检查。"
-        )
-      case "cancelled":
-        return .init(state: .suspended, detail: "团队 Executor Host Run 已取消。")
-      default:
-        return .init(
-          state: .failed,
-          detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
-            ?? "团队 Executor Host Run 失败。"
-        )
-      }
+          : nil,
+        turnID: turnID,
+        messageID: "agent-team-message-\(groupRun.id.uuidString.lowercased())-\(attempt)",
+        runID: hostRunID,
+        message: message,
+        messageMetadata: metadata,
+        modelConfigRef: model.modelConfigRef,
+        modelConfigRevision: model.modelConfigRevision,
+        capabilityPolicyRevision: capability.capabilityPolicyRevision,
+        maxIterations: UInt32(min(10_000, max(2, groupRun.policy.maximumModelCalls)))
+      ))
+      await platformToolWorker?.wake()
+      hostRun = try await runtime.run(
+        ownerUserID: room.ownerUserID,
+        runID: mutation.turn.runID
+      )
     }
-    return .init(
-      state: .failed,
-      detail: "Agent 连续总结但仍有可执行验收项，已达到自动续跑上限。"
+
+    let terminal: LocalAgentRunRecord
+    do {
+      terminal = try await waitForTerminal(
+        ownerUserID: room.ownerUserID,
+        run: hostRun
+      )
+    } catch is CancellationError {
+      let detail = try? await conversations.context(
+        ownerUserID: room.ownerUserID,
+        conversationID: conversationID
+      )
+      if let turn = detail?.turns.first(where: { $0.runID == hostRunID }) {
+        _ = try? await conversations.cancelTurn(
+          ownerUserID: room.ownerUserID,
+          conversationID: conversationID,
+          expectedConversationVersion: detail?.conversation.version ?? 0,
+          turnID: turn.turnID,
+          expectedRunVersion: nil,
+          reason: "Agent team delivery cancelled"
+        )
+      }
+      throw CancellationError()
+    }
+    let store = try await groupChatService.store()
+    let currentDelivery = try await store.delivery(
+      ownerUserID: room.ownerUserID,
+      deliveryID: delivery.id
     )
+    let currentTodo = try await store.todoForDelivery(
+      ownerUserID: room.ownerUserID,
+      deliveryID: delivery.id
+    )
+    if currentDelivery?.status == .completed || currentDelivery?.status == .cancelled {
+      let detail = Self.nonempty(currentTodo?.result)
+        ?? Self.nonempty(currentTodo?.blockedReason)
+        ?? Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
+      return .init(state: .completed, detail: detail)
+    }
+    switch terminal.status {
+    case "succeeded":
+      // A successful final model reply is the assignee's result. The explicit
+      // completion, block and cancellation paths above always take precedence.
+      guard currentDelivery?.status == .running, currentTodo?.id == todo.id else {
+        throw AgentGroupChatError.conflict
+      }
+      let result = Self.finalReply(terminal.terminalOutcome)
+      let provider = try await LocalAgentRelayMCPServer(service: groupChatService)
+        .connect(context: groupRun.context)
+      try await provider.finishFinalReply(result ?? "")
+      return .init(state: .completed, detail: result)
+    case "needs_review":
+      return .init(
+        state: .needsReview,
+        detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
+          ?? "团队 Executor 的当前步骤已中断，需要确认后重试。"
+      )
+    case "waiting_user":
+      return .init(state: .waitingForUser, detail: "等待需求调研或方案决定。")
+    case "paused":
+      return .init(
+        state: .suspended,
+        detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
+          ?? "团队 Executor 已暂停，等待恢复或检查。"
+      )
+    case "cancelled":
+      return .init(state: .suspended, detail: "团队 Executor Host Run 已取消。")
+    default:
+      return .init(
+        state: .failed,
+        detail: Self.nonempty(terminal.terminalOutcome?.conversationDisplayText)
+          ?? "团队 Executor Host Run 失败。"
+      )
+    }
   }
 
   // shortcut: poll startup configuration for 60 seconds, replace when bootstrap exposes readiness events.
@@ -364,6 +344,14 @@ public actor NativeLocalAgentTeamExecutor {
     return run
   }
 
+  static func finalReply(_ outcome: LocalAgentJSONValue?) -> String? {
+    if case let .string(text)? = outcome { return nonempty(text) }
+    guard case let .object(fields)? = outcome,
+          case let .string(text)? = fields["content"],
+          fields["error"] == nil || fields["error"] == .null else { return nil }
+    return nonempty(text)
+  }
+
   private static func isTerminal(_ status: String) -> Bool {
     ["succeeded", "failed", "cancelled", "waiting_user", "paused", "needs_review"]
       .contains(status)
@@ -373,16 +361,6 @@ public actor NativeLocalAgentTeamExecutor {
     guard let value else { return nil }
     let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
     return normalized.isEmpty ? nil : normalized
-  }
-
-  /// A Human-only blocker is terminal for model work, but it never hides another independent
-  /// acceptance item that the Executor can still act on.
-  static func shouldContinueAfterSuccessfulHostRun(
-    acceptanceChecks: [LocalAgentTodoAcceptanceCheck]
-  ) -> Bool {
-    !AgentExecutionAcceptanceGate.actionableChecks(
-      acceptanceChecks.map(\.gateCheck)
-    ).isEmpty
   }
 
   private func messageMetadata(
@@ -467,11 +445,7 @@ public actor NativeLocalAgentTeamExecutor {
 
     \(todo.detail)
 
-    先调用 todo_get_context 读取完整事实、来源、进度和验收项。持续完成所有仍可执行的验收项，并逐项调用 todo_acceptance_update；只有全部通过才调用 todo_complete。确实只能由 Human 处理的单项标记 blocked + requires_human=true，但不得因此跳过其他独立项目。
+    用 todo_get_context 了解任务和已有进度。工具调用返回只代表收到了结果，结合命令退出码和实际产物判断。自行判断工作是否完成。最终答复会保存为任务结果，也可以用 todo_complete。确实无法继续时用 todo_block 说明原因。
     """ + suffix
   }
-
-  private static let continuationPrompt = """
-    你上一轮给出了总结，但绑定 Todo 仍未结束，并且仍有可执行验收项。重新调用 todo_get_context 读取最新状态，不要重复总结；继续完成所有未通过且不属于 Human-only blocked 的项目，逐项记录证据，满足门禁后再调用 todo_complete 或 todo_block。
-    """
 }

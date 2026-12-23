@@ -108,7 +108,7 @@ public extension ToolSkillCoverageCatalog {
                 .init(
                     id: ProductToolSkillBindingID.directProjectTask,
                     providerID: ProductToolProviderID.localAgentChat,
-                    toolNames: ["agent_project_start_task"],
+                    toolNames: ["agent_project_start_task", "agent_project_get_task", "agent_project_retry_task"],
                     routerSkillName: "chatos-async-task-orchestration",
                     specialistSkillName: "chatos-async-task-orchestration",
                     activationPolicy: .onDemand
@@ -179,7 +179,7 @@ public extension ToolSkillCoverageCatalog {
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
                         "todo_get_context", "todo_progress_append", "todo_read_progress",
-                        "todo_acceptance_update", "todo_complete", "todo_block",
+                        "todo_complete", "todo_block",
                     ],
                     routerSkillName: "chatos-todo-execution",
                     specialistSkillName: "chatos-todo-execution",

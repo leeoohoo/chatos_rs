@@ -126,13 +126,19 @@ struct AgentDirectTaskUpdatesView: View {
         case "retry_scheduled": return language.localized("准备重试", english: "Retry scheduled")
         default: break
         }
+        switch latest.stateHint {
+        case .retrying: return language.localized("准备重试", english: "Retry scheduled")
+        case .userInput: return language.localized("等你回复", english: "Waiting for you")
+        case .review: return language.localized("需要复核", english: "Needs review")
+        case nil: break
+        }
         return switch latest.kind {
         case .running: language.localized("已开始", english: "Started")
         case .progress: language.localized("任务进展", english: "Progress")
         case .succeeded: language.localized("已完成", english: "Completed")
         case .failed: language.localized("执行失败", english: "Failed")
         case .cancelled: language.localized("已取消", english: "Cancelled")
-        case .blocked: language.localized("需要处理", english: "Needs attention")
+        case .blocked: language.localized("执行受阻", english: "Blocked")
         }
     }
 

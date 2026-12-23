@@ -292,7 +292,10 @@ impl AgentConversationStore {
             if run_changed != 1 {
                 return Err(team_todo_conflict());
             }
-            reconcile_todo_from_delivery(&transaction, owner_user_id, update)?;
+            // A stale delivery must not finish a later attempt of the same Todo.
+            if changed == 1 {
+                reconcile_todo_from_delivery(&transaction, owner_user_id, update)?;
+            }
         }
         transaction.commit().map_err(|_| team_todo_store_error())
     }

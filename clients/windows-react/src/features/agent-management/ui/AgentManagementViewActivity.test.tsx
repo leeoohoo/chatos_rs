@@ -38,7 +38,7 @@ describe("AgentManagementView", () => {
       priority: 90, sortOrder: 0, status: "in_progress" as const, blockedReason: "", result: "",
       executionContract: {
         objective: "实现任务面板", scope: "Windows React", expectedOutputs: ["任务面板"],
-        acceptanceCriteria: ["展示最新记录"], constraints: [],
+        constraints: [],
       },
       executionPlan: {
         requiresExecution: true, builtinCapabilities: ["project_read" as const], plugins: [],
@@ -96,7 +96,7 @@ describe("AgentManagementView", () => {
       priority: 90, sortOrder: 0, status: "completed" as const, blockedReason: "", result: "方案已确认",
       executionContract: {
         objective: "完成团队需求调研", scope: "Windows React", expectedOutputs: ["需求方案"],
-        acceptanceCriteria: ["可返回原任务"], constraints: [],
+        constraints: [],
       },
       executionPlan: {
         requiresExecution: true,

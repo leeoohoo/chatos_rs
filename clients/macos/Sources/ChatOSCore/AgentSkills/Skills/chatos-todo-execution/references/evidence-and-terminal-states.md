@@ -8,7 +8,7 @@ Bad: append every internal thought, repeat unchanged status, or claim progress b
 
 ## Completion
 
-Check every expected output and acceptance criterion. Distinguish edits from verification, local verification from deployment, and proposal submission from Human approval.
+Check the result against the request. Distinguish edits from verification, local verification from deployment, and proposal submission from Human approval.
 
 Completion is scoped to the assigned Todo, not to every later project activity. When the assignee has produced an independently usable and verifiable output, finish the Todo and name any cross-role follow-up in the summary. A later review, playtest, deployment, approval, or coordination activity belongs in a successor Todo owned by the appropriate person; its existence does not make the finished Todo blocked.
 

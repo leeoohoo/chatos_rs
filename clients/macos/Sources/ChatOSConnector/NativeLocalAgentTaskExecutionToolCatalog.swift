@@ -63,7 +63,6 @@ extension NativeLocalAgentPlatformToolCatalog {
   static let teamExecutorToolNames: Set<String> = [
     LocalAgentChatToolProvider.todoGetContextToolName,
     LocalAgentChatToolProvider.todoProgressAppendToolName,
-    LocalAgentChatToolProvider.todoAcceptanceUpdateToolName,
     LocalAgentChatToolProvider.todoCompleteToolName,
     LocalAgentChatToolProvider.todoBlockToolName,
     LocalAgentChatToolProvider.teamAssetListToolName,

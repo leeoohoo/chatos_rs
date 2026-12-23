@@ -318,6 +318,8 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var status: Status = .ready
     public var result: String?
     public var completionResult: String?
+    /// Opt in for work whose final assistant response is itself the deliverable.
+    public var acceptsFinalReply: Bool?
     public var stopReason: String?
     public var contextFailure: ContextFailure?
     public var waitingForUser: Bool?

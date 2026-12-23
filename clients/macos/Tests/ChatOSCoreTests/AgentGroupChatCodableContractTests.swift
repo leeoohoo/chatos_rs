@@ -215,7 +215,6 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
                 objective: "Implement contract",
                 scope: "Core only",
                 expectedOutputs: ["Tests"],
-                acceptanceCriteria: ["Round-trip passes"],
                 constraints: ["No behavior changes"]
             ),
             executionPlan: .init(
@@ -225,26 +224,26 @@ final class AgentGroupChatCodableContractTests: XCTestCase {
                 selectionRevision: "revision-1",
                 selectedAtUnixMs: 90
             ),
-            acceptanceChecks: [.init(
-                position: 1,
-                criterion: "Round-trip passes",
-                status: .passed,
-                evidence: "Round-trip test passed",
-                updatedAtUnixMs: 200
-            )],
             createdAtUnixMs: 100,
             updatedAtUnixMs: 200
         )
         try assertRoundTrip(todo, expectedKeys: [
             "id", "ownerUserID", "agentID", "teamRoomID", "sourceRoomID", "sourceMessageID",
             "title", "detail", "priority", "sortOrder", "status", "blockedReason", "result",
-            "executionContract", "executionPlan", "acceptanceChecks",
+            "executionContract", "executionPlan",
             "createdAtUnixMs", "updatedAtUnixMs",
         ])
         let todoObject = try encodedObject(todo)
+        var legacy = todoObject
+        legacy["acceptanceChecks"] = [["status": "blocked", "requiresHuman": true]]
+        var oldContract = try XCTUnwrap(legacy["executionContract"] as? [String: Any])
+        oldContract["acceptanceCriteria"] = ["legacy"]
+        legacy["executionContract"] = oldContract
+        let oldData = try JSONSerialization.data(withJSONObject: legacy)
+        XCTAssertEqual(try JSONDecoder().decode(LocalAgentTodo.self, from: oldData), todo)
         XCTAssertEqual(
             Set(try XCTUnwrap(todoObject["executionContract"] as? [String: Any]).keys),
-            ["objective", "scope", "expectedOutputs", "acceptanceCriteria", "constraints"]
+            ["objective", "scope", "expectedOutputs", "constraints"]
         )
         XCTAssertEqual(
             Set(try XCTUnwrap(todoObject["executionPlan"] as? [String: Any]).keys),

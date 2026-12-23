@@ -447,27 +447,8 @@ fn ready_todo_uses_an_independent_executor_lane_and_blocks_on_host_failure() {
     assert!(store
         .list_project_team_todo_progress("bob", &team.id, &second.id, 100)
         .is_err());
-    assert!(store
-        .finish_todo_execution(
-            "alice",
-            "run-executor-2",
-            true,
-            "已完成并核验。",
-            &[],
-            false,
-            109,
-        )
-        .is_err());
     let (_, completion) = store
-        .finish_todo_execution(
-            "alice",
-            "run-executor-2",
-            true,
-            "已完成并核验。",
-            &[],
-            true,
-            109,
-        )
+        .finish_todo_execution("alice", "run-executor-2", true, "已完成并核验。", &[], 109)
         .unwrap();
     assert_eq!(completion["todo_status"], "completed");
     store
@@ -481,7 +462,7 @@ fn ready_todo_uses_an_independent_executor_lane_and_blocks_on_host_failure() {
                 status: LocalConversationTurnStatus::Succeeded,
                 created_at_unix_ms: 107,
                 updated_at_unix_ms: 110,
-                project_write_evidence_verified: true,
+                final_reply: String::new(),
             }],
         )
         .unwrap();

@@ -86,7 +86,6 @@ pub(super) fn todo_planning_response(
         "objective": todo.execution_contract.objective,
         "scope": todo.execution_contract.scope,
         "expected_outputs": todo.execution_contract.expected_outputs,
-        "acceptance_criteria": todo.execution_contract.acceptance_criteria,
         "constraints": todo.execution_contract.constraints,
         "priority": todo.priority,
         "status": todo.status,

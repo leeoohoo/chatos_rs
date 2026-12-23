@@ -43,7 +43,7 @@ fn matches_swift_across_pages_preserving_inspections_and_pending_calls() {
 }
 
 #[test]
-fn only_a_valid_terminal_report_overrides_latest_progress_by_index() {
+fn historical_checks_are_displayed_without_requiring_evidence() {
     let mut outcome = json!({"task_acceptance":{
         "result_status":"failed","reason":"Unable to build",
         "acceptance_checks":[{"criterion_index":0,"status":"failed","evidence":"Missing module"}]
@@ -54,7 +54,7 @@ fn only_a_valid_terminal_report_overrides_latest_progress_by_index() {
     assert_eq!(result.acceptance.checks[0].evidence, "Missing module");
     assert_eq!(result.acceptance.checks[2].status, "in_progress");
     outcome["task_acceptance"]["acceptance_checks"][0]["evidence"] = json!(" ");
-    assert_eq!(project(Some(&outcome)), project(None));
+    assert_eq!(project(Some(&outcome)).acceptance.checks[0].status, "failed");
 }
 
 #[test]

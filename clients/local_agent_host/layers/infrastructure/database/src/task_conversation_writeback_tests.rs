@@ -129,7 +129,7 @@ fn completed_callback_keeps_the_artifact_link_in_the_original_report() {
 }
 
 #[test]
-fn failed_task_display_distinguishes_execution_from_unverified_acceptance() {
+fn legacy_checks_cannot_reclassify_a_reported_failure() {
     let unverified = json!({"task_acceptance": {"status": "failed", "reason": "Download not checked", "acceptance_checks": [
         {"criterion_index": 0, "status": "passed", "evidence": "Created draft"},
         {"criterion_index": 1, "status": "not_verified", "evidence": "Download not checked"}
@@ -139,11 +139,11 @@ fn failed_task_display_distinguishes_execution_from_unverified_acceptance() {
     ]}});
     assert_eq!(
         super::task_display_status("failed", Some("succeeded"), Some(&unverified)),
-        "evidence_incomplete"
+        "execution_failed"
     );
     assert_eq!(
         super::task_display_status("failed", Some("succeeded"), Some(&rejected)),
-        "acceptance_failed"
+        "execution_failed"
     );
     assert_eq!(
         super::task_display_status("failed", Some("failed"), Some(&unverified)),
@@ -159,11 +159,11 @@ fn failed_task_display_distinguishes_execution_from_unverified_acceptance() {
     );
     assert_eq!(
         super::task_display_status("succeeded", Some("succeeded"), Some(&unverified)),
-        "evidence_incomplete"
+        "execution_failed"
     );
     assert_eq!(
         super::task_display_status("succeeded", Some("succeeded"), Some(&rejected)),
-        "acceptance_failed"
+        "execution_failed"
     );
     let content = super::callback_content_with_status(
         "Research",
@@ -174,45 +174,20 @@ fn failed_task_display_distinguishes_execution_from_unverified_acceptance() {
         "evidence_incomplete",
     );
     assert!(content.starts_with("I completed part of this, but couldn't verify everything yet."));
-    let summary = super::graph_summary_text(
-        LocalTaskGraphStatus::Failed,
-        &[
-            json!({"title":"Research", "status":"failed", "display_status":"evidence_incomplete", "summary":"Publication date not verified"}),
-        ],
-        true,
-    );
-    assert!(
-        summary.starts_with("The work has partial results; some items still need verification.")
-    );
-    assert!(summary.contains("Research [partially complete; not fully verified]"));
-    let completed_summary = super::graph_summary_text(
-        LocalTaskGraphStatus::Succeeded,
-        &[
-            json!({"title":"Acceptance", "status":"succeeded", "display_status":"acceptance_failed", "summary":"Export did not land on disk"}),
-        ],
-        false,
-    );
-    assert!(completed_summary.starts_with("全部任务均已执行完成，但验收发现了未满足的要求。"));
-    assert!(completed_summary.contains("Acceptance [未通过验收]"));
 }
 
 #[test]
-fn completed_task_acceptance_display_preserves_result_and_check_precedence() {
+fn completed_task_display_uses_only_the_explicit_result() {
     for (result_status, checks, expected) in [
         ("blocked", vec!["failed", "not_verified"], "result_blocked"),
+        ("failed", vec!["passed", "not_verified"], "execution_failed"),
+        ("failed", vec![], "execution_failed"),
         (
-            "failed",
-            vec!["passed", "not_verified"],
-            "evidence_incomplete",
+            "succeeded",
+            vec!["failed", "blocked", "not_verified"],
+            "completed",
         ),
-        (
-            "failed",
-            vec!["not_verified", "failed"],
-            "acceptance_failed",
-        ),
-        ("failed", vec!["passed"], "acceptance_failed"),
-        ("failed", vec![], "acceptance_failed"),
-        ("succeeded", vec!["passed"], "completed"),
+        ("succeeded", vec![], "completed"),
     ] {
         let outcome = json!({"task_acceptance": {
             "result_status": result_status,

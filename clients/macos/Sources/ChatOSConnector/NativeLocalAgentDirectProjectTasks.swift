@@ -125,15 +125,15 @@ extension PostgresAgentGroupChatStore {
 }
 
 /// The team-chat database keeps the durable source and delivery intent. The Host keeps the Task,
-/// execution state, locks and acceptance. The stable graph and publication IDs bridge the stores.
+/// execution state, locks and outcomes. The stable graph and publication IDs bridge the stores.
 public actor NativeLocalAgentDirectProjectTasks {
     private static let logger = Logger(subsystem: "com.chatos.swift-client", category: "DirectProjectTasks")
-    private let client: NativeLocalAgentTaskClient
+    let client: NativeLocalAgentTaskClient
     private let controls: NativeLocalAgentControlPlaneClient
     private let conversations: NativeLocalAgentProjectConversationService
-    private let projectService: NativeLocalProjectsService
-    private let groupChat: NativeAgentGroupChatService
-    private let wakeWorker: @Sendable () async -> Void
+    let projectService: NativeLocalProjectsService
+    let groupChat: NativeAgentGroupChatService
+    let wakeWorker: @Sendable () async -> Void
     private struct DrainRequest {
         var includeFinished = false
         var startedRunIDs: Set<String> = []
@@ -257,8 +257,6 @@ public actor NativeLocalAgentDirectProjectTasks {
             "agent_direct_message_id": .string(trigger.id),
             "agent_id": .string(context.agentID),
             "acceptance_report_version": .number(1),
-            "acceptance_criteria": .array([]),
-            "acceptance_criteria_grounded": .bool(true),
             "tool_options": toolOptions,
         ]
         if let project {
@@ -375,7 +373,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         return .cancelled
     }
 
-    private func ensureGraph(
+    func ensureGraph(
         _ request: LocalAgentDirectTaskRequest, createIfMissing: Bool = true
     ) async throws -> LocalAgentTaskGraph {
         let owner = request.source.ownerUserID
@@ -399,9 +397,17 @@ public actor NativeLocalAgentDirectProjectTasks {
                 graph = existing
             }
         }
-        guard graph.ownerUserID == owner, graph.graphID == request.graphID,
+        try validate(graph, for: request)
+        return graph
+    }
+
+    func validate(_ graph: LocalAgentTaskGraph, for request: LocalAgentDirectTaskRequest) throws {
+        guard graph.ownerUserID == request.source.ownerUserID, graph.graphID == request.graphID,
+              graph.tasks.count == 1, graph.tasks[0].ownerUserID == graph.ownerUserID,
+              graph.tasks[0].graphID == graph.graphID,
               graph.sourceEntityType == "agent_direct_message", graph.sourceEntityID == request.source.triggerMessageID,
-              graph.tasks.count == 1, case let .object(input) = graph.tasks[0].input,
+              case let .object(input) = graph.tasks[0].input, let original = request.input,
+              original.allSatisfy({ input[$0.key] == $0.value }),
               request.matchesSelection, input["project_id"] == request.project.map({ .string($0.id) }),
               input["source_conversation_id"] == request.input?["source_conversation_id"],
               graph.tasks[0].taskID == request.taskID,
@@ -410,7 +416,6 @@ public actor NativeLocalAgentDirectProjectTasks {
               input["agent_id"] == .string(request.source.agentID) else {
             throw NativeLocalAgentHostError.invalidResponse
         }
-        return graph
     }
 
     public func drain(
@@ -491,6 +496,12 @@ public actor NativeLocalAgentDirectProjectTasks {
         if finished && alreadyPublished { return }
 
         if !finished {
+            if task.status == "ready", !alreadyPublished, case let .object(input) = task.input,
+               case let .array(instructions)? = input["retry_instructions"], !instructions.isEmpty {
+                try await publish(
+                    request, status: "running-v\(task.version)", content: "**\(task.title) · 准备重试**", store: store
+                )
+            }
             if task.status == "running" && !alreadyPublished {
                 try await publish(
                     request, status: "running-v\(task.version)", content: "**\(task.title) · 开始执行**", store: store
@@ -520,21 +531,45 @@ public actor NativeLocalAgentDirectProjectTasks {
         let run: LocalAgentRunRecord?
         if let runID = task.terminalRunID {
             run = try await client.run(ownerUserID: owner, runID: runID)
-            guard run?.ownerEntityType == "task", run?.ownerEntityID == task.taskID else {
+            guard run?.ownerUserID == owner, run?.ownerEntityType == "task", run?.ownerEntityID == task.taskID else {
                 throw NativeLocalAgentHostError.invalidResponse
             }
             try await publishProgress(request, task: task, runID: runID, after: publication.progressCursor, store: store)
         } else {
             run = nil
         }
+        let issue = DirectTaskIssue(run: run)
+        if !publication.finished, let run, let instruction = issue.recoveryInstruction(for: task, run: run),
+           try await canResume(request, store: store),
+           try await client.runs(ownerUserID: owner, taskID: task.taskID, limit: 2).map(\.runID) == [run.runID] {
+            // A lost reply is reconciled on the next drain. Never publish the stale block
+            // after a concurrent retry has advanced the Host version.
+            do {
+                _ = try await retry(request, task: task, instruction: instruction, store: store)
+                pendingDrains[owner, default: .init()].merge(.init())
+                return
+            } catch NativeLocalAgentHostError.hostError(_, _, false) {
+                // A permanent rejection must not leave the original outcome invisible.
+                let current = try await ensureGraph(request, createIfMissing: false)
+                guard current.tasks[0].version == task.version else { return }
+            }
+        }
         let label: String = switch task.status {
         case "succeeded": "已完成"
         case "failed": "执行失败"
         case "cancelled": "已取消"
-        default: "需要处理阻塞"
+        default: issue.label
         }
         let detail = run?.terminalOutcome?.conversationDisplayText
-        let finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
+        var finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
+        if task.status == "blocked" || task.status == "failed" {
+            if let question = issue.question, finalText?.contains(question) != true {
+                finalText = [finalText, question].compactMap { $0 }.joined(separator: "\n\n")
+            } else if issue.isInternal, let evidence = issue.evidence {
+                // Do not forward a request to run commands on behalf of the Agent.
+                finalText = evidence
+            }
+        }
         let content = ["**\(task.title) · \(label)**", finalText].compactMap { $0 }.joined(separator: "\n\n")
         try await publish(request, status: "\(task.status)-v\(task.version)", content: content, store: store)
         try await store.recordDirectTaskPublication(

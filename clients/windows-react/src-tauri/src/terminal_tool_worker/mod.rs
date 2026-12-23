@@ -103,14 +103,6 @@ impl TerminalToolWorker {
         self.edits.release_run(run_id);
     }
 
-    pub(crate) fn project_write_completion_verified(
-        &self,
-        owner_user_id: &str,
-        run_id: &str,
-    ) -> bool {
-        self.edits.completion_verified(owner_user_id, run_id)
-    }
-
     pub async fn reset(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.wake.notify_waiters();

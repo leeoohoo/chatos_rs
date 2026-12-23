@@ -5,30 +5,26 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn acceptance_priority_matches_macos() {
-    for (result, checks, expected) in [
-        ("failed", vec!["not_verified"], "evidence_incomplete"),
-        (
-            "failed",
-            vec!["not_verified", "failed"],
-            "acceptance_failed",
-        ),
-        ("failed", vec!["failed", "blocked"], "result_blocked"),
-        ("succeeded", vec!["passed"], "acceptance_passed"),
+fn checklist_entries_never_override_the_reported_outcome() {
+    for (result, expected) in [
+        ("failed", Some("execution_failed")),
+        ("blocked", Some("result_blocked")),
+        ("succeeded", None),
     ] {
-        let checks: Vec<_> = checks.into_iter().enumerate().map(|(index, status)| {
-            json!({"criterion_index":index, "status":status, "evidence":"checked"})
-        }).collect();
-        assert_eq!(
-            acceptance_status(&json!({"result_status":result, "reason":"reviewed",
-            "acceptance_checks":checks})),
-            Some(expected)
-        );
+        for status in [
+            "passed",
+            "failed",
+            "blocked",
+            "not_verified",
+            "not_applicable",
+        ] {
+            assert_eq!(
+                reported_failure(&json!({"result_status":result,
+                "acceptance_checks":[{"status":status}]})),
+                expected
+            );
+        }
     }
-    assert_eq!(
-        acceptance_status(&json!({"result_status":"succeeded", "reason":"done"})),
-        None
-    );
 }
 
 fn task(status: LocalTaskStatus, followup_review_state: &str) -> LocalTaskRecord {
@@ -164,7 +160,7 @@ fn invalid_evidence_cannot_override_execution_status() {
     ] {
         let mut bad = report.clone();
         bad["acceptance_checks"][0][key] = invalid;
-        assert_eq!(acceptance_status(&bad), None);
+        assert_eq!(reported_failure(&bad), Some("execution_failed"));
     }
     report["acceptance_checks"][0]["status"] = json!("not_verified");
     let outcome = json!({"task_acceptance":report});
@@ -184,7 +180,7 @@ fn invalid_evidence_cannot_override_execution_status() {
             Some(LocalAgentRunStatus::Succeeded),
             Some(&outcome)
         ),
-        "evidence_incomplete"
+        "execution_failed"
     );
 }
 
@@ -330,16 +326,16 @@ fn review_error_uses_latest_concrete_failure_for_the_selected_run() {
 }
 
 #[test]
-fn review_checks_execution_and_the_terminal_report() {
+fn legacy_blocked_check_cannot_veto_success() {
     let report = serde_json::json!({"task_acceptance":{
         "result_status":"succeeded","reason":"exported",
         "acceptance_checks":[{"criterion_index":0,"status":"blocked","evidence":"unavailable"}]
     }});
     assert_eq!(
         delivery_status("succeeded", &serde_json::Value::Null, false, Some(&report)),
-        "result_blocked"
+        "succeeded"
     );
-    assert!(!allows_delivery_review(
+    assert!(allows_delivery_review(
         LocalTaskStatus::Succeeded,
         Some(&report),
         false,

@@ -59,8 +59,8 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
     func testAllChatToolsHaveCentralSkillCoverage() {
         let report = LocalAgentChatToolProvider.skillCoverageReport()
 
-        XCTAssertEqual(report.totalTools, 36)
-        XCTAssertEqual(report.coveredTools, 36)
+        XCTAssertEqual(report.totalTools, 35)
+        XCTAssertEqual(report.coveredTools, 35)
         XCTAssertTrue(report.isComplete)
         XCTAssertTrue(report.issues.isEmpty)
     }

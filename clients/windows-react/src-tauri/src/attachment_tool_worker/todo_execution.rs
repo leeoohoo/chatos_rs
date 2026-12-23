@@ -58,7 +58,13 @@ pub(super) async fn execute_todo_execution_tool(
             .map_err(|_| "The Todo progress task exited unexpectedly.".to_owned())??
         }
         "todo_complete" => {
-            let summary = required_bounded_string(arguments, "summary", 16_000)?;
+            let summary: String = arguments
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(16_000)
+                .collect();
             let asset_update_suggestions = arguments
                 .get("asset_update_suggestions")
                 .map(|value| {
@@ -67,9 +73,6 @@ pub(super) async fn execute_todo_execution_tool(
                 })
                 .transpose()?
                 .unwrap_or_default();
-            let verified = app
-                .state::<TerminalToolWorker>()
-                .project_write_completion_verified(owner_user_id, &run.run_id);
             tauri::async_runtime::spawn_blocking(move || {
                 store.finish_todo_execution(
                     &owner,
@@ -77,7 +80,6 @@ pub(super) async fn execute_todo_execution_tool(
                     true,
                     &summary,
                     &asset_update_suggestions,
-                    verified,
                     now,
                 )
             })
@@ -87,7 +89,7 @@ pub(super) async fn execute_todo_execution_tool(
         "todo_block" => {
             let reason = required_bounded_string(arguments, "reason", 8_000)?;
             tauri::async_runtime::spawn_blocking(move || {
-                store.finish_todo_execution(&owner, &run_id, false, &reason, &[], false, now)
+                store.finish_todo_execution(&owner, &run_id, false, &reason, &[], now)
             })
             .await
             .map_err(|_| "The Todo blocking task exited unexpectedly.".to_owned())??

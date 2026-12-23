@@ -506,7 +506,7 @@ final class NativeLocalAgentPlatformToolCatalogTests: XCTestCase {
             $0.bindingID == ProductToolSkillBindingID.todoExecution
         })
         XCTAssertEqual(todoExecution.activationPolicy, .runBound)
-        XCTAssertTrue(todoExecution.toolNames.contains("todo_acceptance_update"))
+        XCTAssertFalse(todoExecution.toolNames.contains("todo_acceptance_update"))
         let teamKnowledge = try XCTUnwrap(bindings.first {
             $0.bindingID == ProductToolSkillBindingID.teamKnowledge
         })

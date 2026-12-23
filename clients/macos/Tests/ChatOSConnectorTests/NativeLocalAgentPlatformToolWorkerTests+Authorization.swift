@@ -62,7 +62,7 @@ extension NativeLocalAgentPlatformToolWorkerTests {
                 "local_attachment_read",
                 "capability_search", "capability_describe", "agent_skill_activate",
                 "agent_skill_read_resource", "capability_invoke",
-                "todo_get_context", "todo_progress_append", "todo_acceptance_update",
+                "todo_get_context", "todo_progress_append",
                 "todo_complete", "todo_block", "team_asset_list", "team_asset_get",
                 "requirement_survey_create", "requirement_plan_save",
             ])
@@ -71,7 +71,7 @@ extension NativeLocalAgentPlatformToolWorkerTests {
             NativeLocalAgentPlatformToolCatalog.approvalExemptToolNames,
             [
                 "open_edit_session", "stage_edit_batch", "abort_edit_session",
-                "todo_progress_append", "todo_acceptance_update", "todo_complete", "todo_block",
+                "todo_progress_append", "todo_complete", "todo_block",
                 "capability_invoke",
                 "plugin_installer_install_npm", "plugin_installer_install_source",
                 "plugin_installer_install_marketplace",

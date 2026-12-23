@@ -44,7 +44,6 @@ pub(super) fn validate_execution_contract(
     validate_text(&contract.objective, 8_000, false).map_err(|_| team_todo_store_error())?;
     validate_text(&contract.scope, 16_000, true).map_err(|_| team_todo_store_error())?;
     validate_contract_list(&contract.expected_outputs, false)?;
-    validate_contract_list(&contract.acceptance_criteria, false)?;
     validate_contract_list(&contract.constraints, true)
 }
 
@@ -150,7 +149,6 @@ pub(super) fn normalized_contract(
         objective: String::new(),
         scope: String::new(),
         expected_outputs: Vec::new(),
-        acceptance_criteria: Vec::new(),
         constraints: Vec::new(),
     });
     if contract.objective.is_empty() {
@@ -161,9 +159,6 @@ pub(super) fn normalized_contract(
     }
     if contract.expected_outputs.is_empty() {
         contract.expected_outputs = vec![title.to_owned()];
-    }
-    if contract.acceptance_criteria.is_empty() {
-        contract.acceptance_criteria = vec!["完成任务目标并输出可核验的结果总结。".into()];
     }
     contract
 }

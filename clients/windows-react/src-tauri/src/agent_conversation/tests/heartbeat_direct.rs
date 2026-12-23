@@ -304,7 +304,7 @@ fn agent_direct_messages_create_two_member_rooms_and_routable_deliveries() {
                 status: LocalConversationTurnStatus::Succeeded,
                 created_at_unix_ms: 10,
                 updated_at_unix_ms: 15,
-                project_write_evidence_verified: false,
+                final_reply: String::new(),
             }],
         )
         .unwrap();

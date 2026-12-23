@@ -29,7 +29,9 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
     private var concurrentClaimCount = 0
     private var staggeredClaimAvailable = false
 
-    init(mode: Mode) {
+    private let toolName: String
+    init(mode: Mode, toolName: String = "write_local_state") {
+        self.toolName = toolName
         self.mode = mode
     }
 
@@ -238,7 +240,7 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
             "run_id": "run-\(index)",
             "batch_id": "batch-\(index)",
             "call_id": "call-\(index)",
-            "tool_name": "write_local_state",
+            "tool_name": toolName,
             "execution_route": "platform",
             "arguments": [:],
             "side_effecting": true,

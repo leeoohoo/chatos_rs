@@ -61,7 +61,7 @@ pub(crate) fn todo_planning_write_tool_schemas() -> Vec<Value> {
         json!({
             "type": "function",
             "name": "todo_add",
-            "description": "仅供项目经理在当前共享团队任务板创建 Todo。必须先调用 todo_execution_options，并明确目标、范围、交付物、验收条件、负责人、前置任务和可信执行能力。来源消息由客户端绑定为当前 Run 的触发消息，真实 ID 不会暴露。",
+            "description": "仅供项目经理在当前共享团队任务板创建 Todo。必须先调用 todo_execution_options，并明确目标、范围、交付物、负责人、前置任务和可信执行能力。来源消息由客户端绑定为当前 Run 的触发消息，真实 ID 不会暴露。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -70,7 +70,6 @@ pub(crate) fn todo_planning_write_tool_schemas() -> Vec<Value> {
                     "objective": {"type": "string", "minLength": 1, "maxLength": 8000},
                     "scope": {"type": "string", "minLength": 1, "maxLength": 16000},
                     "expected_outputs": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4000}, "minItems": 1, "maxItems": 64, "uniqueItems": true},
-                    "acceptance_criteria": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4000}, "minItems": 1, "maxItems": 64, "uniqueItems": true},
                     "constraints": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4000}, "maxItems": 64, "uniqueItems": true},
                     "priority": {"type": "integer", "minimum": 0, "maximum": 100, "default": 50},
                     "team_ref": {"type": "string", "minLength": 1, "maxLength": 600},
@@ -92,7 +91,7 @@ pub(crate) fn todo_planning_write_tool_schemas() -> Vec<Value> {
                         "maxItems": 32
                     }
                 },
-                "required": ["title", "objective", "scope", "expected_outputs", "acceptance_criteria", "team_ref", "assignee_ref", "requires_execution", "builtin_capabilities"],
+                "required": ["title", "objective", "scope", "expected_outputs", "team_ref", "assignee_ref", "requires_execution", "builtin_capabilities"],
                 "additionalProperties": false
             }
         }),
@@ -109,7 +108,6 @@ pub(crate) fn todo_planning_write_tool_schemas() -> Vec<Value> {
                     "objective": {"type": "string", "minLength": 1, "maxLength": 8000},
                     "scope": {"type": "string", "minLength": 1, "maxLength": 16000},
                     "expected_outputs": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4000}, "minItems": 1, "maxItems": 64, "uniqueItems": true},
-                    "acceptance_criteria": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4000}, "minItems": 1, "maxItems": 64, "uniqueItems": true},
                     "constraints": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4000}, "maxItems": 64, "uniqueItems": true},
                     "priority": {"type": "integer", "minimum": 0, "maximum": 100},
                     "status": {"type": "string", "enum": ["pending", "cancelled"]},
@@ -165,11 +163,11 @@ pub(crate) fn todo_execution_tool_schemas() -> Vec<Value> {
         json!({
             "type": "function",
             "name": "todo_complete",
-            "description": "仅用于 Todo 执行线程：保存当前负责人可核验的完成总结并结束任务。project_write 任务必须先完成事务提交和提交后读取。",
+            "description": "仅用于 Todo 执行线程：结束任务，可附上结果摘要。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "summary": {"type": "string", "minLength": 1, "maxLength": 16000},
+                    "summary": {"type": "string"},
                     "asset_update_suggestions": {
                         "type": "array",
                         "maxItems": 8,
@@ -186,7 +184,6 @@ pub(crate) fn todo_execution_tool_schemas() -> Vec<Value> {
                         }
                     }
                 },
-                "required": ["summary"],
                 "additionalProperties": false
             }
         }),

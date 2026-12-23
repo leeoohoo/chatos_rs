@@ -62,14 +62,14 @@ struct ProjectDockerTests {
         }
     }
 
-    @Test
-    func pipelinePreservesEarlierFailure() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func pipelinePreservesEarlierFailure(readOnly: Bool, scoped: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let result = try await NativeMCPTerminalStore().execute(
             command: "(echo matched; exit 17) | grep matched", cwd: root, projectRoot: root,
-            background: false, readOnlyProject: true, restrictToWorkspace: true
+            background: false, readOnlyProject: readOnly, restrictToWorkspace: scoped
         )
         guard case let .object(fields) = result else {
             Issue.record("Missing terminal response")

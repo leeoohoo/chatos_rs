@@ -171,7 +171,7 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
 
     run.checkpoint = json!({"response":{"response_output_items":invocations.iter()
         .map(|invocation| json!({
-            "type":"function_call","name":"todo_acceptance_update","call_id":invocation["call_id"]
+            "type":"function_call","name":"todo_progress_append","call_id":invocation["call_id"]
         })).collect::<Vec<_>>()}});
     run.terminal_outcome = Some(json!({
         "reason_code":"step_requires_review",
@@ -207,7 +207,7 @@ async fn resumed_recovered_batch_preserves_synced_memory_slots_and_guidance() {
     ).bind(&run.run_id).execute(&mut *connection).await.expect("failed turn");
     for invocation in &invocations {
         sqlx::query(
-            "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,status,result_json,version,created_at_unix_ms,updated_at_unix_ms) VALUES($1,$2,'batch-1',$3,'todo_acceptance_update','{}',TRUE,'succeeded',$4,1,1,1)",
+            "INSERT INTO local_agent_tool_invocations(invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,status,result_json,version,created_at_unix_ms,updated_at_unix_ms) VALUES($1,$2,'batch-1',$3,'todo_progress_append','{}',TRUE,'succeeded',$4,1,1,1)",
         )
         .bind(invocation["invocation_id"].as_str())
         .bind(&run.run_id)

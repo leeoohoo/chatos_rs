@@ -90,7 +90,7 @@ fn running_team_todo_cancel_is_journaled_before_atomic_host_reconciliation() {
                 status: LocalConversationTurnStatus::Cancelled,
                 created_at_unix_ms: 102,
                 updated_at_unix_ms: 104,
-                project_write_evidence_verified: false,
+                final_reply: String::new(),
             }],
         )
         .unwrap();
@@ -240,4 +240,67 @@ fn interrupted_team_todo_retry_is_journaled_and_reopens_only_after_host_acceptan
         )
         .unwrap();
     assert_eq!(journal, ("completed".into(), "continuation_ready".into()));
+}
+
+#[test]
+fn successful_team_run_saves_its_reply_without_a_completion_tool() {
+    let (_directory, store) = store();
+    insert_agent(&store, "alice", "agent-1", "active");
+    let team = store
+        .create_project_team("alice", "project-1", "Alpha 团队", "交付 Alpha")
+        .unwrap();
+    store
+        .invite_agent_to_project_team("alice", &team.id, "agent-1")
+        .unwrap();
+    let todo = store
+        .create_project_team_todo(
+            "alice",
+            &team.id,
+            "agent-1",
+            "日常任务",
+            "独立执行",
+            80,
+            &[],
+            None,
+            100,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .enqueue_ready_project_team_todos("alice", &team.id, 101)
+            .unwrap(),
+        1
+    );
+    let pending = store
+        .next_project_team_delivery("alice", &team.id)
+        .unwrap()
+        .unwrap();
+    store
+        .claim_project_team_delivery("alice", &pending, "turn-complete", "run-complete", 102)
+        .unwrap();
+    let update = team_todo::TeamRunReconciliation {
+        delivery_id: pending.delivery_id,
+        turn_id: "turn-complete".into(),
+        run_id: "run-complete".into(),
+        status: LocalConversationTurnStatus::Succeeded,
+        created_at_unix_ms: 102,
+        updated_at_unix_ms: 104,
+        final_reply: "已汇总项目情况。".to_owned(),
+    };
+    for _ in 0..2 {
+        store
+            .reconcile_project_team_runs("alice", &team.id, std::slice::from_ref(&update))
+            .unwrap();
+    }
+    let saved = store
+        .list_project_team_todos("alice", &team.id, true)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == todo.id)
+        .unwrap();
+    assert_eq!(saved.status, "completed");
+    assert_eq!(
+        serde_json::to_value(saved).unwrap()["result"],
+        "已汇总项目情况。"
+    );
 }

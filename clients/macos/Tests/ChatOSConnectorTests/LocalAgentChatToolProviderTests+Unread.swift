@@ -384,7 +384,6 @@ extension LocalAgentChatToolProviderTests {
             "objective": "修复客户端登录流程中的错误并验证恢复连接。",
             "scope": "仅修改当前项目中的登录与网关连接实现。",
             "expected_outputs": ["代码修复", "自动化测试结果"],
-            "acceptance_criteria": ["重新登录后网关保持已连接"],
             "constraints": ["不得泄露内部 ID"],
             "priority": 90,
             "team_ref": teamRef,
@@ -421,7 +420,6 @@ extension LocalAgentChatToolProviderTests {
             "修复客户端登录流程中的错误并验证恢复连接。"
         )
         XCTAssertEqual(todos.first?.executionContract.expectedOutputs, ["代码修复", "自动化测试结果"])
-        XCTAssertEqual(todos.first?.executionContract.acceptanceCriteria, ["重新登录后网关保持已连接"])
         XCTAssertEqual(
             todos.first?.executionPlan.builtinCapabilities,
             [.projectRead, .projectWrite, .terminal]

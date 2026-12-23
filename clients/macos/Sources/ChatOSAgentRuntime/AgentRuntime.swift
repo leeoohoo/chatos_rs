@@ -378,7 +378,9 @@ public struct AgentRuntime: Sendable {
                 accumulatedUsage.add(response.usage)
                 state.usage = accumulatedUsage
                 state.messages.append(response)
-                if response.toolCalls.isEmpty {
+                if response.toolCalls.isEmpty, state.acceptsFinalReply == true {
+                    state.completionResult = response.content
+                } else if response.toolCalls.isEmpty {
                     let specificReminder = try await incompletionReminder()?
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     state.messages.append(.init(

@@ -464,7 +464,6 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         let completedRun = try XCTUnwrap(completedRunValue)
         XCTAssertEqual(completedRun.id, failedRun.id)
         XCTAssertEqual(completedRun.checkpoint.status, .completed)
-        XCTAssertEqual(completedRun.checkpoint.modelCalls, 3)
         let completedDelivery = try await store.delivery(
             ownerUserID: "alice",
             deliveryID: firstPending.id
@@ -477,6 +476,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
             todoID: todo.id
         )
         XCTAssertEqual(completedTodo?.status, .completed)
+        XCTAssertEqual(completedTodo?.result, "恢复原 Run 后完成。")
     }
 
 }

@@ -219,13 +219,6 @@ extension PostgresAgentGroupChatStore {
                 sortOrder: nextOrder,
                 executionContract: executionContract,
                 executionPlan: draft.executionPlan,
-                acceptanceChecks: executionContract.acceptanceCriteria.enumerated().map {
-                    LocalAgentTodoAcceptanceCheck(
-                        position: $0.offset + 1,
-                        criterion: $0.element,
-                        updatedAtUnixMs: nowUnixMs
-                    )
-                },
                 createdAtUnixMs: nowUnixMs,
                 updatedAtUnixMs: nowUnixMs
             )
@@ -236,8 +229,8 @@ extension PostgresAgentGroupChatStore {
                     owner_user_id, id, agent_id, team_room_id, source_room_id, source_message_id,
                     request_key, title, detail, priority, sort_order, status,
                     blocked_reason, result, created_at_unix_ms, updated_at_unix_ms,
-                    execution_plan_json, execution_contract_json, acceptance_checks_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?, ?, ?)
+                    execution_plan_json, execution_contract_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?, ?)
                 """,
                 [
                     .text(ownerUserID), .text(todo.id), .text(agentID),
@@ -249,7 +242,6 @@ extension PostgresAgentGroupChatStore {
                     .integer(nowUnixMs), .integer(nowUnixMs),
                     .text(try encodeJSON(draft.executionPlan)),
                     .text(try encodeJSON(executionContract)),
-                    .text(try encodeJSON(todo.acceptanceChecks)),
                 ]
             )
             var sources = draft.additionalSources
@@ -364,35 +356,7 @@ extension PostgresAgentGroupChatStore {
             let reset = reopened || requirementsChanged
             let blockedReason = update.blockedReason ?? (status == .pending ? "" : existing.blockedReason)
             let result = reset ? "" : (update.result ?? existing.result)
-            let acceptanceChecks: [LocalAgentTodoAcceptanceCheck]
-            if !reset {
-                if existing.status == .blocked, status == .pending {
-                    // Reopening explicitly asks the executor to reassess the old blocks.
-                    // Otherwise a passed independent check can immediately finish the
-                    // new attempt against stale Human blocks before they are revisited.
-                    acceptanceChecks = existing.acceptanceChecks.map { check in
-                        guard check.status == .blocked else { return check }
-                        return LocalAgentTodoAcceptanceCheck(
-                            position: check.position,
-                            criterion: check.criterion,
-                            status: .pending,
-                            evidence: check.evidence,
-                            updatedAtUnixMs: nowUnixMs
-                        )
-                    }
-                } else {
-                    acceptanceChecks = existing.acceptanceChecks
-                }
-            } else {
-                try archiveTodoAttempt(existing, nowUnixMs: nowUnixMs)
-                acceptanceChecks = executionContract.acceptanceCriteria.enumerated().map {
-                    LocalAgentTodoAcceptanceCheck(
-                        position: $0.offset + 1,
-                        criterion: $0.element,
-                        updatedAtUnixMs: nowUnixMs
-                    )
-                }
-            }
+            if reset { try archiveTodoAttempt(existing, nowUnixMs: nowUnixMs) }
             if existing.status == .blocked,
                status == .pending,
                !allowsInterruptedReviewRetry {
@@ -420,7 +384,6 @@ extension PostgresAgentGroupChatStore {
                 result: result,
                 executionContract: executionContract,
                 executionPlan: existing.executionPlan,
-                acceptanceChecks: acceptanceChecks,
                 createdAtUnixMs: existing.createdAtUnixMs,
                 updatedAtUnixMs: max(nowUnixMs, existing.createdAtUnixMs)
             )
@@ -446,7 +409,7 @@ extension PostgresAgentGroupChatStore {
                 """
                 UPDATE local_agent_todos
                 SET title = ?, detail = ?, priority = ?, status = ?, blocked_reason = ?,
-                    result = ?, execution_contract_json = ?, acceptance_checks_json = ?,
+                    result = ?, execution_contract_json = ?,
                     updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND agent_id = ? AND id = ? AND status = ?
                 """,
@@ -454,7 +417,7 @@ extension PostgresAgentGroupChatStore {
                     .text(title), .text(detail), .integer(Int64(priority)),
                     .text(status.rawValue), .text(blockedReason), .text(result),
                     .text(try encodeJSON(executionContract)),
-                    .text(try encodeJSON(acceptanceChecks)), .integer(revised.updatedAtUnixMs),
+                    .integer(revised.updatedAtUnixMs),
                     .text(ownerUserID), .text(agentID),
                     .text(todoID), .text(existing.status.rawValue),
                 ]
@@ -480,83 +443,6 @@ extension PostgresAgentGroupChatStore {
                 )
             }
             return revised
-        }
-    }
-
-    public func updateAgentTodoAcceptanceCheck(
-        ownerUserID: String,
-        agentID: String,
-        todoID: String,
-        position: Int,
-        status: LocalAgentTodoAcceptanceStatus,
-        evidence: String,
-        blockedReason: String,
-        requiresHuman: Bool,
-        nowUnixMs: Int64
-    ) throws -> LocalAgentTodo {
-        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
-        try AgentGroupChatValidation.identifier(agentID, field: "agentID")
-        try AgentGroupChatValidation.identifier(todoID, field: "todoID")
-        guard position > 0, nowUnixMs >= 0,
-              !requiresHuman || status == .blocked else {
-            throw AgentGroupChatError.invalidField("todoAcceptanceCheck")
-        }
-        return try transaction {
-            guard let existing = try readTodo(
-                ownerUserID: ownerUserID,
-                agentID: agentID,
-                todoID: todoID
-            ), existing.status == .inProgress,
-            existing.acceptanceChecks.indices.contains(position - 1) else {
-                throw AgentGroupChatError.conflict
-            }
-            var checks = existing.acceptanceChecks
-            let current = checks[position - 1]
-            let revisedCheck = LocalAgentTodoAcceptanceCheck(
-                position: current.position,
-                criterion: current.criterion,
-                status: status,
-                evidence: evidence,
-                blockedReason: blockedReason,
-                requiresHuman: requiresHuman,
-                updatedAtUnixMs: nowUnixMs
-            )
-            try revisedCheck.validate()
-            checks[position - 1] = revisedCheck
-            try execute(
-                """
-                UPDATE local_agent_todos
-                SET acceptance_checks_json = ?, updated_at_unix_ms = ?
-                WHERE owner_user_id = ? AND agent_id = ? AND id = ? AND status = 'in_progress'
-                """,
-                [
-                    .text(try encodeJSON(checks)), .integer(nowUnixMs),
-                    .text(ownerUserID), .text(agentID), .text(todoID),
-                ]
-            )
-            guard database.changes == 1 else {
-                throw AgentGroupChatError.conflict
-            }
-            return LocalAgentTodo(
-                id: existing.id,
-                ownerUserID: existing.ownerUserID,
-                agentID: existing.agentID,
-                teamRoomID: existing.teamRoomID,
-                sourceRoomID: existing.sourceRoomID,
-                sourceMessageID: existing.sourceMessageID,
-                title: existing.title,
-                detail: existing.detail,
-                priority: existing.priority,
-                sortOrder: existing.sortOrder,
-                status: existing.status,
-                blockedReason: existing.blockedReason,
-                result: existing.result,
-                executionContract: existing.executionContract,
-                executionPlan: existing.executionPlan,
-                acceptanceChecks: checks,
-                createdAtUnixMs: existing.createdAtUnixMs,
-                updatedAtUnixMs: nowUnixMs
-            )
         }
     }
 
@@ -673,7 +559,6 @@ extension LocalAgentTodo {
             objective: contract.objective == self.title ? title : contract.objective,
             scope: contract.scope == self.detail ? detail : contract.scope,
             expectedOutputs: contract.expectedOutputs == [self.title] ? [title] : contract.expectedOutputs,
-            acceptanceCriteria: contract.acceptanceCriteria,
             constraints: contract.constraints
         )
     }

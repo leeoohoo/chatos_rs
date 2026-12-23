@@ -5,7 +5,6 @@ export const agentTeamTodoExecutionContractSchema = z
     objective: z.string().trim().min(1).max(8_000),
     scope: z.string().max(16_000),
     expectedOutputs: z.array(z.string().trim().min(1).max(4_000)).min(1).max(64),
-    acceptanceCriteria: z.array(z.string().trim().min(1).max(4_000)).min(1).max(64),
     constraints: z.array(z.string().trim().min(1).max(4_000)).max(64),
   })
   .strict();

@@ -37,13 +37,13 @@ extension PostgresAgentGroupChatStore {
     // receipt, originating human message and current room membership.
     func activeDirectTaskProfile(_ request: LocalAgentDirectTaskRequest) throws -> LocalAgentProfile? {
         let source = request.source
-        guard request.matchesSelection, request.project == nil, source.lane == .manager else { return nil }
+        guard request.matchesSelection, source.lane == .manager else { return nil }
         do {
             let profile = try activeDirectProfile(owner: source.ownerUserID, room: source.roomID, agent: source.agentID)
             guard let trigger = try message(ownerUserID: source.ownerUserID, roomID: source.roomID,
                                             messageID: source.triggerMessageID),
                   trigger.senderKind == .human, trigger.senderID == source.ownerUserID,
-                  trigger.selectedProjects == [], request.input?["source_user_message"] == .string(trigger.content)
+                  trigger.selectedProjects == source.selectedProjects, request.input?["source_user_message"] == .string(trigger.content)
             else { return nil }
             return profile
         } catch AgentGroupChatError.permissionDenied, AgentGroupChatError.notFound {
@@ -57,7 +57,7 @@ extension PostgresAgentGroupChatStore {
               case let .object(input) = run.input, input["project_id"] == nil,
               let request = try directTaskRequest(
                 ownerUserID: run.ownerUserID, graphID: "agent-direct-graph-" + run.ownerEntityID.dropFirst(prefix.count)
-              ), request.source.ownerUserID == run.ownerUserID, request.taskID == run.ownerEntityID,
+              ), request.project == nil, request.source.ownerUserID == run.ownerUserID, request.taskID == run.ownerEntityID,
               binding == .directRoom(request.source.roomID),
               input["agent_direct_room_id"] == .string(request.source.roomID),
               input["agent_direct_message_id"] == .string(request.source.triggerMessageID),

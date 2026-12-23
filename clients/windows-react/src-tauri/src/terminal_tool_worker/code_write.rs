@@ -65,12 +65,6 @@ pub(super) struct CodeWriteStore {
 struct StoreState {
     sessions: HashMap<String, EditSession>,
     session_by_scope: HashMap<EditScope, String>,
-    evidence_by_scope: HashMap<EditScope, ProjectWriteEvidence>,
-}
-
-struct ProjectWriteEvidence {
-    readback_after_commit: bool,
-    recorded_at: Instant,
 }
 
 #[derive(Clone)]
@@ -196,25 +190,6 @@ impl CodeWriteStore {
         let mut state = self.lock();
         state.sessions.clear();
         state.session_by_scope.clear();
-        state.evidence_by_scope.clear();
-    }
-
-    pub(super) fn record_project_read(&self, scope: &EditScope) {
-        let mut state = self.lock();
-        state.prune_expired();
-        if let Some(evidence) = state.evidence_by_scope.get_mut(scope) {
-            evidence.readback_after_commit = true;
-        }
-    }
-
-    pub(super) fn completion_verified(&self, owner_user_id: &str, run_id: &str) -> bool {
-        let mut state = self.lock();
-        state.prune_expired();
-        state.evidence_by_scope.iter().any(|(scope, evidence)| {
-            scope.owner_user_id == owner_user_id
-                && scope.run_id == run_id
-                && evidence.readback_after_commit
-        })
     }
 
     fn lock(&self) -> MutexGuard<'_, StoreState> {
@@ -356,13 +331,6 @@ impl StoreState {
         }
         validate_current_baselines(&changed, &session.project_root)?;
         if changed.is_empty() {
-            self.evidence_by_scope.insert(
-                session.scope.clone(),
-                ProjectWriteEvidence {
-                    readback_after_commit: false,
-                    recorded_at: Instant::now(),
-                },
-            );
             self.remove_session(session_id);
             return Ok(json!({
                 "outcome": "already_applied",
@@ -376,13 +344,6 @@ impl StoreState {
             }));
         }
         apply_transaction(&changed, &session.project_root)?;
-        self.evidence_by_scope.insert(
-            session.scope.clone(),
-            ProjectWriteEvidence {
-                readback_after_commit: false,
-                recorded_at: Instant::now(),
-            },
-        );
         self.remove_session(session_id);
         Ok(json!({
             "outcome": "applied",
@@ -441,8 +402,6 @@ impl StoreState {
         for id in expired {
             self.remove_session(&id);
         }
-        self.evidence_by_scope
-            .retain(|_, evidence| evidence.recorded_at.elapsed() < EDIT_SESSION_TTL);
     }
 
     fn remove_session(&mut self, session_id: &str) {

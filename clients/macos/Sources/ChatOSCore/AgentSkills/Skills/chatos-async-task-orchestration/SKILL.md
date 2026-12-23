@@ -19,7 +19,7 @@ The same preservation rule applies when the user explicitly names an installed P
 
 An attachment alone does not require a Task. Use `read_image` for visual observations in Main Chat or a Task. Use `local_attachment_read` with `delivery=content` to read text, or `delivery=workspace` when a Task needs the file in its workspace. A checksum or returned path is not proof that the content was seen.
 
-In an Agent private chat with only the task submission tool, use its current schema and supported capabilities. The app binds the scope from the current message. Omit the project slot without a selection. Keep explicit source and destination paths and user constraints in the objective. Check the receipt before reporting submission. Progress and results return to the same conversation.
+In an Agent private chat, use the available private task tools. Query the original task for live status, version and evidence. When the user asks to resume or supplies missing information, retry the same task with that version and a revised approach. Do not duplicate active work or replay uncertain side effects. The app binds the scope from the current message. Omit the project slot without a selection. Keep explicit source and destination paths and user constraints in the objective. Check the receipt before reporting submission. Progress and results return to the same conversation.
 
 ## Choose the work shape
 

@@ -8,23 +8,20 @@ use chatos_local_agent_protocol::{
 };
 
 #[test]
-fn definitions_preserve_tool_names_and_expose_structured_acceptance() {
+fn definitions_preserve_tool_names_without_requiring_checklists() {
     let tools = task_process_model_tools();
     assert_eq!(tools[0]["name"], TASK_PROCESS_ALLOCATE_SERVICE_TOOL);
     assert_eq!(tools[1]["name"], TASK_PROCESS_RECORD_TOOL);
     assert_eq!(tools[2]["name"], TASK_OUTCOME_REPORT_TOOL);
-    assert_eq!(
-        tools[2]["parameters"]["properties"]["acceptance_checks"]["maxItems"],
-        50
-    );
+    for tool in &tools[1..] {
+        assert!(tool["parameters"]["properties"]
+            .get("acceptance_checks")
+            .is_none());
+    }
+    assert_eq!(tools[2]["parameters"]["required"], json!(["result_status"]));
     assert!(tools[2]["parameters"]["properties"]["final_response"]
         .get("maxLength")
         .is_none());
-    assert_eq!(
-        tools[2]["parameters"]["properties"]["verification_report"]["properties"]["checks"]
-            ["maxItems"],
-        50
-    );
     assert!(
         tools[2]["parameters"]["properties"]["blocker"]["properties"]
             .get("affected_task_ids")
@@ -333,7 +330,7 @@ async fn truncated_git_history_does_not_override_the_agent_outcome() {
 }
 
 #[tokio::test]
-async fn process_updates_validate_and_return_live_acceptance_checks() {
+async fn legacy_progress_is_preserved_without_grading_checks() {
     let executor = LocalTaskProcessToolExecutor::new(
         runtime_with_input(
             "task_execution",
@@ -369,14 +366,22 @@ async fn process_updates_validate_and_return_live_acceptance_checks() {
     assert_eq!(output["acceptance_checks"][1]["status"], "in_progress");
     assert_eq!(output["acceptance_checks"][2]["status"], "not_applicable");
 
-    let error = executor
-        .execute_tool(&invocation(
+    for (tool, input) in [
+        (
             TASK_PROCESS_RECORD_TOOL,
-            json!({"acceptance_checks":[{"criterion_index":1,"status":"failed"}]}),
-        ))
-        .await
-        .expect_err("failed progress requires evidence");
-    assert!(error.contains("requires concrete evidence"));
+            json!({"acceptance_checks":[{"criterion_index":10,"status":"failed"}]}),
+        ),
+        (
+            TASK_OUTCOME_REPORT_TOOL,
+            json!({"result_status":"succeeded","final_response":"Done"}),
+        ),
+    ] {
+        let outcome = executor
+            .execute_tool(&invocation(tool, input))
+            .await
+            .unwrap();
+        assert!(matches!(outcome, LocalAgentToolOutcome::Succeeded { .. }));
+    }
 
     let outcome = executor
         .execute_tool(&invocation(
@@ -636,5 +641,42 @@ async fn planning_task_can_report_a_concrete_external_user_action() {
     else {
         panic!("expected the concrete external blocker to be accepted")
     };
+    assert_eq!(output["blocker"]["classification"], "user_action_required");
     assert_eq!(output["result_status"], "blocked");
+}
+
+#[tokio::test]
+async fn missing_user_input_is_replanned_without_overriding_side_effect_review() {
+    let executor = LocalTaskProcessToolExecutor::new(
+        runtime_with_run("task_execution", "task").await,
+        "user-1",
+    )
+    .unwrap();
+    for (classification, question, expected) in [
+        ("user_action_required", None, "replan_required"),
+        ("user_action_required", Some("  "), "replan_required"),
+        (
+            "unknown_side_effects_needs_review",
+            None,
+            "unknown_side_effects_needs_review",
+        ),
+    ] {
+        let LocalAgentToolOutcome::Succeeded { output } = executor
+            .execute_tool(&invocation(
+                TASK_OUTCOME_REPORT_TOOL,
+                json!({
+                    "result_status":"blocked", "reason":"tool unavailable",
+                    "blocker":{"classification":classification, "evidence":"no response",
+                               "next_method":"inspect state", "user_question":question}
+                }),
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected the report to be recorded")
+        };
+        assert_eq!(output["blocker"]["classification"], expected);
+        assert_eq!(output["blocker"]["next_method"], "inspect state");
+        assert_eq!(output["blocker"]["evidence"], "no response");
+    }
 }

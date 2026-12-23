@@ -131,12 +131,6 @@ async fn execute_checked(
         .map_err(|_| ExecutionError::pre_effect("The requested Git change is unavailable."));
     }
     if project_read {
-        let scope = EditScope {
-            owner_user_id: owner_user_id.to_owned(),
-            workspace_scope_id: context.workspace_scope_id.clone(),
-            conversation_id: context.conversation_id.clone(),
-            run_id: invocation.run_id.clone(),
-        };
         let root = context.execution_root;
         let tool_name = invocation.tool_name.clone();
         let arguments = arguments.clone();
@@ -145,7 +139,6 @@ async fn execute_checked(
         })
         .await
         .map_err(|_| ExecutionError::pre_effect("The project read task exited unexpectedly."))??;
-        edits.record_project_read(&scope);
         return Ok(output);
     }
     if project_write {

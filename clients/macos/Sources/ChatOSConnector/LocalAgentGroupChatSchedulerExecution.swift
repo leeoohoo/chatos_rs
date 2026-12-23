@@ -471,6 +471,7 @@ extension LocalAgentGroupChatScheduler {
             policy: policy,
             thinkingLevel: profile.draft.thinkingLevel
         )
+        checkpoint.acceptsFinalReply = context.lane == .executor ? true : nil
         var finalCheckpoint = try await runtime.executeRun(
             checkpoint: checkpoint,
             scope: scope,
@@ -516,48 +517,26 @@ extension LocalAgentGroupChatScheduler {
                       ) else { return nil }
                 return response.content
             },
-            incompletionReminder: {
-                guard context.lane == .executor,
-                      let currentTodo = try await store.runningTodoForDelivery(
-                        ownerUserID: ownerUserID,
-                        deliveryID: delivery.id,
-                        agentID: context.agentID,
-                        roomID: context.roomID
-                      ) else { return nil }
-                let actionablePositions = Set(
-                    AgentExecutionAcceptanceGate.actionableChecks(
-                        currentTodo.acceptanceChecks.map(\.gateCheck)
-                    ).map(\.criterionIndex)
-                )
-                let remaining = currentTodo.acceptanceChecks.filter {
-                    actionablePositions.contains($0.position - 1)
-                }
-                guard !remaining.isEmpty else { return nil }
-                return """
-                你刚才给出了总结，但当前 Todo 仍有以下可继续处理的验收项：\(Self.acceptanceReminder(remaining))。
-                不要结束或重复总结。继续完成这些项目，并对每一项调用 todo_acceptance_update 记录状态与证据；只有全部通过才能调用 todo_complete。确实需要 Human 的单项可标记 blocked + requires_human=true，但仍要继续其他独立项目。
-                """
-            },
+            incompletionReminder: { nil },
             contextProvider: memoryProvider,
             record: { saved, event in
                 try await session.record(checkpoint: saved, event: event)
             }
         )
 
-        let currentDelivery = try await store.delivery(
+        var currentDelivery = try await store.delivery(
             ownerUserID: ownerUserID,
             deliveryID: delivery.id
         )
-        let executorWasCancelled = context.lane == .executor
-            && currentDelivery?.status == .cancelled
-        if finalCheckpoint.status == .completed,
-           currentDelivery?.status != .completed,
-           !executorWasCancelled {
+        if context.lane == .executor, currentDelivery?.status == .running,
+           finalCheckpoint.status == .completed {
+            try await chatProvider.finishFinalReply(finalCheckpoint.result ?? "")
+            currentDelivery = try await store.delivery(ownerUserID: ownerUserID, deliveryID: delivery.id)
+        }
+        if context.lane != .executor, finalCheckpoint.status == .completed,
+           currentDelivery?.status != .completed {
             finalCheckpoint.status = .failed
-            finalCheckpoint.stopReason = switch delivery.triggerKind {
-            case .todo: "Agent 未通过本地 Relay MCP 更新 Todo 状态并完成本轮执行。"
-            default: "Agent 未通过本地 Relay MCP 的 agent_cycle_complete 完成本轮通讯处理。"
-            }
+            finalCheckpoint.stopReason = "Agent 未通过本地 Relay MCP 的 agent_cycle_complete 完成本轮通讯处理。"
         }
         if finalCheckpoint.status == .needsReview, currentDelivery?.status == .running,
            let storedRun = try await store.run(ownerUserID: ownerUserID, deliveryID: delivery.id),
@@ -627,11 +606,6 @@ extension LocalAgentGroupChatScheduler {
                 detail: detail
             )
         }
-    }
-
-    static func acceptanceReminder(_ checks: [LocalAgentTodoAcceptanceCheck]) -> String {
-        checks.map { "#\($0.position) [\($0.status.rawValue)] \($0.criterion)" }
-            .joined(separator: "；")
     }
 
     static func jsonString(_ value: String) -> String {

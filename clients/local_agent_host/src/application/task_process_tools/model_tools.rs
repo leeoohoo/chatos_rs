@@ -21,7 +21,7 @@ pub fn task_process_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": TASK_PROCESS_RECORD_TOOL,
-            "description": "Record a concise, user-visible Task execution milestone and any acceptance checks whose state changed. The Task detail UI shows the frozen criteria immediately and overlays these updates while the Run is active. Report concrete evidence as soon as a criterion becomes in_progress, passed, failed, not_verified, blocked, or not_applicable; do not wait for the final response. Once evidence fully satisfies a criterion, the next meaningful milestone must mark it passed instead of leaving it in_progress until the final report. Combine criteria changed by the same evidence in one update. Do not log every low-level tool call and never include secrets or hidden reasoning.",
+            "description": "Record a concise, user-visible Task execution milestone when useful. Keep secrets and private reasoning out of updates.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -31,21 +31,7 @@ pub fn task_process_model_tools() -> Vec<Value> {
                         "default": "append"
                     },
                     "heading": {"type": "string", "maxLength": 240},
-                    "content": {"type": "string", "maxLength": PROCESS_ENTRY_MAX_CHARS},
-                    "acceptance_checks": {
-                        "type": "array",
-                        "maxItems": 50,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "criterion_index": {"type":"integer", "minimum":0},
-                                "status": {"type":"string", "enum":["pending","in_progress","passed","failed","not_verified","blocked","not_applicable"]},
-                                "evidence": {"type":"string", "maxLength":2000}
-                            },
-                            "required":["criterion_index","status"],
-                            "additionalProperties":false
-                        }
-                    }
+                    "content": {"type": "string", "maxLength": PROCESS_ENTRY_MAX_CHARS}
                 },
                 "additionalProperties": false
             }
@@ -63,19 +49,6 @@ pub fn task_process_model_tools() -> Vec<Value> {
                         "description": "Your assessment of the requested outcome. Use blocked when a prerequisite is outstanding, and state what remains in the response."
                     },
                     "final_response": {"type": "string", "description": "Complete final response to deliver to the user."},
-                    "acceptance_checks": {
-                        "type": "array", "maxItems": 50,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "criterion_index": {"type":"integer", "minimum":0},
-                                "status": {"type":"string", "enum":["passed","failed","not_verified","blocked","not_applicable"]},
-                                "evidence": {"type":"string", "minLength":1, "maxLength":2000}
-                            },
-                            "required":["criterion_index","status","evidence"],
-                            "additionalProperties":false
-                        }
-                    },
                     "reason": {
                         "type": "string",
                         "description": "Evidence or context for the reported outcome."
@@ -95,37 +68,10 @@ pub fn task_process_model_tools() -> Vec<Value> {
                         },
                         "required": ["classification", "evidence"],
                         "additionalProperties": false,
-                        "description": "Optional details about the blocker and what could resolve it."
-                    },
-                    "verification_report": {
-                        "type": "object",
-                        "properties": {
-                            "subject_identity": {"type":"string", "minLength":1, "maxLength":512},
-                            "full_rerun": {"type":"boolean"},
-                            "checks": {
-                                "type":"array", "minItems":1, "maxItems":50,
-                                "items": {
-                                    "type":"object",
-                                    "properties": {
-                                        "check_id": {"type":"string", "minLength":1, "maxLength":128},
-                                        "status": {"type":"string", "enum":["passed","failed","skipped_due_to"]},
-                                        "evidence": {"type":"string", "maxLength":2000},
-                                        "skipped_due_to": {
-                                            "type":"array", "maxItems":49, "uniqueItems":true,
-                                            "items":{"type":"string", "minLength":1, "maxLength":128}
-                                        }
-                                    },
-                                    "required":["check_id","status"],
-                                    "additionalProperties":false
-                                }
-                            }
-                        },
-                        "required":["subject_identity","full_rerun","checks"],
-                        "additionalProperties":false,
-                        "description":"Optional structured verification findings."
+                        "description": "For a blocker, describe the evidence and previous method. Use retry_with_changed_method or replan_required for internal tool or environment limits. Give a safe alternative in next_method. Reserve user_action_required for a concrete user-only decision or missing input and state it in user_question. If a side effect is uncertain use unknown_side_effects_needs_review."
                     }
                 },
-                "required": ["result_status", "reason"],
+                "required": ["result_status"],
                 "additionalProperties": false
             }
         }),

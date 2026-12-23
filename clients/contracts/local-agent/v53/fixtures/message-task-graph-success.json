@@ -289,7 +289,7 @@
           "is_root": true,
           "is_current_message": true,
           "presentation": {
-            "status": "evidence_incomplete",
+            "status": "execution_failed",
             "can_retry": false,
             "can_cancel": false,
             "can_force_restart": false

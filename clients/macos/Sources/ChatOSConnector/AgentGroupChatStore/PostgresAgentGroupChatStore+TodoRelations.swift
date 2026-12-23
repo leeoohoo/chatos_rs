@@ -270,7 +270,11 @@ extension PostgresAgentGroupChatStore {
         try AgentGroupChatValidation.identifier(todoID, field: "todoID")
         if let runID { try AgentGroupChatValidation.identifier(runID, field: "runID") }
         try AgentGroupChatValidation.optionalText(stage, field: "todoProgressStage", maximumLength: 240)
-        try AgentGroupChatValidation.text(detail, field: "todoProgressDetail", maximumLength: 16_000)
+        if kind == .completed {
+            try AgentGroupChatValidation.optionalText(detail, field: "todoProgressDetail", maximumLength: 16_000)
+        } else {
+            try AgentGroupChatValidation.text(detail, field: "todoProgressDetail", maximumLength: 16_000)
+        }
         guard assetUpdateSuggestions.count <= 8 else {
             throw AgentGroupChatError.invalidField("assetUpdateSuggestions")
         }

@@ -5,7 +5,6 @@
 //! the next one so even a long Run does not retain raw invocation payloads.
 mod usage;
 
-use super::task_presentation::acceptance_status;
 use chatos_local_agent_protocol::{
     LocalAgentEventRecord, LocalRunCapabilityDisclosure, LocalTaskAcceptanceCheck,
     LocalTaskAcceptanceProgress, LocalTaskProcessEntry, LocalTaskProcessKind, LocalTaskRunEvidence,
@@ -151,10 +150,7 @@ impl<'a> TaskEvidence<'a> {
         outcome: Option<&Value>,
         review_error: Option<String>,
     ) -> LocalTaskRunEvidence {
-        if let Some(report) = outcome
-            .and_then(|v| v.get("task_acceptance"))
-            .filter(|r| acceptance_status(r).is_some())
-        {
+        if let Some(report) = outcome.and_then(|v| v.get("task_acceptance")) {
             self.update_checks(&report["acceptance_checks"]);
         }
         LocalTaskRunEvidence {

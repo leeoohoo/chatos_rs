@@ -81,7 +81,7 @@ actor NativeMCPTerminalStore {
             if readOnlyProject { environment["GIT_OPTIONAL_LOCKS"] = "0" }
         } else {
             process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = ["-lc", command]
+            process.arguments = ["-o", "PIPE_FAIL", "-lc", command]
             scratchDirectory = nil
         }
         process.currentDirectoryURL = cwd

@@ -168,14 +168,6 @@ pub(super) async fn execute_todo_planning_write_tool(
                         4_000,
                     )?
                     .ok_or_else(invalid_todo_planning_arguments)?,
-                    acceptance_criteria: planning_string_array(
-                        arguments,
-                        "acceptance_criteria",
-                        1,
-                        64,
-                        4_000,
-                    )?
-                    .ok_or_else(invalid_todo_planning_arguments)?,
                     constraints: planning_string_array(arguments, "constraints", 0, 64, 4_000)?
                         .unwrap_or_default(),
                 },
@@ -218,13 +210,6 @@ pub(super) async fn execute_todo_planning_write_tool(
                 expected_outputs: planning_string_array(
                     arguments,
                     "expected_outputs",
-                    1,
-                    64,
-                    4_000,
-                )?,
-                acceptance_criteria: planning_string_array(
-                    arguments,
-                    "acceptance_criteria",
                     1,
                     64,
                     4_000,

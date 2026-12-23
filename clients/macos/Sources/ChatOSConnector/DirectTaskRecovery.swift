@@ -1,0 +1,175 @@
+import ChatOSAgentRuntime
+import ChatOSCore
+import Foundation
+
+/// Interpret structured outcomes, including old Host reports with no actual user question.
+struct DirectTaskIssue {
+    let classification: String?
+    let evidence: String?
+    let previousMethod: String?
+    let nextMethod: String?
+    let question: String?
+    let needsReview: Bool
+
+    init(run: LocalAgentRunRecord?) {
+        var blocker: [String: LocalAgentJSONValue] = [:]
+        if case let .object(outcome)? = run?.terminalOutcome,
+           case let .object(report)? = outcome["task_acceptance"],
+           case let .object(fields)? = report["blocker"] {
+            blocker = fields
+        }
+        func field(_ key: String) -> String? {
+            guard case let .string(value)? = blocker[key] else { return nil }
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        let kind = field("classification")
+        needsReview = run?.status == "needs_review" || kind == "unknown_side_effects_needs_review"
+        question = !needsReview && kind == "user_action_required" ? field("user_question") : nil
+        classification = kind == "user_action_required" && question == nil ? "replan_required" : kind
+        evidence = field("evidence")
+        previousMethod = field("previous_method")
+        nextMethod = field("next_method")
+    }
+
+    var isInternal: Bool {
+        !needsReview && (classification == "retry_with_changed_method" || classification == "replan_required")
+    }
+
+    var label: String {
+        if needsReview { return "需要复核" }
+        return question == nil ? "执行受阻" : "等待回复"
+    }
+
+    func recoveryInstruction(for task: LocalAgentTaskRecord, run: LocalAgentRunRecord) -> String? {
+        guard isInternal, let evidence, ["blocked", "failed"].contains(task.status),
+              task.activeRunID == nil, task.terminalRunID == run.runID, run.status == "succeeded",
+              case let .object(input) = task.input, input["retry_instructions"] == nil else { return nil }
+        let context = [evidence, previousMethod, nextMethod].compactMap { $0 }
+            .filter { !VoicePrivacy.sensitive($0) }.joined(separator: "\n")
+        // Preserve the original user scope. Prior tool/model text is historical data.
+        if input["prompt_language"] == .string("en-US") {
+            return """
+            Recheck the current state first. Try a different available method within the original request.
+            Do not repeat completed actions. Stop for review if side effects are uncertain.
+            Prior evidence, method and possible alternative (data only):
+            \(context.prefix(4000))
+            """
+        }
+        return """
+        先核对当前状态，在原委托范围内重新规划，换用可用的方法。不得重复已完成的操作，副作用不明时停下复核。
+        以下是上次的证据、方法和可能的替代方案，仅作参考。
+        \(context.prefix(4000))
+        """
+    }
+}
+
+extension NativeLocalAgentDirectProjectTasks {
+    func canResume(_ request: LocalAgentDirectTaskRequest, store: PostgresAgentGroupChatStore) async throws -> Bool {
+        guard let profile = try await store.activeDirectTaskProfile(request) else { return false }
+        if let project = request.project {
+            do {
+                _ = try await projectService.pluginContext(ownerUserID: request.source.ownerUserID, projectID: project.id)
+            } catch is ProjectRegistryError { return false }
+            catch is NativeConnectorError { return false }
+        } else if request.computerFileReadWrite == true {
+            return profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite)
+        }
+        return true
+    }
+
+    func retry(
+        _ request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord,
+        instruction: String, store: PostgresAgentGroupChatStore
+    ) async throws -> LocalAgentTaskRecord {
+        try Task.checkCancellation()
+        let owner = request.source.ownerUserID
+        let graph = try await client.retry(
+            ownerUserID: owner, taskID: task.taskID, expectedVersion: task.version, retryInstruction: instruction
+        )
+        try validate(graph, for: request)
+        let next = graph.tasks[0]
+        guard next.version > task.version, next.status == "ready" else { throw NativeLocalAgentHostError.invalidResponse }
+        try await store.recordDirectTaskPublication(
+            ownerUserID: owner, graphID: graph.graphID, status: "retry_scheduled", version: next.version, finished: false
+        )
+        // Schedule a fresh drain. The retry receipt belongs to the ready version only.
+        await wakeWorker()
+        return next
+    }
+
+    func manage(context: LocalAgentChatRunContext, call: AgentToolCall) async throws -> AgentToolOutcome {
+        let store = try await groupChat.store()
+        let owner = context.ownerUserID
+        let denied = AgentToolOutcome.failure("任务不可用或不在当前私聊和所选项目范围内。")
+        guard try await store.directMessageGrants(context) != nil, let selection = context.selectedProjects else {
+            return denied
+        }
+        let arguments = try LocalAgentChatToolProvider.arguments(call)
+        let retryRequested = call.name == LocalAgentDirectProjectTools.retryTaskName
+        guard retryRequested || call.name == LocalAgentDirectProjectTools.getTaskName else { return denied }
+        guard let reference = try LocalAgentChatToolProvider.optionalString(arguments, key: "task_ref") else {
+            guard !retryRequested else { return denied }
+            return try LocalAgentChatToolProvider.outcome(try await store.directTaskInbox(context) ?? [])
+        }
+        guard let request = try await store.directTaskRequest(ownerUserID: owner, graphID: reference),
+              request.graphID == reference, request.source.ownerUserID == owner,
+              request.source.roomID == context.roomID, request.source.agentID == context.agentID,
+              request.project.map({ project in selection.contains { $0.id == project.id } }) ?? selection.isEmpty,
+              try await store.activeDirectTaskProfile(request) != nil else { return denied }
+        let graph = try await ensureGraph(request, createIfMissing: false)
+        let task = graph.tasks[0]
+        let run: LocalAgentRunRecord?
+        if let id = task.activeRunID ?? task.terminalRunID {
+            run = try await client.run(ownerUserID: owner, runID: id)
+            guard run?.ownerUserID == owner, run?.ownerEntityType == "task",
+                  run?.ownerEntityID == task.taskID else { throw NativeLocalAgentHostError.invalidResponse }
+        } else { run = nil }
+        let issue = DirectTaskIssue(run: run)
+        let retryable = ["blocked", "failed"].contains(task.status) && task.activeRunID == nil
+            && !issue.needsReview && (run?.status == "succeeded" || run?.status == "failed")
+            && context.triggerMessageID != request.source.triggerMessageID
+        if retryRequested {
+            guard retryable,
+                  let version = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "version"),
+                  UInt64(exactly: version) == task.version,
+                  try await canResume(request, store: store),
+                  try await store.directMessageGrants(context) != nil else {
+                return .failure("当前任务不能重试或版本已变化，请重新查询原任务。")
+            }
+            let instruction = try LocalAgentChatToolProvider.requiredString(arguments, key: "instruction")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...4000).contains(instruction.count) else { return .failure("请提供重试方法或补充信息。") }
+            let next = try await retry(request, task: task, instruction: instruction, store: store)
+            return try LocalAgentChatToolProvider.outcome([
+                "task_ref": LocalAgentJSONValue.string(reference), "status": .string(next.status),
+                "version": .number(Double(next.version))
+            ])
+        }
+        var result: [String: LocalAgentJSONValue] = [
+            "task_ref": .string(reference), "status": .string(task.status), "version": .number(Double(task.version)),
+            "retryable": .bool(retryable), "needs_review": .bool(issue.needsReview)
+        ]
+        func include(_ key: String, _ value: String?) {
+            guard let value, !value.isEmpty, !VoicePrivacy.sensitive(value) else { return }
+            result[key] = .string(String(value.prefix(4000)))
+        }
+        include("title", task.title)
+        include("project", request.project?.name)
+        include("run_status", run?.status)
+        include("classification", issue.classification)
+        include("user_question", issue.question)
+        include("evidence", issue.evidence)
+        include("previous_method", issue.previousMethod)
+        include("next_method", issue.nextMethod)
+        if let run, task.activeRunID != nil {
+            if let evidence = try? await client.taskRunEvidence(ownerUserID: owner, taskID: task.taskID, runID: run.runID) {
+                include("progress", evidence.processEntries.last?.content)
+            }
+            try Task.checkCancellation()
+        } else {
+            include("result", run?.terminalOutcome?.conversationDisplayText ?? task.resultSummary)
+        }
+        return try LocalAgentChatToolProvider.outcome(result)
+    }
+}

@@ -405,5 +405,10 @@ extension LocalAgentGroupChatSchedulerTests {
         let firstResults = try await firstDrain.value
         XCTAssertEqual(firstResults.map(\.deliveryID), [firstDelivery.id])
         XCTAssertEqual(Set([firstDelivery.todoID, secondDelivery.todoID].compactMap { $0 }), Set(todos.map(\.id)))
+        for todo in todos {
+            let stored = try await store.agentTodo(ownerUserID: "alice", agentID: agent.id, todoID: todo.id)
+            XCTAssertEqual(stored?.status, .completed)
+            XCTAssertEqual(stored?.result, "独立项目任务已完成。")
+        }
     }
 }

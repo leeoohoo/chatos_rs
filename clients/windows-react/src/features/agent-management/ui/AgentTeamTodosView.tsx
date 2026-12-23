@@ -282,7 +282,6 @@ function AgentTeamTodoCard({
       )}
       <div className="agent-team-todo-card__metadata">
         {todo.executionContract.expectedOutputs.length > 0 && <span>◇ 计划 {todo.executionContract.expectedOutputs.length} 项交付</span>}
-        {todo.executionContract.acceptanceCriteria.length > 0 && <span>◉ {todo.executionContract.acceptanceCriteria.length} 项验收标准</span>}
         {toolCount > 0 && <span>⌘ 已授权 {toolCount} 个工具</span>}
         {todo.executionPlan.plugins.length > 0 && <span>◇ {todo.executionPlan.plugins.length} 个插件</span>}
         {progress.length > 0 && <span>⊙ 实际记录 {progress.length} 次</span>}
@@ -294,7 +293,6 @@ function AgentTeamTodoCard({
         <div className="agent-team-todo-card__details">
           {todo.executionContract.scope && <TeamTodoDetailBlock icon="⌖" title="范围"><p>{todo.executionContract.scope}</p></TeamTodoDetailBlock>}
           <TeamTodoStringList icon="◇" title="交付物" values={todo.executionContract.expectedOutputs} />
-          <TeamTodoStringList icon="✓" title="验收条件" values={todo.executionContract.acceptanceCriteria} />
           <TeamTodoStringList icon="●" title="约束" values={todo.executionContract.constraints} />
           <TeamTodoAuthorization plan={todo.executionPlan} />
           {latest && (

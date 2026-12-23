@@ -12,7 +12,6 @@
       "preferred_task_id": "task-4",
       "display_statuses": [
         "dependency_delivery_blocked",
-        "evidence_incomplete",
         "execution_failed",
         "result_blocked",
         "reviewing_followup",

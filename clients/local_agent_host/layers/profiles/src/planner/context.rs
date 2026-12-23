@@ -191,10 +191,9 @@ fn scope_agent_direct_tools(mut tools: Vec<Value>, input: &Value) -> Vec<Value> 
     tools
 }
 
-const TEAM_EXECUTOR_TOOLS: [&str; 5] = [
+const TEAM_EXECUTOR_TOOLS: [&str; 4] = [
     "todo_get_context",
     "todo_progress_append",
-    "todo_acceptance_update",
     "todo_complete",
     "todo_block",
 ];

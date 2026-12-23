@@ -2,9 +2,9 @@
 
 ## Create complete work
 
-Good: preserve the Human's source message, define observable outputs and acceptance, assign a current member, and select the minimum execution capabilities.
+Good: preserve the Human's source message, define observable outputs, assign a current member, and select the minimum execution capabilities.
 
-Bad: create “handle this” tasks, omit acceptance, or grant terminal and every Plugin by default.
+Bad: create “handle this” tasks, or grant terminal and every Plugin by default.
 
 Good: split technical validation, coordination, Human research, real-person testing, approval, and deployment when they have different owners or execution conditions. A completed predecessor may produce the exact input for a successor.
 

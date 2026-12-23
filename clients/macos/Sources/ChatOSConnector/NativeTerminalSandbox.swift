@@ -41,8 +41,7 @@ enum NativeTerminalSandbox {
             profile += "\n(allow file-read* process-exec (literal (param \"DOCKER_CLI\")))"
             profile += "\n(allow network-outbound (remote unix-socket (literal (param \"PROJECT_SOCKET\"))))"
         }
-        args += ["-p", profile, "/bin/zsh"]
-        if restrictToWorkspace { args += ["-o", "PIPE_FAIL"] }
+        args += ["-p", profile, "/bin/zsh", "-o", "PIPE_FAIL"]
         args += [restrictToWorkspace ? "-fc" : "-lc", command]
         return (executable, args, scratch)
     }

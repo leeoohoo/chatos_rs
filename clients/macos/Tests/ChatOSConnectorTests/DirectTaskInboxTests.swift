@@ -56,6 +56,7 @@ final class DirectTaskInboxTests: XCTestCase {
         }
         let stopped = try await inbox("read")
         XCTAssertEqual(stopped.map(\.status), ["blocked"])
+        XCTAssertEqual(stopped.first?.taskRef, graphID)
         XCTAssertEqual(stopped.first?.finished, true)
         XCTAssertEqual(stopped.first?.detail, "CLI unavailable")
         for selection in [[], [other]] {

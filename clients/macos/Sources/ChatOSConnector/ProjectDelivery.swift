@@ -16,7 +16,7 @@ struct DeliveryTaskRow: Decodable, Equatable, Sendable {
     }
 }
 
-/// Execution and human delivery are separate. A successful run is only ready for inspection.
+/// An optional project review does not change the underlying execution status.
 public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     public static let revisionReceived = Notification.Name("ChatOS.projectDeliveryRevisionReceived")
 
@@ -24,7 +24,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
         case decision = "等我决定"
         case review = "待重验"
         case blocked = "已阻塞"
-        case ready = "可验收"
+        case ready = "已完成"
         case working = "进行中"
         case delivered = "已交付"
         case cancelled = "已取消"
@@ -63,7 +63,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     var basis: String { version + "|" + assetBasis }
 
     public var stage: Stage {
-        if execution == .cancelled { return .cancelled }
+        if todoID != nil || execution == .cancelled { return execution }
         if let latest = reviews.last {
             if latest.approved && latest.basis == basis && execution == .ready { return .delivered }
             return .review
