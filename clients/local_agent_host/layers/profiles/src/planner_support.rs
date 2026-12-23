@@ -306,14 +306,13 @@ pub(super) fn durable_step_input(
         .map(array_value)
         .transpose()?
         .unwrap_or_default();
-    let mut history = append_responses_history_items(
+    let Value::Array(mut history) = append_responses_history_items(
         Value::Array(request_items),
         &response_items,
         &internal_items,
-    )
-    .as_array()
-    .cloned()
-    .unwrap_or_default();
+    ) else {
+        return Err("Responses history must be an array".to_string());
+    };
     let mut reason = match claim.run.continuation_input.as_ref() {
         Some(value) if value.get("type").and_then(Value::as_str) == Some("tool_results") => {
             history.extend(tool_output_items(claim)?);

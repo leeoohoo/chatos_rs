@@ -10,28 +10,34 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 self.profile_key, claim.run.profile_key
             ));
         }
-        let mut transient = self
-            .model_resolver
-            .resolve_model_runtime(
-                &claim.run.owner_user_id,
-                &claim.run.model_config_ref,
-                &claim.run.model_config_revision,
-            )
-            .await?;
-        if !transient.model_config.provider_managed_limits {
-            transient.model_config.max_output_tokens = None;
-        }
-        transient.model_config.provider_managed_limits = true;
-        transient.model_config.validate_model_capability()?;
-        apply_run_thinking_level(&mut transient.model_config, &claim.run.input)?;
-        let mut capabilities = self
-            .capability_resolver
-            .resolve_capabilities(
+        // Both snapshots are scoped to the same immutable claim. Overlap their
+        // reads without caching permissions, credentials or a previous turn's model.
+        let model = async {
+            let mut runtime = self
+                .model_resolver
+                .resolve_model_runtime(
+                    &claim.run.owner_user_id,
+                    &claim.run.model_config_ref,
+                    &claim.run.model_config_revision,
+                )
+                .await?;
+            if !runtime.model_config.provider_managed_limits {
+                runtime.model_config.max_output_tokens = None;
+            }
+            runtime.model_config.provider_managed_limits = true;
+            runtime.model_config.validate_model_capability()?;
+            apply_run_thinking_level(&mut runtime.model_config, &claim.run.input)?;
+            Ok::<_, String>(runtime)
+        };
+        let (mut transient, mut capabilities) = tokio::try_join!(
+            biased;
+            model,
+            self.capability_resolver.resolve_capabilities(
                 &claim.run.owner_user_id,
                 self.profile_key,
                 &claim.run.capability_policy_revision,
-            )
-            .await?;
+            ),
+        )?;
         capabilities.tools = merge_local_tools(
             capabilities.tools,
             &self.local_tools,

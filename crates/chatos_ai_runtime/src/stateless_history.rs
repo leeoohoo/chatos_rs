@@ -31,7 +31,11 @@ pub fn append_responses_history_items(
     response_output_items: &[Value],
     continuation_items: &[Value],
 ) -> Value {
-    let mut items = input.as_array().cloned().unwrap_or_else(|| vec![input]);
+    // Move the owned history. Deep-cloning here also copies every image payload.
+    let mut items = match input {
+        Value::Array(items) => items,
+        item => vec![item],
+    };
     items.extend_from_slice(response_output_items);
     items.extend_from_slice(continuation_items);
     Value::Array(prune_items_before_latest_compaction(items))
@@ -202,6 +206,20 @@ mod tests {
         append_responses_history_items, build_stateless_history_items_with_output_cap,
         splice_current_input_items, StatelessHistoryMessage,
     };
+
+    #[test]
+    fn appending_a_tool_turn_moves_the_existing_image_without_copying_it() {
+        let input = json!([{"role":"user","content":[{"type":"input_image","image_url":"a".repeat(512 * 1024)}]}]);
+        let pixels = input[0]["content"][0]["image_url"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        let history =
+            append_responses_history_items(input, &[json!({"type":"function_call"})], &[]);
+        let image = history[0]["content"][0]["image_url"].as_str().unwrap();
+        assert_eq!(image.len(), 512 * 1024);
+        assert_eq!(pixels, image.as_ptr());
+    }
 
     #[test]
     fn stateless_responses_history_keeps_complete_output_and_prunes_compacted_prefix() {

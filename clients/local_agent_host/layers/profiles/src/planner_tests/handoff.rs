@@ -1,5 +1,54 @@
 use super::*;
 
+#[tokio::test]
+async fn independent_model_and_policy_reads_overlap_and_revalidate_the_owner() {
+    struct Reads(tokio::sync::Barrier);
+
+    #[async_trait]
+    impl LocalModelRuntimeResolver for Reads {
+        async fn resolve_model_runtime(
+            &self,
+            owner: &str,
+            model: &str,
+            revision: &str,
+        ) -> Result<TransientLocalModelRuntime, String> {
+            self.0.wait().await;
+            OwnerCheckingModelResolver
+                .resolve_model_runtime(owner, model, revision)
+                .await
+        }
+    }
+
+    #[async_trait]
+    impl LocalCapabilityResolver for Reads {
+        async fn resolve_capabilities(
+            &self,
+            owner: &str,
+            profile: &str,
+            policy: &str,
+        ) -> Result<ResolvedLocalCapabilities, String> {
+            self.0.wait().await;
+            OwnerCheckingCapabilityResolver
+                .resolve_capabilities(owner, profile, policy)
+                .await
+        }
+    }
+
+    let reads = Arc::new(Reads(tokio::sync::Barrier::new(2)));
+    let planner = ControlPlaneLocalAiStepPlanner::main_chat(reads.clone(), reads);
+    let mut current = claim(Value::Null, None);
+    for authorized in [true, false] {
+        if !authorized {
+            current.run.owner_user_id = "other".into();
+        }
+        let result =
+            tokio::time::timeout(Duration::from_secs(3), planner.prepare_ai_step(&current))
+                .await
+                .expect("both independent lookups must be polled");
+        assert_eq!(result.is_ok(), authorized);
+    }
+}
+
 #[test]
 fn failed_plugin_diagnosis_reaches_actual_function_call_output() {
     for profile in [MAIN_CHAT_PROFILE_KEY, TASK_EXECUTION_PROFILE_KEY] {

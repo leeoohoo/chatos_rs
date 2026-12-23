@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tracing::Instrument;
 use uuid::Uuid;
@@ -153,7 +153,9 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
                 return serde_json::from_value(response).map_err(|error| error.to_string().into());
             }
         }
+        let planning = Instant::now();
         let mut prepared = self.planner.prepare_ai_step(claim).await?;
+        let persistence = Instant::now();
         if prepared.reason.trim().is_empty() {
             return Err("Local AI step reason must not be empty".to_string().into());
         }
@@ -202,6 +204,7 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
                 }
             }
         }));
+        let dispatch = Instant::now();
         let outcome = prepared
             .runner
             .execute_once_before_dispatch(
@@ -228,7 +231,17 @@ impl LocalAiStepExecutor for ChatosAiRuntimeStepExecutor {
                 iteration,
                 model_attempt
             ))
-            .await?;
+            .await;
+        tracing::debug!(
+            iteration,
+            model_attempt,
+            planning_ms = (persistence - planning).as_millis() as u64,
+            pre_dispatch_ms = (dispatch - persistence).as_millis() as u64,
+            model_step_ms = dispatch.elapsed().as_millis() as u64,
+            succeeded = outcome.is_ok(),
+            "local agent step timing"
+        );
+        let outcome = outcome?;
         let executed = ExecutedLocalAiStep {
             outcome,
             tool_definitions,
