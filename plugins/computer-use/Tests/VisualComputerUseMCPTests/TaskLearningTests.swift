@@ -6,17 +6,19 @@ import Testing
 extension MCPService {
     // Keep the production recording hook, session and tool handlers. Substitute
     // an in-memory delivery only at the ordinary CoreGraphics dispatch boundary.
+    @discardableResult
     func demonstrate(_ name: String, _ args: WorkflowArgs = [:], on fake: FixtureDesktop,
-                     at point: PointDTO? = nil, pending: Bool = false) async throws {
+                     at point: PointDTO? = nil, pending: Bool = false,
+                     response: VisualResponse.State? = nil) async throws -> CallTool.Result {
         workflow.willCall(name)
         var args = args
         args["observation_id"] = .string(try #require(observationID))
-        _ = try await trackedCall(name, args) {
+        return try await trackedCall(name, args) {
             let view = await fake.teachingView()
             if name != "move_mouse" && name != "observe_screen" {
                 try await fake.send(.click(lastCursor ?? PointDTO(x: 0, y: 0)), on: view)
             }
-            let observation = try await fake.workflowResult(fake.teachingView())
+            let observation = try await fake.observation(fake.teachingView(), response: response)
             record(observation)
             if let point { lastCursor = point }
             needsObservation = pending

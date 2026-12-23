@@ -87,13 +87,9 @@ actor ComputerController {
         return permissions(onboardingPresented: true)
     }
 
-    func displays() throws -> [DisplayDTO] {
-        try Self.activeDisplays()
-    }
+    func displays() throws -> [DisplayDTO] { try Self.activeDisplays() }
 
-    func clearVirtualCursorTrail() {
-        virtualCursorTrail = []
-    }
+    func clearVirtualCursorTrail() { virtualCursorTrail = [] }
 
     func invalidateDisplayTargets() {
         // Keep any pending receipt bound to its original display and region.
@@ -133,6 +129,7 @@ actor ComputerController {
         filePath: FilePickerPath? = nil,
         steps: (plan: VisualSteps, desktop: ObservedDesktop)? = nil,
         workflowSample: Bool = false,
+        learning: LearningCapture? = nil,
         action: InputAction? = nil
     ) async throws -> CapturedObservation {
         guard CGPreflightScreenCaptureAccess() else {
@@ -340,7 +337,7 @@ actor ComputerController {
             defer { input.finish() }
             let run = try await steps.plan.run(
                 reference: reference, display: selected, region: captureRegion,
-                original: steps.desktop, cursor: cursor, rawFrame: rawFrame,
+                original: steps.desktop, cursor: cursor, learning: learning, rawFrame: rawFrame,
                 desktop: { try await self.currentDesktop(pointer: $0, navigation: $0 != nil) },
                 aim: { point in
                     _ = try await self.moveVirtualCursor(to: point, duration: 0, steps: 2)
@@ -393,6 +390,7 @@ actor ComputerController {
                     return revision.followsSingleClick(from: navigation.desktop.revision)
                 },
                 validate: { frame in
+                    learning?.before(frame, region: captureRegion, revision: revision)
                     guard toolName == "click" || expected != nil else { return }
                     let app = await self.activeApplication()
                     let pid = app.processIdentifier
@@ -480,6 +478,7 @@ actor ComputerController {
             )
         }
         let desktop = ObservedDesktop(app: foregroundApplication, displays: allDisplays, revision: revision)
+        learning?.after(captured, region: captureRegion, desktop: desktop, response: response)
         var metadata = ObservationDTO(
             observationID: UUID().uuidString,
             coordinateSystem: "Global macOS display points and screenshot pixels both use a top-left origin; x grows right and y grows down. Screenshot pixel (imageX,imageY) maps to globalX = captureRegionGlobal.x + imageX * globalPointsPerScreenshotPixelX and globalY = captureRegionGlobal.y + imageY * globalPointsPerScreenshotPixelY. cursorScreenshotPixel is the cursor's direct image coordinate when visible. click uses virtualCursorGlobal.",

@@ -61,7 +61,10 @@ enum WorkflowTools {
         tool("workflow_manage", "Manage a named template. Deletion does not clear pending effects. Supply revision for rollback.",
              ["id": id, "action": choices(["enable", "disable", "delete", "rollback"]), "revision": version], ["id", "action"]),
         tool("workflow_run", """
-             Run a learned segment or teach a typed recipe on the latest observation. Rebind every value.
+             Prefer one call without id: supply observation_id, a unique visible workspace context, exact new expected
+             result line expect_text and current variables. A unique match runs now. On demonstrate, use ordinary
+             tools. The verified goal saves automatically. For notes or build+goal omit id, context and expect_text.
+             With id, run a learned segment or teach a typed recipe. Rebind every value.
              Task: variables by slot. Entry context is visually matched. Optional through limits the last step. At a checkpoint check current
              authority and complete the indicated ordinary actions once, then pass resume with unchanged bindings and limit.
              Only for a field step at entry, supply field from the latest image after checking empty, focused, non-sensitive input.
@@ -73,12 +76,12 @@ enum WorkflowTools {
                  "observation_id": text, "id": id, "context": text, "inspect_only": .object(["type": "boolean"]),
                  "field": schema(["x": coordinate, "y": coordinate, "width": coordinate, "height": coordinate],
                                  ["x", "y", "width", "height"]),
-                 "variables": variables, "resume": text, "through": version,
+                 "expect_text": text, "variables": variables, "resume": text, "through": version,
                  "destinations": .object(["type": "array", "minItems": 1, "maxItems": 4,
                                            "items": schema(["expect_text": text, "stop_on_text": text], ["expect_text"])]),
                  "notes": schema(["vault": text, "folder": text, "note": text, "section": text], ["vault", "folder", "note", "section"]),
                  "build": build, "goal": choices(["select", "preview", "publish"])
-             ], ["id", "observation_id"]),
+             ], ["observation_id"]),
         tool("workflow_upload", """
              Upload this exact file once for analysis. Requires current upload authority, a fresh selection ticket
              and identical build values. Persists a server artifact. Inspect the verified preview before proceeding.

@@ -58,7 +58,7 @@ extension VisualSteps {
     func run(
         isolation: isolated (any Actor)? = #isolation,
         reference: LabelNavigation, display: DisplayDTO, region: RectDTO,
-        original: ObservedDesktop, cursor: PointDTO,
+        original: ObservedDesktop, cursor: PointDTO, learning: LearningCapture? = nil,
         rawFrame: () async throws -> CGImage,
         desktop: (PointDTO?) async throws -> ObservedDesktop,
         aim: (PointDTO) async throws -> Void,
@@ -104,6 +104,7 @@ extension VisualSteps {
                 let before: CGImage
                 if let verified { before = verified.frame } else { before = try await rawFrame() }
                 let patch = try anchor.verifiedWindow(in: before, display: display)
+                if posted == 0 { learning?.before(before, region: region, revision: current.revision) }
                 let next = try goal(after: posted)
                 // A verified final image is also the next step's starting view.
                 // The independent pre-dispatch capture below is mandatory.

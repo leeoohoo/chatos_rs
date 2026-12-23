@@ -18,7 +18,7 @@ Use this plugin only when a purpose-built connector, API, or CLI cannot complete
 
 ## Route the work
 
-For repeated tasks on macOS, check `workflow_find` and read [workflow instructions](references/workflows.md). Only start learning with the user's permission. Check current scope and fresh visual evidence on reuse. For a new business process, default to `kind=task` and demonstrate ordinary tools. Use the specialized recipe for a supported package update. Check every proposed reversible step before saving. Never infer permission from a stored template.
+On macOS read [workflow instructions](references/workflows.md). Prefer one `workflow_run` without an ID for a known result. Supply current observation, workspace context, exact new outcome and fresh variables. For package updates or notes use the specialized bindings. On `demonstrate`, operate normally and check the automatic save status. Without a known goal, verify the final receipt using `wait_for_text`. Before sensitive tasks or if the user declines learning, disable automatic learning with `observe_screen(auto_learn=false)`. Never infer permission from a stored template.
 
 - Activate `visual-observation-targeting` for screenshot regions, coordinate scaling, Retina/DPI or multiple-display mapping, and virtual-cursor targeting.
 - Activate `visual-pointer-keyboard` for clicks, scrolling, typing, key chords, focus, and action recovery.

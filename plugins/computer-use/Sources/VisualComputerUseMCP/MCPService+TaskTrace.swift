@@ -41,6 +41,9 @@ struct TaskProgress: Sendable {
 
 extension MCPService {
     func trackedCall(_ name: String, _ args: WorkflowArgs, operation: () async throws -> CallTool.Result) async throws -> CallTool.Result {
+        if workflow.draft == nil, workflow.progress == nil, workflow.ticket == nil {
+            return try await automaticCall(name, args, operation: operation)
+        }
         if name == "observe_screen", let expected = args["wait_for_text"]?.stringValue,
            let last = workflow.draft?.trace?.samples.indices.last {
             let result = try await operation()

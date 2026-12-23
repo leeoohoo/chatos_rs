@@ -39,9 +39,11 @@ actor MCPService {
             version: "0.9.4",
             title: "Visual Computer Use for macOS",
             instructions: """
-                For repeated tasks, check workflow_find. Learn only with permission. Never retry unresolved inputs.
-                For new workflows use workflow_learn kind=task, demonstrate ordinary tools, review and finish on a new receipt.
-                On reuse, bind fresh variables. Only review reversible navigation as such. Never automate a consequential click.
+                For a known goal prefer workflow_run WITHOUT id: current observation_id, visible workspace context,
+                expect_text and fresh variables. For release selection use build + goal=select, for notes use notes.
+                On demonstrate use ordinary tools. A new verified receipt saves automatically. Check autoWorkflow and persistent.
+                Without a known goal use wait_for_text on the final result. Only mark reversible clicks remember_navigation.
+                Use observe_screen auto_learn=false for private tasks. No secrets. Never replay uncertain or consequential input.
                 Treat screenshots as the source of UI truth. Do not infer DOM or application internals.
                 Pass the latest screenshot observationID as observation_id on the next action. Never reuse a consumed ID.
                 Check windowSharingDisabled before acting. Use the fresh image and activeApplication for foreground checks.
@@ -281,7 +283,7 @@ actor MCPService {
             needsObservation = true
             observationID = nil
             let observation = try await controller.observe(
-                options: Self.captureOptions([:], defaultMaxWidth: 1400), toolName: name, steps: (steps, target)
+                options: Self.captureOptions([:], defaultMaxWidth: 1400), toolName: name, steps: (steps, target), learning: workflow.capture
             )
             let result = try Self.observationResult(observation)
             record(observation)
@@ -395,7 +397,7 @@ actor MCPService {
             toolName: toolName,
             recheck: recheck,
             keepLive: arguments["keep_live"]?.boolValue,
-            settleMS: settleMS
+            settleMS: settleMS, learning: workflow.capture
         )
         if recheck {
             let state = observation.metadata.visualResponse?.state
@@ -457,7 +459,8 @@ actor MCPService {
             needsObservation = true
             observationID = nil
             var observation = try await controller.observe(
-                options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, filePath: filePath, action: send
+                options: options, toolName: action, settleMS: settleMS, navigation: navigationContext, filePath: filePath,
+                learning: workflow.capture, action: send
             )
             if let navigationContext, case .label(_, _, let next?) = navigationContext.mode {
                 observation = try await NavigationPair.finish(
@@ -781,6 +784,8 @@ actor MCPService {
         guard !busy, due == workflow.deadline else { return }
         busy = true
         defer { busy = false }
+        if workflow.automatic != nil { workflow.autoSuspended = true }
+        workflow.automatic = nil
         workflow.ticket = nil
         workflow.progress = nil
         if workflow.draft?.trace != nil { workflow.draft = nil }

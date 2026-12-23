@@ -143,7 +143,7 @@ struct TaskTrace: Sendable {
     }
 
     func compile(id: String, final: WorkflowView, terminal: String, variables: Value?,
-                 reversible: Set<Int>, prior: WorkflowTemplate? = nil) throws -> WorkflowTemplate {
+                 reversible: Set<Int>, prior: WorkflowTemplate? = nil, automatic: Bool = false) throws -> WorkflowTemplate {
         try check(final)
         guard (1...64).contains(samples.count), reversible.allSatisfy({ (1...samples.count).contains($0) }) else {
             throw WorkflowError.invalid
@@ -180,12 +180,16 @@ struct TaskTrace: Sendable {
             }
             if start == i, same, let field = source.field, field.value == witness, field.hasEcho(in: after),
                target?.slots.isEmpty == true { mode = .field }
-            let rule = TaskRule(mode: mode, events: Array(events[start...i]), bundle: before.bundle,
+            var rule = TaskRule(mode: mode, events: Array(events[start...i]), bundle: before.bundle,
                                 destination: after.bundle, sameWindow: same,
                                 requiresContext: (try? before.unique([context])) != nil,
                                 target: target, row: row, receipt: TaskPattern(witness, values: values),
                                 delta: mode == .scroll ? source.delta : nil)
-            if target != nil { _ = try rule.resolve(in: before, values: values) }
+            if let line = try rule.resolve(in: before, values: values), automatic, mode == .navigate,
+               !source.reviewedNavigation || LabelNavigation.labels.contains(line.text) {
+                guard TaskRule.navigationArea(line, in: before) else { throw WorkflowError.evidence }
+                rule.navigationAreaOnly = true
+            }
             var step = WorkflowStep(.learned)
             step.rule = rule
             steps.append(step)

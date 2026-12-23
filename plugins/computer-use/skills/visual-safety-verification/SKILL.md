@@ -7,7 +7,7 @@ metadata:
 
 # Safety and verification
 
-For the macOS workflow tools, read the router's workflow reference. Use `workflow_find` for known tasks and `workflow_learn` or `workflow_manage` only for requested memory changes. For a new `task`, audit each proposed click against the actual demonstration. Include only reversible navigation in `reversible`. Checkpoints require current authority. Require a new, independent business result on screen before saving or reporting success. Treat `workflow_upload` and `workflow_commit` as separate external effects, each requiring current authority. Use `workflow_verify` for read-only reconciliation. Never replace a blocked workflow effect with a manual retry.
+For the macOS workflow tools, read the router's workflow reference. Use the current goal and fresh bindings for automatic matching. Before sensitive or private work or if learning is unwanted use `observe_screen(auto_learn=false)`. Use `workflow_find` for inspection and `workflow_learn` or `workflow_manage` for requested manual changes. A failed save does not invalidate an input receipt. Never replay to repair a missing template. For a new `task`, audit each proposed click against the actual demonstration. Include only reversible navigation in `reversible`. Checkpoints require current authority. Require a new, independent business result on screen before saving or reporting success. Treat `workflow_upload` and `workflow_commit` as separate external effects, each requiring current authority. Use `workflow_verify` for read-only reconciliation. Never replace a blocked workflow effect with a manual retry.
 
 Computer-use events affect the user's real desktop. Inspection or navigation does not authorize a materially different mutation.
 

@@ -2,7 +2,8 @@ import Foundation
 import MCP
 
 extension MCPService {
-    func runTask(_ template: WorkflowTemplate, _ args: WorkflowArgs, _ before: ObservedDesktop) async throws -> CallTool.Result {
+    func runTask(_ template: WorkflowTemplate, _ args: WorkflowArgs, _ before: ObservedDesktop,
+                 verified: WorkflowRunner? = nil) async throws -> CallTool.Result {
         let rules = template.rules
         let values = try TaskValues(args["variables"])
         if args["context"] != nil, try workflowDigest([args.line("context")]) != template.scope {
@@ -37,8 +38,12 @@ extension MCPService {
             guard args["resume"] == nil else { throw WorkflowError.interrupted }
             app = template.bundle
         }
-        var runner = WorkflowRunner(io: workflowIO, initial: before, bundle: app)
-        var view = try await runner.start()
+        var runner = verified ?? WorkflowRunner(io: workflowIO, initial: before, bundle: app)
+        var view: WorkflowView
+        if let initial = verified?.last {
+            guard progress == nil, initial.desktop == before, initial.bundle == app else { throw WorkflowError.interrupted }
+            view = initial
+        } else { view = try await runner.start() }
         if let progress {
             if progress.checkpoint {
                 guard view.movement == progress.source.movement,
@@ -65,7 +70,8 @@ extension MCPService {
             if rule.requiresContext && index > 0 { try requireContext(view) }
             if index > 0 { _ = try rules[index - 1].receipt.unique(in: view, values) }
             let label = try rule.resolve(in: view, values: values)
-            if let label, rule.mode != .checkpoint, TaskRule.risky(label.text) || (try? view.picker()) != nil {
+            if let label, rule.mode != .checkpoint, TaskRule.risky(label.text) || (try? view.picker()) != nil ||
+                (rule.navigationAreaOnly == true && !TaskRule.navigationArea(label, in: view)) {
                 throw WorkflowError("Unsafe target. No automatic action at this step.")
             }
             if inspect {

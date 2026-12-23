@@ -27,6 +27,10 @@ extension MCPService {
             title: "Observe screen",
             description: "Capture a real display or global-point region. After an uncertain action this waits for a steady view. observed_stable still requires visual verification of the previous outcome. Every image returns virtualCursorGlobal and, when inside the capture, cursorScreenshotPixel in top-left-origin image pixels. Read-only crops may show an offscreen edge indicator.",
             inputSchema: objectSchema(properties: mergedProperties([
+                "auto_learn": .object([
+                    "type": "boolean",
+                    "description": "Reset this worker's automatic demonstration. False disables learning until re-enabled. No replay on observation."
+                ]),
                 "keep_live": .object([
                     "type": "boolean",
                     "description": "For multi-step use only, opt in to local capture of this same crop between calls for up to 30 idle seconds. Use max_image_width=1400 to match actions. False closes the idle stream. No intervening frames are uploaded."
@@ -219,7 +223,7 @@ extension MCPService {
     private static func receiptProperties(defaultMaxWidth: Int, acceptsObservation: Bool = true) -> [String: Value] {
         mergedProperties(["wait_for_text": .object([
             "type": "string", "minLength": 2, "maxLength": 128,
-            "description": "Optional exact new receipt line expected in this app and crop. Local OCR checks two frames. Input stops if already present. After timeout use observe_screen. Never guess a receipt or use a secret."
+            "description": "Optional exact new receipt line expected in this app and crop. Local OCR checks two frames. Input stops if already present. A verified new outcome may save a local workflow. After timeout use observe_screen. Never guess a receipt or use a secret."
         ])], captureProperties(defaultMaxWidth: defaultMaxWidth, acceptsObservation: acceptsObservation))
     }
 

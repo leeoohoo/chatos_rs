@@ -1,8 +1,22 @@
 # Reusing verified desktop workflows on macOS
 
-Only use the advertised workflow tools. Before a repeated task, use `workflow_find` with an optional `kind` or public `id`. Inspect the known target, active revision, enabled state, steps and current screen. A name match alone cannot select a target. If there is no match, fall back to ordinary visual operation. Never run a different workflow as a workaround.
+Only use advertised tools. A stored route never authorizes an action. Use the latest observation ID throughout. Automatic learning is on by default. Before sensitive work or if learning is unwanted, call `observe_screen` with `auto_learn=false` to clear the automatic trace and turn learning off for this worker. Passing true starts fresh unless disabled by configuration. Never teach authentication, credentials or secrets.
 
-## Teaching and management
+## Automatic matching and saving
+
+For a known goal in a fully visible workspace, prefer one `workflow_run` without an ID. Supply the exact unique visible workspace line, expected new result line and any fresh values under public variable names. The worker cannot read the main conversation. Use the specialized bindings below for supported releases and notes.
+
+```json
+{"observation_id":"<latest>","context":"Research Library","expect_text":"Report for A17","variables":{"item_code":"A17"}}
+```
+
+- On `autoWorkflow=matched`, inspect the fresh image and `workflowReport`. It may have stopped at a checkpoint. For continuation use the returned ID, resume token and original bindings as described below. Never assume the entire task completed.
+- On `demonstrate`, no input was sent. Use ordinary tools with current observation IDs. The plugin checks the declared goal and saves on a new, unique, independently verified result. No separate start, finish or find call is needed. For subsequent runs replace A17 in both places.
+- If the expected result is unknown at entry, use ordinary tools. Keep the full foreground window and a single clear workspace heading in view. Verify the final exact line via `wait_for_text` on the last action or on a read-only observation. A verified intermediate text goal can end a passive trace. Declare the final goal up front for multi-stage receipt checks. Only use `remember_navigation=true` for visually reviewed reversible clicks, without a simultaneous text expectation.
+- A passive trace expires after 90 seconds without another action or ten minutes total. Use `observe_screen(auto_learn=true)` when starting a different task. Tracking or candidates alone prove nothing. A new observation can suggest slot names for the same app. Check the exact goal and scope before use. After interruption inspect without repeating.
+- Check `autoWorkflow` and `persistent`. Only saved or already_saved with persistent true confirms cross-worker availability. A conflict, failed save or missing evidence never means input should be repeated. Use `workflow_find` to inspect slots, revisions, storage and verified run counts. Use explicit teaching for intentionally changing a workflow. Deleting an automatic workflow retains its opaque ID to prevent silent relearning.
+
+## Manual teaching and management
 
 - Learn only when the user wants to remember this task. Choose a short public slug such as `catalog-update` for `id`. Never include an account, path, note name, secret or user text in it.
 - Call `workflow_learn` with `action=start`, `kind` and `id`. To intentionally retrain an existing template include its active `revision`. Start in the correct app after any manual preparation.
@@ -47,14 +61,14 @@ To reuse, call `workflow_run` with `id`, `observation_id`, the same visible `con
 
 ## Obsidian
 
-Start with `kind=obsidian`. Demonstrate or reuse through `workflow_run` with `id`, `observation_id` and `notes` containing `vault`, `folder`, `note` and `section`. Use exact visible text. The vault is pinned by a local digest. The folder and note must be identifiable in the visible tree and the requested section must be in view after opening the note. Inspect the content and summarize it yourself.
+Call `workflow_run` with `observation_id` and `notes` containing `vault`, `folder`, `note` and `section`. Use exact visible text. The vault is pinned by a local digest. The folder and note must be identifiable in the visible tree and the requested section must be in view after opening the note. Inspect the content and summarize it yourself.
 
 ## Updating an existing marketplace plugin
 
 Only the supported Chinese ChatOS admin catalog in Chrome is eligible. Require visible site and current account. Use the current trusted macOS build report for `plugin`, `version`, `platform`, `permissions` and full `sha256`. Supply the current `marketplace`, `publisher`, `account`, `channel` and host-provided `file_grant_id` in the same `build` object. For standalone local selection use an explicitly authorized canonical absolute `path` instead of a grant. Never invent a grant, approval, digest or expected permission. Keep the same build for all subsequent calls. Omit the file reference for read-only checks when necessary.
 
 1. For publication inspect the complete versions list for that exact plugin. Use `workflow_verify` with `mode=precheck`, `build` and the latest observation. A missing line is insufficient to infer absence. Stop for partial lists, revoked versions, channel conflicts or an existing version. If it already matches, report the verified existing release. Check the list before starting the draft.
-2. On the catalog or empty form, teach with `kind=release` or select the existing workflow. Call `workflow_run` with `id`, latest `observation_id`, `build` and explicit `goal` of `select`, `preview` or `publish`. Only selection occurs in this call. Check the file echo. End here for select-only tasks.
+2. On the catalog or empty form, call `workflow_run` without an ID, with latest `observation_id`, `build` and explicit `goal` of `select`, `preview` or `publish`. Standalone workers use `select` only. Check the file echo. A selection-only template cannot authorize further steps. In a managed session use the returned ID for the next approved tool. Never claim a verified upload or release from selection alone.
 3. Uploading for analysis sends the package to the server. Only when authorized, with `externalAvailable=true`, call `workflow_upload` with the same `id`, identical `build`, current `observation_id` and the one-use `ticket` in the preceding result. Stop for a preview-only task.
 4. Before publication, check account, marketplace, publisher, file, entire hash, permissions, release channel, visibility, license, redistribution and featured settings. Never inherit past authorization. Only if this task authorizes this exact effect and the host permits it, call `workflow_commit` with the new ticket, current observation, same ID and identical build. A ticket is a freshness guard, never consent. The host can require separate approval. Tickets expire after 90 seconds and intervening desktop calls invalidate them.
 5. Verify the exact active release, channel and full digest. If acknowledgment is missing, use only read-only observation and `workflow_verify` in `receipt` mode on the version listing or `preview` mode on the matching preview. Never repeat an uncertain upload, submission or click. If evidence is incomplete report an unknown outcome. A preview or an existing release cannot teach an unobserved publication.

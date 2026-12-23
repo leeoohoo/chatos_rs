@@ -25,9 +25,9 @@ struct WorkflowLine: Sendable, Equatable {
             .replacingOccurrences(of: "）", with: ")")
     }
 
-    static func scan(_ frame: CGImage, window: RectDTO) async throws -> [Self] {
-        var located = try await locate(frame, window: window, languages: ["zh-Hans", "en-US"])
-        if window.width >= 500, window.height >= 280, located.contains(where: {
+    static func scan(_ frame: CGImage, window: RectDTO, worker: RecognitionWorker = .shared) async throws -> [Self] {
+        var located = try await locate(frame, window: window, languages: ["zh-Hans", "en-US"], worker: worker)
+        if worker === RecognitionWorker.shared, window.width >= 500, window.height >= 280, located.contains(where: {
             ["Open", "Cancel", "打开", "取消"].contains($0.text) &&
                 $0.rect.minX > window.width * 0.5 && $0.rect.midY > window.height - 85
         }) {
@@ -38,7 +38,7 @@ struct WorkflowLine: Sendable, Equatable {
         if !chinese {
             // The Chinese model can misread case in Latin words. A strong
             // independent English location must agree on the same box.
-            let english = try await locate(frame, window: window, languages: ["en-US"])
+            let english = try await locate(frame, window: window, languages: ["en-US"], worker: worker)
             for i in located.indices where located[i].confidence < 0.9 {
                 let weak = located[i]
                 let matches = english.filter { strong in
@@ -50,6 +50,8 @@ struct WorkflowLine: Sendable, Equatable {
             }
             return located
         }
+        // Passive learning must not occupy the interactive receipt verifier.
+        guard worker === RecognitionWorker.shared else { return located }
         let transcript = try await TextExpectation.readLines(in: frame, chinese: true)
         for i in located.indices where located[i].confidence < 0.9 {
             let value = located[i].text
@@ -60,8 +62,9 @@ struct WorkflowLine: Sendable, Equatable {
         return located
     }
 
-    private static func locate(_ frame: CGImage, window: RectDTO, languages: [String]) async throws -> [Self] {
-        try await RecognitionWorker.shared.read(timeoutMS: 2800) {
+    private static func locate(_ frame: CGImage, window: RectDTO, languages: [String],
+                               worker: RecognitionWorker) async throws -> [Self] {
+        try await worker.read(timeoutMS: 2800) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.recognitionLanguages = languages

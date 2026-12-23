@@ -128,9 +128,15 @@ struct WorkflowLibrary: Codable, Sendable {
     var format = 1
     var items: [String: History] = [:]
     var journal: [String: Entry] = [:]
+    // Optional for libraries created before automatic learning. Forgetting
+    // an automatic template prevents silently creating it again.
+    var forgotten: Set<String>?
 
     func validate() throws {
         guard format == 1, items.count <= 128, journal.count <= 4096 else { throw WorkflowError.storage }
+        if let forgotten {
+            guard forgotten.count <= 4096, forgotten.allSatisfy(WorkflowTemplate.validID) else { throw WorkflowError.storage }
+        }
         for (id, item) in items {
             guard item.versions.indices.contains(item.active), item.versions.count <= 8 else { throw WorkflowError.storage }
             for t in item.versions {
@@ -166,7 +172,10 @@ struct WorkflowLibrary: Codable, Sendable {
         guard var item = items[id] else { throw WorkflowError.invalid }
         switch action {
         case "enable", "disable": item.enabled = action == "enable"
-        case "delete": items[id] = nil; return // Does not erase unresolved actions.
+        case "delete":
+            if id.hasPrefix("auto-") { forgotten = (forgotten ?? []).union([id]) }
+            items[id] = nil
+            return // Does not erase unresolved actions.
         case "rollback":
             guard let i = item.versions.firstIndex(where: { $0.revision == revision }) else { throw WorkflowError.invalid }
             item.active = i
@@ -184,9 +193,19 @@ final class WorkflowStore {
     var persistent: Bool { directory != nil }
 
     static var configuredRoot: String? {
-        let env = ProcessInfo.processInfo.environment
-        if env["CHATOS_PLUGIN_RUNTIME_SESSION_ID"] != nil { return env["CHATOS_PLUGIN_DATA_DIR"] }
-        return env["CHATOS_PLUGIN_DATA_DIR"] ?? env["COMPUTER_USE_WORKFLOW_DIR"]
+        root(for: ProcessInfo.processInfo.environment)
+    }
+
+    static func root(for env: [String: String]) -> String? {
+        // A managed worker must never read the standalone user's library.
+        if env["CHATOS_PLUGIN_RUNTIME_SESSION_ID"] != nil || env["CHATOS_PLUGIN_COMPONENT_KEY"] != nil {
+            return env["CHATOS_PLUGIN_DATA_DIR"]
+        }
+        if let configured = env["CHATOS_PLUGIN_DATA_DIR"] ?? env["COMPUTER_USE_WORKFLOW_DIR"] {
+            return configured
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("Visual Computer Use", isDirectory: true).path
     }
 
     init(root: String? = WorkflowStore.configuredRoot) {
@@ -195,7 +214,19 @@ final class WorkflowStore {
         } else { directory = nil }
     }
 
-    func read() throws -> WorkflowLibrary { try transaction(write: false) { $0 } }
+    func read() throws -> WorkflowLibrary {
+        // Read-only observations should not create directories or a lock file
+        // for a user who has never saved a workflow.
+        if let directory {
+            var info = stat()
+            if lstat(directory.path, &info) != 0, errno == ENOENT {
+                let parent = directory.deletingLastPathComponent()
+                if lstat(parent.path, &info) == 0, info.st_mode & S_IFMT != S_IFDIR { throw WorkflowError.storage }
+                return WorkflowLibrary()
+            }
+        }
+        return try transaction(write: false) { $0 }
+    }
 
     @discardableResult
     func transaction<T>(write: Bool = true, _ operation: (inout WorkflowLibrary) throws -> T) throws -> T {

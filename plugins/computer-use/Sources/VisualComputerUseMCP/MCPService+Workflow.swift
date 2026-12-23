@@ -34,6 +34,7 @@ extension MCPService {
             return try Self.jsonResult(["templates": Value.array(items), "persistent": .bool(workflows.persistent),
                 "pending": .int(state.journal.values.filter { $0.phase != .verified }.count),
                 "externalAvailable": .bool(externalWorkflowHost),
+                "autoLearn": .bool(workflow.autoEnabled), "tracking": .bool(workflow.automatic != nil),
                 "learning": .string(workflow.draft?.id ?? "")])
         case "workflow_manage":
             guard workflow.draft == nil else { throw WorkflowError("Finish or discard the draft first.") }
@@ -56,12 +57,12 @@ extension MCPService {
             }
             if workflow.draft == nil, workflow.releaseDesktop, name != "workflow_verify",
                args["inspect_only"] != true, args["through"] == nil {
-                updateWorkflowStats(id, success: true)
+                updateWorkflowStats(workflow.matchedID ?? id, success: true)
             }
             return result
         } catch {
             if workflow.draft == nil, name != "workflow_verify", args["inspect_only"] != true {
-                updateWorkflowStats(id, success: false)
+                updateWorkflowStats(workflow.matchedID ?? id, success: false)
             }
             observationID = nil
             needsObservation = true
@@ -71,6 +72,7 @@ extension MCPService {
     }
 
     private func updateWorkflowStats(_ id: String, success: Bool) {
+        guard !id.isEmpty else { return }
         // Counters are informational. A telemetry failure cannot invalidate a verified receipt.
         try? workflows.transaction { state in
             if success { state.items[id]?.verifiedRuns &+= 1 } else { state.items[id]?.interruptions &+= 1 }
@@ -131,11 +133,22 @@ extension MCPService {
                                     "verifiedSteps": .int(t.steps.count)])
     }
 
-    private func runWorkflow(_ id: String, _ args: WorkflowArgs, _ before: ObservedDesktop) async throws -> CallTool.Result {
+    func runWorkflow(_ id: String, _ args: WorkflowArgs, _ before: ObservedDesktop,
+                     teaching: WorkflowKind? = nil) async throws -> CallTool.Result {
+        guard args["inspect_only"] == nil || args["inspect_only"]?.boolValue != nil else { throw WorkflowError.invalid }
         let state = try workflows.read()
+        if id.isEmpty {
+            guard workflow.draft == nil, workflow.progress == nil else { throw WorkflowError.invalid }
+            return try await matchWorkflow(args, before, state)
+        }
         let kind: WorkflowKind
         let template: WorkflowTemplate?
-        if let draft = workflow.draft {
+        if let teaching {
+            guard state.items[id] == nil, state.forgotten?.contains(id) != true,
+                  teaching == .release || teaching == .obsidian else { throw WorkflowError.invalid }
+            kind = teaching
+            template = nil
+        } else if let draft = workflow.draft {
             guard draft.id == id, !draft.interrupted, draft.kind != .visual, draft.kind != .task, draft.template == nil else {
                 throw WorkflowError.invalid
             }
@@ -146,7 +159,6 @@ extension MCPService {
             template = history.current
             kind = history.current.kind
         }
-        guard args["inspect_only"] == nil || args["inspect_only"]?.boolValue != nil else { throw WorkflowError.invalid }
         let inspect = args["inspect_only"] == true
         let bindings = Set(args.keys).subtracting(["id", "observation_id", "inspect_only"])
         let bundle = template?.bundle ?? (kind == .obsidian ? "md.obsidian" : "com.google.Chrome")
@@ -194,7 +206,11 @@ extension MCPService {
             workflow.attemptedInput = true
             let view = try await runner.openNote(note, allowed: template?.steps)
             try workflow.finishTyped(id, kind: kind, scope: note.scope, view: view, steps: runner.steps)
-            return try await workflowResult(view, "note and section verified", runner)
+            let result = try await workflowResult(view, "note and section verified", runner)
+            if teaching != nil {
+                return rememberTyped(id, kind, note.scope, runner.steps, result)
+            }
+            return result
 
         case .release:
             guard bindings == ["build", "goal"], let goal = WorkflowGoal(rawValue: try args.line("goal")) else {
@@ -217,12 +233,19 @@ extension MCPService {
             let view = try await runner.select(build, allowed: template?.steps)
             if goal == .select {
                 try workflow.finishTyped(id, kind: kind, scope: build.scope, view: view, steps: runner.steps)
-                return try await workflowResult(view, "selected; no upload", runner)
+                let result = try await workflowResult(view, "selected; no upload", runner)
+                if teaching != nil {
+                    return rememberTyped(id, kind, build.scope, runner.steps, result)
+                }
+                return result
             }
             workflow.ticket = .init(id: id, revision: template?.revision, build: build, goal: goal,
                                     action: "workflow_upload", desktop: view.desktop, digest: view.digest, steps: runner.steps,
                                     movement: view.movement)
-            return try await workflowResult(view, "selected; check target before upload", runner)
+            workflow.ticket?.automatic = teaching != nil
+            let result = try await workflowResult(view, "selected; check target before upload", runner)
+            if teaching != nil { return autoReport(result, "awaiting_approval", extra: "id=\(id)") }
+            return result
         }
     }
 
@@ -254,7 +277,7 @@ extension MCPService {
 }
 
 extension MCPService {
-    private var externalWorkflowHost: Bool {
+    var externalWorkflowHost: Bool {
         let environment = ProcessInfo.processInfo.environment
         return workflows.persistent && environment["CHATOS_PLUGIN_COMPONENT_KEY"] == "computer-use" &&
             environment["CHATOS_PLUGIN_RUNTIME_SESSION_ID"]?.isEmpty == false
@@ -298,11 +321,16 @@ extension MCPService {
         if uploading && checkpoint.goal == .publish {
             workflow.ticket = .init(id: checkpoint.id, revision: checkpoint.revision, build: build, goal: .publish,
                                     action: "workflow_commit", desktop: result.desktop, digest: result.digest, steps: steps,
-                                    movement: result.movement)
+                                    movement: result.movement, automatic: checkpoint.automatic)
         } else {
             try workflow.finishTyped(checkpoint.id, kind: .release, scope: build.scope, view: result, steps: steps)
         }
-        return try await workflowResult(result, uploading ? "preview verified; not published" : "release verified", runner)
+        let output = try await workflowResult(result, uploading ? "preview verified; not published" : "release verified", runner)
+        if checkpoint.automatic {
+            if workflow.ticket != nil { return autoReport(output, "awaiting_approval", extra: "id=\(checkpoint.id)") }
+            return rememberTyped(checkpoint.id, .release, build.scope, steps, output)
+        }
+        return output
     }
 
     private func verifyWorkflow(_ args: WorkflowArgs, _ before: ObservedDesktop) async throws -> CallTool.Result {

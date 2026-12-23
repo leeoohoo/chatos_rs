@@ -21,7 +21,19 @@ macOS 主实现使用 Swift；独立的 Windows 原生核心位于 [`windows/`](
 
 ## 成功任务复用（macOS）
 
-用户希望记住某次任务时，调用 `workflow_learn` 开始学习。只有收到完整结果、画面证据通过检查后，才可用 `finish` 保存。中途失败或被打断时用 `discard` 丢弃草稿。具体工具参数见[工作流调用说明](skills/visual-computer-use/references/workflows.md)。
+默认开启自动学习。插件只跟踪当前进程通过自身工具发出的动作。它看不到主会话的自然语言请求，需要主模型传入本次目标。观察工具不会触发重放。具体工具参数见[工作流调用说明](skills/visual-computer-use/references/workflows.md)。
+
+**已知目标时**，先在目标窗口调用一次 `workflow_run`，省略 `id`。例如在可见的工作区查一条记录。
+
+```json
+{"observation_id":"<最新截图编号>","context":"观测工作区","expect_text":"观测报告 ZW-178","variables":{"survey":"ZW-178"}}
+```
+
+- 首次返回 `autoWorkflow=demonstrate` 时还没有发送输入。照常用普通工具演示。插件核实新的唯一回执后自动保存。下次替换变量和预期回执即可。命中时返回 `matched`，在最新画面重新定位、逐步验证，在检查点暂停。用 `workflowReport.actions` 查看本次实际动作数。
+- **事先不知道回执时**，可直接用普通工具，操作时带最新 `observation_id` 并保持截图。被动学习只处理画面能覆盖前台窗口、顶部有唯一稳定标题的同窗口路径。用最后一次动作或后续 `observe_screen` 的 `wait_for_text` 核验新回执。仅像素稳定、回显或已有文字都不足以保存。一个通过验证的文字目标可结束一段流程。需要多段中间回执时，优先提前声明最终目标。
+- `tracking` 表示仍在内存跟踪。只有 `saved` 或 `already_saved` 且 `persistent=true` 表明该模板可跨进程使用。`interrupted`、`insufficient_evidence`、`conflict` 或 `save_failed` 都不能当作已保存，先检查原操作的回执，禁止为了学习重复输入。用 `workflow_find` 查模板、变量、持久化状态和已核验复用次数。
+- 支持的侧栏或顶部导航标签会重新核验位置。其他单次可逆点击经主模型目视确认后，可用 `remember_navigation=true` 标记。未知操作、发送、发布、上传等留在检查点。核对权限并完成指定操作后，用返回的 `id`、`resume` 和原参数继续。
+- 非敏感流程才适合学习。开始私密任务前用 `observe_screen(auto_learn=false)` 清空自动轨迹并关闭本进程的自动学习，传 `true` 可重新开启并开始新任务。环境变量 `COMPUTER_USE_AUTO_LEARN=0` 可禁用自动学习。自动轨迹仅在内存暂存识别文字和本次变量，闲置 90 秒或总计 10 分钟后丢弃。中断后先重新观察。已停用或删除的自动模板不会被同一路径自动恢复。
 
 | 模板 | 保存的内容 | 下次提供的变量 |
 |---|---|---|
@@ -30,7 +42,7 @@ macOS 主实现使用 Swift；独立的 Windows 原生核心位于 [`windows/`](
 | `obsidian` | 测试通过的侧栏文件夹、笔记和小节定位步骤，绑定库名摘要 | 当前库、文件夹、笔记名和可见小节 |
 | `release` | Chrome 中文管理页中更新已有插件的已验证步骤，绑定市场、发布者、插件、账号和权限的摘要 | 当次构建信息、授权文件、通道、停止目标 |
 
-### 学习新业务
+### 手动审核、命名和修订流程
 
 1. 在目标窗口调用 `workflow_learn`，传入 `action=start`、公开的 `id`、最新 `observation_id` 和能唯一标识工作区的可见文字 `context`。不需要预先编写步骤。
 2. 照常调用移动、点击、输入、滚动等工具。插件合并准星移动、等待和只读复查，只追踪插件自己发出的动作。需要登录或接管时停止学习。
@@ -41,7 +53,7 @@ macOS 主实现使用 Swift；独立的 Windows 原生核心位于 [`windows/`](
 
 ### 专用流程示例
 
-`obsidian` 和 `release` 使用专门的界面规则，学习时也要通过 `workflow_run` 执行。示例中的 `observation_id` 必须替换为最新截图编号。
+`obsidian` 和 `release` 使用专门的界面规则。自动模式直接调用 `workflow_run`，提供 `notes` 或 `build` 和 `goal`，省略 `id`。首次执行只保存实际核验的步骤。独立进程可用 `goal=select`，选包成功只学到选包。下面是手动命名的例子，`observation_id` 必须替换为最新截图编号。
 
 ```json
 {"action":"start","kind":"obsidian","id":"open-note"}
@@ -57,7 +69,7 @@ macOS 主实现使用 Swift；独立的 Windows 原生核心位于 [`windows/`](
 
 发布模板按 `select`、`preview`、`publish` 设置最远目标。只学过选包时不能调用模板上传。打包命令在最终产物生成后输出构建信息。使用 ChatOS 当前会话的文件授权，独立本地测试可使用已获授权的绝对路径。只接受已核实的 macOS arm64 包和能核实完整路径的候选项。Chrome 全屏时，插件识别同一进程上下相接的标签栏、工具栏和正文，保留地址栏用于核验站点。导航点击仍须命中正文窗口。缺少文件读取权限且无有效授权描述时停止。上传分析会在服务端保存文件，须单独调用 `workflow_upload`。正式发布还需要事先核对版本列表，并单独调用 `workflow_commit`。两者均声明高风险逐次审批，仅在托管的 ChatOS 环境开放。历史操作、模板或临时凭据都不能代替当次授权。结果未知时只用 `workflow_verify` 核实，禁止重试。
 
-模板库位于 `CHATOS_PLUGIN_DATA_DIR/workflows/v1`，按用户和插件隔离。其他本地 MCP 宿主可显式设置独立的绝对路径 `COMPUTER_USE_WORKFLOW_DIR`，未配置时只保留进程内记忆。只使用公开、非敏感的模板 ID。库中不保存截图、原始输入、完整路径、笔记内容或识别全文。操作记录仅存防重所需的摘要和状态，删除模板不会清除待核实的外部动作。宿主对会话和截图的保留策略独立。
+ChatOS 托管模板库位于 `CHATOS_PLUGIN_DATA_DIR/workflows/v1`，缺少托管目录时只保留进程内记忆。独立 MCP 默认使用 `~/Library/Application Support/Visual Computer Use/workflows/v1`。可设置绝对路径 `COMPUTER_USE_WORKFLOW_DIR` 隔离不同宿主，设为空字符串仅保留进程内记忆。只使用公开、非敏感的模板 ID。库中不保存截图、原始输入、完整路径、笔记内容或识别全文。操作记录仅存防重所需的摘要和状态，删除模板不会清除待核实的外部动作。宿主对会话和截图的保留策略独立。
 
 隔离测试可用 `COMPUTER_USE_TEST_VISION=1 swift test --no-parallel --filter workflow`。测试包含内存合成图、模拟事件和临时目录，不会操作生产页面。衡量提速时应另测真实任务的总耗时和调用间隔。
 

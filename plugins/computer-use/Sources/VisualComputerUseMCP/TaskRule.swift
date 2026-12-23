@@ -119,6 +119,13 @@ struct TaskRule: Codable, Equatable, Sendable {
     let row: TaskRow?
     let receipt: TaskPattern
     var delta: Int?
+    var navigationAreaOnly: Bool?
+
+    static func navigationArea(_ line: WorkflowLine, in view: WorkflowView) -> Bool {
+        LabelNavigation.labels.contains(line.text) &&
+            (line.rect.midX <= min(320, view.window.width * 0.35) ||
+             line.rect.midY <= min(200, view.window.height * 0.30))
+    }
 
     var slots: Set<String> {
         let targets = (target?.slots ?? []) + (row?.anchor.slots ?? [])
@@ -144,6 +151,7 @@ struct TaskRule: Codable, Equatable, Sendable {
         }
         try target?.validate()
         try receipt.validate()
+        if navigationAreaOnly == true, mode != .navigate { throw WorkflowError.invalid }
         switch mode {
         case .navigate:
             guard sameWindow, events == [.init(kind: .click)], target != nil, delta == nil else { throw WorkflowError.invalid }
@@ -167,12 +175,12 @@ struct TaskRule: Codable, Equatable, Sendable {
         return key.isEmpty || [
             "确认", "确定", "同意", "授权", "允许", "删除", "移除", "清空", "注销", "退出", "发送", "分享", "转发", "提交",
             "上传", "下载", "发布", "支付", "付款", "转账", "下单", "购买", "订阅", "保存", "修改", "更新", "创建", "新增",
-            "运行", "执行", "安装", "导入", "导出", "撤销", "邀请", "登录", "绑定", "重置", "应用", "完成", "启用", "禁用",
+            "运行", "执行", "安装", "导入", "导出", "撤销", "邀请", "登录", "绑定", "重置", "应用", "完成", "启用", "禁用", "校验并预览", "提交审核",
             "delete", "remove", "erase", "clear", "trash", "send", "share", "post", "publish", "submit", "upload",
             "download", "export", "import", "save", "update", "create", "confirm", "approve", "allow", "authorize",
             "grant", "accept", "agree", "enable", "disable", "install", "run", "execute", "reset", "revoke", "invite",
-            "sign", "login", "logout", "pay", "buy", "order", "purchase", "subscribe", "transfer", "apply", "deploy"
-        ].contains(where: { key.contains($0) }) || ["ok", "yes", "done", "continue", "go"].contains(key)
+            "sign", "login", "logout", "pay", "buy", "order", "purchase", "subscribe", "transfer", "apply", "deploy", "checkout", "merge"
+        ].contains(where: { key.contains($0) }) || ["ok", "yes", "done", "continue", "go", "open", "打开", "继续"].contains(key)
     }
 }
 

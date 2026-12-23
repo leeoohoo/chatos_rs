@@ -12,6 +12,7 @@ struct WorkflowSession: Sendable {
         let digest: Int
         let steps: [WorkflowStep]
         var movement: UInt32 = 0
+        var automatic = false
         let token = UUID().uuidString
         let issued = ContinuousClock.now
 
@@ -25,6 +26,11 @@ struct WorkflowSession: Sendable {
         }
     }
 
+    var automatic: AutomaticTrace?
+    var autoEnabled = ProcessInfo.processInfo.environment["COMPUTER_USE_AUTO_LEARN"] != "0"
+    var autoSuspended = false
+    var capture: LearningCapture?
+    var matchedID: String?
     var draft: WorkflowDraft?
     var progress: TaskProgress?
     var ticket: Checkpoint?
@@ -36,11 +42,17 @@ struct WorkflowSession: Sendable {
         if let ticket { return ticket.issued + .seconds(90) }
         if let progress { return progress.started + .seconds(180) }
         if let draft, draft.trace != nil { return draft.started + .seconds(600) }
-        return nil
+        return automatic?.deadline
     }
 
     mutating func willCall(_ name: String) {
         attemptedInput = false
+        matchedID = nil
+        if name.hasPrefix("workflow_") && name != "workflow_find" || name == "request_permissions" ||
+            name == "activate_application" || automatic.map({ $0.deadline <= .now }) == true {
+            if automatic != nil { autoSuspended = true }
+            automatic = nil
+        }
         if let draft, draft.started.duration(to: .now) > .seconds(600) { self.draft = nil }
         if let ticket, ticket.issued.duration(to: .now) >= .seconds(90) { self.ticket = nil }
         if !WorkflowTools.external.contains(name), !["workflow_find", "check_permissions"].contains(name) { ticket = nil }
@@ -66,6 +78,8 @@ struct WorkflowSession: Sendable {
     }
 
     mutating func failed(_ name: String) {
+        if automatic != nil || TaskEvent.Kind(rawValue: name) != nil { autoSuspended = true }
+        automatic = nil
         if draft?.kind == .task, !name.hasPrefix("workflow_") { interruptTeaching() }
         if name != "workflow_find" { progress = nil }
         if WorkflowTools.desktop.contains(name) || (name == "run_visual_steps" && draft != nil) {
@@ -101,6 +115,9 @@ extension WorkflowLibrary {
     mutating func claim(_ checkpoint: WorkflowSession.Checkpoint) throws {
         let key = checkpoint.build.conflict
         guard journal[key] == nil else { throw WorkflowError.blocked }
+        if checkpoint.automatic, items[checkpoint.id] != nil || forgotten?.contains(checkpoint.id) == true {
+            throw WorkflowError.blocked
+        }
         if let rev = checkpoint.revision {
             guard let history = items[checkpoint.id], history.enabled, history.current.revision == rev,
                   history.current.scope == checkpoint.build.scope, history.current.permits(checkpoint.goal)

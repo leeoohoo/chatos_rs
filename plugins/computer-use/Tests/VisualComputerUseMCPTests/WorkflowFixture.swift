@@ -120,6 +120,10 @@ extension FixtureDesktop: WorkflowGateway {
     func workflowTarget() -> ObservedDesktop { screens[index].desktop }
 
     func workflowResult(_ view: WorkflowView) throws -> ComputerController.CapturedObservation {
+        try observation(view, response: nil)
+    }
+
+    func observation(_ view: WorkflowView, response: VisualResponse.State?) throws -> ComputerController.CapturedObservation {
         guard view == screens[index] else { throw WorkflowError.interrupted }
         let display = try #require(view.desktop.displays.first)
         let app = ActiveApplicationDTO(name: "Fixture", bundleIdentifier: view.bundle,
@@ -132,7 +136,8 @@ extension FixtureDesktop: WorkflowGateway {
             cursorScreenshotPixel: nil, virtualCursorIsInCaptureRegion: false, cursorVisualization: "offscreen",
             screenshotPixelWidth: 1280, screenshotPixelHeight: 1000, globalPointsPerScreenshotPixelX: 1,
             globalPointsPerScreenshotPixelY: 1, imageFormat: "png", encodedByteCount: 1,
-            cursorMarkerIncluded: false, capturedAt: "", frameCounts: .init(), visualResponse: nil)
+            cursorMarkerIncluded: false, capturedAt: "", frameCounts: .init(),
+            visualResponse: response.map { VisualResponse(state: $0, samples: 3, elapsedMS: 300) })
         return .init(metadata: metadata, desktop: view.desktop, imageData: Data([1]), mimeType: "image/png")
     }
 }
