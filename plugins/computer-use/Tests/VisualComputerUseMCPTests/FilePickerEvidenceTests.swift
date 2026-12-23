@@ -187,3 +187,54 @@ func pickerNativeVisionLocalSegment() async throws {
     #expect(selected.desktop.sameDestination(as: before.desktop))
     print("Picker segment OCR time", runner.started.duration(to: .now))
 }
+
+@Test func changedFieldNeedsSamePathAndUnchangedCandidateBeforeReturn() async throws {
+    let picker = try pickerEntry()
+    let proof = VisualResponse(state: .filePathBreadcrumb, samples: 2, elapsedMS: 250)
+    let original = try pickerHeader(field: clippedField, row: breadcrumb)
+    let digest = try #require(FrameFingerprint.digest(original))
+    let body = try #require(picker.bodySample(original))
+    let blink = try pickerHeader(field: clippedField + "|", row: breadcrumb)
+    #expect(FrameFingerprint.digest(blink) != digest)
+    let same: FilePickerPath.ReadLines = { image, _ in
+        if image.height > 100 { return [] }
+        return image.width == 818 ? [clippedField] : [breadcrumb]
+    }
+    var reads = 0
+    try await picker.verifyCandidate(proof, digest: digest, body: body, read: same) {
+        reads += 1
+        return blink
+    }
+    #expect(reads == 2)
+    let changed = try pickerHeader(field: clippedField, row: breadcrumb, extra: "Second choice")
+    await #expect(throws: WorkflowError.self) {
+        try await picker.verifyCandidate(proof, digest: digest, body: body, read: same) { changed }
+    }
+    await #expect(throws: WorkflowError.self) {
+        try await picker.verifyCandidate(proof, digest: digest, body: body, read: { _, _ in ["other.txt"] }) { blink }
+    }
+    await #expect(throws: WorkflowError.self) {
+        var index = 0
+        try await picker.verifyCandidate(proof, digest: digest, body: body, read: same) {
+            index += 1
+            return index == 1 ? blink : changed
+        }
+    }
+}
+
+@Test func filenameAfterDocumentIconNeedsTwoAlignedLiteralReads() {
+    let icon = WorkflowLine(text: "= PickMe.txt", rect: CGRect(x: 216, y: 102, width: 86, height: 12), confidence: 0.3)
+    let exact = WorkflowLine(text: "PickMe.txt", rect: CGRect(x: 232, y: 102, width: 70, height: 14))
+    func match(_ mixed: [WorkflowLine], _ english: [WorkflowLine]) -> WorkflowLine? {
+        WorkflowLine.matchingFilename(after: icon, mixed: mixed, latin: english)
+    }
+    #expect(match([exact], [exact]) == exact)
+    #expect(match([exact], []) == nil)
+    #expect(match([exact, exact], [exact]) == nil)
+    let other = WorkflowLine(text: "Pickme.txt", rect: exact.rect)
+    #expect(match([other], [exact]) == nil)
+    #expect(match([other], [other]) == nil)
+    let moved = WorkflowLine(text: exact.text, rect: exact.rect.offsetBy(dx: 0, dy: 20))
+    #expect(match([moved], [moved]) == nil)
+    #expect(match([exact], [WorkflowLine(text: exact.text, rect: exact.rect, confidence: 0.5)]) == nil)
+}

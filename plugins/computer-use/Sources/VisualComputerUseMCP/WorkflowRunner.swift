@@ -33,10 +33,14 @@ struct WorkflowRunner: Sendable {
         try fresh()
         samples += 1
         let result = try await io.sample(recognize: recognize)
-        guard result.bundle == bundle, result.desktop.pid != nil, result.desktop.pid == initial.pid,
-              result.desktop.window != nil, result.desktop.sharingDisabled == false,
-              result.desktop.displays == initial.displays, result.desktop.revision.session == initial.revision.session,
-              result.window == result.desktop.frame else { throw WorkflowError.interrupted }
+        guard result.bundle == bundle, result.desktop.pid != nil, result.desktop.pid == initial.pid else {
+            throw WorkflowError("Foreground application changed during sampling.")
+        }
+        guard result.desktop.window != nil, result.desktop.sharingDisabled == false,
+              result.window == result.desktop.frame else { throw WorkflowError("Foreground window unavailable or resized.") }
+        guard result.desktop.displays == initial.displays, result.desktop.revision.session == initial.revision.session else {
+            throw WorkflowError("Display layout or desktop session changed.")
+        }
         return result
     }
 
@@ -52,10 +56,10 @@ struct WorkflowRunner: Sendable {
         try first.safe()
         try await io.delay(90)
         let second = try await read(true)
-        guard first.sameFrame(second) else { throw WorkflowError.interrupted }
+        try first.requireSameFrame(second)
         guard second == first else { throw WorkflowError("Repeated visual readings disagree. Inspect the current window.") }
         let latest = try await read(false)
-        guard latest.sameFrame(second) else { throw WorkflowError.interrupted }
+        try second.requireSameFrame(latest)
         try fresh()
         last = second
         return second
@@ -63,7 +67,7 @@ struct WorkflowRunner: Sendable {
 
     private func arrived(_ view: WorkflowView, after source: WorkflowView, action: WorkflowInput,
                          transition: Transition) throws -> Bool {
-        guard source.movement == view.movement else { throw WorkflowError.interrupted }
+        guard source.movement == view.movement else { throw WorkflowError("Pointer moved during transition.") }
         let old = source.desktop, new = view.desktop
         let diff = new.revision.pointer &- old.revision.pointer
         let keys = new.revision.input &- old.revision.input
@@ -74,7 +78,7 @@ struct WorkflowRunner: Sendable {
         case .path, .field:
             guard keys == 0, diff == 0 else { throw WorkflowError.interrupted }
         case .slash, .acceptCandidate:
-            guard keys <= 1, diff == 0 else { throw WorkflowError.interrupted }
+            guard keys <= 1, diff == 0 else { throw WorkflowError("Unexpected key or pointer events during sheet transition.") }
             if keys == 0 { return false }
         }
         if new.sameDestination(as: old) {
@@ -87,7 +91,9 @@ struct WorkflowRunner: Sendable {
             guard old.window != new.window, Self.pickerFrame(view.window, over: source.window),
                   view.window.width >= 500, view.window.height >= 280 else { throw WorkflowError.interrupted }
         case .sheet:
-            guard FilePickerSheet(parent: old, sheet: new) != nil else { throw WorkflowError.interrupted }
+            guard FilePickerSheet(parent: old, sheet: new) != nil else {
+                throw WorkflowError("Go to Folder does not match the current Open panel.")
+            }
         case .returning(let expected):
             guard expected.sameDestination(as: new) else { throw WorkflowError.interrupted }
         }
@@ -113,13 +119,14 @@ struct WorkflowRunner: Sendable {
         last = nil
         posted += 1 // Conservative even if the system throws during posting.
         let receipt = try await io.send(action, on: source)
-        if case .path = action {
+        if case .path(let entry) = action {
             guard let candidate = receipt, let proof = candidate.pathReceipt,
                   proof.state == .filePathVisible || proof.state == .filePathBreadcrumb,
                   proof.samples >= 2, accepts(candidate),
-                  try arrived(candidate, after: source, action: action, transition: transition),
-                  try await read(false).sameFrame(candidate) else { throw WorkflowError.interrupted }
-            samples += proof.samples
+                  try arrived(candidate, after: source, action: action, transition: transition) else { throw WorkflowError.interrupted }
+            // Check both when accepting the receipt and again at dispatch.
+            try await io.checkCandidate(entry, on: candidate)
+            samples += proof.samples + 1
             pathProof = proof.state
             try fresh()
             last = candidate
@@ -129,9 +136,11 @@ struct WorkflowRunner: Sendable {
         // AppKit advertises a sheet while still moving its window between
         // animation frames. Avoid binding the first strict read to that
         // transient frame. All input counters must still match the source.
+        var settledSheet: ObservedDesktop?
         switch transition {
         case .picker: try await io.delay(430)
-        case .sheet, .returning: try await io.delay(280)
+        case .sheet: settledSheet = try await waitForSheet(over: source.desktop)
+        case .returning: try await io.delay(280)
         case .same: break
         }
         var seen: Int?
@@ -140,6 +149,10 @@ struct WorkflowRunner: Sendable {
             let probe = try await read(false)
             guard ContinuousClock.now < deadline else { break }
             guard try arrived(probe, after: source, action: action, transition: transition), probe.digest != seen else { continue }
+            if case .sheet = transition {
+                if let settledSheet, settledSheet != probe.desktop { throw WorkflowError.interrupted }
+                return try await confirmSheet(probe, deadline: deadline, accepts: accepts)
+            }
             let view = try await read(true)
             guard try arrived(view, after: source, action: action, transition: transition) else { continue }
             seen = view.digest
@@ -151,7 +164,36 @@ struct WorkflowRunner: Sendable {
                 return confirmed
             }
         }
+        if case .picker = transition, seen != nil {
+            throw WorkflowError("Cannot verify Open and Cancel in the picker. Check for obstruction before continuing.")
+        }
         throw WorkflowError("Action may have been sent. No verified outcome. Observe without repeating input.")
+    }
+
+    // A blinking caret can straddle a read. Discard the whole pair, never
+    // mask field pixels or repeat the slash. Require the exact same sheet,
+    // session and input counters throughout, plus a fresh pair and recheck.
+    private mutating func confirmSheet(_ probe: WorkflowView, deadline: ContinuousClock.Instant,
+                                      accepts: @Sendable (WorkflowView) -> Bool) async throws -> WorkflowView {
+        for _ in 0..<4 where ContinuousClock.now < deadline {
+            let first = try await read(true)
+            guard first.desktop == probe.desktop, first.movement == probe.movement else { throw WorkflowError.interrupted }
+            try first.safe()
+            try await io.delay(60)
+            let second = try await read(true)
+            guard second.desktop == probe.desktop, second.movement == probe.movement else { throw WorkflowError.interrupted }
+            try second.safe()
+            if first.digest != second.digest { continue }
+            guard first == second, accepts(second) else { throw WorkflowError("Cannot verify Go to Folder label.") }
+            let latest = try await read(false)
+            guard latest.desktop == probe.desktop, latest.movement == probe.movement else { throw WorkflowError.interrupted }
+            if !second.sameFrame(latest) { continue }
+            try fresh()
+            guard ContinuousClock.now < deadline else { break }
+            last = second
+            return second
+        }
+        throw WorkflowError("Go to Folder did not return matching frames. Path not sent.")
     }
 
     mutating func perform(_ action: WorkflowInput, receipt: TaskPattern, values: TaskValues,
@@ -219,7 +261,7 @@ struct WorkflowRunner: Sendable {
         let path = try FilePickerPath(file.path, sheet: target, requireSelection: true)
         _ = try await advance(.path(path)) { $0.pathReceipt != nil }
         steps += [.init(.path), .init(.candidate)]
-        let selected = try await advance(.acceptCandidate, transition: .returning(picker.desktop)) {
+        let selected = try await advance(.acceptCandidate(path), transition: .returning(picker.desktop)) {
             (try? $0.picker(file.filename)) != nil
         }
         steps.append(.init(.selection))

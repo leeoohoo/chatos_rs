@@ -3,7 +3,7 @@ import Foundation
 
 enum WorkflowInput: Sendable {
     case field(TaskField)
-    case click(PointDTO), scroll(PointDTO), scrollBy(PointDTO, Int32), slash, path(FilePickerPath), acceptCandidate
+    case click(PointDTO), scroll(PointDTO), scrollBy(PointDTO, Int32), slash, path(FilePickerPath), acceptCandidate(FilePickerPath)
 
     var point: PointDTO? {
         switch self {
@@ -20,7 +20,15 @@ protocol WorkflowDesktop: Actor {
     // Path entry includes its own two-read, post-OCR confirmation. Return
     // that exact frame, so the runner never substitutes a later candidate.
     func send(_ action: WorkflowInput, on view: WorkflowView) async throws -> WorkflowView?
+    func checkCandidate(_ entry: FilePickerPath, on view: WorkflowView) async throws
     func delay(_ ms: Int) async throws
+}
+
+extension WorkflowDesktop {
+    // A desktop without a separate field verifier must match every pixel.
+    func checkCandidate(_ entry: FilePickerPath, on view: WorkflowView) async throws {
+        try await view.requireSameFrame(sample(recognize: false))
+    }
 }
 
 protocol WorkflowGateway: WorkflowDesktop {
@@ -44,7 +52,12 @@ extension ComputerController: WorkflowGateway {
         let options = ObservationOptions(displayID: nil, region: window, maxImageWidth: 2048,
                                          format: .jpeg, jpegQuality: 0.86, waitForText: nil)
         let result = try await observe(options: options, toolName: "observe_screen", keepLive: true, workflowSample: true)
-        guard result.desktop == current else { throw WorkflowError.interrupted }
+        guard result.desktop.sameDestination(as: current) else {
+            throw WorkflowError("Window identity or geometry changed during capture.")
+        }
+        guard result.desktop.revision == current.revision else {
+            throw WorkflowError("Input changed during capture.")
+        }
         return result
     }
 
@@ -56,7 +69,7 @@ extension ComputerController: WorkflowGateway {
         let window = result.metadata.captureRegionGlobal
         let lines = recognize ? try await WorkflowLine.scan(frame, window: window, chrome: bundle == "com.google.Chrome") : []
         guard CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == movement else {
-            throw WorkflowError.interrupted
+            throw WorkflowError("Pointer moved during capture or recognition.")
         }
         return WorkflowView(desktop: result.desktop, bundle: bundle, window: window, digest: digest, lines: lines, movement: movement)
     }
@@ -74,6 +87,17 @@ extension ComputerController: WorkflowGateway {
         var metadata = result.metadata
         metadata.encodedByteCount = data.count
         return .init(metadata: metadata, desktop: view.desktop, imageData: data, mimeType: "image/jpeg")
+    }
+
+    func checkCandidate(_ entry: FilePickerPath, on view: WorkflowView) async throws {
+        guard let proof = view.pathReceipt else { throw WorkflowError.interrupted }
+        try await entry.verifyCandidate(proof, digest: view.digest, body: view.sheetBody) {
+            let result = try await self.workflowCapture()
+            guard entry.sheet.isCurrent(result.desktop), result.desktop == view.desktop,
+                  CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == view.movement,
+                  let image = result.workflowFrame else { throw WorkflowError.interrupted }
+            return image
+        }
     }
 
     func send(_ action: WorkflowInput, on view: WorkflowView) async throws -> WorkflowView? {
@@ -95,7 +119,14 @@ extension ComputerController: WorkflowGateway {
                 try await wait(milliseconds: 60)
             }
         }
-        guard try await view.sameFrame(sample(recognize: false)) else { throw WorkflowError.interrupted }
+        switch action {
+        case .acceptCandidate(let entry): try await checkCandidate(entry, on: view)
+        case .path:
+            // FilePickerPath.run itself acquires two new frames and checks
+            // the label, lone slash, suggestion and target before posting.
+            break
+        default: try await view.requireSameFrame(sample(recognize: false))
+        }
         let current = try await currentDesktop(pointer: hit, navigation: hit != nil)
         try view.desktop.validate(current, pointer: hit)
         guard CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == view.movement else {
@@ -127,7 +158,8 @@ extension ComputerController: WorkflowGateway {
                 throw WorkflowError("Path unconfirmed. Do not send Return or enter it again.")
             }
             return WorkflowView(desktop: response.desktop, bundle: view.bundle, window: path.sheet.frame,
-                                digest: digest, lines: [], movement: view.movement, pathReceipt: receipt)
+                                digest: digest, lines: [], movement: view.movement, pathReceipt: receipt,
+                                sheetBody: path.bodySample(image))
         }
         return nil
     }

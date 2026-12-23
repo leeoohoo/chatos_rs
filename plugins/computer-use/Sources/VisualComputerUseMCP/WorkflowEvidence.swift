@@ -51,7 +51,10 @@ struct WorkflowLine: Sendable, Equatable {
                     return strong.confidence >= 0.9 && weak.text.lowercased() == strong.text.lowercased() &&
                         overlap.width >= weak.rect.width * 0.8 && overlap.height >= weak.rect.height * 0.8
                 }
-                if matches.count == 1 { located[i] = matches[0] }
+                if matches.count == 1 {
+                    located[i] = matches[0]
+                    located[i].selected = weak.selected && matches[0].text == weak.text
+                }
             }
             return located
         }
@@ -112,9 +115,20 @@ struct WorkflowView: Sendable, Equatable {
     let lines: [WorkflowLine]
     var movement: UInt32 = 0
     var pathReceipt: VisualResponse?
+    var sheetBody: ScreenSample?
 
     func sameFrame(_ other: Self) -> Bool {
         desktop == other.desktop && window == other.window && bundle == other.bundle && digest == other.digest && movement == other.movement
+    }
+
+    func requireSameFrame(_ next: Self) throws {
+        guard sameFrame(next) else {
+            if desktop != next.desktop || window != next.window || bundle != next.bundle {
+                throw WorkflowError("Window, display or input changed between reads.")
+            }
+            if movement != next.movement { throw WorkflowError("Pointer moved between reads.") }
+            throw WorkflowError("Window pixels changed between reads.")
+        }
     }
 
     func unique(_ choices: [String], where test: (CGRect) -> Bool = { _ in true }) throws -> WorkflowLine {

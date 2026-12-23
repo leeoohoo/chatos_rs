@@ -8,11 +8,13 @@ extension WorkflowLine {
     static func panelLines(_ image: CGImage, window: RectDTO, initial: [Self]) async throws -> [Self] {
         let sx = CGFloat(image.width) / window.width
         let sy = CGFloat(image.height) / window.height
-        func read(_ region: CGRect) async throws -> [Self] {
+        func read(_ region: CGRect, languages: [String]? = nil) async throws -> [Self] {
             let pixels = region.applying(.init(scaleX: sx, y: sy)).integral
             guard let patch = image.cropping(to: pixels) else { throw WorkflowError.evidence }
             let bounds = RectDTO(x: 0, y: 0, width: pixels.width / sx, height: pixels.height / sy)
-            let local = try await scan(patch, window: bounds)
+            let local: [Self]
+            if let languages { local = try await locate(patch, window: bounds, languages: languages) }
+            else { local = try await scan(patch, window: bounds) }
             return local.map {
                 Self(text: $0.text, rect: $0.rect.offsetBy(dx: pixels.minX / sx, dy: pixels.minY / sy),
                      confidence: $0.confidence, selected: $0.selected, corroborated: $0.corroborated)
@@ -40,6 +42,26 @@ extension WorkflowLine {
         guard let band = blueBand(image, window: window) else { return result }
         var column = band
         column.size.width = min(600, band.width)
+        // AppKit draws a 16-point document icon before the filename. A
+        // whole-panel read may merge that icon with the name. Only use
+        // independently recognized text to the right of a proven icon.
+        let icons = initial.filter { line in
+            line.text.hasPrefix("= ") && line.text.contains(".") &&
+                (12...32).contains(line.rect.minX - column.minX) && column.contains(line.rect)
+        }
+        if icons.count == 1, let icon = icons.first {
+            let left = icon.rect.minX.rounded() + 16
+            let area = CGRect(x: left, y: column.minY, width: column.maxX - left, height: column.height)
+            let mixed = try await read(area, languages: ["zh-Hans", "en-US"])
+            let latin = try await read(area, languages: ["en-US"])
+            if let item = matchingFilename(after: icon, mixed: mixed, latin: latin),
+               let index = result.firstIndex(of: icon), highlighted(image, box: CGRect(
+                   x: icon.rect.minX / window.width, y: 1 - icon.rect.maxY / window.height,
+                   width: icon.rect.width / window.width, height: icon.rect.height / window.height)) {
+                result[index] = item
+                result[index].selected = true
+            }
+        }
         for var item in try await read(column) where item.text.contains(".") && item.rect.maxX < column.maxX - 6 {
             let r = item.rect
             let box = CGRect(x: r.minX / window.width, y: 1 - r.maxY / window.height,
@@ -51,6 +73,18 @@ extension WorkflowLine {
             merge(item)
         }
         return result
+    }
+
+    static func matchingFilename(after icon: Self, mixed: [Self], latin: [Self]) -> Self? {
+        func aligned(_ item: Self) -> Bool {
+            (14...25).contains(item.rect.minX - icon.rect.minX) &&
+                abs(item.rect.maxX - icon.rect.maxX) <= 5 && abs(item.rect.midY - icon.rect.midY) <= 4
+        }
+        let english = latin.filter(aligned), bilingual = mixed.filter(aligned)
+        guard english.count == 1, let name = english.first, name.confidence >= 0.90,
+              bilingual.count == 1, bilingual.first?.text == name.text,
+              icon.text == "= " + name.text, name.text.contains(".") else { return nil }
+        return name
     }
 
     private static func blueBand(_ image: CGImage, window: RectDTO) -> CGRect? {
@@ -65,10 +99,13 @@ extension WorkflowLine {
         var left = w, right = 0, top = h, bottom = 0
         for y in 30..<(h - 60) {
             var start = w, end = 0, count = 0
+            // A blue sidebar icon can share this scanline. Do not extend
+            // the candidate row backwards across a wide unselected gap.
             for x in 0..<w {
                 let p = (y * w + x) * 4
                 let b = Int(pixels[p + 2])
                 if b - Int(pixels[p]) >= 70 && b - Int(pixels[p + 1]) >= 30 {
+                    if count < 18 && x - end > 12 { start = w; count = 0 }
                     start = min(start, x)
                     end = x
                     count += 1

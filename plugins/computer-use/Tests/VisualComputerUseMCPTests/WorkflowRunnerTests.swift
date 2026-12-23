@@ -265,3 +265,23 @@ import Testing
     #expect(!valid(30, 280, 1880))
     #expect(!valid(-60, 171, 2060))
 }
+
+@Test func unexpectedInputOrUnstableSheetDoesNotTypePath() async throws {
+    let build = try WorkflowBuild(sampleBuild())
+    let frames = releaseScreens(build)
+    let sheet = frames[3]
+    for problem in [
+        workflowView(sheet.lines, id: 103, frame: sheet.window, clicks: 3, keys: 1),
+        workflowView(sheet.lines, id: 103, frame: sheet.window, clicks: 2, keys: 2),
+        workflowView(sheet.lines, id: 103, frame: sheet.window, clicks: 2, keys: 1, session: 2),
+        workflowView(sheet.lines, id: 103, frame: .init(x: 300, y: 150, width: 480, height: 190), clicks: 2, keys: 1)
+    ] {
+        let desktop = FixtureDesktop([frames[2], problem])
+        var runner = WorkflowRunner(io: desktop, initial: frames[2].desktop, bundle: frames[2].bundle)
+        let panel = try await runner.start()
+        await #expect(throws: WorkflowError.self) {
+            try await runner.selectFile(FilePickerEvidence(build.path!), in: panel)
+        }
+        #expect(await desktop.posted == ["slash"])
+    }
+}

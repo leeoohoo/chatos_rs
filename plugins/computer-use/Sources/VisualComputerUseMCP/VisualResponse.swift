@@ -25,7 +25,7 @@ enum FrameFingerprint {
 
 /// Compare raw frames before the AI reticle is composited. Only a small RGB
 /// sample lives between polls. Never treat a quiet pre-action frame as a reply.
-struct ScreenSample: Sendable {
+struct ScreenSample: Sendable, Equatable {
     let pixels: [UInt8]
 
     init(_ image: CGImage, maxSide: Int = 320) throws {
