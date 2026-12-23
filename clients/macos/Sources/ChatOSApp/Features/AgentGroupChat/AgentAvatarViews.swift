@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 enum AgentAvatarMetrics {
     static let navigation: CGFloat = 50
     static let message: CGFloat = 68
-    static let header: CGFloat = 81
     static let managementCard: CGFloat = 95
     static let editorPreview: CGFloat = 104
 }

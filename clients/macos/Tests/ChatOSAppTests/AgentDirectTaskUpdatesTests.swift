@@ -36,9 +36,32 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         XCTAssertEqual(group.progress.map(\.text), ["检查了布局\n\n对比了不同宽度\n第二条", "找到了窄屏溢出的原因\n有两处按钮超出屏幕。"])
         XCTAssertEqual(items.first?.id, "message:3")
         XCTAssertTrue(items.first?.containsMessage("2") == true)
-        let host = NSHostingView(rootView: AgentDirectTaskUpdatesView(updates: group).frame(width: 520))
+        let host = NSHostingView(rootView: AgentDirectTaskUpdatesView(updates: group, sender: nil).frame(width: 520))
         XCTAssertLessThan(host.fittingSize.height, 110)
         XCTAssertGreaterThan(host.fittingSize.height, 35)
+    }
+
+    func testStandaloneTaskShowsSenderWithoutAddingAChatReply() throws {
+        let sender = LocalAgentProfile(
+            id: "agent", ownerUserID: "owner",
+            draft: .init(name: String(repeating: "设计助手", count: 8), rolePrompt: "设计", modelConfigID: "model"),
+            createdAtUnixMs: 1, updatedAtUnixMs: 1
+        )
+        let start = row(1, "running-v1", "**\(title) · 开始执行**")
+        let blocked = row(2, "blocked-v2", "**\(title) · 需要处理阻塞**\n\n等待补充信息")
+        for messages in [[start], [start, blocked]] {
+            let items = AgentDirectTimelineItem.timeline(messages)
+            XCTAssertEqual(items.count, 1)
+            guard case let .task(group) = items.first else { return XCTFail() }
+            XCTAssertEqual(group.latest.senderID, sender.id)
+            XCTAssertEqual(group.earlier.count, messages.count - 1)
+            for width: CGFloat in [380, 760] {
+                let view = AgentDirectTaskUpdatesView(updates: group, sender: sender, inspect: {})
+                let size = NSHostingView(rootView: view.frame(width: width)).fittingSize
+                XCTAssertGreaterThanOrEqual(size.height, AgentAvatarMetrics.message)
+                XCTAssertLessThan(size.height, group.latest.kind.isFinal ? 180 : 110)
+            }
+        }
     }
 
     func testStartFollowsTheMatchingDispatchReplyAndJoinsLaterProgress() throws {

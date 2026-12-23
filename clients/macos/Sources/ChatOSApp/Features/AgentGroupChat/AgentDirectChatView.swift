@@ -116,26 +116,17 @@ struct AgentDirectChatView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            if viewModel.isHumanDirect,
-               let agentID = viewModel.conversation?.defaultAgentID,
-               let agent = viewModel.profilesByID[agentID] {
-                AgentAvatarView(
-                    name: agent.draft.name,
-                    data: agent.draft.avatarData,
-                    size: AgentAvatarMetrics.header,
-                    cornerRadius: 24
-                )
-            } else {
+            if !viewModel.isHumanDirect {
                 Image(systemName: "person.2.wave.2.fill")
-                    .font(.title2)
                     .foregroundStyle(Color.accentColor)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.title).font(.headline)
-                Text(viewModel.isHumanDirect ? "私聊" : "Agent 之间的私聊")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text(viewModel.title)
+                .font(.headline)
+                .lineLimit(1)
+            Text(viewModel.isHumanDirect ? "私聊" : "Agent 之间的私聊")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
             Spacer()
             if viewModel.isHumanDirect, viewModel.conversation?.defaultAgentID != nil {
                 Button("语音通话", systemImage: showingVoice ? "phone.down.fill" : "phone.fill") {
@@ -151,7 +142,7 @@ struct AgentDirectChatView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
     }
 
     private func transcript(_ placement: AgentDirectTaskPlacement) -> some View {
@@ -177,10 +168,10 @@ struct AgentDirectChatView: View {
                         let activity = placement.byMessage[updates.latest.id]
                         AgentDirectTaskUpdatesView(
                             updates: updates,
+                            sender: viewModel.profilesByID[updates.latest.senderID],
                             runStatus: activity?.isTerminal == false ? activity?.runStatus : nil,
                             inspect: activity?.activity.map { value in { inspectingActivity = value } }
                         )
-                        .padding(.leading, AgentAvatarMetrics.message + 12)
                     case let .message(message):
                         VStack(alignment: .trailing, spacing: 8) {
                             messageRow(message)

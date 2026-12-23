@@ -6,14 +6,34 @@ struct AgentDirectTaskUpdatesView: View {
     @Environment(\.chatLanguage) private var language
     @State private var expanded = false
     let updates: AgentTaskUpdates
+    let sender: LocalAgentProfile?
     var runStatus: String? = nil
     var inspect: (() -> Void)? = nil
 
     private var latest: DirectTaskNotice { updates.latest }
 
     var body: some View {
+        let name = sender?.draft.name ?? "Agent"
+        HStack(alignment: .top, spacing: 12) {
+            AgentAvatarView(
+                name: name,
+                data: sender?.draft.avatarData,
+                size: AgentAvatarMetrics.message,
+                cornerRadius: 20
+            )
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: name)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                card
+            }
+        }
+    }
+
+    private var card: some View {
         let steps = updates.progress
-        VStack(alignment: .leading, spacing: 9) {
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: icon)
                     .foregroundStyle(tint)
