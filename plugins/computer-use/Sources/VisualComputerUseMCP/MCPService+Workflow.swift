@@ -229,8 +229,15 @@ extension MCPService {
             guard state.journal[build.conflict] == nil else { throw WorkflowError.blocked }
             if goal == .publish { try requireVersionCheck(build) }
             try build.checkArtifact()
-            workflow.attemptedInput = true
-            let view = try await runner.select(build, allowed: template?.steps)
+            let view: WorkflowView
+            do {
+                view = try await runner.select(build, allowed: template?.steps)
+                workflow.attemptedInput = true
+            } catch {
+                workflow.attemptedInput = runner.posted > 0
+                let stage = runner.steps.last?.role.rawValue ?? "entry"
+                throw WorkflowError("Selection stopped after \(runner.posted) attempted actions, \(runner.samples) samples, last verified=\(stage). \(error.localizedDescription)")
+            }
             if goal == .select {
                 try workflow.finishTyped(id, kind: kind, scope: build.scope, view: view, steps: runner.steps)
                 let result = try await workflowResult(view, "selected; no upload", runner)

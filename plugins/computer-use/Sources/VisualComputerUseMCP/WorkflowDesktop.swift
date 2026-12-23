@@ -54,7 +54,7 @@ extension ComputerController: WorkflowGateway {
         guard let frame = result.workflowFrame, let bundle = result.metadata.activeApplication.bundleIdentifier,
               let digest = FrameFingerprint.digest(frame) else { throw WorkflowError.interrupted }
         let window = result.metadata.captureRegionGlobal
-        let lines = recognize ? try await WorkflowLine.scan(frame, window: window) : []
+        let lines = recognize ? try await WorkflowLine.scan(frame, window: window, chrome: bundle == "com.google.Chrome") : []
         guard CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == movement else {
             throw WorkflowError.interrupted
         }

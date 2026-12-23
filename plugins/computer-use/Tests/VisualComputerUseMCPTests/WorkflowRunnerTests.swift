@@ -222,3 +222,46 @@ import Testing
     let tampered = preview.change { $0.append(line("unexpected permission", 674, 466)) }
     #expect(throws: WorkflowError.self) { try tampered.preview(build) }
 }
+
+@Test func workflowReleaseFormRequiresIndependentAccountAndExactSelectors() throws {
+    let name = "System Admin (super_admin)"
+    #expect(WorkflowLine.accountBesideIcon("A System Admin （super_admin）", "& " + name, name))
+    for alternate in ["Other Admin (super_admin)", "Admin (super_admin)", "System Admin (viewer)"] {
+        #expect(!WorkflowLine.accountBesideIcon("A " + name, "& " + name, alternate))
+        #expect(!WorkflowLine.accountBesideIcon("A " + name, "& " + alternate, name))
+        #expect(!WorkflowLine.accountBesideIcon("A " + alternate, "& " + name, name))
+    }
+    #expect(!WorkflowLine.accountBesideIcon("New " + name, "& " + name, name))
+    #expect(!WorkflowLine.accountBesideIcon("A " + name, "A " + name, name))
+    #expect(WorkflowLine.formCaption("* npm Package （.tgz）") == "npm Package (.tgz)")
+    #expect(WorkflowLine.formCaption("* 所属市场") == "所属市场")
+    #expect(WorkflowLine.formCaption("*evil.tgz") == "*evil.tgz")
+    let build = try WorkflowBuild(sampleBuild())
+    let base = releaseScreens(build)[1]
+    for sep in [" • ", "・", " · "] {
+        let duplicated = base.change { rows in
+            rows[4] = line(build.marketplace + sep + build.marketplace, 255, 266)
+        }
+        _ = try duplicated.form(build, selected: false)
+    }
+    let wrong = base.change { $0[4] = line("project-market • wrong", 255, 266) }
+    #expect(throws: WorkflowError.self) { try wrong.form(build, selected: false) }
+    let wrongAccount = base.change { $0[1] = line("other " + build.account, 1060, 124) }
+    #expect(throws: WorkflowError.self) { try wrongAccount.form(build, selected: false) }
+    let wrongHost = base.change { $0[0] = line("other.test/admin.jgoool.com/plugins/catalog", 170, 45) }
+    #expect(throws: WorkflowError.self) { try wrongHost.form(build, selected: false) }
+    let wrongFile = releaseScreens(build)[6].change { $0[$0.count - 1] = line("other.tgz", 292, 460) }
+    #expect(throws: WorkflowError.self) { try wrongFile.form(build, selected: true) }
+}
+
+@Test func workflowAcceptsOnlyCentredWiderOpenPanel() {
+    let browser = RectDTO(x: 113, y: 88, width: 1713, height: 988)
+    func valid(_ x: Double, _ y: Double, _ width: Double) -> Bool {
+        WorkflowRunner.pickerFrame(RectDTO(x: x, y: y, width: width, height: 852), over: browser)
+    }
+    #expect(valid(30, 171, 1880))
+    #expect(!valid(65, 171, 1880))
+    #expect(!valid(30, 60, 1880))
+    #expect(!valid(30, 280, 1880))
+    #expect(!valid(-60, 171, 2060))
+}

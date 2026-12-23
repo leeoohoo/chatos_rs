@@ -11,6 +11,9 @@ struct WorkflowRunner: Sendable {
     let started = ContinuousClock.now
     var last: WorkflowView?
     var pathProof: VisualResponse.State?
+    // Selection involves two different system sheets and several large
+    // bilingual frames. Give recognition time without adding any sleep.
+    var selectingPackage = false
 
     private enum Transition {
         case same
@@ -21,7 +24,7 @@ struct WorkflowRunner: Sendable {
 
     private func fresh() throws {
         try Task.checkCancellation()
-        guard started.duration(to: .now) < .seconds(12), posted <= 10, samples < 60 else {
+        guard started.duration(to: .now) < .seconds(selectingPackage ? 25 : 12), posted <= 10, samples < 60 else {
             throw WorkflowError("Local segment budget reached. Inspect current state without replay.")
         }
     }
@@ -49,7 +52,8 @@ struct WorkflowRunner: Sendable {
         try first.safe()
         try await io.delay(90)
         let second = try await read(true)
-        guard second == first else { throw WorkflowError.interrupted }
+        guard first.sameFrame(second) else { throw WorkflowError.interrupted }
+        guard second == first else { throw WorkflowError("Repeated visual readings disagree. Inspect the current window.") }
         let latest = try await read(false)
         guard latest.sameFrame(second) else { throw WorkflowError.interrupted }
         try fresh()
@@ -80,7 +84,7 @@ struct WorkflowRunner: Sendable {
         switch transition {
         case .same: throw WorkflowError.interrupted
         case .picker:
-            guard old.window != new.window, ComputerController.contains(source.window, view.window),
+            guard old.window != new.window, Self.pickerFrame(view.window, over: source.window),
                   view.window.width >= 500, view.window.height >= 280 else { throw WorkflowError.interrupted }
         case .sheet:
             guard FilePickerSheet(parent: old, sheet: new) != nil else { throw WorkflowError.interrupted }
@@ -88,6 +92,18 @@ struct WorkflowRunner: Sendable {
             guard expected.sameDestination(as: new) else { throw WorkflowError.interrupted }
         }
         return true
+    }
+
+    // AppKit remembers the Open panel width. It can overhang a narrow
+    // browser on both sides. Require the same centre, vertical enclosure
+    // and bounded overhang. The foreground, display and controls are
+    // checked independently, including on the return from Go to Folder.
+    static func pickerFrame(_ panel: RectDTO, over parent: RectDTO) -> Bool {
+        if ComputerController.contains(parent, panel) { return true }
+        let extra = panel.width - parent.width
+        return extra > 0 && extra <= min(320, parent.width * 0.20) &&
+            abs(panel.x + panel.width / 2 - parent.x - parent.width / 2) <= 2 &&
+            panel.y > parent.y && panel.y + panel.height <= parent.y + parent.height
     }
 
     private mutating func advance(_ action: WorkflowInput, transition: Transition = .same,
@@ -109,7 +125,15 @@ struct WorkflowRunner: Sendable {
             last = candidate
             return candidate
         }
-        let deadline = ContinuousClock.now + .milliseconds(3500)
+        let deadline = ContinuousClock.now + .milliseconds(selectingPackage ? 6500 : 3500)
+        // AppKit advertises a sheet while still moving its window between
+        // animation frames. Avoid binding the first strict read to that
+        // transient frame. All input counters must still match the source.
+        switch transition {
+        case .picker: try await io.delay(430)
+        case .sheet, .returning: try await io.delay(280)
+        case .same: break
+        }
         var seen: Int?
         while ContinuousClock.now < deadline {
             try await io.delay(seen == nil ? 100 : 180)
@@ -159,6 +183,8 @@ struct WorkflowRunner: Sendable {
     }
 
     mutating func select(_ build: WorkflowBuild, allowed: [WorkflowStep]?) async throws -> WorkflowView {
+        selectingPackage = true
+        defer { selectingPackage = false }
         var browser = try await start()
         if (try? browser.form(build, selected: false)) == nil {
             guard allowed == nil || allowed?.first?.role == .catalog else { throw WorkflowError.evidence }

@@ -1,6 +1,6 @@
 {
   "name": "open-computer-use-windows",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Visual-first Windows Computer Use MCP server for ChatOS.",
   "license": "MIT",
   "bin": {

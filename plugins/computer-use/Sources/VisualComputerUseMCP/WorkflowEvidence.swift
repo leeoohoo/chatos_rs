@@ -25,8 +25,13 @@ struct WorkflowLine: Sendable, Equatable {
             .replacingOccurrences(of: "）", with: ")")
     }
 
-    static func scan(_ frame: CGImage, window: RectDTO, worker: RecognitionWorker = .shared) async throws -> [Self] {
+    static func scan(_ frame: CGImage, window: RectDTO, worker: RecognitionWorker = .shared,
+                     chrome: Bool = false) async throws -> [Self] {
         var located = try await locate(frame, window: window, languages: ["zh-Hans", "en-US"], worker: worker)
+        if chrome, worker === RecognitionWorker.shared,
+           let release = try await releaseFormLines(frame, window: window, initial: located) {
+            return release
+        }
         if worker === RecognitionWorker.shared, window.width >= 500, window.height >= 280, located.contains(where: {
             ["Open", "Cancel", "打开", "取消"].contains($0.text) &&
                 $0.rect.minX > window.width * 0.5 && $0.rect.midY > window.height - 85
@@ -62,8 +67,8 @@ struct WorkflowLine: Sendable, Equatable {
         return located
     }
 
-    private static func locate(_ frame: CGImage, window: RectDTO, languages: [String],
-                               worker: RecognitionWorker) async throws -> [Self] {
+    static func locate(_ frame: CGImage, window: RectDTO, languages: [String],
+                       worker: RecognitionWorker = .shared) async throws -> [Self] {
         try await worker.read(timeoutMS: 2800) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -193,12 +198,12 @@ struct WorkflowView: Sendable, Equatable {
     func form(_ build: WorkflowBuild, selected: Bool) throws -> (drop: WorkflowLine, upload: WorkflowLine) {
         try site(build, page: "catalog")
         let title = try unique(["上传标准 npm .tgz 包"])
-        let market = try unique(["所属市场"]) { $0.minY > title.rect.maxY }
+        let market = try unique(["所属市场"]) { $0.minY > title.rect.maxY && $0.midX < window.width / 2 }
         let npm = try unique(["npm Package (.tgz)"]) { $0.minY > title.rect.maxY }
         let manifest = try unique(["Plugin Manifest（可选）", "Plugin Manifest (可选)"]) { $0.minY > title.rect.maxY }
         let fields = lines.filter { line in
             line.rect.midY > market.rect.midY && line.rect.midY < min(npm.rect.midY, manifest.rect.midY) &&
-                (line.text == build.marketplace || line.text.hasSuffix(" · " + build.marketplace))
+                Self.marketField(line.text, matches: build.marketplace)
         }
         guard fields.count == 1, let field = fields.first, field.confidence >= 0.90,
               !lines.contains(where: { ["确认发布", "发布预览"].contains($0.text) }) else { throw WorkflowError.evidence }
