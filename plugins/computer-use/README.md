@@ -189,7 +189,7 @@ npm run pack:macos
 macOS 产物：
 
 ```text
-dist/chatos-artifacts/open-computer-use-0.9.2.tgz
+dist/chatos-artifacts/open-computer-use-0.9.3.tgz
 ```
 
 Windows 打包必须在 Windows + .NET 8 SDK 上运行：
@@ -201,7 +201,7 @@ npm run pack:windows
 Windows 产物：
 
 ```text
-dist/chatos-artifacts/open-computer-use-windows-0.9.2.tgz
+dist/chatos-artifacts/open-computer-use-windows-0.9.3.tgz
 ```
 
 包内入口分别为：

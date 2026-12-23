@@ -36,7 +36,7 @@ actor MCPService {
     func makeServer() async -> Server {
         let server = Server(
             name: "visual-computer-use",
-            version: "0.9.2",
+            version: "0.9.3",
             title: "Visual Computer Use for macOS",
             instructions: """
                 For repeated tasks, check workflow_find. Learn only with permission. Never retry unresolved inputs.
