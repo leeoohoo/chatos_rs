@@ -262,15 +262,25 @@ enum AgentConversationRepository {
         _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
+        forHumanPost: Bool = false,
         preparedStatement: () -> Void
     ) throws -> ProjectAgentRoom? {
         preparedStatement()
+        // Check the admission flag in the same locked read as the room. This
+        // serializes new human messages with pause without slowing down history
+        // reads or preventing Agent callbacks and already committed replays.
+        let lock = forHumanPost ? " FOR UPDATE" : ""
         return try AgentGroupChatDatabase.query(
             handle,
-            "SELECT \(roomColumns) FROM project_agent_rooms WHERE owner_user_id = ? AND id = ?",
-            [.text(ownerUserID), .text(roomID)],
-            row: AgentGroupChatRowMapper.room
-        ).first
+            "SELECT \(roomColumns), execution_paused FROM project_agent_rooms WHERE owner_user_id = ? AND id = ?" + lock,
+            [.text(ownerUserID), .text(roomID)]
+        ) { row in
+            let room = try AgentGroupChatRowMapper.room(row)
+            if forHumanPost, room.conversationKind == .humanAgentDirect, row.integer(12) == 1 {
+                throw DirectRoomPausedError()
+            }
+            return room
+        }.first
     }
 
     static func rooms(

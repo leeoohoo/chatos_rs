@@ -78,18 +78,10 @@ extension PostgresAgentGroupChatStore {
             if let identity = draft.sendIdentity, let replay = try replayAgentSend(ownerUserID: ownerUserID, identity: identity) {
                 return replay
             }
-            guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID),
-                  room.status == .active else {
-                throw AgentGroupChatError.notFound
-            }
-            // Serialize new human sends with pause, including other windows and
-            // voice. Existing receipt replays above and in-flight Agent output stay valid.
-            if room.conversationKind == .humanAgentDirect, draft.senderKind == .human,
-               try scalarInt64("""
-                   SELECT execution_paused FROM project_agent_rooms WHERE owner_user_id = ? AND id = ? FOR UPDATE
-                   """, [.text(ownerUserID), .text(roomID)]) == 1 {
-                throw DirectRoomPausedError()
-            }
+            guard let room = try AgentConversationRepository.room(
+                database, ownerUserID: ownerUserID, roomID: roomID, forHumanPost: draft.senderKind == .human,
+                preparedStatement: recordPreparedStatement
+            ), room.status == .active else { throw AgentGroupChatError.notFound }
             if draft.selectedProjects != nil, room.conversationKind != .humanAgentDirect {
                 throw AgentGroupChatError.invalidField("selectedProjects")
             }
