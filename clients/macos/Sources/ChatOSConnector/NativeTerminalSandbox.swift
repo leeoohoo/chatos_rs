@@ -77,6 +77,10 @@ enum NativeTerminalSandbox {
     (import "system.sb")
     (allow process-fork sysctl-read)
     (allow file-read-metadata (literal "/usr") (literal "/usr/local") (literal "/opt") (literal "/opt/homebrew"))
+    ; Xcode/CLT launchers resolve their parent directories and /bin/sh checks
+    ; the system shell selector. Neither requires listing these directories.
+    (allow file-read-metadata (literal "/Applications") (literal "/Library") (literal "/Library/Developer")
+                              (literal "/private/var/select/sh"))
     (allow signal (target same-sandbox))
     (allow network-outbound (remote ip "*:*"))
     (allow network-bind network-inbound (local ip "localhost:*"))

@@ -114,6 +114,31 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test(arguments: [true, false])
+    func projectShellResolvesSystemToolsWithoutListingApplications(readOnly: Bool) async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let result = try await NativeMCPTerminalStore().execute(
+            command: """
+            set -e
+            /bin/sh -c 'echo shell'
+            case "$(command -v python3)" in
+                /Applications/Xcode.app/*|/Library/Developer/CommandLineTools/*)
+                    python3 -c 'import json; assert json.loads("123") == 123' ;;
+            esac
+            ls /Applications >/dev/null 2>&1 && exit 41
+            ls /Library/Developer >/dev/null 2>&1 && exit 42
+            echo ok
+            """,
+            cwd: fixture.root, projectRoot: fixture.root, background: false,
+            readOnlyProject: readOnly, restrictToWorkspace: true
+        )
+        let errors = try result.string("stderr")
+        #expect(try result.bool("success"), "\(errors)")
+        #expect(errors.isEmpty)
+        #expect(try result.string("stdout") == "shell\nok\n")
+    }
+
+    @Test(arguments: [true, false])
     func projectShellCanServeAndRequestLocalHTTP(readOnly: Bool) async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }
