@@ -114,6 +114,10 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                     contextBody: [:],
                     browserExtensionPaired: paired
                 )
+            } else if call.name == "browser_cdp_send" {
+                arguments = NativeLocalConnectorService.browserCDPArguments(
+                    arguments, pluginKey: identity.pluginKey, componentKey: identity.componentKey
+                )
             }
             let requiredPermissions = policy.requiredPermissions(for: arguments)
             guard requiredPermissions.isSubset(of: permissionSnapshot) else {

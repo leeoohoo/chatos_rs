@@ -23,17 +23,52 @@ enum NativeBrowserPluginUsageFixture {
 }
 
 final class NativeBrowserPluginUsageContractTests: XCTestCase {
-    func testRepositoryBrowserCatalogWithoutBrowserActions() async throws {
+    private func cdpArguments(
+        _ request: NativeJSONValue,
+        pluginKey: String? = NativeBrowserPluginIdentity.marketplaceKey,
+        componentKey: String = NativeBrowserPluginIdentity.componentKey
+    ) -> NativeJSONValue {
+        NativeLocalConnectorService.browserCDPArguments(request, pluginKey: pluginKey, componentKey: componentKey)
+    }
+
+    func testBlockedURLsPreservesAllowExceptionsOrderAndLegacyGlobs() throws {
+        let input = #"""
+        {"method":"Network.setBlockedURLs","target":"page","params":{"urls":["*"],"urlPatterns":[
+            {"urlPattern":"https://example.test:*/*","block":false},
+            {"urlPattern":"https://other.test/private/*","block":true},
+            {"urlPattern":"*","block":true,"extra":42}
+        ]}}
+        """#
+        let expected = input.replacingOccurrences(of: #""urlPattern":"*""#, with: #""urlPattern":"*://*:*/*""#)
+        let request = try JSONDecoder().decode(NativeJSONValue.self, from: Data(input.utf8))
+        let resolved = cdpArguments(request)
+        XCTAssertEqual(resolved, try JSONDecoder().decode(NativeJSONValue.self, from: Data(expected.utf8)))
+        XCTAssertEqual(cdpArguments(resolved), resolved)
+        XCTAssertEqual(cdpArguments(request, pluginKey: "other"), request)
+        XCTAssertEqual(cdpArguments(request, componentKey: "other"), request)
+    }
+
+    func testBlockedURLsLeavesAllowWildcardsMalformedRulesAndOtherMethodsUntouched() throws {
+        for input in [
+            #"{"method":"Network.setBlockedURLs","params":{"urlPatterns":[{"urlPattern":"*","block":false},{"urlPattern":"*"},{"urlPattern":"*","block":"true"},null]}}"#,
+            #"{"method":"Network.setBlockedURLs","params":{"urlPatterns":[]}}"#,
+            #"{"method":"Network.setBlockedURLs","params":{"urls":["*"]}}"#,
+            #"{"method":"Fetch.enable","params":{"patterns":[{"urlPattern":"*"}]}}"#,
+            #"{"method":"Other.method","params":{"urlPatterns":[{"urlPattern":"*","block":true}]}}"#,
+        ] {
+            let request = try JSONDecoder().decode(NativeJSONValue.self, from: Data(input.utf8))
+            XCTAssertEqual(cdpArguments(request), request)
+        }
+    }
+
+    private func repositoryBrowserLaunch(at root: URL) throws -> (NativePreparedPluginLaunch, URL) {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_EXECUTABLE"],
               let package = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_PACKAGE_ROOT"] else {
             if ProcessInfo.processInfo.environment["CHATOS_REQUIRE_NATIVE_HOST_TESTS"] == "1" {
-                XCTFail("Required Browser catalog executable/package is missing from native CI")
-                return
+                throw NativePluginRuntimeError.invalidRequest("Required Browser catalog executable/package is missing from native CI")
             }
             throw XCTSkip("Use native-platform verification to build and check the repository Browser catalog")
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let installation = root.appendingPathComponent("package")
         let bin = installation.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -49,10 +84,82 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
             workspaceRoot: nil, permissionSnapshot: Set(manifest.permissions.map(\.permission)),
             runtimeRootURL: root.appendingPathComponent("runtime")
         )
+        return (launch, URL(fileURLWithPath: package))
+    }
+
+    func testRepositoryBrowserCatalogWithoutBrowserActions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (launch, package) = try repositoryBrowserLaunch(at: root)
         try await verifyUsageSchemas(launch, requireIsolation: true)
         try await verifyDirectChatDiscovery(
-            package: URL(fileURLWithPath: package), installation: installation, version: manifest.version
+            package: package, installation: launch.installationURL, version: launch.manifest.version
         )
+    }
+
+    func testBlockedURLsInIsolatedChrome() async throws {
+        guard ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_TEST_BLOCKED_URLS"] == "1" else {
+            throw XCTSkip("Requires a local Chrome with Network.setBlockedURLs urlPatterns support")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (launch, _) = try repositoryBrowserLaunch(at: root)
+        let client = NativePluginStdioClient(launch: launch)
+        let allowed = AgentWorkerHTTPRequestProbe(), denied = AgentWorkerHTTPRequestProbe()
+        let first = try AgentWorkerHTTPFixture(probe: allowed)
+        defer { first.close() }
+        let second = try AgentWorkerHTTPFixture(probe: denied)
+        defer { second.close() }
+        func send(_ method: String, _ params: [String: NativeJSONValue] = [:]) async throws -> NativeJSONValue {
+            let request = cdpArguments(.object(["method": .string(method), "params": .object(params)]))
+            let reply = try await client.callTool(name: "browser_cdp_send", arguments: request, timeout: .seconds(10))
+            XCTAssertFalse(reply.jsonObject?["isError"] == .bool(true), reply.canonicalJSONString)
+            return try XCTUnwrap(reply.jsonObject?["structuredContent"])
+        }
+        func fetch(_ url: URL) async throws -> Bool {
+            let result = try await send("Runtime.evaluate", [
+                "expression": .string("fetch('\(url.absoluteString)',{mode:'no-cors',cache:'no-store'}).then(()=>true,()=>false)"),
+                "awaitPromise": .bool(true), "returnByValue": .bool(true),
+            ])
+            return try XCTUnwrap(result.jsonObject?["result"]?.jsonObject?["value"]?.jsonBool, result.canonicalJSONString)
+        }
+        do {
+            try await client.start()
+            _ = try await client.initialize()
+            let opened = try await client.callTool(
+                name: "browser_session_open", arguments: .object(["mode": .string("managed"), "headless": .bool(true)]),
+                timeout: .seconds(45)
+            )
+            let mode = try XCTUnwrap(opened.jsonObject?["structuredContent"]?.jsonObject?["mode"], opened.canonicalJSONString)
+            guard mode == .string("managed") else {
+                throw NativePluginRuntimeError.invalidRequest("Expected an isolated Chrome session")
+            }
+            _ = try await send("Network.enable")
+            // This CDP command filters page requests, not top-level navigations.
+            _ = try await send("Network.setBlockedURLs", ["urlPatterns": .array([
+                .object(["urlPattern": .string(first.baseURL.absoluteString + "*"), "block": .bool(false)]),
+                .object(["urlPattern": .string("*"), "block": .bool(true)]),
+            ])])
+            let ok = try await fetch(first.baseURL)
+            XCTAssertTrue(ok)
+            let received = await allowed.request()
+            XCTAssertNotNil(received)
+            let blocked = try await fetch(second.baseURL)
+            XCTAssertFalse(blocked)
+            let leaked = await denied.request()
+            XCTAssertNil(leaked)
+            _ = try await send("Network.setBlockedURLs", ["urlPatterns": .array([])])
+            let cleared = try await fetch(second.baseURL)
+            XCTAssertTrue(cleared)
+            let unblocked = await denied.request()
+            XCTAssertNotNil(unblocked)
+            _ = try await client.callTool(name: "browser_session_close", arguments: .object([:]), timeout: .seconds(10))
+        } catch {
+            _ = try? await client.callTool(name: "browser_session_close", arguments: .object([:]), timeout: .seconds(5))
+            await client.terminate()
+            throw error
+        }
+        await client.terminate()
     }
 
     private func verifyDirectChatDiscovery(package: URL, installation: URL, version: String) async throws {

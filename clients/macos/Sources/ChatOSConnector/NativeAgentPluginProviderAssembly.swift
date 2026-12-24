@@ -202,6 +202,7 @@ extension NativeLocalConnectorService {
                     artifactSHA256: record.artifactSHA256,
                     componentKey: componentKey,
                     adapterSessionID: adapterSessionID,
+                    pluginKey: record.pluginKey,
                     projectID: projectContext.projectID,
                     requiresExclusiveExecution: false
                 )
@@ -264,6 +265,7 @@ extension NativeLocalConnectorService {
                         artifactSHA256: record.artifactSHA256,
                         componentKey: componentKey,
                         adapterSessionID: adapterSessionID,
+                        pluginKey: record.pluginKey,
                         projectID: projectContext.projectID,
                         requiresExclusiveExecution: launch.server.requiresExclusiveExecution
                     )

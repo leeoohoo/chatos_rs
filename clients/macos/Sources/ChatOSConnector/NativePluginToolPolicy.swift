@@ -161,6 +161,31 @@ extension NativeLocalConnectorService {
         return .object(object)
     }
 
+    static func browserCDPArguments(
+        _ arguments: NativeJSONValue,
+        pluginKey: String?,
+        componentKey: String
+    ) -> NativeJSONValue {
+        guard pluginKey == NativeBrowserPluginIdentity.marketplaceKey,
+              componentKey == NativeBrowserPluginIdentity.componentKey,
+              var request = arguments.jsonObject,
+              request["method"] == .string("Network.setBlockedURLs"),
+              var params = request["params"]?.jsonObject,
+              let rules = params["urlPatterns"]?.jsonArray else { return arguments }
+
+        // Chrome requires absolute URLPatterns here. Legacy urls and Fetch patterns
+        // use globs. Never broaden an allow rule or reorder the first-match list.
+        params["urlPatterns"] = .array(rules.map { rule in
+            guard var fields = rule.jsonObject,
+                  fields["block"] == .bool(true),
+                  fields["urlPattern"] == .string("*") else { return rule }
+            fields["urlPattern"] = .string("*://*:*/*")
+            return .object(fields)
+        })
+        request["params"] = .object(params)
+        return .object(request)
+    }
+
     static func permissionDescription(
         toolName: String,
         requiredPermissions: Set<String>

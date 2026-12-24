@@ -58,6 +58,7 @@ actor NativePluginRuntimeStore {
         var artifactSHA256: String
         var componentKey: String
         var adapterSessionID: String
+        var pluginKey: String? = nil
         var projectID: String? = nil
         var requiresExclusiveExecution = false
     }
