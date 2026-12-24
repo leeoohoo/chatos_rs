@@ -51,7 +51,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     let mcpCodeWriteStore = NativeMCPCodeWriteStore()
     let mcpTerminalStore = NativeMCPTerminalStore()
     let pluginRuntimeStore = NativePluginRuntimeStore()
-    var browserLogins: [BrowserLoginScope: BrowserLoginGrant] = [:]
+    var browserLogins: [BrowserLoginScope: [String: BrowserLoginGrant]] = [:]
     let pluginApplicationRuntime: NativePluginApplicationRuntime
     let localAgentModelCredentialStore: NativeLocalAgentModelCredentialStore
     let browserExtensionPairingRuntime = NativeBrowserExtensionPairingRuntime()

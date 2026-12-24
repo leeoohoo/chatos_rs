@@ -21,9 +21,16 @@ struct BrowserLoginGrant: Sendable {
     let password: String
 
     init?(site: String, username: String, password: String) {
-        let site = site.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !username.isEmpty, !password.isEmpty, username.utf8.count <= 318, password.utf8.count <= 318,
-              site.utf8.allSatisfy({ $0 > 32 && $0 < 127 }), !site.contains("\\"),
+              let origin = Self.origin(for: site) else { return nil }
+        self.origin = origin
+        self.username = username
+        self.password = password
+    }
+
+    static func origin(for site: String) -> String? {
+        let site = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard site.utf8.allSatisfy({ $0 > 32 && $0 < 127 }), !site.contains("\\"),
               !site.contains("%"), !site.contains("@"),
               let parts = URLComponents(string: site), let scheme = parts.scheme?.lowercased(),
               let host = parts.host?.lowercased(), !host.isEmpty,
@@ -36,15 +43,13 @@ struct BrowserLoginGrant: Sendable {
         let normalized = site.hasSuffix("/") ? String(site.dropLast()) : site
         guard normalized.lowercased() == origin ||
                 normalized.lowercased() == origin + (scheme == "https" ? ":443" : ":80") else { return nil }
-        self.origin = origin
-        self.username = username
-        self.password = password
+        return origin
     }
 
     static func definition(gate: Data?) -> AgentToolDefinition {
         .init(name: toolName, description: """
-        私密登录 / Sign in with the user's site-bound login for this private chat. No parameters. \
-        Use a clean isolated=true browser, navigate to the authorized page and verify a standard login form. \
+        私密登录 / Use the login matching the current top-level origin in this private chat. No parameters. \
+        Use isolated=true. After redirects, verify the actual login page. Each site needs its own matching login. \
         Call with {} before raw CDP, network recording or scripting. Submits once. Verify via a fresh snapshot. \
         Never request, read or supply a password. If unavailable, continue independent work.
         """, schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8),
@@ -53,6 +58,10 @@ struct BrowserLoginGrant: Sendable {
 }
 
 extension NativeLocalConnectorService {
+    public nonisolated static func browserLoginOrigin(for site: String) -> String? {
+        BrowserLoginGrant.origin(for: site)
+    }
+
     public func setBrowserLogin(
         owner: String, room: String, agent: String, site: String, username: String, password: String
     ) async -> Bool {
@@ -61,31 +70,35 @@ extension NativeLocalConnectorService {
               let store = try? await agentGroupChatService?.store(),
               (try? await store.activeDirectProfile(owner: owner, room: room, agent: agent)) != nil,
               state.user?.id == owner else { return false }
-        browserLogins[scope] = login
+        browserLogins[scope, default: [:]][login.origin] = login
         return true
     }
 
-    public func browserLoginSite(owner: String, room: String, agent: String) -> String? {
-        guard state.user?.id == owner else { return nil }
-        return browserLogins[.init(owner: owner, room: room, agent: agent)]?.origin
+    public func browserLoginSites(owner: String, room: String, agent: String) -> [String] {
+        guard state.user?.id == owner else { return [] }
+        return browserLogins[.init(owner: owner, room: room, agent: agent)]?.keys.sorted() ?? []
     }
 
-    public func removeBrowserLogin(owner: String, room: String, agent: String) {
-        browserLogins.removeValue(forKey: .init(owner: owner, room: room, agent: agent))
+    public func removeBrowserLogin(owner: String, room: String, agent: String, site: String) {
+        guard state.user?.id == owner, let origin = BrowserLoginGrant.origin(for: site) else { return }
+        let scope = BrowserLoginScope(owner: owner, room: room, agent: agent)
+        browserLogins[scope]?.removeValue(forKey: origin)
+        if browserLogins[scope]?.isEmpty == true { browserLogins.removeValue(forKey: scope) }
     }
 
     func submitBrowserLogin(scope: BrowserLoginScope, session: String) async -> AgentToolOutcome {
         guard let store = try? await agentGroupChatService?.store(),
               (try? await store.activeDirectProfile(owner: scope.owner, room: scope.room, agent: scope.agent)) != nil,
-              state.user?.id == scope.owner, let grant = browserLogins[scope] else {
-            return .failure("此私聊未设置可用的网站登录。可在私聊顶部钥匙按钮设置。不要索取密码，先完成其他可执行步骤。")
+              state.user?.id == scope.owner, browserLogins[scope]?.isEmpty == false else {
+            return .failure("此私聊未设置可用的网站登录。可在私聊顶部钥匙按钮添加。不要索取密码，先完成其他可执行步骤。")
         }
-        return await pluginRuntimeStore.signIn(session: session, grant: grant) { [weak self] in
-            await self?.isCurrentLogin(scope: scope, id: grant.id) == true
+        return await pluginRuntimeStore.signIn(session: session) { [weak self] origin in
+            await self?.currentLogin(scope: scope, origin: origin)
         }
     }
 
-    private func isCurrentLogin(scope: BrowserLoginScope, id: UUID) -> Bool {
-        state.user?.id == scope.owner && browserLogins[scope]?.id == id
+    private func currentLogin(scope: BrowserLoginScope, origin: String) -> BrowserLoginGrant? {
+        guard state.user?.id == scope.owner else { return nil }
+        return browserLogins[scope]?[origin]
     }
 }

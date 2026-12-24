@@ -5,11 +5,17 @@ import Security
 /// fields cross the plugin transport. No page text or exception is forwarded.
 enum BrowserPrivateSignIn {
     typealias Evaluate = @Sendable (NativeJSONValue) async throws -> NativeJSONValue
-    enum Failure: Error { case unavailable, uncertain }
+    typealias Resolve = @Sendable (String) async -> BrowserLoginGrant?
+    enum Failure: Error { case unavailable, unmatched, uncertain }
 
     static func submit(
-        _ grant: BrowserLoginGrant, authorized: @Sendable () async -> Bool, evaluate: Evaluate
+        resolve: Resolve, evaluate: Evaluate
     ) async throws {
+        // Query only the current browser origin. Never give the page the list of
+        // sites, let the caller choose an account, or try other grants on failure.
+        let readOrigin = "window.top === window && isSecureContext ? location.origin : null"
+        guard let actual = try await evaluate(request(readOrigin)).jsonString,
+              let grant = await resolve(actual), grant.origin == actual else { throw Failure.unmatched }
         let origin = NativeJSONValue.string(grant.origin).canonicalJSONString
         let slot = NativeJSONValue.string("chatos-" + UUID().uuidString).canonicalJSONString
         // A key belongs to one document, so even a same-origin navigation between
@@ -71,7 +77,8 @@ enum BrowserPrivateSignIn {
         })()
         """
         try Task.checkCancellation()
-        guard await authorized() else { throw Failure.unavailable }
+        guard await resolve(actual)?.id == grant.id else { throw Failure.unmatched }
+        try Task.checkCancellation()
         do {
             let result = try await evaluate(request(submit))
             guard result == .bool(true) else { throw Failure.uncertain }

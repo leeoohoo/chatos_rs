@@ -3,47 +3,66 @@ import ChatOSAgentRuntime
 import Foundation
 import XCTest
 
+private func loginService(at root: URL) async throws -> (NativeLocalConnectorService, BrowserLoginScope) {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let stateURL = root.appendingPathComponent("state.json")
+    var state = NativeConnectorPersistentState.empty
+    state.user = .init(id: "alice", username: "alice", displayName: nil, role: "user")
+    try NativeConnectorStateStore(stateURL: stateURL).save(state)
+    let service = try NativeLocalConnectorService(configuration: .init(
+        gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL
+    ), ticketProvider: DirectTaskTicketProvider())
+    let chat = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("relay.db"))
+    await service.setAgentGroupChatService(chat)
+    let store = try await chat.store()
+    let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+        name: "Tester", rolePrompt: "Inspect", modelConfigID: "model"
+    ))
+    let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+    let scope = try await store.taskToolScope(owner: "alice", room: room.id, agent: agent.id)
+    XCTAssertEqual(scope.loginScope, .init(owner: "alice", room: room.id, agent: agent.id))
+    return (service, try XCTUnwrap(scope.loginScope))
+}
+
 final class BrowserLoginTests: XCTestCase {
     func testCredentialsStayWithCurrentDirectChatAndAreNotPersisted() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let (service, scope) = try await loginService(at: root)
         let stateURL = root.appendingPathComponent("state.json")
-        var state = NativeConnectorPersistentState.empty
-        state.user = .init(id: "alice", username: "alice", displayName: nil, role: "user")
-        try NativeConnectorStateStore(stateURL: stateURL).save(state)
-        func connect() throws -> NativeLocalConnectorService {
-            try NativeLocalConnectorService(configuration: .init(
-                gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL
-            ), ticketProvider: DirectTaskTicketProvider())
+        func sites() async -> [String] {
+            await service.browserLoginSites(owner: scope.owner, room: scope.room, agent: scope.agent)
         }
-        let service = try connect()
-        let chat = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("relay.db"))
-        await service.setAgentGroupChatService(chat)
-        let store = try await chat.store()
-        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
-            name: "Tester", rolePrompt: "Inspect", modelConfigID: "model"
-        ))
-        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
-        let scope = try await store.taskToolScope(owner: "alice", room: room.id, agent: agent.id)
-        XCTAssertEqual(scope.loginScope, .init(owner: "alice", room: room.id, agent: agent.id))
-        for id in ["unknown", agent.id] {
-            let saved = await service.setBrowserLogin(owner: "alice", room: room.id, agent: id, site: "https://example.com",
-                                                     username: "fixture-user", password: "fixture-secret")
-            XCTAssertEqual(saved, id == agent.id)
+        for id in ["unknown", scope.agent] {
+            let saved = await service.setBrowserLogin(owner: "alice", room: scope.room, agent: id, site: "https://example.com",
+                                                      username: "fixture-user", password: "fixture-secret")
+            XCTAssertEqual(saved, id == scope.agent)
         }
-        let site = await service.browserLoginSite(owner: "alice", room: room.id, agent: agent.id)
-        XCTAssertEqual(site, "https://example.com")
-        let different = await service.browserLoginSite(owner: "alice", room: "other", agent: agent.id)
-        XCTAssertNil(different)
-        let invalid = await service.browserLoginSite(owner: "bob", room: room.id, agent: agent.id)
-        XCTAssertNil(invalid)
-        let reopened = try await connect().browserLoginSite(owner: "alice", room: room.id, agent: agent.id)
-        XCTAssertNil(reopened)
-        XCTAssertFalse(try String(contentsOf: stateURL, encoding: .utf8).contains("fixture-secret"))
-        await service.removeBrowserLogin(owner: "alice", room: room.id, agent: agent.id)
-        let revoked = await service.browserLoginSite(owner: "alice", room: room.id, agent: agent.id)
-        XCTAssertNil(revoked)
+        let second = "https://login.example.com:8443"
+        for address in [second, "HTTPS://EXAMPLE.COM:443/"] {
+            let added = await service.setBrowserLogin(owner: "alice", room: scope.room, agent: scope.agent,
+                                                      site: address, username: "new", password: "second-secret")
+            XCTAssertTrue(added)
+        }
+        let all = await sites()
+        XCTAssertEqual(all, ["https://example.com", second])
+        let different = await service.browserLoginSites(owner: "alice", room: "other", agent: scope.agent)
+        XCTAssertTrue(different.isEmpty)
+        let invalid = await service.browserLoginSites(owner: "bob", room: scope.room, agent: scope.agent)
+        XCTAssertTrue(invalid.isEmpty)
+        let fresh = try NativeLocalConnectorService(configuration: .init(
+            gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL
+        ), ticketProvider: DirectTaskTicketProvider())
+        let reopened = await fresh.browserLoginSites(owner: "alice", room: scope.room, agent: scope.agent)
+        XCTAssertTrue(reopened.isEmpty)
+        let state = try String(contentsOf: stateURL, encoding: .utf8)
+        XCTAssertFalse(state.contains("fixture-secret") || state.contains("second-secret"))
+        await service.removeBrowserLogin(owner: "alice", room: scope.room, agent: scope.agent, site: "https://example.com:443/")
+        let remaining = await sites()
+        XCTAssertEqual(remaining, [second])
+        await service.removeBrowserLogin(owner: "alice", room: scope.room, agent: scope.agent, site: second)
+        let empty = await sites()
+        XCTAssertTrue(empty.isEmpty)
     }
 
     func testOnlyExactTrustedOrigins() {
@@ -112,16 +131,25 @@ extension NativeBrowserPluginUsageContractTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let (launch, _) = try repositoryBrowserLaunch(at: root)
         let client = NativePluginStdioClient(launch: launch)
-        let probe = AgentWorkerHTTPRequestProbe()
-        let fixture = try AgentWorkerHTTPFixture(probe: probe, html: """
+        let form = """
             <!doctype html><link rel="icon" href="data:,"><form action="/submit" method="post">
             <input name="account"><input name="secret" type="password"><button>Submit</button></form>
-            """)
+            """
+        let probe = AgentWorkerHTTPRequestProbe(), secondProbe = AgentWorkerHTTPRequestProbe()
+        let fixture = try AgentWorkerHTTPFixture(probe: probe, html: form)
         defer { fixture.close() }
+        let second = try AgentWorkerHTTPFixture(probe: secondProbe, html: form)
+        defer { second.close() }
         let origin = fixture.baseURL.deletingLastPathComponent().absoluteString
-        let grant = try XCTUnwrap(BrowserLoginGrant(site: origin, username: "fixture-user", password: "fixture-pw"))
-        let other = try XCTUnwrap(BrowserLoginGrant(site: "https://example.invalid", username: "u", password: "p"))
-        let store = NativePluginRuntimeStore()
+        let other = second.baseURL.deletingLastPathComponent().absoluteString
+        let (service, scope) = try await loginService(at: root)
+        let store = await service.pluginRuntimeStore
+        func save(_ site: String, _ username: String, _ password: String) async {
+            let saved = await service.setBrowserLogin(owner: scope.owner, room: scope.room, agent: scope.agent,
+                                                      site: site, username: username, password: password)
+            XCTAssertTrue(saved)
+        }
+        await save(other, "second-user", "second-pw")
         let id = UUID().uuidString
         func call(_ name: String, _ arguments: [String: NativeJSONValue]) async throws {
             let value = try await store.call(adapterSessionID: id, invocationID: UUID().uuidString,
@@ -138,19 +166,33 @@ extension NativeBrowserPluginUsageContractTests {
                 displayName: "Browser", visualSessionURL: root, artifactURL: root, projectRootURL: nil, workspaceID: nil)
             try await call("browser_session_open", ["mode": .string("managed"), "headless": .bool(true)])
             try await call("browser_navigate", ["url": .string(fixture.baseURL.absoluteString)])
-            let wrong = await store.signIn(session: id, grant: other) { true }
+            let wrong = await service.submitBrowserLogin(scope: scope, session: id)
             XCTAssertTrue(wrong.isError)
-            let revoked = await store.signIn(session: id, grant: grant) { false }
+            XCTAssertFalse(wrong.content.contains(other))
+            let grant = try XCTUnwrap(BrowserLoginGrant(site: origin, username: "old", password: "old-pw"))
+            let once = FirstResolutionOnly()
+            let revoked = await store.signIn(session: id) { current in
+                guard current == grant.origin, await once.first() else { return nil }
+                return grant
+            }
             XCTAssertTrue(revoked.isError)
             let before = await probe.values
             XCTAssertEqual(before.count, 1)
-            let reply = await store.signIn(session: id, grant: grant) { true }
+            await save(origin, "old", "old-pw")
+            await save(origin, "fixture-user", "fixture-pw")
+            let reply = await service.submitBrowserLogin(scope: scope, session: id)
             XCTAssertFalse(reply.isError, reply.content)
-            XCTAssertFalse(reply.content.contains(grant.password))
-            XCTAssertFalse(reply.content.contains(grant.username))
+            XCTAssertFalse(reply.content.contains("fixture-pw") || reply.content.contains("fixture-user"))
             let requests = await probe.waitForCount(2)
             XCTAssertTrue(requests.last?.hasPrefix("POST /submit ") == true)
             XCTAssertTrue(requests.last?.hasSuffix("account=fixture-user&secret=fixture-pw") == true)
+            try await call("browser_navigate", ["url": .string(second.baseURL.absoluteString)])
+            let another = await service.submitBrowserLogin(scope: scope, session: id)
+            XCTAssertFalse(another.isError, another.content)
+            XCTAssertFalse(another.content.contains("second-pw") || another.content.contains("second-user"))
+            let submitted = await secondProbe.waitForCount(2)
+            XCTAssertTrue(submitted.last?.hasPrefix("POST /submit ") == true)
+            XCTAssertTrue(submitted.last?.hasSuffix("account=second-user&secret=second-pw") == true)
             try await call("browser_session_close", [:])
         } catch {
             _ = try? await client.callTool(name: "browser_session_close", arguments: .object([:]), timeout: .seconds(5))
@@ -158,5 +200,14 @@ extension NativeBrowserPluginUsageContractTests {
             throw error
         }
         await client.terminate()
+    }
+}
+
+private actor FirstResolutionOnly {
+    private var used = false
+
+    func first() -> Bool {
+        defer { used = true }
+        return !used
     }
 }

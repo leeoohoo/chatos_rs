@@ -381,7 +381,7 @@ actor NativePluginRuntimeStore {
     }
 
     func signIn(
-        session id: String, grant: BrowserLoginGrant, authorized: @Sendable () async -> Bool
+        session id: String, resolve: BrowserPrivateSignIn.Resolve
     ) async -> AgentToolOutcome {
         guard let session = sessions[id],
               session.identity.pluginKey == NativeBrowserPluginIdentity.marketplaceKey,
@@ -397,7 +397,7 @@ actor NativePluginRuntimeStore {
             if sessions[id]?.client === session.client { sessions[id]?.login.submitting = false }
         }
         do {
-            try await BrowserPrivateSignIn.submit(grant, authorized: authorized) { args in
+            try await BrowserPrivateSignIn.submit(resolve: resolve) { args in
                 let response = try await session.client.callToolBestEffort(
                     name: "browser_cdp_send", arguments: args, timeout: .seconds(10)
                 )
@@ -406,6 +406,8 @@ actor NativePluginRuntimeStore {
                 return value
             }
             return .init("已提交一次登录表单，请用 browser_snapshot 核对页面结果。")
+        } catch BrowserPrivateSignIn.Failure.unmatched {
+            return .failure("未提交。请核对跳转后的登录页，当前站点没有匹配的有效授权。可在私聊顶部钥匙按钮添加该站点，不要索取密码。")
         } catch BrowserPrivateSignIn.Failure.uncertain {
             if sessions[id]?.client === session.client { sessions[id]?.login.eligible = false }
             return .failure("登录提交结果不明。先核对页面，勿重复提交。")

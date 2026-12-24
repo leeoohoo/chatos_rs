@@ -8,24 +8,24 @@ struct BrowserLoginButton: View {
     @ObservedObject var chat: AgentDirectChatViewModel
     let agentID: String
     @State private var presented = false
-    @State private var current: String?
+    @State private var sites: [String] = []
 
     private var title: String { language.localized("网站登录", english: "Website sign-in") }
 
     var body: some View {
         Button { presented = true } label: {
-            Label(title, systemImage: current == nil ? "key" : "key.fill").labelStyle(.iconOnly)
+            Label(title, systemImage: sites.isEmpty ? "key" : "key.fill").labelStyle(.iconOnly)
         }
         .help(title)
         .accessibilityIdentifier("agent.direct.browserLogin")
         .task {
-            current = await model.localConnectorService.browserLoginSite(
+            sites = await model.localConnectorService.browserLoginSites(
                 owner: chat.ownerUserID, room: chat.conversationID, agent: agentID
             )
         }
         .sheet(isPresented: $presented) {
             BrowserLoginEditor(service: model.localConnectorService, owner: chat.ownerUserID,
-                               room: chat.conversationID, agent: agentID, name: chat.title, current: $current)
+                               room: chat.conversationID, agent: agentID, name: chat.title, sites: $sites)
         }
     }
 }
@@ -38,35 +38,40 @@ private struct BrowserLoginEditor: View {
     let room: String
     let agent: String
     let name: String
-    @Binding var current: String?
+    @Binding var sites: [String]
     @State private var site = ""
     @State private var username = ""
     @State private var password = ""
     @State private var busy = false
     @State private var failed = false
 
+    private var existing: String? {
+        guard let origin = NativeLocalConnectorService.browserLoginOrigin(for: site), sites.contains(origin)
+        else { return nil }
+        return origin
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(language.localized("网站登录", english: "Website sign-in")).font(.headline)
-            Text(language.localized("允许 \(name) 在此私聊及其后台任务中向指定网站提交登录表单。仅限可信站点，重启 ChatOS 后清除。",
-                                    english: "Allow \(name) and this chat’s tasks to sign in to one trusted site. Cleared when ChatOS restarts."))
+            Text(language.localized("\(name) 和此私聊的后台任务会按登录页地址匹配账号。只添加可信站点，重启后清除。",
+                                    english: "\(name) and this chat’s tasks use the login matching the sign-in page. Add trusted sites only. Cleared on restart."))
                 .fixedSize(horizontal: false, vertical: true)
-            if let current {
-                HStack {
-                    Text(current).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button(language.localized("移除", english: "Remove"), role: .destructive) {
-                        busy = true
-                        Task {
-                            await service.removeBrowserLogin(owner: owner, room: room, agent: agent)
-                            self.current = nil
-                            dismiss()
+            if !sites.isEmpty {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(sites, id: \.self) { origin in
+                            row(origin).frame(height: 36)
                         }
                     }
+                    .padding(.horizontal, 10)
                 }
+                .frame(height: CGFloat(min(5, sites.count)) * 36)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             }
             Form {
                 TextField(language.localized("站点", english: "Site"), text: $site, prompt: Text("https://example.com"))
+                    .accessibilityIdentifier("agent.direct.browserLogin.site")
                 TextField(language.localized("账号", english: "Username"), text: $username)
                 SecureField(language.localized("密码", english: "Password"), text: $password)
             }
@@ -78,27 +83,60 @@ private struct BrowserLoginEditor: View {
             }
             HStack {
                 Spacer()
-                Button(language.localized("取消", english: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(language.localized("启用", english: "Enable")) {
+                Button(language.localized("完成", english: "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(existing == nil ? language.localized("添加网站", english: "Add site")
+                                       : language.localized("更新登录", english: "Update login")) {
                     busy = true
                     Task {
                         let ok = await service.setBrowserLogin(owner: owner, room: room, agent: agent,
                                                                site: site, username: username, password: password)
-                        busy = false
-                        failed = !ok
                         if ok {
-                            current = await service.browserLoginSite(owner: owner, room: room, agent: agent)
-                            dismiss()
-                        }
+                            reset()
+                            await refresh()
+                        } else { failed = true }
+                        busy = false
                     }
                 }
+                .accessibilityIdentifier("agent.direct.browserLogin.save")
                 .keyboardShortcut(.defaultAction)
                 .disabled(site.isEmpty || username.isEmpty || password.isEmpty)
             }
         }
-        .padding(24).frame(width: 440)
+        .padding(24).frame(width: 480)
         .disabled(busy).interactiveDismissDisabled(busy)
-        .onAppear { site = current ?? "" }
-        .onDisappear { username = ""; password = ""; site = "" }
+        .task { await refresh() }
+        .onDisappear { reset() }
+    }
+
+    private func row(_ origin: String) -> some View {
+        HStack(spacing: 12) {
+            Text(origin).lineLimit(1).truncationMode(.middle).help(origin)
+            Spacer()
+            Button(language.localized("编辑", english: "Edit")) {
+                reset()
+                site = origin
+            }
+            Button(language.localized("移除", english: "Remove"), role: .destructive) {
+                busy = true
+                Task {
+                    if existing == origin { reset() }
+                    await service.removeBrowserLogin(owner: owner, room: room, agent: agent, site: origin)
+                    await refresh()
+                    busy = false
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func refresh() async {
+        sites = await service.browserLoginSites(owner: owner, room: room, agent: agent)
+    }
+
+    private func reset() {
+        site = ""
+        username = ""
+        password = ""
+        failed = false
     }
 }
