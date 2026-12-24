@@ -147,12 +147,12 @@ public actor NativeLocalAgentDirectProjectTasks {
     let wakeWorker: @Sendable () async -> Void
     private struct DrainRequest {
         var includeFinished = false
-        var startedRunIDs: Set<String> = []
+        var changedRunIDs: Set<String> = []
 
         mutating func merge(_ other: Self) {
             includeFinished = includeFinished || other.includeFinished
-            if includeFinished { startedRunIDs.removeAll() }
-            else { startedRunIDs.formUnion(other.startedRunIDs) }
+            if includeFinished { changedRunIDs.removeAll() }
+            else { changedRunIDs.formUnion(other.changedRunIDs) }
         }
     }
     private var drainingOwners: Set<String> = []
@@ -438,13 +438,26 @@ public actor NativeLocalAgentDirectProjectTasks {
         }
     }
 
+    public func drain(ownerUserID: String, events: [LocalAgentEventRecord]) async throws {
+        // Cancelling a blocked task preserves its historical run. No new run
+        // will arrive to bring this previously finished receipt back into scope.
+        let changed = Set(events.lazy.filter {
+            $0.eventType == "task_run_created" || $0.eventType == "task_cancelled"
+        }.map(\.runID))
+        guard !changed.isEmpty || events.contains(where: {
+            ["task_state_reconciled", "run_succeeded", "run_failed", "run_cancelled",
+             "run_needs_review", "task_graph_created", "tool_batch_completed"].contains($0.eventType)
+        }) else { return }
+        try await drain(ownerUserID: ownerUserID, changedRunIDs: changed)
+    }
+
     public func drain(
-        ownerUserID: String, reconcileFinished: Bool = false, startedRunIDs: Set<String> = []
+        ownerUserID: String, reconcileFinished: Bool = false, changedRunIDs: Set<String> = []
     ) async throws {
         // A Host await can interleave a timer tick, a retry event and a full
         // reconciliation. Record the work before deciding who drives the loop.
         pendingDrains[ownerUserID, default: .init()].merge(
-            .init(includeFinished: reconcileFinished, startedRunIDs: startedRunIDs)
+            .init(includeFinished: reconcileFinished, changedRunIDs: changedRunIDs)
         )
         guard drainingOwners.insert(ownerUserID).inserted else { return }
         defer { drainingOwners.remove(ownerUserID) }
@@ -464,7 +477,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         let store = try await groupChat.store()
         var changedGraphIDs = retryFinishedGraphs[ownerUserID] ?? []
         var includeFinished = request.includeFinished
-        for runID in request.startedRunIDs {
+        for runID in request.changedRunIDs {
             try Task.checkCancellation()
             guard let run = try? await client.run(ownerUserID: ownerUserID, runID: runID) else {
                 try Task.checkCancellation()

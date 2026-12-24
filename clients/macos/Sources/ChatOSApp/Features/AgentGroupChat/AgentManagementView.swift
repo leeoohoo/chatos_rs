@@ -255,7 +255,7 @@ struct AgentManagementView<Chat: View>: View {
                 let runIDs = Set(directTasks.compactMap { $0.activity?.route.runID })
                 if events.contains(where: {
                     runIDs.contains($0.runID)
-                    || ["task_run_created", "task_graph_written_back", "task_state_reconciled"].contains($0.eventType)
+                    || ["task_run_created", "task_graph_written_back", "task_state_reconciled", "task_cancelled"].contains($0.eventType)
                 }) {
                     coalescer.signal()
                 }

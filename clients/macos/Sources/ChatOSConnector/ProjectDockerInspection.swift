@@ -142,6 +142,13 @@ extension ProjectDockerAPI {
                 ["NetworkMode","PortBindings","PublishAllPorts","RestartPolicy","AutoRemove","Privileged",
                  "ReadonlyRootfs","CapDrop","CapAdd","SecurityOpt","Tmpfs","Dns","ExtraHosts","Links","VolumesFrom"].contains($0.key)
             }
+            // Missing logs and logging disabled are different. Driver options
+            // may contain remote credentials and must stay with the engine.
+            if directory != nil, let original = info["HostConfig"] as? Object,
+               let logging = original["LogConfig"] as? Object, let driver = logging["Type"] as? String,
+               driver.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/) != nil {
+                host["LogConfig"] = ["Type": driver]
+            }
             // Before the first start, Docker can report declarations without
             // realized mounts. Keep the immutable declaration stable across start.
             let declarations = (info["HostConfig"] as? Object)?["Mounts"] as? [Object] ?? []

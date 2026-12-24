@@ -49,13 +49,7 @@ final class AgentRuntimeCoordinator {
                     case .reconcile:
                         try? await directTasks.drain(ownerUserID: ownerUserID, reconcileFinished: true)
                     case let .events(events):
-                        guard events.contains(where: {
-                            ["task_run_created", "task_state_reconciled", "run_succeeded", "run_failed",
-                             "run_cancelled", "run_needs_review", "task_graph_created", "tool_batch_completed"]
-                                .contains($0.eventType)
-                        }) else { continue }
-                        let started = Set(events.filter { $0.eventType == "task_run_created" }.map(\.runID))
-                        try? await directTasks.drain(ownerUserID: ownerUserID, startedRunIDs: started)
+                        try? await directTasks.drain(ownerUserID: ownerUserID, events: events)
                     }
                 }
             }

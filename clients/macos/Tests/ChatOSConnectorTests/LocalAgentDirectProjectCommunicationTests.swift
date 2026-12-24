@@ -218,12 +218,17 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, waitingFor: "unclassified")
     }
 
+    func testCancellingBlockedTaskReplacesReceiptAndInvalidatesPriorWakeWithoutAnotherRun() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, waitingFor: "replan_required", cancelBlocked: true)
+    }
+
     func testProgressLookupSurvivesStartOnlyActivationAndResumeWithoutCreatingWork() async throws {
         try await exerciseProjectTask(overlappingReconcile: false, checkProgress: true)
     }
 
     private func exerciseProjectTask(
-        overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil, checkProgress: Bool = false
+        overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil,
+        checkProgress: Bool = false, cancelBlocked: Bool = false
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -375,6 +380,24 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertEqual(notices.count, 1)
             let wake = try await claimResult(context, store: store)
             let ref = try XCTUnwrap(notices.first?.graphID)
+            if cancelBlocked {
+                await host.cancelBlocked(version: 4)
+                let event = try JSONDecoder().decode(LocalAgentEventRecord.self, from: Data(
+                    #"{"cursor":18,"event_id":"cancel","run_id":"task-run","event_type":"task_cancelled","created_at_unix_ms":5}"#.utf8
+                ))
+                for _ in 0..<2 { try await taskService.drain(ownerUserID: "alice", events: [event]) }
+                let inbox = try await store.directTaskInbox(context)
+                XCTAssertEqual(inbox?.first?.taskRef, ref)
+                XCTAssertEqual(inbox?.first?.status, "cancelled")
+                let stale = try await store.directTaskResult(wake)
+                XCTAssertNil(stale)
+                let cancelled = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+                    .compactMap(DirectTaskNotice.init).filter { $0.kind == .cancelled }
+                XCTAssertEqual(cancelled.count, 1)
+                let creates = await host.creates
+                XCTAssertEqual(creates, 1)
+                return
+            }
             let retry = AgentToolCall(
                 id: "retry", name: LocalAgentDirectProjectTools.retryTaskName,
                 arguments: #"{"task_ref":"\#(ref)","version":3,"instruction":"inspect local output"}"#
@@ -451,7 +474,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertTrue(unrelated.isEmpty)
         await host.finish(summary: "Verified in Beta on the next attempt", version: 4)
         await host.onNextGraphRead { throw URLError(.networkConnectionLost) }
-        try await recovered.drain(ownerUserID: "alice", startedRunIDs: ["task-run"])
+        try await recovered.drain(ownerUserID: "alice", changedRunIDs: ["task-run"])
         let interrupted = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
         XCTAssertEqual(interrupted.count, transcript.count)
         try await recovered.drain(ownerUserID: "alice")
@@ -623,184 +646,5 @@ extension LocalAgentDirectProjectCommunicationTests {
         let result = String(decoding: try JSONEncoder().encode(read), as: UTF8.self)
         XCTAssertTrue(result.contains(projectName))
         XCTAssertFalse(result.contains(projectName == "Alpha" ? "Beta" : "Alpha"))
-    }
-}
-
-let directTaskModel = LocalAgentModelConfigSnapshot(
-    ownerUserID: "alice", modelConfigRef: "model", modelConfigRevision: "model-rev",
-    modelCapabilityRevision: "model-cap", contextWindowTokens: 16_000, outputReserveTokens: 2_000,
-    protocolOverheadEstimatorID: "chatos-v1", credentialRef: "fixture",
-    baseURL: "http://127.0.0.1:1", model: "fixture", provider: "fixture", supportsResponses: true
-)
-
-struct DirectTaskTicketProvider: LocalConnectorPairingTicketProviding {
-    func issueLocalConnectorPairingTicket() async throws -> String { "unused" }
-}
-
-actor DirectTaskHostStub: LocalAgentHostClientServicing {
-    let projectID: String
-    private var graph: [String: Any]?
-    private(set) var creates = 0
-    private(set) var retries: [String] = []
-    private var blocker: [String: String]?
-    private var pastBlockers: [[String: String]] = []
-    private var review = false
-    func block(_ classification: String, question: String? = nil, review: Bool = false,
-               nextMethod: String = "inspect output files", version: UInt64) {
-        guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
-        self.review = review
-        blocker = ["classification": classification, "evidence": "CLI unavailable", "previous_method": "CLI",
-                   "next_method": nextMethod]
-        blocker?["user_question"] = question
-        tasks[0]["status"] = "blocked"
-        tasks[0].removeValue(forKey: "active_run_id")
-        tasks[0]["terminal_run_id"] = "task-run"
-        tasks[0]["version"] = version
-        graph["status"] = "failed"
-        graph["tasks"] = tasks
-        self.graph = graph
-    }
-
-    private var nextGraphRead: (@Sendable () async throws -> Void)?
-
-    func onNextGraphRead(_ callback: @escaping @Sendable () async throws -> Void) {
-        nextGraphRead = callback
-    }
-
-    init(projectID: String) { self.projectID = projectID }
-    func start(ownerUserID: String) async throws {}
-    func stop() async {}
-
-    func startRunning() {
-        guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
-        tasks[0]["status"] = "running"
-        tasks[0]["active_run_id"] = "task-run"
-        graph["tasks"] = tasks
-        self.graph = graph
-    }
-
-    func finish(summary: String = "Verified in Beta", version: UInt64 = 3) {
-        guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
-        tasks[0]["status"] = "succeeded"
-        tasks[0].removeValue(forKey: "active_run_id")
-        tasks[0]["terminal_run_id"] = "task-run"
-        tasks[0]["result_summary"] = summary
-        tasks[0]["version"] = version
-        graph["status"] = "succeeded"
-        graph["tasks"] = tasks
-        self.graph = graph
-    }
-
-    func request(command: Data) async throws -> Data {
-        let input = try XCTUnwrap(JSONSerialization.jsonObject(with: command) as? [String: Any])
-        let result: [String: Any]
-        switch input["type"] as? String {
-        case "list_conversations":
-            result = ["type": "conversations", "page": ["conversations": [[
-                "conversation_id": "beta-workspace", "owner_user_id": "alice", "title": "Beta",
-                "resource": ["kind": "project", "resource_id": projectID],
-                "version": 1, "created_at_unix_ms": 1, "updated_at_unix_ms": 1,
-            ]]]]
-        case "list_latest_model_config_snapshots":
-            result = ["type": "model_config_snapshots", "snapshots": [
-                try JSONSerialization.jsonObject(with: JSONEncoder().encode(directTaskModel))
-            ]]
-        case "get_latest_capability_policy_snapshot":
-            let cap = LocalAgentCapabilityPolicySnapshot(ownerUserID: "alice", profileKey: "task_execution", capabilityPolicyRevision: "cap")
-            result = ["type": "capability_policy_snapshot", "snapshot": try JSONSerialization.jsonObject(with: JSONEncoder().encode(cap))]
-        case "get_task_graph":
-            guard let graph else { throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false) }
-            result = ["type": "task_graph", "graph": graph]
-            if let callback = nextGraphRead {
-                nextGraphRead = nil
-                try await callback()
-            }
-        case "retry_task":
-            var saved = try XCTUnwrap(graph)
-            var tasks = try XCTUnwrap(saved["tasks"] as? [[String: Any]])
-            var original = try XCTUnwrap(tasks[0]["input"] as? [String: Any])
-            let version = try XCTUnwrap(input["expected_version"] as? UInt64)
-            XCTAssertEqual(version, tasks[0]["version"] as? UInt64)
-            XCTAssertEqual(input["task_id"] as? String, tasks[0]["task_id"] as? String)
-            XCTAssertEqual(tasks[0]["status"] as? String, "blocked")
-            pastBlockers.append(try XCTUnwrap(blocker))
-            retries.append(try XCTUnwrap(input["retry_instruction"] as? String))
-            original["retry_instructions"] = retries
-            tasks[0]["input"] = original
-            tasks[0]["version"] = version + 1
-            tasks[0]["status"] = "ready"
-            tasks[0].removeValue(forKey: "terminal_run_id")
-            saved["tasks"] = tasks
-            saved["status"] = "pending"
-            graph = saved
-            result = ["type": "task_graph", "graph": saved]
-        case "create_direct_project_task_graph":
-            creates += 1
-            let specs = try XCTUnwrap(input["tasks"] as? [[String: Any]])
-            var task = try XCTUnwrap(specs.first)
-            let taskInput = try XCTUnwrap(task["input"] as? [String: Any])
-            XCTAssertEqual(taskInput["project_id"] as? String, projectID)
-            XCTAssertEqual(taskInput["source_conversation_id"] as? String, "beta-workspace")
-            XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String], ["CodeMaintainerRead", "TerminalController"])
-            let graphID = try XCTUnwrap(input["graph_id"] as? String)
-            let source = try XCTUnwrap(input["source_entity_id"] as? String)
-            task["graph_id"] = graphID
-            task["owner_user_id"] = "alice"
-            task["source_entity_type"] = "agent_direct_message"
-            task["source_entity_id"] = source
-            task["status"] = "ready"
-            task["version"] = 1
-            task["created_at_unix_ms"] = 1
-            task["updated_at_unix_ms"] = 1
-            let saved: [String: Any] = [
-                "graph_id": graphID, "owner_user_id": "alice", "source_entity_type": "agent_direct_message",
-                "source_entity_id": source, "status": "pending", "tasks": [task], "dependencies": [], "created_at_unix_ms": 1,
-            ]
-            graph = saved
-            result = ["type": "task_graph", "graph": saved]
-        case "get_run", "get_task_runs":
-            let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
-            let task = try XCTUnwrap(tasks.first)
-            var record: [String: Any] = [
-                "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",
-                "owner_entity_id": task["task_id"] as? String ?? "", "profile_key": "task_execution",
-                "capability_policy_revision": "cap", "input": task["input"] ?? [:], "version": 1,
-                "status": "waiting_tool_result", "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
-                "iteration": 3, "max_iterations": 600,
-            ]
-            if let blocker {
-                record["status"] = review ? "needs_review" : "succeeded"
-                record["terminal_outcome"] = ["content": "Saved changes. CLI unavailable, validation pending.",
-                    "task_acceptance": ["result_status": "blocked", "blocker": blocker]]
-            }
-            if input["type"] as? String == "get_task_runs" {
-                let history = pastBlockers.enumerated().reversed().map { index, past in
-                    var earlier = record
-                    earlier["run_id"] = "older-\(index)"
-                    earlier["terminal_outcome"] = ["task_acceptance": ["blocker": past]]
-                    return earlier
-                }
-                result = ["type": "task_runs", "task_id": input["task_id"] as? String ?? "", "runs": [record] + history]
-            } else {
-                result = ["type": "run", "run": record]
-            }
-        case "list_events":
-            XCTAssertEqual(input["run_id"] as? String, "task-run")
-            if (input["after_cursor"] as? Int64 ?? 0) < 17 {
-                result = ["type": "events", "next_cursor": 17, "events": [[
-                    "cursor": 17, "event_id": "progress", "run_id": "task-run",
-                    "event_type": "tool_batch_completed", "created_at_unix_ms": 2,
-                    "payload": ["invocations": [[
-                        "tool_name": "task_run_process_record_process", "status": "succeeded",
-                        "arguments": ["operation": "append", "content": "Read Beta file"],
-                    ]]]
-                ]]]
-            } else {
-                result = ["type": "events", "next_cursor": 17, "events": []]
-            }
-        default:
-            throw NativeLocalAgentHostError.invalidResponse
-        }
-        return try JSONSerialization.data(withJSONObject: result)
     }
 }

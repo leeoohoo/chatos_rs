@@ -98,6 +98,29 @@ struct ProjectDockerCompatibilityTests {
     }
 
     @Test
+    func loggingDriverVisibleOnlyInOwningProjectWithoutOptionsOrHostPaths() throws {
+        let labels = ["com.docker.compose.project.working_dir": root.path,
+                      "com.docker.compose.project.config_files": root.appendingPathComponent("compose.yaml").path]
+        for directory in [root, root.appendingPathComponent("unrelated")] {
+            let api = ProjectDockerAPI(project: directory, peers: [root.path]) { _ in throw ProjectDockerAPI.Failure.denied }
+            for driver in ["none", "json-file", "local", "invalid/hidden"] {
+                let logging: Object = ["Type": driver, "Config": ["token":"hidden"]]
+                let info: Object = ["HostConfig": ["LogConfig": logging], "LogPath": "/hidden"]
+                let response = try api.inspectService(("id", info, labels), mounts: [])
+                let json = try #require(JSONSerialization.jsonObject(with: response.body) as? Object)
+                let host = try #require(json["HostConfig"] as? Object)
+                let result = host["LogConfig"] as? [String: String]
+                #expect(!String(decoding: response.body, as: UTF8.self).contains("hidden"))
+                if directory == root && !driver.contains("/") {
+                    #expect(result == ["Type": driver])
+                } else {
+                    #expect(host["LogConfig"] == nil)
+                }
+            }
+        }
+    }
+
+    @Test
     func inspectionScopesFlagsWorkingDirectoryAndLaunchArguments() throws {
         let working = root.appendingPathComponent("nested").path
         let labels = ["com.docker.compose.project": "demo", "com.docker.compose.service": "app",
