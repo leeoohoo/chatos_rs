@@ -39,11 +39,13 @@ public struct NativeLocalAgentServiceConfigurationFactory: Sendable {
 
     public func makePort(
         ownerUserID: String,
-        bootstrap: NativeLocalAgentBootstrapResult
+        bootstrap: NativeLocalAgentBootstrapResult,
+        refreshing: Bool = false
     ) -> any LocalAgentServiceConfigurationPort {
         NativeLocalAgentServiceConfigurationAdapter(
             ownerUserID: ownerUserID,
             bootstrap: bootstrap,
+            refreshing: refreshing,
             localConnectorService: localConnectorService,
             runtimeSettingsService: runtimeSettingsService,
             petActivityService: petActivityService,
@@ -60,6 +62,7 @@ public struct NativeLocalAgentServiceConfigurationFactory: Sendable {
 private struct NativeLocalAgentServiceConfigurationAdapter: LocalAgentServiceConfigurationPort {
     let ownerUserID: String
     let bootstrap: NativeLocalAgentBootstrapResult
+    let refreshing: Bool
     let localConnectorService: NativeLocalConnectorService
     let runtimeSettingsService: NativeLocalAgentConversationRuntimeSettingsService?
     let petActivityService: NativeLocalAgentPetActivityService?
@@ -99,7 +102,8 @@ private struct NativeLocalAgentServiceConfigurationAdapter: LocalAgentServiceCon
         case .platformToolWorker:
             try await platformToolWorker?.configure(
                 ownerUserID: ownerUserID,
-                externalMCPConfigs: bootstrap.externalMCPConfigs
+                externalMCPConfigs: bootstrap.externalMCPConfigs,
+                refreshing: refreshing
             )
         }
     }

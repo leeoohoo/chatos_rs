@@ -76,7 +76,7 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: NSWindowController?
     private var mainWindowPresentationGeneration = 0
     private var didReceiveFileOpenRequest = false
-    private var workflowTerminationTask: Task<Void, Never>?
+    private var terminationTask: Task<Void, Never>?
 
     override init() {
         // ChatOS is also the owner of the pet overlay, global utilities, and the
@@ -157,13 +157,14 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.mediaStudio.hasPendingWorkflowPersistence else { return .terminateNow }
-        guard workflowTerminationTask == nil else { return .terminateLater }
-        workflowTerminationTask = Task { [weak self] in
+        guard model.platformToolWorker != nil || model.mediaStudio.hasPendingWorkflowPersistence else { return .terminateNow }
+        guard terminationTask == nil else { return .terminateLater }
+        terminationTask = Task { [weak self] in
             guard let self else {
                 sender.reply(toApplicationShouldTerminate: true)
                 return
             }
+            await model.platformToolWorker?.prepareForTermination()
             await model.mediaStudio.waitForWorkflowPersistence()
             sender.reply(toApplicationShouldTerminate: true)
         }

@@ -27,7 +27,8 @@ struct AppLocalAgentControlPlaneBootstrapAdapter: LocalAgentControlPlaneBootstra
         try await LocalAgentServiceConfigurationUseCase().execute(
             port: serviceConfigurationFactory.makePort(
                 ownerUserID: ownerUserID,
-                bootstrap: bootstrap
+                bootstrap: bootstrap,
+                refreshing: true
             ),
             isCurrent: isCurrent
         )

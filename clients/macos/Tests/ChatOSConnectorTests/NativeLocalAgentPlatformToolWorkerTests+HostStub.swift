@@ -28,6 +28,11 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
     private var eventListRequests = 0
     private var concurrentClaimCount = 0
     private var staggeredClaimAvailable = false
+    private var holdingClaims = false
+    private var failRefill = false
+
+    func holdClaims(_ value: Bool) { holdingClaims = value }
+    func failNextRefill() { failRefill = true }
 
     private let toolName: String
     init(mode: Mode, toolName: String = "write_local_state") {
@@ -75,6 +80,11 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
             ])
         case "claim_next_tool":
             claimAttempts += 1
+            while holdingClaims { try await Task.sleep(for: .milliseconds(5)) }
+            if failRefill, claimAttempts > 1 {
+                failRefill = false
+                throw URLError(.networkConnectionLost)
+            }
             if case let .concurrentClaims(limit) = mode {
                 guard concurrentClaimCount < limit else {
                     return try json(["type": "tool_claim", "claim": NSNull()])

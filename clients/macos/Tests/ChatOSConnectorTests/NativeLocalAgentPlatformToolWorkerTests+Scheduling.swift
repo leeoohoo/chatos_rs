@@ -4,6 +4,102 @@ import Foundation
 import XCTest
 
 extension NativeLocalAgentPlatformToolWorkerTests {
+    func testRefillFailureAfterPollDeadlineDoesNotCancelRunningCommand() async throws {
+        let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "execute_command")
+        await host.failNextRefill()
+        let executor = DelayedPlatformToolExecutor(delay: .milliseconds(120))
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: executor, workerID: "worker-1",
+            activityWindow: .zero, maximumConcurrentClaims: 2
+        )
+        await worker.configure(ownerUserID: "user-1")
+        for _ in 0..<200 {
+            if await host.commitCount() > 0 { break }
+            if await executor.wasCancelled() { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let attempts = await host.claimAttemptCount()
+        let commits = await host.commitCount()
+        let cancelled = await executor.wasCancelled()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(commits, 1)
+        XCTAssertFalse(cancelled)
+        await worker.reset()
+    }
+
+    func testQuitWaitsForClaimResponseAndCommitsWithoutClaimingMoreWork() async throws {
+        let host = PlatformToolHostStub(mode: .concurrentClaims(2), toolName: "execute_command")
+        await host.holdClaims(true)
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: CountingPlatformToolExecutor(),
+            workerID: "worker-1", maximumConcurrentClaims: 2
+        )
+        await worker.configure(ownerUserID: "user-1")
+        for _ in 0..<200 {
+            if await host.claimAttemptCount() == 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let drained = await worker.prepareForTermination(timeout: .zero)
+        XCTAssertFalse(drained)
+        await worker.wake()
+        await host.holdClaims(false)
+        let finished = await worker.prepareForTermination(timeout: .seconds(2))
+        XCTAssertTrue(finished)
+        let claims = await host.claimAttemptCount()
+        let commits = await host.commitCount()
+        XCTAssertEqual(claims, 1)
+        XCTAssertEqual(commits, 1)
+        await worker.reset()
+    }
+
+    func testRefreshThenQuitPreservesRunningCommandAndItsHeartbeat() async throws {
+        let host = PlatformToolHostStub(mode: .concurrentClaims(2), toolName: "execute_command")
+        let executor = DelayedPlatformToolExecutor(delay: .milliseconds(350))
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: executor, workerID: "worker-1",
+            claimHeartbeatInterval: .milliseconds(15), maximumConcurrentClaims: 1
+        )
+        await worker.configure(ownerUserID: "user-1")
+        for _ in 0..<200 {
+            if await host.renewalCount() > 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let before = await host.renewalCount()
+        XCTAssertGreaterThan(before, 0)
+        try await worker.configure(ownerUserID: "user-1", externalMCPConfigs: [], refreshing: true)
+        let finished = await worker.prepareForTermination(timeout: .seconds(2))
+        XCTAssertTrue(finished)
+        let after = await host.renewalCount()
+        let cancelled = await executor.wasCancelled()
+        let commits = await host.commitCount()
+        let claims = await host.claimAttemptCount()
+        XCTAssertGreaterThan(after, before)
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(claims, 1)
+        await worker.reset()
+    }
+
+    func testRefreshCannotCarryRunningCommandIntoAnotherAccount() async throws {
+        let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "execute_command")
+        let executor = DelayedPlatformToolExecutor(delay: .seconds(4))
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: executor, workerID: "worker-1",
+            claimHeartbeatInterval: .milliseconds(15)
+        )
+        await worker.configure(ownerUserID: "user-1")
+        for _ in 0..<200 {
+            if await host.renewalCount() > 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await worker.configure(ownerUserID: "user-2", externalMCPConfigs: [], refreshing: true)
+        let cancelled = await executor.wasCancelled()
+        let commits = await host.commitCount()
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(commits, 0)
+        await worker.reset()
+    }
+
     func testWorkerKeepsMonitoringAfterBootstrapPollingBecomesIdle() async throws {
         let host = PlatformToolHostStub(mode: .eventDrivenClaim)
         let eventHub = NativeLocalAgentEventHub(host: host)
