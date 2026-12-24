@@ -1,6 +1,6 @@
 import Foundation
 
-/// A read-only projection for the standard Docker CLI, not a pass-through proxy.
+/// A scoped adapter for the standard Docker CLI. Only reconstructed requests reach the engine.
 /// Service discovery is local to this Mac. Files and processes remain project scoped.
 struct ProjectDockerAPI: Sendable {
     typealias Object = [String: Any]
@@ -11,51 +11,71 @@ struct ProjectDockerAPI: Sendable {
         var apiVersion: String?
         var fileStat: String?
     }
-    enum Failure: Error { case denied, unavailable }
+    enum Failure: Error { case denied, unavailable, rejected(String) }
     let root: String
     let fetch: @Sendable (String) throws -> Data
+    let writable: Bool
+    let peers: [String]
+    let post: @Sendable (String) throws -> Int
 
-    init(project: URL, fetch: @escaping @Sendable (String) throws -> Data) {
+    init(project: URL, writable: Bool = false, peers: [String] = [],
+         post: @escaping @Sendable (String) throws -> Int = { _ in throw Failure.denied },
+         fetch: @escaping @Sendable (String) throws -> Data) {
         root = NativePluginSandboxProfile.canonicalPath(project.path)
+        self.writable = writable
+        self.peers = peers
+        self.post = post
         self.fetch = fetch
     }
 
-    init(project: URL, engine: String) {
-        self.init(project: project) { path in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-            process.environment = ["PATH": "/usr/bin:/bin"]
-            process.currentDirectoryURL = URL(fileURLWithPath: "/")
-            process.arguments = ["-q", "--silent", "--fail", "--globoff", "--noproxy", "*",
-                                 "--max-time", "8", "--max-filesize", "17825792",
-                                 "--unix-socket", engine, "http://localhost" + path]
-            let output = Pipe()
-            process.standardOutput = output
-            process.standardInput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
-            var data = Data()
-            while let chunk = try output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
-                guard data.count + chunk.count <= 17 * 1024 * 1024 else {
-                    process.terminate()
-                    throw Failure.unavailable
-                }
-                data.append(chunk)
+    init(project: URL, engine: String, writable: Bool = false, peers: [String] = []) {
+        self.init(project: project, writable: writable, peers: peers, post: { path in
+            let status = try Self.request(engine, path, write: true)
+            guard let code = Int(String(decoding: status, as: UTF8.self)) else { throw Failure.unavailable }
+            return code
+        }, fetch: { path in try Self.request(engine, path, write: false) })
+    }
+
+    private static func request(_ engine: String, _ path: String, write: Bool) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        let options = write ? ["--request", "POST", "--output", "/dev/null", "--write-out", "%{http_code}"] : ["--fail"]
+        process.arguments = ["-q", "--silent", "--globoff", "--noproxy", "*",
+                             "--max-time", write ? "75" : "8", "--max-filesize", "17825792",
+                             "--unix-socket", engine] + options + ["http://localhost" + path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
+        var data = Data()
+        while let chunk = try output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
+            guard data.count + chunk.count <= 17 * 1024 * 1024 else {
+                process.terminate()
+                throw Failure.unavailable
             }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { throw Failure.unavailable }
-            return data
+            data.append(chunk)
         }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure.unavailable }
+        return data
     }
 
     func respond(method: String, target: String) -> Response {
         do {
-            guard ["GET", "HEAD"].contains(method), root != "/", target.hasPrefix("/"),
+            guard root != "/", target.hasPrefix("/"),
                   !target.hasPrefix("//"), let url = URLComponents(string: target),
                   url.host == nil, url.fragment == nil else { throw Failure.denied }
             var parts = url.percentEncodedPath.split(separator: "/").map(String.init)
             if parts.first?.wholeMatch(of: /^v[0-9]+\.[0-9]+$/) != nil { parts.removeFirst() }
+            if method == "POST" { return try lifecycle(parts, query: url.queryItems ?? []) }
+            guard method == "GET" || method == "HEAD" else {
+                throw Failure.rejected("Unsupported Docker operation. Only project container start, stop and restart are available.")
+            }
+            if let response = try diagnostics(parts, query: url.queryItems ?? []) { return response }
             if parts == ["_ping"] || parts == ["version"] {
                 let version = try object("/version")
                 if parts == ["_ping"] {
@@ -69,21 +89,17 @@ struct ProjectDockerAPI: Sendable {
             if parts == ["containers", "json"], method == "GET" {
                 return try json(containers(query: url.queryItems ?? []))
             }
-            guard parts.count == 3, parts[0] == "containers", ["json", "top", "archive"].contains(parts[2])
-            else { throw Failure.denied }
-            let matches = try containers(query: [.init(name: "all", value: "1")]).filter { row in
-                (row["Id"] as? String)?.hasPrefix(parts[1]) == true ||
-                (row["Names"] as? [String])?.contains("/" + parts[1]) == true
-            }
-            guard matches.count == 1, let id = matches[0]["Id"] as? String,
-                  id.wholeMatch(of: /^[0-9a-f]{64}$/) != nil else { throw Failure.denied }
-            let info = try object("/containers/\(id)/json")
-            guard info["Id"] as? String == id, let config = info["Config"] as? Object else { throw Failure.denied }
-            let labels = config["Labels"] as? [String: String] ?? [:]
+            guard parts.count == 3, parts[0] == "containers", ["json", "top", "archive", "logs"].contains(parts[2])
+            else { throw Failure.rejected("Unsupported Docker API operation in this project terminal.") }
+            let (id, info, labels) = try resolveContainer(parts[1])
+            let config = info["Config"] as? Object ?? [:]
             let inProject = belongsToProject(labels)
             let mounts = inProject ? (info["Mounts"] as? [Object] ?? []) : []
             let visible = mounts.compactMap(projectMount)
             switch parts[2] {
+            case "logs":
+                guard inProject else { throw Failure.rejected("Container logs belong to a different project.") }
+                return try logs(id: id, query: url.queryItems ?? [])
             case "archive":
                 guard inProject, let path = url.queryItems?.first(where: { $0.name == "path" })?.value else { throw Failure.denied }
                 return try archive(id: id, path: path, mounts: mounts)
@@ -92,18 +108,24 @@ struct ProjectDockerAPI: Sendable {
                 return try top(id: id, mounts: visible)
             default:
                 var result = info.filter { ["Id", "Name", "Image", "Created", "RestartCount", "Platform"].contains($0.key) }
-                result["Config"] = ["Labels": Self.serviceLabels(labels), "Image": config["Image"] as? String ?? ""] as Object
+                result["Config"] = ["Labels": Self.serviceLabels(labels), "Image": config["Image"] as? String ?? "", "Tty": config["Tty"] as? Bool ?? false] as Object
                 result["State"] = (info["State"] as? Object)?.filter {
                     ["Status", "Running", "Paused", "Restarting", "ExitCode", "StartedAt", "FinishedAt"].contains($0.key)
                 }
                 result["Mounts"] = visible
                 return try json(result)
             }
+        } catch Failure.rejected(let reason) {
+            return Self.error(reason)
         } catch Failure.denied {
-            return .init(status: "403 Forbidden", body: Data(#"{"message":"ChatOS project Docker is read-only. Use ps, inspect, top or cp from a project bind mount."}"#.utf8))
+            return Self.error("Docker request outside the project scope or unsupported query parameters.")
         } catch {
-            return .init(status: "503 Unavailable", body: Data(#"{"message":"Local Docker query failed or exceeded its read limit."}"#.utf8))
+            return Self.error("Local Docker did not return a valid response within the request limits.", status: "503 Unavailable")
         }
+    }
+
+    static func error(_ message: String, status: String = "403 Forbidden") -> Response {
+        .init(status: status, body: (try? JSONEncoder().encode(["message": message])) ?? Data())
     }
 
     private func containers(query: [URLQueryItem]) throws -> [Object] {
@@ -143,9 +165,17 @@ struct ProjectDockerAPI: Sendable {
         labels.filter { labelNames.contains($0.key) }
     }
 
-    private func belongsToProject(_ labels: [String: String]) -> Bool {
-        guard let working = labels["com.docker.compose.project.working_dir"], projectPath(working) != nil,
+    func belongsToProject(_ labels: [String: String]) -> Bool {
+        guard let working = labels["com.docker.compose.project.working_dir"], let directory = projectPath(working),
               let files = labels["com.docker.compose.project.config_files"], !files.isEmpty else { return false }
+        // ProjectCompose supplies the validated model via stdin. Docker records
+        // "-" for this case, including for projects created by earlier versions.
+        if files == "-" {
+            guard directory == root, let name = labels["com.docker.compose.project"],
+                  let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/) else { return false }
+            return name == ProjectCompose.managedName(root: root, name: String(match.1)) ||
+                (match.1.count == 32 && labels["com.chatos.project-root"] == ProjectCompose.rootKey(root))
+        }
         return files.split(separator: ",", omittingEmptySubsequences: false).allSatisfy { projectPath(String($0)) != nil }
     }
 

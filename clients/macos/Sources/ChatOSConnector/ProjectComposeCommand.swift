@@ -7,14 +7,14 @@ extension ProjectCompose {
     func command(_ argv: [String]) throws -> [String] {
         let options: [String: Set<String>] = [
             "build": ["--no-cache","--pull","--quiet","-q"],
-            "up": ["-d","--detach","--wait","--build","--no-build","--no-recreate"],
+            "up": ["-d","--detach","--wait","--build","--no-build","--no-recreate","--no-deps","--no-start"],
             "ps": ["--all","-a","-q","--quiet","--services","--format=json"],
             "logs": ["--no-color","--timestamps","-t"],
-            "stop": []
+            "stop": [], "start": [], "restart": ["--no-deps"]
         ]
         guard let operation = argv.first, let flags = options[operation],
               writable || operation == "ps" || operation == "logs" else {
-            throw Rejected("Project Compose requires project write access for build, up and stop.")
+            throw Rejected("Project Compose requires project write access to build or change services.")
         }
         var result = [operation]
         var pending = Array(argv.dropFirst())
@@ -23,22 +23,29 @@ extension ProjectCompose {
             if operation == "logs" && argument == "--tail", let count = pending.first, UInt16(count) != nil {
                 result += ["--tail", count]
                 pending.removeFirst()
-            } else if operation == "ps" && argument == "--format" && pending.first == "json" {
-                result.append("--format=json")
-                pending.removeFirst()
+            } else if operation == "ps" && (argument == "--format" || argument.hasPrefix("--format=")) {
+                let format = argument == "--format" ? (pending.isEmpty ? "" : pending.removeFirst()) : String(argument.dropFirst(9))
+                guard (1...1000).contains(format.count) else { throw Rejected("Missing or oversized ps format.") }
+                result.append("--format=" + format)
+            } else if operation == "up" && (argument == "--pull" || argument.hasPrefix("--pull=")) {
+                let policy = argument == "--pull" ? (pending.isEmpty ? "" : pending.removeFirst()) : String(argument.dropFirst(7))
+                guard ["always","missing","never"].contains(policy) else { throw Rejected("Invalid image pull policy.") }
+                result.append("--pull=" + policy)
+            } else if operation == "logs", argument.hasPrefix("--tail="), UInt16(argument.dropFirst(7)) != nil {
+                result.append(argument)
             } else if flags.contains(argument) || argument.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil {
                 result.append(argument)
-            } else { throw Rejected("Unsupported project Compose option.") }
+            } else { throw Rejected("Unsupported option for docker compose \(operation): \(argument.prefix(while: { $0 != "=" }).prefix(64))") }
         }
-        if operation == "up", !result.contains("-d"), !result.contains("--detach") { result.append("-d") }
+        if operation == "up", !result.contains("--no-start"), !result.contains("-d"), !result.contains("--detach") { result.append("-d") }
         return result
     }
 
-    func execute(_ request: Data, socket: Int32) throws -> (Int32, Data) {
+    func execute(_ request: Data, socket: Int32, api: ProjectDockerAPI) throws -> (Int32, Data) {
         let fields = request.split(separator: 0, omittingEmptySubsequences: false)
         guard fields.count > 1, fields.count < 128, let json = fields.last else { throw Rejected("Invalid Compose request.") }
         let args = try command(fields.dropLast().map { String(decoding: $0, as: UTF8.self) })
-        let (project, config) = try checked(Data(json))
+        let (project, config) = try resolve(Data(json), operation: args[0], api: api)
         let process = Process()
         let input = Pipe(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: cli)
@@ -95,8 +102,8 @@ extension ProjectCompose {
         done
         case "$1" in
           version|config) exec "$compose" "${opts[@]}" "$@";;
-          build|up|ps|logs|stop) ;;
-          *) echo "Project Compose: version config build up ps logs stop" >&2; exit 2;;
+          build|up|ps|logs|start|stop|restart) ;;
+          *) echo "Project Compose: version config build up ps logs start stop restart" >&2; exit 2;;
         esac
         config=$("$compose" "${opts[@]}" config --format json) || exit $?
         response=$({ printf '%s\0' "$@"; printf '%s' "$config"; } |

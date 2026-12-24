@@ -71,6 +71,8 @@ actor NativeMCPTerminalStore {
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 environment[name] = launch.scratchDirectory.path
             }
+            // zsh uses TMPPREFIX for here documents even when TMPDIR is set.
+            environment["TMPPREFIX"] = launch.scratchDirectory.appendingPathComponent("zsh").path
             if restrictToWorkspace {
                 environment["PATH"] = Self.projectSearchPath(environment["PATH"])
                 environment["HOME"] = launch.scratchDirectory.path

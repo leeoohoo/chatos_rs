@@ -83,6 +83,27 @@ struct NativeMCPTerminalStoreTests {
         #expect(try String(contentsOf: outside, encoding: .utf8) == "secret")
     }
 
+    @Test(arguments: [true, false])
+    func privateShellSupportsHereDocumentsInItsOwnScratch(readOnly: Bool) async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let result = try await NativeMCPTerminalStore().execute(
+            command: """
+            set -e
+            [[ "$TMPPREFIX" == "$TMPDIR/"* ]]
+            cat <<'END'
+            first line
+            second line
+            END
+            """,
+            cwd: fixture.root, projectRoot: fixture.root, background: false,
+            readOnlyProject: readOnly, restrictToWorkspace: true
+        )
+        let errors = try result.string("stderr")
+        #expect(try result.bool("success"), "\(errors)")
+        #expect(try result.string("stdout") == "first line\nsecond line\n")
+    }
+
     @Test
     func finderPathIncludesHomebrewWithoutDuplicatingExistingTools() {
         for path in ["/usr/bin:/bin", "/usr/local/bin:/usr/bin:/opt/homebrew/bin"] {

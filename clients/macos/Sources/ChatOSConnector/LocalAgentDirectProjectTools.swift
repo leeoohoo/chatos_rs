@@ -57,7 +57,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
             name: Self.startTaskName,
             description: selection.isEmpty
                 ? "按本轮私聊委托发起后台任务。执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。"
-                : "按本轮私聊委托发起后台任务。多选项目时按项目编号选择唯一目标。仅要求解释或查看时先用只读工具。",
+                : "按本轮私聊委托发起后台任务。多选项目时按项目编号选择唯一目标。查询用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。只查询时保留只读范围。",
             schema: schema, effect: .write,
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )

@@ -29,6 +29,14 @@ struct ProjectCompose: Sendable {
             && NativePluginSandboxProfile.canonicalPath(path) == path
     }
 
+    static func rootKey(_ root: String) -> String {
+        SHA256.hash(data: Data(root.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func managedName(root: String, name: String) -> String {
+        "chatos-" + rootKey(root + "\n" + name) + "-" + name.prefix(32)
+    }
+
     func checked(_ data: Data) throws -> (String, Data) {
         guard let model = try JSONSerialization.jsonObject(with: data) as? Object,
               let name = model["name"] as? String, name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]{0,62}$/) != nil,
@@ -36,8 +44,7 @@ struct ProjectCompose: Sendable {
               Set(model.keys).isSubset(of: ["name","networks","services","volumes"]) else {
             throw Rejected("Use a local Compose project with services and project-owned networks/volumes.")
         }
-        let hash = SHA256.hash(data: Data((root + "\n" + name).utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let project = "chatos-" + hash + "-" + name.prefix(32)
+        let project = Self.managedName(root: root, name: name)
         var output: Object = ["name": project]
         var safe: [String: Object] = [:]
         for kind in ["networks","volumes"] {
@@ -57,12 +64,33 @@ struct ProjectCompose: Sendable {
         let allowed: Set<String> = ["build","image","command","entrypoint","environment","expose","ports",
             "networks","volumes","working_dir","user","read_only","tmpfs","cap_drop","security_opt","healthcheck",
             "depends_on","restart","init","stop_grace_period","platform","mem_limit","cpus","pids_limit","shm_size",
-            "hostname","extra_hosts"]
+            "hostname","extra_hosts","network_mode","pull_policy","logging"]
         for (id, var service) in services {
             let unsupported = Set(service.keys).subtracting(allowed)
             guard id.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil, unsupported.isEmpty else {
                 throw Rejected("Unsupported project Compose fields: " + unsupported.sorted().joined(separator: ", "))
             }
+            // Local rotation settings are ordinary deployment options. A
+            // remote logging driver would send application data off-device.
+            if let logging = service["logging"] {
+                guard let config = logging as? Object,
+                      Set(config.keys).isSubset(of: ["driver","options"]),
+                      let driver = config["driver"] as? String, ["local","json-file","none"].contains(driver),
+                      let options = (config["options"] ?? [String: String]()) as? [String: String],
+                      Set(options.keys).isSubset(of: ["max-size","max-file","compress","mode","max-buffer-size"])
+                else { throw Rejected("Use local, json-file or none for project logging with local rotation options.") }
+            }
+            if let mode = service["network_mode"] {
+                guard let mode = mode as? String, ["none","bridge","default"].contains(mode) else {
+                    throw Rejected("Project Compose cannot join the host or another container’s network namespace.")
+                }
+            }
+            if let pull = service["pull_policy"] {
+                guard let pull = pull as? String, ["always","never","missing","if_not_present","build"].contains(pull) else {
+                    throw Rejected("Use a supported Compose image pull policy.")
+                }
+            }
+            if name.count > 32 { service["labels"] = ["com.chatos.project-root": Self.rootKey(root)] }
             if let build = service["build"] as? Object {
                 guard Set(build.keys).isSubset(of: ["context","dockerfile","args","target","network","no_cache","pull"]),
                       let context = build["context"] as? String, local(context, under: root),

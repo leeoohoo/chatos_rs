@@ -1,0 +1,97 @@
+import Foundation
+
+extension ProjectDockerAPI {
+    typealias Container = (id: String, info: Object, labels: [String: String])
+
+    func inventory() throws -> [Object] {
+        guard let rows = try JSONSerialization.jsonObject(with: fetch("/containers/json?all=1")) as? [Object]
+        else { throw Failure.unavailable }
+        return rows
+    }
+
+    func resolveContainer(_ reference: String) throws -> Container {
+        guard reference.wholeMatch(of: /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) != nil else { throw Failure.denied }
+        let matches = try inventory().filter { row in
+            (row["Id"] as? String)?.hasPrefix(reference) == true ||
+                (row["Names"] as? [String])?.contains("/" + reference) == true
+        }
+        guard matches.count == 1, let id = matches[0]["Id"] as? String else {
+            throw Failure.rejected("Container not found or ambiguous. Check docker ps -a and use its full ID.")
+        }
+        return try inspectContainer(id)
+    }
+
+    func inspectContainer(_ id: String) throws -> Container {
+        guard id.wholeMatch(of: /^[0-9a-f]{64}$/) != nil else { throw Failure.denied }
+        let info = try object("/containers/\(id)/json")
+        guard info["Id"] as? String == id, let config = info["Config"] as? Object else { throw Failure.denied }
+        return (id, info, config["Labels"] as? [String: String] ?? [:])
+    }
+
+    // Resolve names and short IDs once. The write always uses the full ID
+    // inspected here, even if a service is replaced or renamed concurrently.
+    func authorizeLifecycle(_ container: Container) throws {
+        guard writable else {
+            throw Failure.rejected("This task was dispatched without project_write. For already authorized service changes, delegate the remaining step with project_write and terminal.")
+        }
+        guard belongsToProject(container.labels),
+              container.labels["com.docker.compose.project"]?.isEmpty == false,
+              container.labels["com.docker.compose.service"]?.isEmpty == false else {
+            throw Failure.rejected("This container is not a Compose service of the selected project.")
+        }
+        guard let host = container.info["HostConfig"] as? Object, host["Privileged"] as? Bool == false,
+              ["PidMode","IpcMode","NetworkMode","UTSMode"].allSatisfy({ key in
+                  let value = host[key] as? String ?? ""
+                  return value != "host" && !value.hasPrefix("container:")
+              }),
+              (host["Devices"] as? [Object] ?? []).isEmpty, (host["CapAdd"] as? [String] ?? []).isEmpty,
+              let mounts = container.info["Mounts"] as? [Object] else {
+            throw Failure.rejected("Unsupported privileged or shared host configuration for a project container.")
+        }
+        for mount in mounts {
+            switch mount["Type"] as? String {
+            case "volume", "tmpfs": continue
+            case "bind":
+                guard var path = mount["Source"] as? String else { throw Failure.denied }
+                if path.hasPrefix("/host_mnt/") { path.removeFirst("/host_mnt".count) }
+                let local = projectPath(path)
+                let peer = mount["RW"] as? Bool == false && peers.contains { path.hasPrefix($0 + "/") }
+                var info = stat()
+                guard local != nil || (peer && NativePluginSandboxProfile.canonicalPath(path) == path),
+                      lstat(local ?? path, &info) == 0,
+                      info.st_mode & S_IFMT == S_IFREG || (local != nil && info.st_mode & S_IFMT == S_IFDIR)
+                else { throw Failure.rejected("Container bind mount is missing or outside the selected project scope.") }
+            default: throw Failure.rejected("Unsupported container mount type.")
+            }
+        }
+    }
+
+    func lifecycle(_ parts: [String], query: [URLQueryItem]) throws -> Response {
+        guard parts.count == 3, parts[0] == "containers", ["start","stop","restart"].contains(parts[2]) else {
+            throw Failure.rejected("Unsupported Docker write. Use start, stop or restart on existing project containers.")
+        }
+        let action = parts[2]
+        var suffix = ""
+        if !query.isEmpty {
+            guard action != "start", query.count == 1, query[0].name == "t",
+                  let raw = query[0].value, let seconds = UInt8(raw), seconds <= 60 else {
+                throw Failure.rejected("Unsupported container option. Stop and restart accept a timeout of 0–60 seconds.")
+            }
+            suffix = "?t=\(seconds)"
+        }
+        let target = try resolveContainer(parts[1])
+        try authorizeLifecycle(target)
+        return try changeState(id: target.id, action: action, suffix: suffix)
+    }
+
+    func changeState(id: String, action: String, suffix: String = "") throws -> Response {
+        switch try post("/containers/\(id)/\(action)\(suffix)") {
+        case 204: return Response(status: "204 No Content", body: Data())
+        case 304: return Response(status: "304 Not Modified", body: Data())
+        case 404: return Self.error("The inspected container no longer exists.", status: "404 Not Found")
+        case 409: return Self.error("Docker reports a conflicting container state.", status: "409 Conflict")
+        default: return Self.error("Docker could not \(action) the container. Check its state and project logs.",
+                                   status: "500 Internal Server Error")
+        }
+    }
+}

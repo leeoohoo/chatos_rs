@@ -13,8 +13,13 @@ struct ProjectDockerTests {
             docker compose version
             docker compose config --quiet
             docker compose build
-            docker compose up -d
-            docker compose ps
+            docker compose up -d --pull never --no-build --no-deps demo
+            docker compose ps --format '{{.Service}} {{.State}}' | grep 'demo running'
+            cid=$(docker compose ps -q demo)
+            [[ -n "$cid" ]]
+            docker stop -t 5 "$cid"
+            docker compose start demo
+            [[ "$(docker compose ps -q demo)" == "$cid" ]]
             curl --retry 5 --retry-connrefused -sSfL --data '' http://127.0.0.1:39851/login
             docker compose logs --tail 3
             docker compose stop
@@ -124,7 +129,7 @@ struct ProjectDockerTests {
             } else if suffix.hasSuffix("top") { #expect(body.contains("app.bin")) }
             else { #expect(body.contains(id)) }
         }
-        for target in ["/containers/other/top", "/containers/other/archive?path=/data/file", "/containers/api/logs", "/images/json",
+        for target in ["/containers/other/top", "/containers/other/archive?path=/data/file", "/containers/other/logs", "/images/prune",
                        "/containers/api/archive?path=/data/../x", "/containers/api/archive?path=/data/private/file",
                        "/containers/api/archive?path=/data/escape/file", "/containers/json?filters=invalid",
                        "/containers/api/exec", "//localhost/containers/json"] {

@@ -19,7 +19,7 @@ final class ProjectDockerSession: Sendable {
                   var info = stat()
                   return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
               }) else { return nil }
-        let api = ProjectDockerAPI(project: project, engine: engine)
+        let api = ProjectDockerAPI(project: project, engine: engine, writable: writable, peers: peers)
         let compose = ProjectCompose(root: api.root, peers: peers, cli: cli, engine: engine, writable: writable)
         return try? ProjectDockerSession(cli: cli, api: api, compose: compose)
     }
@@ -118,10 +118,12 @@ final class ProjectDockerSession: Sendable {
             guard body.count == size else { return }
             let result: Data
             do {
-                let (status, log) = try compose.execute(body, socket: fd)
+                let (status, log) = try compose.execute(body, socket: fd, api: api)
                 result = Data("\(status)\n".utf8) + log
             } catch let error as ProjectCompose.Rejected {
                 result = Data("2\n\(error.message)".utf8)
+            } catch ProjectDockerAPI.Failure.rejected(let reason) {
+                result = Data("2\n".utf8) + Data(reason.utf8)
             } catch { result = Data("2\nProject Compose could not run the local configuration.".utf8) }
             _ = send(Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: \(result.count)\r\n\r\n".utf8) + result, to: fd)
             return
