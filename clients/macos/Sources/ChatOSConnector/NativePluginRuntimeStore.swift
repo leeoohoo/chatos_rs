@@ -1,3 +1,4 @@
+import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
@@ -88,6 +89,7 @@ actor NativePluginRuntimeStore {
         var activeInvocationIDs: Set<String> = []
         var invocationActivities: [String: InvocationActivity] = [:]
         var visualFrameSequence: UInt64 = 0
+        var login = BrowserLoginSession()
     }
 
     private struct ComputerUseLeaseWaiter {
@@ -279,6 +281,11 @@ actor NativePluginRuntimeStore {
         let client = session.client
         let componentKey = session.identity.componentKey
         let isBrowser = componentKey.localizedCaseInsensitiveContains("browser")
+        let nativeBrowser = componentKey == NativeBrowserPluginIdentity.componentKey
+            && session.identity.pluginKey == NativeBrowserPluginIdentity.marketplaceKey
+        if nativeBrowser {
+            try sessions[adapterSessionID]?.login.begin(toolName, busy: !session.activeInvocationIDs.isEmpty)
+        }
         let isComputerUseVisual = componentKey.localizedCaseInsensitiveContains("computer")
         let requiresExclusiveExecution = session.identity.requiresExclusiveExecution
         sessions[adapterSessionID]?.activeInvocationIDs.insert(invocationID)
@@ -293,6 +300,9 @@ actor NativePluginRuntimeStore {
             lastProgressAt: startedAt
         )
         defer {
+            if nativeBrowser, sessions[adapterSessionID]?.client === client {
+                sessions[adapterSessionID]?.login.transitioning = false
+            }
             sessions[adapterSessionID]?.activeInvocationIDs.remove(invocationID)
             sessions[adapterSessionID]?.invocationActivities.removeValue(forKey: invocationID)
         }
@@ -332,6 +342,14 @@ actor NativePluginRuntimeStore {
                     onProgress: onProgress
                 )
             }
+            if nativeBrowser, toolName == "browser_session_open", sessions[adapterSessionID]?.client === client,
+               result.jsonObject?["isError"] != .bool(true) {
+                let mode = result.jsonObject?["structuredContent"]?.jsonObject?["mode"]
+                sessions[adapterSessionID]?.login = BrowserLoginSession(
+                    eligible: mode == .string("managed") && arguments.jsonObject?["mode"] == .string("managed"),
+                    transitioning: true
+                )
+            }
             try await refreshToolCatalogIfNeeded(adapterSessionID: adapterSessionID)
             if isBrowser {
                 await refreshBrowserVisual(
@@ -359,6 +377,40 @@ actor NativePluginRuntimeStore {
                 releaseComputerUseLease(adapterSessionID: adapterSessionID)
             }
             throw error
+        }
+    }
+
+    func signIn(
+        session id: String, grant: BrowserLoginGrant, authorized: @Sendable () async -> Bool
+    ) async -> AgentToolOutcome {
+        guard let session = sessions[id],
+              session.identity.pluginKey == NativeBrowserPluginIdentity.marketplaceKey,
+              session.identity.componentKey == NativeBrowserPluginIdentity.componentKey,
+              BrowserLoginGrant.permissions.isSubset(of: session.permissionSnapshot),
+              session.toolNames.isSuperset(of: ["browser_cdp_send", "browser_fill_form"]),
+              session.activeInvocationIDs.isEmpty, session.login.eligible, !session.login.submitting else {
+            return .failure("需要空闲、未注入脚本或录制网络的独立浏览器。请使用 isolated=true 打开新会话。")
+        }
+        sessions[id]?.login.submitting = true
+        sessions[id]?.login.protected = true
+        defer {
+            if sessions[id]?.client === session.client { sessions[id]?.login.submitting = false }
+        }
+        do {
+            try await BrowserPrivateSignIn.submit(grant, authorized: authorized) { args in
+                let response = try await session.client.callToolBestEffort(
+                    name: "browser_cdp_send", arguments: args, timeout: .seconds(10)
+                )
+                guard let value = response.jsonObject?["structuredContent"]?.jsonObject?["result"]?.jsonObject?["value"]
+                else { throw BrowserPrivateSignIn.Failure.unavailable }
+                return value
+            }
+            return .init("已提交一次登录表单，请用 browser_snapshot 核对页面结果。")
+        } catch BrowserPrivateSignIn.Failure.uncertain {
+            if sessions[id]?.client === session.client { sessions[id]?.login.eligible = false }
+            return .failure("登录提交结果不明。先核对页面，勿重复提交。")
+        } catch {
+            return .failure("未提交。请核对授权站点和页面，需要同源、单账号和单密码的标准 POST 登录表单。")
         }
     }
 

@@ -70,8 +70,7 @@ struct DirectTaskIssue {
         for prior in history.dropFirst() {
             let issue = DirectTaskIssue(run: prior)
             if let fingerprint, let priorFingerprint = issue.fingerprint {
-                if fingerprint == priorFingerprint { return nil }
-                continue
+                if fingerprint == priorFingerprint && next == nil { return nil }
             }
             if let next {
                 if issue.nextMethod.map(methodKey) == next || issue.previousMethod.map(methodKey) == next { return nil }
@@ -99,7 +98,7 @@ struct DirectTaskIssue {
 }
 
 extension NativeLocalAgentDirectProjectTasks {
-    /// When the executor has escalated before using the available catalog, let the
+    /// One plugin call does not exhaust the available alternatives. Let the
     /// original task reconsider with fresh tools. A durable catalog receipt survives
     /// restarts. A changed question alone cannot trigger another automatic run.
     func continuation(
@@ -117,11 +116,7 @@ extension NativeLocalAgentDirectProjectTasks {
               case let .object(input) = task.input,
               let proof = try? await client.taskRunEvidence(ownerUserID: owner, taskID: task.taskID, runID: run.runID),
               proof.runID == run.runID, proof.taskID == task.taskID, proof.reviewError == nil,
-              case let .object(usage)? = proof.capabilityUsage, case let .array(tools)? = usage["tools"],
-              !tools.contains(where: {
-                  guard case let .object(entry) = $0 else { return false }
-                  return entry["name"] == .string("capability_invoke")
-              }) else { return nil }
+              case let .object(usage)? = proof.capabilityUsage, case .array? = usage["tools"] else { return nil }
         let scope = try await store.taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID)
         let catalog = await connector.taskCatalogSummary(owner: owner, scope: scope)
         guard !catalog.isEmpty else { return nil }

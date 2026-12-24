@@ -7,6 +7,7 @@ struct AgentTaskToolScope: Sendable, Equatable {
     let defaults: [String]
     let allowlist: [String]
     let selectedProjects: [ProjectAgentMessageProject]
+    var loginScope: BrowserLoginScope? = nil
 
     func permits(_ id: String) -> Bool {
         (defaults.isEmpty || defaults.contains(id)) && (allowlist.isEmpty || allowlist.contains(id))
@@ -33,8 +34,12 @@ extension PostgresAgentGroupChatStore {
               member.status == .active,
               let profile = try readAgent(ownerUserID: owner, agentID: agent),
               profile.status == .active else { throw NativeLocalAgentPlatformToolError.capabilityNotSelected }
+        let conversation = try readRoom(ownerUserID: owner, roomID: room)
+        let direct = conversation?.conversationKind == .humanAgentDirect && conversation?.status == .active
+            && conversation?.defaultAgentID == agent
         return .init(defaults: profile.draft.defaultPluginIDs, allowlist: member.draft.pluginAllowlist,
-                     selectedProjects: projects)
+                     selectedProjects: projects,
+                     loginScope: direct ? .init(owner: owner, room: room, agent: agent) : nil)
     }
 
     func taskToolScope(run: LocalAgentRunRecord) throws -> AgentTaskToolScope {
@@ -74,8 +79,16 @@ extension PostgresAgentGroupChatStore {
 extension NativeLocalConnectorService {
     func taskCatalogSummary(owner: String, scope: AgentTaskToolScope) async -> String {
         guard let installed = try? await installedAgentPlugins(ownerUserID: owner) else { return "" }
-        let names = scope.catalog(installed).prefix(64).map { String($0.displayName.prefix(80)) }
-        guard !names.isEmpty else { return "" }
-        return "\nAvailable on demand via capability_search (catalog names only): " + names.joined(separator: ", ")
+        let catalog = scope.catalog(installed)
+        guard !catalog.isEmpty else { return "" }
+        let names = catalog.prefix(64).map { String($0.displayName.prefix(80)) }
+        var summary = "\nAvailable on demand via capability_search (catalog names only): " + names.joined(separator: ", ")
+        if catalog.contains(where: \.isChatOSBrowser) {
+            summary += "\nBrowser CDP offers isolated navigation, form interaction, clicks and snapshots without installing project dependencies. Search by action. Never send a password in arguments."
+            if scope.loginScope != nil {
+                summary += " For private sign-in use browser_sign_in in a clean isolated session when configured."
+            }
+        }
+        return summary
     }
 }

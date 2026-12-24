@@ -61,7 +61,7 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
         }
     }
 
-    private func repositoryBrowserLaunch(at root: URL) throws -> (NativePreparedPluginLaunch, URL) {
+    func repositoryBrowserLaunch(at root: URL) throws -> (NativePreparedPluginLaunch, URL) {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_EXECUTABLE"],
               let package = ProcessInfo.processInfo.environment["CHATOS_BROWSER_CDP_CATALOG_PACKAGE_ROOT"] else {
             if ProcessInfo.processInfo.environment["CHATOS_REQUIRE_NATIVE_HOST_TESTS"] == "1" {
@@ -176,7 +176,8 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
         try JSONEncoder().encode(manifest).write(to: installation.appendingPathComponent(file))
         try FileManager.default.copyItem(at: package.appendingPathComponent("skills"),
                                          to: installation.appendingPathComponent("skills"))
-        let record = try nativePluginTestRecord(installationURL: installation, version: version)
+        var record = try nativePluginTestRecord(installationURL: installation, version: version)
+        record.pluginKey = NativeBrowserPluginIdentity.marketplaceKey
         let stateURL = installation.deletingLastPathComponent().appendingPathComponent("state.json")
         var state = NativeConnectorPersistentState.empty
         state.user = .init(id: "alice", username: "alice", displayName: nil, role: "user")
@@ -190,6 +191,7 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
         )
         let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
         let plugin = try XCTUnwrap(installed.first)
+        try await verifyBackgroundDiscovery(service: service, plugin: plugin, root: installation.deletingLastPathComponent())
         let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.directChat(
             service: service, context: .init(
                 ownerUserID: "alice", projectID: "direct:room", roomID: "room", agentID: "agent",
@@ -212,6 +214,17 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
         }
         let found = try await call("capability_search", #"{"query":"联网搜索"}"#)
         let token = try XCTUnwrap(found["matches"]?.jsonArray?.first?.jsonObject?["plugin_option"]?.jsonString)
+        let byGoal = try await call("capability_search", #"{"query":"核对登录回调与表单"}"#)
+        XCTAssertEqual(byGoal["matches"]?.jsonArray?.first?.jsonObject?["plugin_option"], .string(token))
+        let sign = try await call("capability_describe", #"{"plugin_option":"\#(token)","query":"browser_sign_in"}"#)
+        let signTool = try XCTUnwrap(sign["tools"]?.jsonArray?.first?.jsonObject)
+        XCTAssertEqual(signTool["name"], .string("browser_sign_in"))
+        let option = try XCTUnwrap(signTool["tool_option"]?.jsonString)
+        let spec = try await call("capability_describe", #"{"plugin_option":"\#(token)","tool_option":"\#(option)"}"#)
+        let signDetail = try XCTUnwrap(spec["tools"]?.jsonArray?.first?.jsonObject)
+        XCTAssertEqual(signDetail["input_schema"]?.jsonObject?["properties"], .object([:]))
+        XCTAssertEqual(signDetail["input_schema"]?.jsonObject?["additionalProperties"], .bool(false))
+        XCTAssertFalse(try XCTUnwrap(signDetail["required_skill_refs"]?.jsonArray).isEmpty)
         let index = try await call("capability_describe", #"{"plugin_option":"\#(token)","query":"browser_session_open"}"#)
         let open = try XCTUnwrap(index["tools"]?.jsonArray?.first?.jsonObject)
         XCTAssertEqual(open["name"], .string("browser_session_open"))

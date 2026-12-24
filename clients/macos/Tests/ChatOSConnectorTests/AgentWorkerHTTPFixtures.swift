@@ -65,7 +65,8 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
     init(
         probe: AgentWorkerHTTPRequestProbe,
         responseGate: AgentWorkerHTTPResponseGate? = nil,
-        disconnectCountBeforeResponse: Int = 0
+        disconnectCountBeforeResponse: Int = 0,
+        html: String? = nil
     ) throws {
         guard disconnectCountBeforeResponse >= 0 else {
             throw AgentWorkerProcessClientError.launchFailed
@@ -115,7 +116,7 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
                 descriptor: descriptor,
                 probe: probe,
                 responseGate: responseGate,
-                disconnectCountBeforeResponse: disconnectCountBeforeResponse
+                disconnectCountBeforeResponse: disconnectCountBeforeResponse, html: html
             )
         }
     }
@@ -129,9 +130,9 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
         descriptor: Int32,
         probe: AgentWorkerHTTPRequestProbe,
         responseGate: AgentWorkerHTTPResponseGate?,
-        disconnectCountBeforeResponse: Int
+        disconnectCountBeforeResponse: Int, html: String?
     ) async {
-        for attempt in 0...disconnectCountBeforeResponse {
+        for attempt in 0...(disconnectCountBeforeResponse + (html == nil ? 0 : 1)) {
             let client = await acceptClient(descriptor)
             guard client >= 0 else { return }
             _ = fcntl(client, F_SETNOSIGPIPE, 1)
@@ -146,7 +147,7 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
                 continue
             }
             await responseGate?.wait()
-            let body = Data("""
+            let body = Data((html ?? """
             data: {"type":"response.created","response":{"id":"resp_worker"}}
 
             data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"finish-call","name":"finish","arguments":""}}
@@ -155,10 +156,10 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
 
             data: {"type":"response.completed","response":{"id":"resp_worker","status":"completed","output":[{"type":"function_call","call_id":"finish-call","name":"finish","arguments":"{}"}]}}
 
-            """.utf8)
+            """).utf8)
             let header = Data("""
             HTTP/1.1 200 OK\r
-            Content-Type: text/event-stream\r
+            Content-Type: \(html == nil ? "text/event-stream" : "text/html")\r
             Content-Length: \(body.count)\r
             Connection: close\r
             \r

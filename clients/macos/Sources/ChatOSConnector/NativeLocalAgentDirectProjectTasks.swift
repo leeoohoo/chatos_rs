@@ -218,11 +218,14 @@ public actor NativeLocalAgentDirectProjectTasks {
         guard (1...160).contains(title.count), (1...8000).contains(objective.count) else {
             return .failure("任务标题或目标为空或过长。")
         }
+        let suggestion = try LocalAgentChatToolProvider.optionalString(arguments, key: "suggested_method")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard suggestion.count <= 2000 else { return .failure("实现建议过长。") }
         let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
         let supported = LocalAgentDirectProjectTools.capabilities(hasProject: project != nil)
         guard !capabilities.isEmpty, Set(capabilities).count == capabilities.count,
               capabilities.allSatisfy({ supported[$0] != nil }),
-              project != nil || Set(arguments.keys).isSubset(of: ["title", "objective", "capabilities"]) else {
+              project != nil || Set(arguments.keys).isSubset(of: ["title", "objective", "capabilities", "suggested_method"]) else {
             return .failure("任务请求超出了本轮授权范围。")
         }
         var kinds = Set(capabilities.compactMap { supported[$0] })
@@ -269,9 +272,14 @@ public actor NativeLocalAgentDirectProjectTasks {
                 ? (language == .english ? "Read and write files on local and external drives as requested." : "已开启整机读写，可按要求读写本机和外接硬盘文件。")
                 : (language == .english ? "File operations are limited to this conversation workspace." : "文件操作仅限当前私聊工作目录。"))
         }
+        let english = language == .english
+        let goal = english ? "Delegated outcome" : "委托目标"
+        let hint = english ? "Optional approach, replace as needed" : "可选方法，可按实际情况替换"
+        let prompt = [instructions, "\(goal)\n\(objective)", suggestion.isEmpty ? nil : "\(hint)\n\(suggestion)"]
+            .compactMap { $0 }.joined(separator: "\n\n")
         var input: [String: LocalAgentJSONValue] = [
             "objective": .string(objective),
-            "prompt": .string(instructions + "\n\n" + objective),
+            "prompt": .string(prompt),
             "description": .string(objective),
             "prompt_language": .string(language.rawValue),
             "source_user_message": .string(trigger.content),
@@ -544,6 +552,12 @@ public actor NativeLocalAgentDirectProjectTasks {
         let task = graph.tasks[0]
         let finished = ["succeeded", "failed", "cancelled", "blocked"].contains(task.status)
         let alreadyPublished = publication.status == task.status && publication.version == task.version
+        if task.status == "cancelled" {
+            if try await store.publishDirectCancellation(request, task: task) {
+                await notifyRoom(request.source)
+            }
+            return
+        }
         if finished && alreadyPublished { return }
 
         if !finished {
@@ -609,7 +623,6 @@ public actor NativeLocalAgentDirectProjectTasks {
         let label: String = switch task.status {
         case "succeeded": "已完成"
         case "failed": "执行失败"
-        case "cancelled": "已取消"
         default: issue.label
         }
         let detail = run?.terminalOutcome?.conversationDisplayText

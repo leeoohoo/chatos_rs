@@ -317,7 +317,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertTrue(rejected.isError)
         XCTAssertTrue(rejected.content.contains("项目编号不在本轮选择范围内"))
         let call = AgentToolCall(id: "delegate", name: LocalAgentDirectProjectTools.startTaskName,
-            arguments: #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","capabilities":["project_read"]}"#)
+            arguments: #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","suggested_method":"try the existing script","capabilities":["project_read"]}"#)
         let submitted = try await registry.execute(call)
         XCTAssertFalse(submitted.isError)
         _ = try await registry.execute(call)
@@ -394,6 +394,17 @@ extension LocalAgentDirectProjectCommunicationTests {
                 let cancelled = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
                     .compactMap(DirectTaskNotice.init).filter { $0.kind == .cancelled }
                 XCTAssertEqual(cancelled.count, 1)
+                XCTAssertEqual(cancelled.first?.text, "已从宠物面板取消")
+                XCTAssertEqual(cancelled.first?.createdAtUnixMs, try XCTUnwrap(notices.first).createdAtUnixMs + 1)
+                // Simulate the receipt produced by an older client at restart.
+                let old = try XCTUnwrap(cancelled.first)
+                try await store.execute("""
+                    UPDATE project_agent_messages SET created_at_unix_ms = ?, content = ? WHERE id = ?
+                    """, [.integer(old.createdAtUnixMs + 600_000), .text("**\(old.title) · 已取消**"), .text(old.id)])
+                try await taskService.drain(ownerUserID: "alice", reconcileFinished: true)
+                let repaired = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+                    .compactMap(DirectTaskNotice.init).filter { $0.kind == .cancelled }
+                XCTAssertEqual(repaired, cancelled)
                 let creates = await host.creates
                 XCTAssertEqual(creates, 1)
                 return

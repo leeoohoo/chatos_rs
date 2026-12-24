@@ -60,7 +60,7 @@ extension PostgresAgentGroupChatStore {
                    m.source_run_id, m.causation_id, m.root_message_id, m.hop_count, m.created_at_unix_ms,
                    m.project_selection_json
             FROM latest JOIN project_agent_messages m ON m.owner_user_id = ?1 AND m.id = latest.id
-            ORDER BY latest.insertion_order DESC LIMIT 3
+            ORDER BY m.created_at_unix_ms DESC, latest.insertion_order DESC LIMIT 3
             """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID),
                   .text(try encodeStrings(selected.map(\.id)))], row: readMessageBase)
         let items = rows.compactMap(DirectTaskNotice.init).map(DirectTaskInboxItem.init)

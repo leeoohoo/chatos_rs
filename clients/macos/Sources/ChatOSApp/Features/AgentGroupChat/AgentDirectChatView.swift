@@ -129,7 +129,9 @@ struct AgentDirectChatView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize()
             Spacer()
-            if viewModel.isHumanDirect, viewModel.conversation?.defaultAgentID != nil {
+            if viewModel.isHumanDirect, let agentID = viewModel.conversation?.defaultAgentID {
+                BrowserLoginButton(chat: viewModel, agentID: agentID)
+                    .id(viewModel.conversationID)
                 if let service = model.directProjectTasks {
                     DirectRoomPauseButton(chat: viewModel, service: service)
                 }

@@ -25,6 +25,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     func cancelBlocked(version: UInt64) {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         tasks[0]["status"] = "cancelled"
+        tasks[0]["cancel_reason"] = "用户从全局宠物面板取消任务"
         tasks[0].removeValue(forKey: "terminal_run_id")
         tasks[0]["version"] = version
         graph["status"] = "cancelled"
@@ -37,7 +38,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         self.review = review
         blocker = ["classification": classification, "evidence": "CLI unavailable", "previous_method": "CLI",
-                   "next_method": nextMethod]
+                   "next_method": nextMethod, "failure_fingerprint": "same-missing-dependency"]
         blocker?["user_question"] = question
         tasks[0]["status"] = "blocked"
         tasks[0].removeValue(forKey: "active_run_id")
@@ -126,6 +127,8 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             let specs = try XCTUnwrap(input["tasks"] as? [[String: Any]])
             var task = try XCTUnwrap(specs.first)
             let taskInput = try XCTUnwrap(task["input"] as? [String: Any])
+            XCTAssertEqual(taskInput["objective"] as? String, "Verify Beta")
+            XCTAssertTrue((taskInput["prompt"] as? String)?.contains("try the existing script") == true)
             XCTAssertEqual(taskInput["project_id"] as? String, projectID)
             XCTAssertEqual(taskInput["source_conversation_id"] as? String, "beta-workspace")
             XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String], ["CodeMaintainerRead", "TerminalController"])

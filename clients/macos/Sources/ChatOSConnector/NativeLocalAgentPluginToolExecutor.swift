@@ -147,6 +147,7 @@ actor NativeLocalAgentPluginToolExecutor {
             workspaceScopeID: context.workspaceScopeID,
             builtinCapabilities: context.toolAuthorization.brokerBuiltinCapabilities,
             agentCatalog: catalog,
+            loginScope: context.toolScope?.loginScope,
             pluginSelectionIDs: context.toolAuthorization.pluginSelectionIDs.sorted(),
             pluginReleaseSnapshots: context.toolAuthorization.pluginReleaseSnapshots,
             productSkillBundle: try await skillActivationClient?.skillBundle(

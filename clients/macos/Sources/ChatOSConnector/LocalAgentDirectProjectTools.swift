@@ -42,7 +42,10 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         let options = Self.capabilities(hasProject: !selection.isEmpty).keys.sorted()
         var properties: [String: Any] = [
             "title": ["type": "string", "minLength": 1, "maxLength": 160],
-            "objective": ["type": "string", "minLength": 1, "maxLength": 8000],
+            "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
+                          "description": "用户要的成果、明确限制、已有证据和未完成部分。仅当用户或项目明确要求时指定实现方式。"],
+            "suggested_method": ["type": "string", "maxLength": 2000,
+                                 "description": "可选的实现建议和尝试记录。执行者可根据实际可用工具更换方法。"],
             "capabilities": ["type": "array", "minItems": 1, "maxItems": options.count,
                              "uniqueItems": true, "items": ["type": "string", "enum": options]]
         ]

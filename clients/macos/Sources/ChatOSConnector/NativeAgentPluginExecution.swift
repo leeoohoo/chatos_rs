@@ -61,7 +61,20 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
         ) else {
             throw NativePluginRuntimeError.sessionNotFound
         }
-        return try catalog.tools.map { try metadata(for: $0).definition }
+        var definitions = try catalog.tools.map { try metadata(for: $0).definition }
+        if supportsBrowserLogin, let form = definitions.first(where: { $0.name == "browser_fill_form" }),
+           definitions.contains(where: { $0.name == "browser_cdp_send" }),
+           !definitions.contains(where: { $0.name == BrowserLoginGrant.toolName }) {
+            definitions.append(BrowserLoginGrant.definition(gate: form.pluginSkillGate))
+        }
+        return definitions
+    }
+
+    private var supportsBrowserLogin: Bool {
+        identity.pluginKey == NativeBrowserPluginIdentity.marketplaceKey
+            && identity.componentKey == NativeBrowserPluginIdentity.componentKey
+            && executionPresentation.loginScope?.owner == ownerUserID
+            && BrowserLoginGrant.permissions.isSubset(of: permissionSnapshot)
     }
 
     func catalogRevision() async throws -> UInt64 {
@@ -74,6 +87,19 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         do {
             try Task.checkCancellation()
+            if call.name == BrowserLoginGrant.toolName, identity.pluginKey == NativeBrowserPluginIdentity.marketplaceKey {
+                guard supportsBrowserLogin, let scope = executionPresentation.loginScope,
+                      let args = try? JSONDecoder().decode(NativeJSONValue.self, from: Data(call.arguments.utf8)),
+                      args.jsonObject?.isEmpty == true,
+                      let form = await runtimeStore.toolDefinition(name: "browser_fill_form",
+                                                                  adapterSessionID: identity.adapterSessionID)
+                else { return .failure("私密登录只接受空对象，请勿提供账号、密码或页面脚本。") }
+                if let gate = try metadata(for: form).skillGate {
+                    let missing = try await pluginSkillSession.missingSkills(for: gate, arguments: Data("{}".utf8))
+                    guard missing.isEmpty else { return .failure("请激活表单操作所需的 Skill。") }
+                }
+                return await service.submitBrowserLogin(scope: scope, session: identity.adapterSessionID)
+            }
             guard let definition = await runtimeStore.toolDefinition(
                 name: call.name,
                 adapterSessionID: identity.adapterSessionID

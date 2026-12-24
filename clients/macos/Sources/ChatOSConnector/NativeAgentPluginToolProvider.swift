@@ -165,7 +165,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 return .init(
                     token: token,
                     name: plugin.displayName,
-                    description: plugin.description,
+                    description: BrowserDiscovery.summary(plugin, privateChat: executionPresentation.loginScope != nil),
                     kind: .plugin(plugin)
                 )
             case let .unavailable(pluginKey, componentKey, reason):
@@ -254,6 +254,11 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             if let previous = cachedSearches[terms] {
                 return try reusedDiscovery(previous)
             }
+            let browserAction = BrowserDiscovery.matches(terms)
+            let matchingBrowsers = options.filter { option in
+                if browserAction, case let .plugin(plugin) = option.kind { return plugin.isChatOSBrowser }
+                return false
+            }
             let lexicalMatches = options.filter { option in
                 let builtInKeywords = if case .builtIn = option.kind {
                     " 文件 读写 代码 终端 shell command filesystem 需求调研 问卷 Human答案 备注 解决方案 执行计划 项目任务 survey requirement solution plan"
@@ -270,9 +275,10 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             // translated or user-authored query has no literal overlap with an English
             // manifest, keep those selected capabilities discoverable instead of hiding
             // them behind a language-dependent lexical match.
-            let visibleOptions = lexicalMatches.isEmpty && fallbackToSelectedOptions
-                ? options
-                : lexicalMatches
+            let ranked = matchingBrowsers + lexicalMatches.filter { option in
+                !matchingBrowsers.contains(where: { $0.token == option.token })
+            }
+            let visibleOptions = ranked.isEmpty && fallbackToSelectedOptions ? options : ranked
             let matches = visibleOptions.prefix(12).map { option in
                 PluginSummary(
                     pluginOption: option.token,
@@ -493,12 +499,16 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         in registry: AgentToolProviderRegistry,
         for option: CapabilityOption
     ) -> [AgentToolDefinition] {
-        registry.definitions.filter {
+        // Append the host action after the original catalog. Existing tool_N
+        // disclosures must keep referring to the same plugin tools on recovery.
+        let visible = registry.definitions.filter {
             skillBinding(for: $0)?.activationPolicy != .controlPlane && (
                 invocationMode(for: option) != "direct_task_tool"
                     || NativeLocalAgentPlatformToolCatalog.taskExecutionToolNames.contains($0.name)
             )
         }
+        return visible.filter { $0.name != BrowserLoginGrant.toolName }
+            + visible.filter { $0.name == BrowserLoginGrant.toolName }
     }
 
     func providerID(for option: CapabilityOption) -> String {

@@ -1,11 +1,34 @@
 import ChatOSCore
 import Foundation
 
+extension NativeInstalledAgentPlugin {
+    var isChatOSBrowser: Bool {
+        pluginKey == NativeBrowserPluginIdentity.marketplaceKey && componentKey == NativeBrowserPluginIdentity.componentKey
+    }
+}
+
+/// Match the requested action, including queries in another language than
+/// the plugin manifest. Only rank options already granted to this run.
+enum BrowserDiscovery {
+    static func matches(_ terms: [String]) -> Bool {
+        let actions = ["网页", "浏览器", "网站", "表单", "页面", "登录", "登陆", "退出账号", "回调",
+                       "截图", "填表", "代填", "自动填充", "点击", "browser", "sign-in", "signin",
+                       "login", "logout", "callback", "autofill", "screenshot", "webpage", "navigate"]
+        return terms.contains { term in actions.contains(where: term.contains) }
+    }
+
+    static func summary(_ plugin: NativeInstalledAgentPlugin, privateChat: Bool) -> String {
+        guard plugin.isChatOSBrowser else { return plugin.description }
+        let signIn = privateChat ? "私密登录可查 browser_sign_in。 " : ""
+        return "隔离浏览器、网页交互、表单、登录、回调和截图。Use browser_session_open with isolated=true. " + signIn + plugin.description
+    }
+}
+
 extension NativeAgentCapabilityToolProvider {
     func directPluginMatches(terms: [String], offset: Int) throws -> SearchResponse {
         guard offset >= 0 else { throw CapabilityUnavailable(message: "请使用搜索返回的 next_offset。") }
         let webTerms = ["联网", "网页", "浏览器", "上网", "网站", "搜索", "新闻", "查最新", "web", "search"]
-        let needsBrowser = terms.contains { term in webTerms.contains(where: term.contains) }
+        let needsBrowser = BrowserDiscovery.matches(terms) || terms.contains { term in webTerms.contains(where: term.contains) }
         let ranked = options.compactMap { option -> (Int, CapabilityOption)? in
             guard case let .plugin(plugin) = option.kind else { return nil }
             let names = "\(option.name) \(plugin.pluginKey) \(plugin.componentKey)".lowercased()
@@ -58,7 +81,8 @@ extension NativeAgentCapabilityToolProvider {
             projectContext: .device, resolvedProject: nil, builtinCapabilities: [],
             installedPlugins: plugins, executionPresentation: .init(
                 approvalSource: "plugin_agent_direct",
-                approvalReasonPrefix: "私聊 Agent 请求执行 Plugin 操作", taskTitlePrefix: "Agent 私聊"
+                approvalReasonPrefix: "私聊 Agent 请求执行 Plugin 操作", taskTitlePrefix: "Agent 私聊",
+                loginScope: .init(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
             ),
             skillToolNames: .agentGroupChat
         )

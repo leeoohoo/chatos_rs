@@ -6,6 +6,7 @@ struct NativeAgentPluginExecutionPresentation: Sendable {
     let approvalSource: String
     let approvalReasonPrefix: String
     let taskTitlePrefix: String
+    var loginScope: BrowserLoginScope? = nil
 
     static let agentGroupChat = Self(
         approvalSource: "plugin_agent_group_chat",
@@ -43,6 +44,7 @@ extension NativeLocalConnectorService {
         workspaceScopeID: String,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability> = [],
         agentCatalog: [NativeInstalledAgentPlugin]? = nil,
+        loginScope: BrowserLoginScope? = nil,
         pluginSelectionIDs: [String],
         pluginReleaseSnapshots: [String: NativeLocalAgentTaskPluginReleaseSnapshot] = [:],
         productSkillBundle: LocalAgentSkillBundleSnapshot? = nil,
@@ -148,6 +150,8 @@ extension NativeLocalConnectorService {
             guard case let .available(plugin) = selection else { return nil }
             return plugin
         }
+        var presentation = NativeAgentPluginExecutionPresentation.localTaskExecution
+        presentation.loginScope = loginScope
         return NativeAgentCapabilityToolProvider(
             service: self,
             ownerUserID: ownerUserID,
@@ -160,7 +164,7 @@ extension NativeLocalConnectorService {
             readOnlyProject: resolvedProject != nil && !builtinCapabilities.contains(.projectWrite),
             installedPlugins: selectedPlugins,
             pluginSelections: pluginSelections,
-            executionPresentation: .localTaskExecution,
+            executionPresentation: presentation,
             liveCatalog: agentCatalog != nil,
             fallbackToSelectedOptions: true,
             invokeBuiltinsThroughBroker: false,

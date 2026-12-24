@@ -51,6 +51,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     let mcpCodeWriteStore = NativeMCPCodeWriteStore()
     let mcpTerminalStore = NativeMCPTerminalStore()
     let pluginRuntimeStore = NativePluginRuntimeStore()
+    var browserLogins: [BrowserLoginScope: BrowserLoginGrant] = [:]
     let pluginApplicationRuntime: NativePluginApplicationRuntime
     let localAgentModelCredentialStore: NativeLocalAgentModelCredentialStore
     let browserExtensionPairingRuntime = NativeBrowserExtensionPairingRuntime()
@@ -370,6 +371,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     }
 
     public func suspendForSignedOut() async {
+        browserLogins.removeAll()
         connectorCredentialRenewalTask?.cancel()
         connectorCredentialRenewalTask = nil
         resetLocalApprovalAgent()
@@ -390,6 +392,7 @@ public actor NativeLocalConnectorService: LocalConnectorControlServicing, LocalC
     }
 
     public func disconnect() async throws -> LocalConnectorStatus {
+        browserLogins.removeAll()
         let token = try? accessToken()
         connectorCredentialRenewalTask?.cancel()
         connectorCredentialRenewalTask = nil
