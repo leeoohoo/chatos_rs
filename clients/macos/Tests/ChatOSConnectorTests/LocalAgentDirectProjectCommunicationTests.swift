@@ -218,8 +218,12 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, waitingFor: "unclassified")
     }
 
+    func testProgressLookupSurvivesStartOnlyActivationAndResumeWithoutCreatingWork() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, checkProgress: true)
+    }
+
     private func exerciseProjectTask(
-        overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil
+        overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil, checkProgress: Bool = false
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -283,8 +287,9 @@ extension LocalAgentDirectProjectCommunicationTests {
         let taskService = NativeLocalAgentDirectProjectTasks(
             host: host, conversations: conversations, projects: projects, groupChat: service, wakeWorker: {}
         )
+        let skills = ProductToolSkillSession()
         let tools = LocalAgentDirectProjectTools(
-            context: context, projectsService: projects, connector: connector, productSkills: .init(),
+            context: context, projectsService: projects, connector: connector, productSkills: skills,
             taskService: taskService
         )
         let registry = try await AgentToolProviderRegistry(providers: [tools])
@@ -324,6 +329,40 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(running.first?.runStatus, "waiting_tool_result")
         XCTAssertEqual(running.first?.activity?.detail, "正在执行本地工具")
         XCTAssertEqual(running.first?.activity?.route.runID, "task-run")
+        if checkProgress {
+            let relay = try await LocalAgentRelayMCPServer(service: service).connect(
+                context: context, progressiveCommunication: true, productSkillSession: skills
+            )
+            let scoped = try await AgentToolProviderRegistry(providers: [relay, tools])
+            let session = try await LocalAgentCommunicationToolDisclosure(
+                registry: scoped, chat: relay, saved: XCTUnwrap(checkpoint.toolVisibility)
+            )
+            let get = LocalAgentDirectProjectTools.getTaskName
+            let initial = try await session.restore()
+            XCTAssertTrue(initial.names.contains(get))
+            XCTAssertFalse(initial.names.contains(privateTask.name))
+            let readOnly = try await session.execute(.init(id: "files", name: "agent_skill_activate",
+                arguments: #"{"skill_ref":"product-skill:chatos-project-read","tool_names":["list_dir"]}"#))
+            XCTAssertFalse(readOnly.isError, readOnly.content)
+            XCTAssertTrue(readOnly.toolVisibility?.names.contains(get) == true)
+            let opened = try await session.execute(.init(id: "open", name: "agent_skill_activate",
+                arguments: #"{"skill_ref":"product-skill:chatos-async-task-orchestration","tool_names":["agent_project_start_task"]}"#))
+            let saved = try XCTUnwrap(opened.toolVisibility)
+            XCTAssertTrue(saved.names.contains(privateTask.name))
+            XCTAssertTrue(saved.names.contains(get))
+            XCTAssertFalse(saved.names.contains(LocalAgentDirectProjectTools.retryTaskName))
+            let resumed = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: relay, saved: saved)
+            let visible = try await resumed.restore()
+            XCTAssertTrue(visible.names.contains(get))
+            let ref = try XCTUnwrap(running.first?.id)
+            let status = try await resumed.execute(.init(id: "progress", name: get,
+                arguments: #"{"task_ref":"\#(ref)"}"#))
+            XCTAssertFalse(status.isError, status.content)
+            XCTAssertTrue(status.content.contains("waiting_tool_result"), status.content)
+            let total = await host.creates
+            XCTAssertEqual(total, 1)
+            return
+        }
         if let waitingFor {
             let userInput = waitingFor == "user_action_required"
             await host.block(waitingFor, question: userInput ? "Which account?" : nil,

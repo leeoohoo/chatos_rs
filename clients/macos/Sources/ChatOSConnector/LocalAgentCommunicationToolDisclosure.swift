@@ -256,7 +256,17 @@ actor LocalAgentCommunicationToolDisclosure {
             current.formUnion(pluginTools)
         }
         if visibility.hasSkillResources { current.insert(LocalAgentChatToolProvider.agentSkillReadResourceToolName) }
-        if chat.context.selectedProjects == nil {
+        if chat.context.selectedProjects != nil {
+            // Switching the active skill replaces openedNames. A manager must still
+            // be able to inspect a live receipt without opening a write tool.
+            let lookup = LocalAgentDirectProjectTools.getTaskName
+            if let tool = index.tools[lookup], tool.providerID == ProductToolProviderID.localAgentChat,
+               tool.skillBindingID == ProductToolSkillBindingID.directProjectTask,
+               tool.effect == .readOnly, tool.unavailableReason == nil {
+                try await activateRequiredSkills(for: [lookup])
+                current.insert(lookup)
+            }
+        } else {
             let context = chat.context
             let start = LocalAgentChatToolProvider.todoStartNextToolName
             let reviews = LocalAgentChatToolProvider.teamAssetReviewListToolName

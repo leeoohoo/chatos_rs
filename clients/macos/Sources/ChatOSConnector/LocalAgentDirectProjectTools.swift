@@ -55,9 +55,9 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         ], options: .sortedKeys)
         var task = AgentToolDefinition(
             name: Self.startTaskName,
-            description: selection.isEmpty
-                ? "按本轮私聊委托发起后台任务。执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。"
-                : "按本轮私聊委托发起后台任务。多选项目时按项目编号选择唯一目标。查询用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。只查询时保留只读范围。",
+            description: "每次调用都会新建并执行独立任务。已有任务的进度和结果用 \(Self.getTaskName) 查看。" + (selection.isEmpty
+                ? "执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。"
+                : "多选项目时按项目编号选择唯一目标。读取项目文件用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。"),
             schema: schema, effect: .write,
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
@@ -65,7 +65,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         tools.append(task)
         var get = AgentToolDefinition(
             name: Self.getTaskName,
-            description: "查询本次私聊范围内的后台任务。传入任务编号查看实时状态、版本、阻塞原因和结果。省略时列出最近的任务。",
+            description: "只读查询当前私聊范围内的任务进度和结果。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时列出最近的回执。",
             schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}"#.utf8),
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
