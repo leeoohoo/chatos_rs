@@ -82,6 +82,14 @@ extension PostgresAgentGroupChatStore {
                   room.status == .active else {
                 throw AgentGroupChatError.notFound
             }
+            // Serialize new human sends with pause, including other windows and
+            // voice. Existing receipt replays above and in-flight Agent output stay valid.
+            if room.conversationKind == .humanAgentDirect, draft.senderKind == .human,
+               try scalarInt64("""
+                   SELECT execution_paused FROM project_agent_rooms WHERE owner_user_id = ? AND id = ? FOR UPDATE
+                   """, [.text(ownerUserID), .text(roomID)]) == 1 {
+                throw DirectRoomPausedError()
+            }
             if draft.selectedProjects != nil, room.conversationKind != .humanAgentDirect {
                 throw AgentGroupChatError.invalidField("selectedProjects")
             }

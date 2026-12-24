@@ -40,13 +40,41 @@ final class DirectRoomPauseTests: XCTestCase {
         do {
             try await host.startForBootstrap(ownerUserID: "alice")
             let tasks = controller(service)
+            let idle = try await store.directRoomWork(ownerUserID: "alice", roomID: room.id)
+            XCTAssertFalse(idle.hasWork)
+            try await tasks.setPaused(true, ownerUserID: "alice", roomID: room.id)
+            let unchanged = try await tasks.executionState(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(unchanged, .active)
+            // A room paused by an older client may now have only a scheduled
+            // heartbeat left. Reading the room does not wake it. A new send can.
+            let expired = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "Finishing"
+            ))
+            let finalDelivery = try await store.claimNextDelivery(ownerUserID: "alice", agentID: first.id, nowUnixMs: 30)
+            let expiredID = try XCTUnwrap(finalDelivery?.id)
+            XCTAssertEqual(expiredID, expired.deliveries.first?.id)
+            try await tasks.setPaused(true, ownerUserID: "alice", roomID: room.id)
+            _ = try await store.failDelivery(ownerUserID: "alice", deliveryID: expiredID, error: "done", nowUnixMs: 35)
+            let held = try await store.directRoomWork(ownerUserID: "alice", roomID: room.id)
+            XCTAssertTrue(held.isPaused)
+            XCTAssertFalse(held.hasWork)
+            try await tasks.resumeIdleRoomForSend(ownerUserID: "alice", roomID: room.id)
+            let ready = try await tasks.executionState(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(ready, .active)
             let initial = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
                 senderKind: .human, senderID: "alice", content: "First"
             ))
+            let waiting = try await store.directRoomWork(ownerUserID: "alice", roomID: room.id)
+            XCTAssertTrue(waiting.hasDelivery)
+            let otherWork = try await store.directRoomWork(ownerUserID: "alice", roomID: other.id)
+            XCTAssertFalse(otherWork.hasWork)
             let started = try await store.claimForScheduling(ownerUserID: "alice", roomID: room.id,
                                                              agentID: first.id, lane: .manager, nowUnixMs: 90)
             let claimID = try XCTUnwrap(started?.id)
             XCTAssertEqual(claimID, initial.deliveries.first?.id)
+            let saved = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "Queued", selectedProjects: []
+            ))
             try await tasks.setPaused(true, ownerUserID: "alice", roomID: room.id)
             let registering = try await tasks.executionState(ownerUserID: "alice", roomID: room.id)
             XCTAssertEqual(registering, .pausing)
@@ -59,9 +87,14 @@ final class DirectRoomPauseTests: XCTestCase {
             let draining = try await tasks.executionState(ownerUserID: "alice", roomID: room.id)
             XCTAssertEqual(draining, .pausing)
             await service.activeDeliveryRegistry.unregister(deliveryID: claimID)
-            let saved = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
-                senderKind: .human, senderID: "alice", content: "Queued", selectedProjects: []
-            ))
+            do {
+                _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                    senderKind: .human, senderID: "alice", content: "Must remain a draft", selectedProjects: []
+                ))
+                XCTFail("Paused chats must not enqueue another user message")
+            } catch is DirectRoomPausedError {}
+            let messages = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertFalse(messages.contains { $0.content == "Must remain a draft" })
             let pending = try await store.hasPendingDeliveries(ownerUserID: "alice")
             XCTAssertFalse(pending)
             _ = try await store.postMessage(ownerUserID: "alice", roomID: other.id, draft: .init(

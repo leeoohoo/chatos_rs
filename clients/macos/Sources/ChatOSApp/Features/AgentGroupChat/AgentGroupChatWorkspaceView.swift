@@ -363,7 +363,7 @@ struct AgentGroupChatWorkspaceView: View {
                         scheduler: scheduler,
                         builderService: builderService,
                         projectsService: model.localProjectsService,
-                        directTasks: directTasks
+                        pauseService: model.directProjectTasks, directTasks: directTasks
                     )
                     .id(conversation.id)
                 } else if directChatLoadFailedAgentID == agent.id {
@@ -404,7 +404,8 @@ struct AgentGroupChatWorkspaceView: View {
                 service: service,
                 scheduler: scheduler,
                 builderService: builderService,
-                projectsService: model.localProjectsService
+                projectsService: model.localProjectsService,
+                pauseService: model.directProjectTasks
             )
             .id(conversation.id)
         } else if let room = selectedRoom {

@@ -49,6 +49,10 @@ extension PostgresAgentGroupChatStoreTests {
 
         XCTAssertEqual(deliveries.count, 1)
         XCTAssertEqual(deliveries.first?.roomID, humanDirect.id)
+        let work = try await store.directRoomWork(ownerUserID: "alice", roomID: humanDirect.id)
+        XCTAssertFalse(work.hasWork, "A pending timer should not light up the Pause button")
+        let paused = try await store.setDirectRoomPaused(ownerUserID: "alice", roomID: humanDirect.id, paused: true)
+        XCTAssertFalse(paused)
         XCTAssertTrue(deliveries.allSatisfy {
             $0.targetAgentID == agent.id && $0.triggerKind == .heartbeat
         })

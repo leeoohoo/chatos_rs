@@ -19,6 +19,7 @@ struct AgentDirectChatView: View {
         scheduler: LocalAgentGroupChatScheduler,
         builderService: LocalAgentBuilderService,
         projectsService: NativeLocalProjectsService,
+        pauseService: NativeLocalAgentDirectProjectTasks? = nil,
         directTasks: [LocalAgentDirectTaskActivity] = []
     ) {
         self.ownerUserID = ownerUserID
@@ -29,7 +30,8 @@ struct AgentDirectChatView: View {
             service: service,
             scheduler: scheduler,
             builderService: builderService,
-            projectsService: projectsService
+            projectsService: projectsService,
+            pauseService: pauseService
         ))
     }
 
@@ -79,6 +81,9 @@ struct AgentDirectChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await viewModel.activate() }
+        .task(id: viewModel.checkingPause) {
+            if viewModel.checkingPause { await viewModel.waitForPause() }
+        }
         .task {
             if !viewModel.selectedProjectIDs.isEmpty { await viewModel.refreshProjectOptions() }
         }
@@ -132,18 +137,16 @@ struct AgentDirectChatView: View {
             if viewModel.isHumanDirect, let agentID = viewModel.conversation?.defaultAgentID {
                 BrowserLoginButton(chat: viewModel, agentID: agentID)
                     .id(viewModel.conversationID)
-                if let service = model.directProjectTasks {
-                    DirectRoomPauseButton(chat: viewModel, service: service)
-                }
                 Button("语音通话", systemImage: showingVoice ? "phone.down.fill" : "phone.fill") {
                     showingVoice.toggle()
                 }
                 .tint(showingVoice ? .red : .accentColor)
+                .disabled(!showingVoice && !viewModel.canSubmit)
                 .help("打开或关闭语音通话面板")
                 Button("记忆", systemImage: "tray.full") { reviewingMemory = true }
                     .accessibilityLabel("查看和管理 Agent 记忆")
             }
-            if viewModel.isRunningAgents, viewModel.executionState == .active {
+            if viewModel.isRunningAgents {
                 ProgressView().controlSize(.small)
             }
         }
@@ -470,6 +473,9 @@ struct AgentDirectChatView: View {
         AgentChatComposerView(
             state: viewModel.composerState,
             isSending: viewModel.isSending,
+            sendDisabled: !viewModel.canSubmit,
+            action: viewModel.composerAction,
+            onControl: { viewModel.performComposerControl() },
             placeholder: "输入消息，或粘贴图片、文档和长文本…",
             mentionCandidates: [],
             onMentionSelected: { _ in },

@@ -5,12 +5,55 @@ public enum DirectRoomExecutionState: Equatable, Sendable {
     case active, pausing, paused
 }
 
+/// One chat's pending and running work. A scheduled heartbeat does not mean
+/// the person has a task to pause. An executing heartbeat can still be paused.
+public struct DirectRoomWork: Equatable, Sendable {
+    public let isPaused: Bool
+    public let hasDelivery: Bool
+    public let hasTask: Bool
+    public var hasWork: Bool { hasDelivery || hasTask }
+}
+
+public struct DirectRoomPausedError: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "私聊已暂停，请先点“继续”再发送。" }
+}
+
 struct DirectRoomKey: Hashable, Sendable {
     let owner: String
     let room: String
 }
 
 extension PostgresAgentGroupChatStore {
+    private static let hasDirectDelivery = """
+        EXISTS (SELECT 1 FROM project_agent_deliveries d
+                LEFT JOIN local_agent_group_chat_runs run
+                  ON run.owner_user_id = d.owner_user_id AND run.delivery_id = d.id
+                WHERE d.owner_user_id = r.owner_user_id AND d.room_id = r.id AND d.status IN ('pending','running')
+                  AND ((d.status = 'pending' AND d.trigger_kind <> 'heartbeat')
+                       OR (d.status = 'running' AND (run.id IS NULL OR run.status IN ('ready','running')
+                           OR (run.status = 'paused' AND (run.run_json::json #>> '{checkpoint,pausedByUser}' = 'true'
+                               OR run.run_json::json #>> '{contextRetryAtUnixMs}' IS NOT NULL))))))
+        """
+
+    private static let hasDirectTask = """
+        EXISTS (SELECT 1 FROM local_agent_direct_task_dispatches t
+                WHERE t.owner_user_id = r.owner_user_id AND t.finished = 0
+                  AND t.request_json::json #>> '{source,roomID}' = r.id)
+        """
+
+    public func directRoomWork(ownerUserID: String, roomID: String) throws -> DirectRoomWork {
+        guard let result = try query("""
+            SELECT r.execution_paused, CASE WHEN \(Self.hasDirectDelivery) THEN 1 ELSE 0 END,
+                   CASE WHEN \(Self.hasDirectTask) THEN 1 ELSE 0 END
+            FROM project_agent_rooms r WHERE r.owner_user_id = ? AND r.id = ?
+              AND r.conversation_kind = 'human_agent_direct'
+            """, [.text(ownerUserID), .text(roomID)], row: { row in
+                DirectRoomWork(isPaused: row.integer(0) != 0, hasDelivery: row.integer(1) != 0, hasTask: row.integer(2) != 0)
+            }).first else { throw AgentGroupChatError.notFound }
+        return result
+    }
+
     func isDirectRoomPaused(ownerUserID: String, roomID: String) throws -> Bool {
         try scalarInt64("""
             SELECT execution_paused FROM project_agent_rooms WHERE owner_user_id = ? AND id = ?
@@ -23,13 +66,19 @@ extension PostgresAgentGroupChatStore {
             """, [.text(ownerUserID)]) { Self.string($0, 0) })
     }
 
-    func setDirectRoomPaused(ownerUserID: String, roomID: String, paused: Bool) throws {
-        try transaction {
+    @discardableResult
+    func setDirectRoomPaused(ownerUserID: String, roomID: String, paused: Bool) throws -> Bool {
+        // Recheck when the click reaches the store. Finishing a task between
+        // the last UI refresh and a pause must not lock an idle conversation.
+        let predicate = paused
+            ? "AND (r.execution_paused = 1 OR \(Self.hasDirectDelivery) OR \(Self.hasDirectTask))" : ""
+        return try transaction {
             try execute("""
-                UPDATE project_agent_rooms SET execution_paused = ?
-                WHERE owner_user_id = ? AND id = ? AND status = 'active' AND conversation_kind = 'human_agent_direct'
+                UPDATE project_agent_rooms AS r SET execution_paused = ?
+                WHERE r.owner_user_id = ? AND r.id = ? AND r.status = 'active'
+                  AND r.conversation_kind = 'human_agent_direct' \(predicate)
                 """, [.integer(paused ? 1 : 0), .text(ownerUserID), .text(roomID)])
-            guard database.changes == 1 else { throw AgentGroupChatError.notFound }
+            return database.changes == 1
         }
     }
 }
@@ -58,9 +107,24 @@ extension NativeLocalAgentDirectProjectTasks {
         return reply
     }
 
+    /// A previous build could pause an empty room indefinitely. Opening that
+    /// room must not run timers. A new user send can release only an idle hold.
+    public func resumeIdleRoomForSend(ownerUserID: String, roomID: String) async throws {
+        let store = try await groupChat.store()
+        let work = try await store.directRoomWork(ownerUserID: ownerUserID, roomID: roomID)
+        guard work.isPaused else { return }
+        guard !work.hasWork, try await executionState(ownerUserID: ownerUserID, roomID: roomID) == .paused
+        else { throw DirectRoomPausedError() }
+        try await changePause(false, ownerUserID: ownerUserID, roomID: roomID, onlyIfIdle: true)
+    }
+
     // Stop manager admission before closing the executor. On resume reverse the
     // order, so a new delivery never races a still-suspended executor.
     public func setPaused(_ paused: Bool, ownerUserID: String, roomID: String) async throws {
+        try await changePause(paused, ownerUserID: ownerUserID, roomID: roomID, onlyIfIdle: false)
+    }
+
+    private func changePause(_ paused: Bool, ownerUserID: String, roomID: String, onlyIfIdle: Bool) async throws {
         let key = DirectRoomKey(owner: ownerUserID, room: roomID)
         guard changingPause.insert(key).inserted else { throw AgentGroupChatError.conflict }
         defer { changingPause.remove(key) }
@@ -69,7 +133,14 @@ extension NativeLocalAgentDirectProjectTasks {
               room.status == .active, room.conversationKind == .humanAgentDirect else {
             throw AgentGroupChatError.notFound
         }
-        if paused { try await store.setDirectRoomPaused(ownerUserID: ownerUserID, roomID: roomID, paused: true) }
+        if onlyIfIdle {
+            let current = try await store.directRoomWork(ownerUserID: ownerUserID, roomID: roomID)
+            guard current.isPaused else { return }
+            guard !current.hasWork else { throw DirectRoomPausedError() }
+        }
+        if paused, try await !store.setDirectRoomPaused(ownerUserID: ownerUserID, roomID: roomID, paused: true) {
+            return
+        }
         _ = try await hostPause(key, paused)
         if !paused {
             try await store.setDirectRoomPaused(ownerUserID: ownerUserID, roomID: roomID, paused: false)

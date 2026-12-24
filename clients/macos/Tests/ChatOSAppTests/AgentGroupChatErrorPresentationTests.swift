@@ -8,6 +8,68 @@ import XCTest
 
 @MainActor
 final class AgentGroupChatErrorPresentationTests: XCTestCase {
+    func testDirectComposerSwitchesBetweenSendPauseAndResumeWithoutSendingDraft() async throws {
+        guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
+            throw XCTSkip("Requires Local Agent Host")
+        }
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "First", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let host = NativeLocalAgentHostLifecycle(configuration: .init(
+            executableURL: URL(fileURLWithPath: executable), databaseURL: fixture.rootURL.appendingPathComponent("host.db"),
+            memorySourceID: "direct-composer-test"
+        ))
+        let controller = NativeLocalAgentDirectProjectTasks(
+            host: host, conversations: .init(host: host, workspace: .init(host: host)), projects: fixture.projectsService,
+            groupChat: fixture.groupChatService, wakeWorker: {}
+        )
+        let chat = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: room.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService,
+            projectsService: fixture.projectsService, pauseService: controller
+        )
+        try await host.startForBootstrap(ownerUserID: "alice")
+        do {
+            await chat.load()
+            XCTAssertEqual(chat.composerAction, .send)
+            XCTAssertTrue(chat.canSubmit)
+            let first = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "First"
+            ))
+            await chat.load()
+            XCTAssertEqual(chat.composerAction, .pause)
+            chat.draftMessage = "unsent"
+            let pause = try XCTUnwrap(chat.performComposerControl())
+            XCTAssertFalse(chat.canSubmit)
+            XCTAssertEqual(chat.composerAction, .pausing)
+            await pause.value
+            await chat.waitForPause()
+            XCTAssertEqual(chat.composerAction, .resume)
+            XCTAssertFalse(chat.canSubmit)
+            await chat.sendMessage()
+            XCTAssertEqual(chat.draftMessage, "unsent")
+            let messages = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(messages.map(\.id), [first.message.id])
+            do {
+                try await controller.resumeIdleRoomForSend(ownerUserID: "alice", roomID: room.id)
+                XCTFail("A pending reply cannot be treated as idle")
+            } catch is DirectRoomPausedError {}
+            let resume = try XCTUnwrap(chat.performComposerControl())
+            await resume.value
+            XCTAssertEqual(chat.draftMessage, "unsent")
+            XCTAssertTrue(chat.canSubmit)
+            XCTAssertEqual(chat.executionState, .active)
+        } catch {
+            await host.stop()
+            throw error
+        }
+        await host.stop()
+    }
+
     func testUnchangedDirectChatDoesNotRepublishTimelineAndProfiles() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }

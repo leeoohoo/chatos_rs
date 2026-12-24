@@ -326,6 +326,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         let queued = try await taskService.activity(ownerUserID: "alice", agentID: profile.id)
         XCTAssertEqual(queued.map(\.sourceMessageID), [posted.message.id])
         XCTAssertEqual(queued.first?.taskStatus, "ready")
+        let roomActivity = try await store.directRoomWork(ownerUserID: "alice", roomID: room.id)
+        XCTAssertTrue(roomActivity.hasTask)
         let otherAgent = try await taskService.activity(ownerUserID: "alice", agentID: "another-agent")
         XCTAssertTrue(otherAgent.isEmpty)
         await host.startRunning()
@@ -379,6 +381,8 @@ extension LocalAgentDirectProjectCommunicationTests {
                 .compactMap(DirectTaskNotice.init).filter { $0.kind == .blocked }
             XCTAssertEqual(notices.count, 1)
             let wake = try await claimResult(context, store: store)
+            let stopped = try await store.directRoomWork(ownerUserID: "alice", roomID: room.id)
+            XCTAssertFalse(stopped.hasTask)
             let ref = try XCTUnwrap(notices.first?.graphID)
             if cancelBlocked {
                 await host.cancelBlocked(version: 4)

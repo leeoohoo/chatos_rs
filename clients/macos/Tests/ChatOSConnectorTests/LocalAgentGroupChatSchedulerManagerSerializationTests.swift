@@ -100,15 +100,15 @@ extension LocalAgentGroupChatSchedulerTests {
         )
         let first = Task { try await scheduler.drainCommunication(ownerUserID: "alice", roomID: direct.id, maximumRuns: 1) }
         await probe.waitUntilManagerStarts()
+        let later = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Later"
+        ))
         try await store.setDirectRoomPaused(ownerUserID: "alice", roomID: direct.id, paused: true)
         await probe.releaseManager()
         let results = try await first.value
         XCTAssertEqual(results.first?.outcome, .suspended)
         let saved = try await store.run(ownerUserID: "alice", deliveryID: id)
         XCTAssertEqual(saved?.checkpoint.pausedByUser, true)
-        let later = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
-            senderKind: .human, senderID: "alice", content: "Later"
-        ))
         let held = try await scheduler.drainCommunications(ownerUserID: "alice", maximumRuns: 1)
         XCTAssertTrue(held.isEmpty)
         let other = try await store.postMessage(ownerUserID: "alice", roomID: team.id, draft: .init(

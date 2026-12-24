@@ -34,7 +34,10 @@ final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var hasOlderMessages = false
     @Published private(set) var isSending = false
     @Published var executionState: DirectRoomExecutionState = .active
-    @Published private(set) var isRunningAgents = false
+    @Published var changingPause = false
+    @Published var roomWork: DirectRoomWork?
+    @Published var pauseCheckFailed = false
+    let pauseService: NativeLocalAgentDirectProjectTasks?
     @Published private(set) var isInitialTimelineReady = false
     @Published private(set) var proposalActionIDs: Set<String> = []
     @Published var errorMessage: String?
@@ -79,7 +82,8 @@ final class AgentDirectChatViewModel: ObservableObject {
         service: NativeAgentGroupChatService,
         scheduler: LocalAgentGroupChatScheduler,
         builderService: LocalAgentBuilderService,
-        projectsService: NativeLocalProjectsService
+        projectsService: NativeLocalProjectsService,
+        pauseService: NativeLocalAgentDirectProjectTasks? = nil
     ) {
         self.ownerUserID = ownerUserID
         self.conversationID = conversationID
@@ -87,6 +91,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         self.scheduler = scheduler
         self.builderService = builderService
         self.projectsService = projectsService
+        self.pauseService = pauseService
         selectedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: projectSelectionKey) ?? [])
     }
 
@@ -169,6 +174,8 @@ final class AgentDirectChatViewModel: ObservableObject {
                 guard !Task.isCancelled else { break }
                 if AgentDirectChatRefreshPolicy.shouldReloadTimeline(for: change.kind) {
                     refreshCoalescer.signal()
+                } else if change.kind == .deliveryClaimed {
+                    await self?.refreshRoomWork()
                 } else if change.kind == .runUpdated, self?.schedulerIssue != nil {
                     issueCoalescer.signal()
                 }
@@ -221,6 +228,7 @@ final class AgentDirectChatViewModel: ObservableObject {
             let profiles = try await loadedAgents
             try await reconcilePersistedSchedulerIssue(store: store)
             if self.conversation != conversation { self.conversation = conversation }
+            await refreshRoomWork()
             if agents != profiles { agents = profiles }
             if messages.isEmpty, hasOlderMessages != messagePage.hasMore {
                 hasOlderMessages = messagePage.hasMore
@@ -466,6 +474,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         guard isHumanDirect, conversation?.defaultAgentID == agent, projects == selectedProjectIDs else {
             throw VoiceError.changedProject
         }
+        try await prepareDirectSend()
         return try await scheduler.openVoiceSession(
             owner: ownerUserID, room: conversationID, agent: agent, projects: selection
         )
@@ -474,7 +483,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     func scheduleVoiceTask() { startScheduler() }
 
     func sendMessage() async {
-        guard isHumanDirect, !isSending else { return }
+        guard isHumanDirect, canSubmit, !isSending else { return }
         let content = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let outgoingAttachments = attachments
         let projectIDs = selectedProjectIDs
@@ -485,6 +494,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         do {
             let store = try await resolveStore()
             let selectedProjects = try await selectedProjectsForSend(projectIDs)
+            try await prepareDirectSend()
             let post = try await store.postMessage(
                 ownerUserID: ownerUserID,
                 roomID: conversationID,
@@ -503,6 +513,8 @@ final class AgentDirectChatViewModel: ObservableObject {
             await load()
             scrollToLatestRequest &+= 1
             if !post.deliveries.isEmpty { startScheduler() }
+        } catch is DirectRoomPausedError {
+            await refreshRoomWork()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -627,7 +639,7 @@ final class AgentDirectChatViewModel: ObservableObject {
         }
     }
 
-    private func resolveStore() async throws -> PostgresAgentGroupChatStore {
+    func resolveStore() async throws -> PostgresAgentGroupChatStore {
         if let openedStore { return openedStore }
         let store = try await service.store()
         openedStore = store
@@ -664,7 +676,6 @@ final class AgentDirectChatViewModel: ObservableObject {
         startCommunicationScheduler()
         schedulerNeedsAnotherPass = true
         guard schedulerTask == nil else { return }
-        isRunningAgents = true
         let scheduler = scheduler
         let service = service
         let ownerUserID = ownerUserID
@@ -693,8 +704,8 @@ final class AgentDirectChatViewModel: ObservableObject {
                     NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
                 }
             } while self?.schedulerNeedsAnotherPass == true && !Task.isCancelled
-            self?.isRunningAgents = false
             self?.schedulerTask = nil
+            await self?.refreshRoomWork()
         }
     }
 
@@ -733,6 +744,7 @@ final class AgentDirectChatViewModel: ObservableObject {
                 }
             } while self?.communicationSchedulerNeedsAnotherPass == true && !Task.isCancelled
             self?.communicationSchedulerTask = nil
+            await self?.refreshRoomWork()
         }
     }
 

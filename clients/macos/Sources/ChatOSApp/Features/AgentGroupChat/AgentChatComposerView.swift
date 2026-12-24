@@ -40,8 +40,12 @@ final class AgentChatComposerState: ObservableObject {
 }
 
 struct AgentChatComposerView<LeadingControl: View>: View {
+    @Environment(\.chatLanguage) private var language
     @ObservedObject var state: AgentChatComposerState
     let isSending: Bool
+    var sendDisabled = false
+    var action: AgentComposerAction = .send
+    var onControl: () -> Void = {}
     let placeholder: String
     let mentionCandidates: [AgentChatMentionCandidate]
     let onMentionSelected: (String) -> Void
@@ -163,23 +167,26 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             ComposerPasteTextEditor(
                 text: $state.draftMessage,
                 placeholder: placeholder,
-                onSubmit: onSend,
+                onSubmit: { if !sendDisabled { onSend() } },
                 onPasteContent: handlePasteContent,
                 onCommand: handleTextCommand
             )
-            Button(action: onSend) {
+            Button(action: action == .send ? onSend : onControl) {
                 Group {
-                    if isSending {
+                    if isSending || action == .pausing {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: "arrow.up").appFont(.headline)
+                        Image(systemName: action.symbol).appFont(.headline)
                     }
                 }
                 .frame(width: 30, height: 30)
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.circle)
-            .disabled(!canSend)
+            .disabled(action == .send ? !canSend : isSending || action == .pausing)
+            .accessibilityLabel(action.title(language))
+            .accessibilityIdentifier(action == .send ? "agent.composer.send" : "agent.direct.pause")
+            .help(action.help(language))
         }
         .padding(.leading, 13)
         .padding(.trailing, 7)
@@ -316,7 +323,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     }
 
     private var canSend: Bool {
-        !isSending && (
+        !sendDisabled && !isSending && (
             !state.draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !state.attachments.isEmpty
         )
