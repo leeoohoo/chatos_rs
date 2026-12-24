@@ -19,6 +19,9 @@ struct ProjectDockerTests {
             docker compose ps --format '{{.Service}} {{.State}}' | grep 'demo running'
             cid=$(docker compose ps -q demo)
             [[ -n "$cid" ]]
+            docker ps --filter publish=39851 --no-trunc -q | grep -x "$cid"
+            docker ps --filter expose=80 --no-trunc -q | grep -x "$cid"
+            docker ps --filter id="$cid" --format '{{.Networks}}' | grep '_default'
             docker stop -t 5 "$cid"
             docker compose start demo
             [[ "$(docker compose ps -q demo)" == "$cid" ]]

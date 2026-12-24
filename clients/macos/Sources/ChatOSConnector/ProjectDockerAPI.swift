@@ -125,13 +125,18 @@ struct ProjectDockerAPI: Sendable {
         // Restrict filter keys before asking Docker. Label predicates on arbitrary
         // metadata could otherwise disclose hidden values through a match.
         var args = [URLQueryItem]()
-        var filterVolumes = false, filterNetworks = false
+        var filterVolumes = false, filterSelected = false
+        // Public list fields may be filtered directly. Restrict filters on
+        // service details to the same scope as the corresponding inspect data.
+        let publicFilters: Set<String> = ["label","name","id","status","publish","expose","ancestor","before","since","exited"]
+        let selectedFilters: Set<String> = ["network","health"]
+        let supported = publicFilters.union(selectedFilters).union(["volume"])
         for item in query {
             if item.name == "all", ["1", "true"].contains(item.value) {
                 args.append(.init(name: "all", value: "1"))
             } else if item.name == "filters", let value = item.value {
                 guard let filters = try? JSONDecoder().decode([String: [String: Bool]].self, from: Data(value.utf8)),
-                      filters.keys.allSatisfy({ ["label", "name", "id", "status", "network", "volume"].contains($0) }),
+                      Set(filters.keys).isSubset(of: supported),
                       ["network", "volume"].allSatisfy({ key in
                           (filters[key] ?? [:]).keys.allSatisfy {
                               $0.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil
@@ -141,7 +146,7 @@ struct ProjectDockerAPI: Sendable {
                           Self.labelNames.contains(String(label.prefix { $0 != "=" }))
                       }) != false else { throw Failure.denied }
                 filterVolumes = filterVolumes || filters["volume"] != nil
-                filterNetworks = filterNetworks || filters["network"] != nil
+                filterSelected = filterSelected || !selectedFilters.isDisjoint(with: filters.keys)
                 args.append(.init(name: "filters", value: String(decoding: try JSONEncoder().encode(filters), as: UTF8.self)))
             } else { throw Failure.denied }
         }
@@ -155,8 +160,15 @@ struct ProjectDockerAPI: Sendable {
             let owned = belongsToProject(labels)
             // Do not let resource predicates reveal other projects' attachments.
             if filterVolumes && !owned { return nil }
-            if filterNetworks && !selectedOwner(labels) { return nil }
+            let selected = owned || selectedOwner(labels)
+            if filterSelected && !selected { return nil }
             var result = row.filter { ["Id", "Names", "Image", "ImageID", "Created", "State", "Status", "Ports"].contains($0.key) }
+            if selected, let settings = row["NetworkSettings"] as? Object,
+               let attached = settings["Networks"] as? [String: Object] {
+                result["NetworkSettings"] = ["Networks": attached.mapValues { endpoint in
+                    endpoint.filter { $0.key == "NetworkID" }
+                }]
+            }
             result["Labels"] = Self.serviceLabels(labels)
             result["Mounts"] = owned ? (row["Mounts"] as? [Object] ?? []).compactMap {
                 projectMount($0) ?? Self.volumeMount($0)
