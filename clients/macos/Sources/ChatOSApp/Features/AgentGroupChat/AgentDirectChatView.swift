@@ -3,6 +3,7 @@ import ChatOSCore
 import SwiftUI
 struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.directTaskStatusAvailable) private var taskStatusAvailable
     @StateObject private var viewModel: AgentDirectChatViewModel
     @State private var showingVoice = false
     @State private var inspectingActivity: PetActivity?
@@ -169,7 +170,7 @@ struct AgentDirectChatView: View {
                         AgentDirectTaskUpdatesView(
                             updates: updates,
                             sender: viewModel.profilesByID[updates.latest.senderID],
-                            runStatus: activity?.isTerminal == false ? activity?.runStatus : nil,
+                            liveTask: taskStatusAvailable ? activity : nil,
                             inspect: activity?.activity.map { value in { inspectingActivity = value } }
                         )
                     case let .message(message):

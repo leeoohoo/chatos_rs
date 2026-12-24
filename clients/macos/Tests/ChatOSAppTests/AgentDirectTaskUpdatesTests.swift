@@ -103,6 +103,51 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         XCTAssertEqual(placement.byMessage, ["3": task])
     }
 
+    private func activity(_ graph: String, _ run: String?, task: String? = "running") -> LocalAgentDirectTaskActivity {
+        .init(id: "agent-direct-graph-" + String(repeating: graph, count: 64), roomID: "room",
+              sourceMessageID: "source", projectName: "示例项目", title: title, taskStatus: task,
+              runStatus: run, activity: nil)
+    }
+
+    func testOnlyCurrentlyExecutingRunsAnimate() {
+        for run in ["model_ready", "model_running", "waiting_tool_result", "continuation_ready"] {
+            XCTAssertTrue(activity("a", run).isExecuting, run)
+        }
+        let idle: [String?] = [nil, "queued", "waiting_user", "needs_review", "paused", "retry_scheduled",
+                               "failed", "succeeded", "cancelled", "unknown"]
+        for run in idle {
+            XCTAssertFalse(activity("a", run).isExecuting, run ?? "unavailable")
+        }
+        let inactiveTasks: [String?] = [nil, "pending", "ready", "blocked", "failed", "succeeded", "cancelled"]
+        for status in inactiveTasks {
+            XCTAssertFalse(activity("a", "model_running", task: status).isExecuting, status ?? "submitting")
+        }
+    }
+
+    func testConcurrentTasksAnimateIndependentlyAndOnlyOnTheirLatestCard() {
+        let progress = "**\(title) · 进度**\n\n正在检查布局"
+        let items = AgentDirectTimelineItem.timeline([
+            row(1, "progress-1", progress), row(2, "running-v3", "**\(title) · 开始执行**", graph: "b"),
+            row(3, "progress-3", progress)
+        ])
+        func spinning(_ tasks: [LocalAgentDirectTaskActivity]) -> [String] {
+            let placement = AgentDirectTaskPlacement(items: items, tasks: tasks)
+            return items.compactMap {
+                guard case let .task(group) = $0 else { return nil }
+                let view = AgentDirectTaskUpdatesView(
+                    updates: group, sender: nil, liveTask: placement.byMessage[group.latest.id]
+                )
+                return view.isExecuting ? group.latest.id : nil
+            }
+        }
+        let command = activity("a", "waiting_tool_result")
+        let model = activity("b", "model_running")
+        XCTAssertEqual(spinning([command, model]), ["2", "3"])
+        XCTAssertEqual(spinning([command, activity("b", "waiting_user")]), ["3"])
+        XCTAssertEqual(spinning([activity("a", "succeeded", task: "succeeded"), model]), ["2"])
+        XCTAssertEqual(spinning([]), [])
+    }
+
     func testOriginalChatAndFinalReportsAreUntouchedAndSplitProgressAtRetries() throws {
         let raw = "**\(title) · 进度**\n\n\(stamp) example"
         let final = "完整报告\n\n\(stamp) 原始记录\n" + String(repeating: "完整", count: 800)

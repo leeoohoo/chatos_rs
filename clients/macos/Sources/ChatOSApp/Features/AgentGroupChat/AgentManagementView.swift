@@ -60,6 +60,7 @@ struct AgentManagementView<Chat: View>: View {
             .tag(Tab.details)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.directTaskStatusAvailable, !taskStatusUnavailable)
         .task { await observeDirectTasks() }
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(

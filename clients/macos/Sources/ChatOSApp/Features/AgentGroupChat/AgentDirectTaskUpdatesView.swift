@@ -1,3 +1,4 @@
+import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
@@ -7,10 +8,12 @@ struct AgentDirectTaskUpdatesView: View {
     @State private var expanded = false
     let updates: AgentTaskUpdates
     let sender: LocalAgentProfile?
-    var runStatus: String? = nil
+    var liveTask: LocalAgentDirectTaskActivity? = nil
     var inspect: (() -> Void)? = nil
 
     private var latest: DirectTaskNotice { updates.latest }
+    private var runStatus: String? { liveTask?.isTerminal == false ? liveTask?.runStatus : nil }
+    var isExecuting: Bool { !latest.kind.isFinal && liveTask?.isExecuting == true }
 
     var body: some View {
         let name = sender?.draft.name ?? "Agent"
@@ -34,11 +37,18 @@ struct AgentDirectTaskUpdatesView: View {
     private var card: some View {
         let steps = updates.progress
         return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon)
+            HStack(spacing: 8) {
+                if isExecuting {
+                    AgentDirectTaskSpinner()
+                } else {
+                    Image(systemName: icon)
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                }
+                Text(status)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
-                    .accessibilityHidden(true)
-                Text(status).font(.caption.weight(.semibold)).foregroundStyle(tint)
+                    .fixedSize()
                 if let project = latest.project {
                     Text(verbatim: project.name)
                         .lineLimit(1)
@@ -119,7 +129,8 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var attention: DirectTaskNotice.StateHint? {
-        switch runStatus {
+        if isExecuting { return nil }
+        return switch runStatus {
         case "waiting_user": .userInput
         case "needs_review": .review
         case "retry_scheduled": .retrying
@@ -129,7 +140,9 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var status: String {
+        if isExecuting { return language.localized("执行中", english: "Running") }
         switch runStatus {
+        case "queued": return language.localized("排队中", english: "Queued")
         case "waiting_user": return language.localized("等你回复", english: "Waiting for you")
         case "paused": return language.localized("已暂停", english: "Paused")
         case "needs_review": return language.localized("需要确认", english: "Needs review")
@@ -153,6 +166,7 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var icon: String {
+        if runStatus == "queued" { return "clock" }
         if runStatus == "paused" { return "pause.circle" }
         switch attention {
         case .userInput: return "bubble.left.fill"

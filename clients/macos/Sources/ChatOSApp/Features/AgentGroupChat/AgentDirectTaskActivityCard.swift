@@ -2,15 +2,62 @@ import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var directTaskStatusAvailable = true
+}
+
+extension LocalAgentDirectTaskActivity {
+    /// A progress receipt can outlive its run. Animate only confirmed live work.
+    var isExecuting: Bool {
+        guard taskStatus == "running" else { return false }
+        switch runStatus {
+        case "model_ready", "model_running", "waiting_tool_result", "continuation_ready": return true
+        default: return false
+        }
+    }
+}
+
+struct AgentDirectTaskSpinner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                Image(systemName: "play.circle.fill")
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { frame in
+                    let turn = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                    Circle()
+                        .stroke(Color.accentColor.opacity(0.2), lineWidth: 2)
+                        .overlay {
+                            Circle().trim(from: 0, to: 0.32)
+                                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(turn * 360))
+                        }
+                        .padding(1)
+                }
+            }
+        }
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 15, height: 15)
+        .accessibilityHidden(true)
+    }
+}
+
 struct AgentDirectTaskActivityCard: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.directTaskStatusAvailable) private var statusAvailable
     @State private var showsProcess = false
     let task: LocalAgentDirectTaskActivity
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: task.isTerminal ? "checklist" : "bolt.circle")
-                .foregroundStyle(.secondary)
+            if statusAvailable && task.isExecuting {
+                AgentDirectTaskSpinner()
+            } else {
+                Image(systemName: task.isTerminal ? "checklist" : "bolt.circle")
+                    .foregroundStyle(.secondary)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(task.title)
                     .font(.callout.weight(.semibold))
@@ -18,7 +65,7 @@ struct AgentDirectTaskActivityCard: View {
                 Text(task.projectName + " · " + status)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if let detail = task.activity?.detail, !detail.isEmpty, detail != status, !task.isTerminal {
+                if statusAvailable, let detail = task.activity?.detail, !detail.isEmpty, detail != status, !task.isTerminal {
                     Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
@@ -39,11 +86,15 @@ struct AgentDirectTaskActivityCard: View {
     }
 
     private var status: String {
+        if !statusAvailable && !task.isTerminal {
+            return model.localized("状态暂不可用", english: "Status unavailable")
+        }
         guard let state = task.taskStatus else {
             return model.localized("正在提交任务", english: "Submitting Task")
         }
         if !task.isTerminal {
             switch task.runStatus {
+            case "queued": return model.localized("排队中", english: "Queued")
             case "waiting_user": return model.localized("等待你的回复", english: "Waiting for Your Reply")
             case "waiting_tool_result": return model.localized("正在执行本地工具", english: "Running Local Tools")
             case "retry_scheduled": return model.localized("等待本地重试", english: "Waiting to Retry")
