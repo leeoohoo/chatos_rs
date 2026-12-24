@@ -19,6 +19,7 @@ public protocol AgentRuntimeExecuting: Sendable {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool,
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint
 }
@@ -35,6 +36,7 @@ public extension AgentRuntimeExecuting {
         execute: @escaping AgentRuntime.Executor,
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool = { false },
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
         try await executeRun(
@@ -47,6 +49,7 @@ public extension AgentRuntimeExecuting {
             completionCheck: completionCheck,
             incompletionReminder: { nil },
             contextProvider: contextProvider,
+            shouldPause: shouldPause,
             record: record
         )
     }
@@ -63,6 +66,7 @@ extension AgentRuntime: AgentRuntimeExecuting {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool = { false },
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
         try await run(
@@ -75,6 +79,7 @@ extension AgentRuntime: AgentRuntimeExecuting {
             completionCheck: completionCheck,
             incompletionReminder: incompletionReminder,
             contextProvider: contextProvider,
+            shouldPause: shouldPause,
             record: record
         )
     }

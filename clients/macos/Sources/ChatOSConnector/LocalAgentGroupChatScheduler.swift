@@ -60,11 +60,15 @@ actor LocalAgentActiveDeliveryRegistry {
         let agentID: String
     }
 
-    private var deliveryIDs: Set<String> = []
+    private var activeRooms: [String: DirectRoomKey] = [:]
     private var managers: [ManagerKey: String] = [:]
 
+    func isActive(in room: DirectRoomKey) -> Bool {
+        activeRooms.values.contains(room)
+    }
+
     func isActive(_ context: LocalAgentChatRunContext, ownerUserID: String) -> Bool {
-        deliveryIDs.contains(context.deliveryID)
+        activeRooms[context.deliveryID] != nil
             || (context.lane == .manager
                 && managers[.init(ownerUserID: ownerUserID, agentID: context.agentID)] != nil)
     }
@@ -76,20 +80,21 @@ actor LocalAgentActiveDeliveryRegistry {
         deliveryID: String,
         ownerUserID: String,
         agentID: String,
-        lane: LocalAgentRunLane
+        lane: LocalAgentRunLane,
+        roomID: String
     ) -> Acquisition {
-        guard !deliveryIDs.contains(deliveryID) else { return .deliveryActive }
+        guard activeRooms[deliveryID] == nil else { return .deliveryActive }
         if lane == .manager {
             let key = ManagerKey(ownerUserID: ownerUserID, agentID: agentID)
             guard managers[key] == nil else { return .managerActive }
             managers[key] = deliveryID
         }
-        deliveryIDs.insert(deliveryID)
+        activeRooms[deliveryID] = .init(owner: ownerUserID, room: roomID)
         return .acquired
     }
 
     func unregister(deliveryID: String) {
-        deliveryIDs.remove(deliveryID)
+        activeRooms.removeValue(forKey: deliveryID)
         managers = managers.filter { $0.value != deliveryID }
     }
 }

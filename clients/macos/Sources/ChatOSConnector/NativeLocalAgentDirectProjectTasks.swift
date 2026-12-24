@@ -23,8 +23,10 @@ public struct LocalAgentDirectTaskActivity: Identifiable, Equatable, Sendable {
     public let runStatus: String?
     public let activity: PetActivity?
 
-    public var isTerminal: Bool {
-        taskStatus.map { ["succeeded", "failed", "cancelled", "blocked"].contains($0) } ?? false
+    public var isTerminal: Bool { Self.isTerminal(taskStatus) }
+
+    static func isTerminal(_ status: String?) -> Bool {
+        status.map { ["succeeded", "failed", "cancelled", "blocked"].contains($0) } ?? false
     }
 }
 
@@ -156,6 +158,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         }
     }
     private var drainingOwners: Set<String> = []
+    var changingPause: Set<DirectRoomKey> = []
     private var pendingDrains: [String: DrainRequest] = [:]
     private var retryFinishedGraphs: [String: Set<String>] = [:]
 
@@ -315,6 +318,13 @@ public actor NativeLocalAgentDirectProjectTasks {
     public func activity(ownerUserID: String, agentID: String) async throws -> [LocalAgentDirectTaskActivity] {
         let store = try await groupChat.store()
         let requests = try await store.directTaskRequests(ownerUserID: ownerUserID, agentID: agentID)
+        let held = try await store.pausedDirectRoomIDs(ownerUserID: ownerUserID)
+        var pausedRooms = Set<String>()
+        for id in Set(requests.map { $0.0.source.roomID }).intersection(held) {
+            if try await executionState(ownerUserID: ownerUserID, roomID: id, reconcile: false) == .paused {
+                pausedRooms.insert(id)
+            }
+        }
         var activities: [LocalAgentDirectTaskActivity] = []
         for (request, published) in requests {
             try Task.checkCancellation()
@@ -327,7 +337,8 @@ public actor NativeLocalAgentDirectProjectTasks {
                       case let .string(title)? = task["title"] else { continue }
                 activities.append(.init(
                     id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
-                    projectName: request.displayName, title: title, taskStatus: nil, runStatus: nil, activity: nil
+                    projectName: request.displayName, title: title, taskStatus: nil,
+                    runStatus: pausedRooms.contains(request.source.roomID) ? "paused" : nil, activity: nil
                 ))
                 continue
             }
@@ -362,7 +373,8 @@ public actor NativeLocalAgentDirectProjectTasks {
             activities.append(.init(
                 id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
                 projectName: request.displayName, title: task.title, taskStatus: task.status,
-                runStatus: run?.status, activity: presentation
+                runStatus: pausedRooms.contains(request.source.roomID) && !LocalAgentDirectTaskActivity.isTerminal(task.status)
+                    ? "paused" : run?.status, activity: presentation
             ))
         }
         return activities
@@ -475,6 +487,12 @@ public actor NativeLocalAgentDirectProjectTasks {
 
     private func drainOnce(ownerUserID: String, request: DrainRequest) async throws {
         let store = try await groupChat.store()
+        if request.includeFinished {
+            for roomID in try await store.pausedDirectRoomIDs(ownerUserID: ownerUserID) {
+                try Task.checkCancellation()
+                _ = try? await executionState(ownerUserID: ownerUserID, roomID: roomID)
+            }
+        }
         var changedGraphIDs = retryFinishedGraphs[ownerUserID] ?? []
         var includeFinished = request.includeFinished
         for runID in request.changedRunIDs {

@@ -34,6 +34,7 @@ CREATE TABLE project_agent_rooms (
     updated_at_unix_ms BIGINT NOT NULL,
     conversation_kind TEXT NOT NULL DEFAULT 'project_team'
         CHECK(conversation_kind IN ('project_team', 'human_agent_direct', 'agent_agent_direct')),
+    execution_paused SMALLINT NOT NULL DEFAULT 0 CHECK (execution_paused IN (0, 1)),
     direct_key TEXT,
     project_manager_agent_id TEXT,
     PRIMARY KEY(owner_user_id, id)

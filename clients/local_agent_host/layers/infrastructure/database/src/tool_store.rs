@@ -493,9 +493,9 @@ impl LocalAgentToolStore for PostgresClientStorage {
             );
             candidate_query.push_bind(owner_user_id).push(
                 " AND status = 'waiting_tool_result' \
-                  AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
+                  AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
                     WHERE local_agent_runs.owner_entity_type = 'task' \
-                      AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held')\
+                      AND f.task_id = local_agent_runs.owner_entity_id)\
                  )",
             );
             if let Some(tool_names) = include_tool_names {

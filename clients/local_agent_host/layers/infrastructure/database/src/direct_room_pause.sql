@@ -1,0 +1,16 @@
+CREATE TABLE IF NOT EXISTS local_agent_direct_room_pauses (
+    owner_user_id TEXT NOT NULL,
+    room_id TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, room_id)
+);
+
+-- Keep task ownership, write locks, pending calls and actual run statuses intact.
+-- Only admission is suspended. Existing claims can still renew and commit.
+CREATE OR REPLACE VIEW local_agent_held_tasks AS
+    SELECT task_id FROM local_task_followup_reviews WHERE state = 'held'
+    UNION ALL
+    SELECT t.task_id FROM local_agent_direct_room_pauses p
+    JOIN local_task_graphs g ON g.owner_user_id = p.owner_user_id
+        AND g.source_entity_type = 'agent_direct_message'
+    JOIN local_tasks t ON t.graph_id = g.graph_id
+        AND payload_field(t.input_json, '$.agent_direct_room_id') = p.room_id;

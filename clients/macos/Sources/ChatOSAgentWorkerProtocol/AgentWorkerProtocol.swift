@@ -234,8 +234,10 @@ public struct AgentWorkerRecordRequest: Codable, Equatable, Sendable {
 public struct AgentWorkerRecordResponse: Codable, Equatable, Sendable {
     public let requestID: UUID
     public let failure: AgentWorkerRemoteFailure?
-    public init(requestID: UUID, failure: AgentWorkerRemoteFailure? = nil) {
+    public let pause: Bool?
+    public init(requestID: UUID, failure: AgentWorkerRemoteFailure? = nil, pause: Bool? = nil) {
         self.requestID = requestID; self.failure = failure
+        self.pause = pause
     }
 }
 

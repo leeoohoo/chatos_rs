@@ -103,6 +103,7 @@ public struct AgentRuntime: Sendable {
         }
         state.status = .running
         state.stopReason = nil
+        state.pausedByUser = nil
         state.contextFailure = nil
         try await emit("started", "Agent 运行开始 / 恢复")
         do {
@@ -133,8 +134,10 @@ public struct AgentRuntime: Sendable {
                 } else if state.memory != nil, contextProvider == nil {
                     throw AgentContextError.unavailable
                 }
-                if await shouldPause() {
-                    state.status = .paused; try await emit("paused", "已保存检查点，后续步骤暂停")
+                if state.completionResult == nil, await shouldPause() {
+                    state.status = .paused
+                    state.pausedByUser = true
+                    try await emit("paused", "已保存检查点，后续步骤暂停")
                     return snapshot(state)
                 }
                 guard remainingTime() > 0 else { throw AgentRuntimeError.timeout }
@@ -313,7 +316,12 @@ public struct AgentRuntime: Sendable {
                 var response: AgentMessage?
                 for attempt in 0...policy.maximumRequestRetries {
                     try Task.checkCancellation()
-                    if await shouldPause() { throw CancellationError() }
+                    if await shouldPause() {
+                        state.status = .paused
+                        state.pausedByUser = true
+                        try await emit("paused", "已保存检查点，后续步骤暂停")
+                        return snapshot(state)
+                    }
                     guard state.modelCalls < policy.maximumModelCalls else { break }
                     state.modelCalls += 1
                     try await emit("model_request", "模型调用 \(state.modelCalls) / \(policy.maximumModelCalls)")

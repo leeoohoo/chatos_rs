@@ -55,7 +55,7 @@ struct AgentDirectTaskActivityCard: View {
             if statusAvailable && task.isExecuting {
                 AgentDirectTaskSpinner()
             } else {
-                Image(systemName: task.isTerminal ? "checklist" : "bolt.circle")
+                Image(systemName: task.isTerminal ? "checklist" : task.runStatus == "paused" ? "pause.circle" : "bolt.circle")
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -65,7 +65,7 @@ struct AgentDirectTaskActivityCard: View {
                 Text(task.projectName + " · " + status)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if statusAvailable, let detail = task.activity?.detail, !detail.isEmpty, detail != status, !task.isTerminal {
+                if statusAvailable, task.runStatus != "paused", let detail = task.activity?.detail, !detail.isEmpty, detail != status, !task.isTerminal {
                     Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
@@ -89,6 +89,9 @@ struct AgentDirectTaskActivityCard: View {
         if !statusAvailable && !task.isTerminal {
             return model.localized("状态暂不可用", english: "Status unavailable")
         }
+        if task.runStatus == "paused", !task.isTerminal {
+            return model.localized("已暂停", english: "Paused")
+        }
         guard let state = task.taskStatus else {
             return model.localized("正在提交任务", english: "Submitting Task")
         }
@@ -98,7 +101,6 @@ struct AgentDirectTaskActivityCard: View {
             case "waiting_user": return model.localized("等待你的回复", english: "Waiting for Your Reply")
             case "waiting_tool_result": return model.localized("正在执行本地工具", english: "Running Local Tools")
             case "retry_scheduled": return model.localized("等待本地重试", english: "Waiting to Retry")
-            case "paused": return model.localized("已暂停", english: "Paused")
             case "needs_review": return model.localized("需要检查执行结果", english: "Execution Review Required")
             default: break
             }

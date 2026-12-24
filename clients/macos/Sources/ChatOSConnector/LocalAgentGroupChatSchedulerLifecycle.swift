@@ -45,7 +45,7 @@ extension LocalAgentGroupChatScheduler {
         let executionPermit = try await acquireExecutionPermit(priority: .interactive)
         switch await activeDeliveryRegistry.acquire(
             deliveryID: deliveryID, ownerUserID: ownerUserID,
-            agentID: delivery.targetAgentID, lane: delivery.lane
+            agentID: delivery.targetAgentID, lane: delivery.lane, roomID: delivery.roomID
         ) {
         case .acquired:
             break
@@ -194,7 +194,7 @@ extension LocalAgentGroupChatScheduler {
         let executionPermit = try await acquireExecutionPermit(priority: .interactive)
         switch await activeDeliveryRegistry.acquire(
             deliveryID: deliveryID, ownerUserID: ownerUserID,
-            agentID: delivery.targetAgentID, lane: delivery.lane
+            agentID: delivery.targetAgentID, lane: delivery.lane, roomID: delivery.roomID
         ) {
         case .acquired:
             break

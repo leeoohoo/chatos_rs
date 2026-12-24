@@ -33,6 +33,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     @Published private(set) var isLoadingOlderMessages = false
     @Published private(set) var hasOlderMessages = false
     @Published private(set) var isSending = false
+    @Published var executionState: DirectRoomExecutionState = .active
     @Published private(set) var isRunningAgents = false
     @Published private(set) var isInitialTimelineReady = false
     @Published private(set) var proposalActionIDs: Set<String> = []
@@ -115,7 +116,7 @@ final class AgentDirectChatViewModel: ObservableObject {
     var isHumanDirect: Bool { conversation?.conversationKind == .humanAgentDirect }
 
     var presentedErrorMessage: String? {
-        errorMessage ?? (isRetryingHistory ? nil : schedulerIssue?.message)
+        errorMessage ?? (isRetryingHistory || executionState != .active ? nil : schedulerIssue?.message)
     }
 
     var isRetryingHistory: Bool { schedulerIssue?.automaticallyRetrying == true }
@@ -647,6 +648,16 @@ final class AgentDirectChatViewModel: ObservableObject {
         return byID.values.sorted {
             ($0.createdAtUnixMs, $0.id) < ($1.createdAtUnixMs, $1.id)
         }
+    }
+
+    func didPause() async {
+        await service.publishChange(.init(ownerUserID: ownerUserID, roomID: conversationID,
+                                          agentID: conversation?.defaultAgentID, kind: .roomUpdated))
+    }
+
+    func resumeAfterPause() {
+        if schedulerIssue?.outcome == .suspended { schedulerIssue = nil }
+        startScheduler()
     }
 
     private func startScheduler() {

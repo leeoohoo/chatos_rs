@@ -131,6 +131,23 @@ extension PostgresAgentGroupChatStore {
         )
     }
 
+    // Cover the interval between committing a claim and registering the live worker.
+    // This transient handoff cannot survive process exit like a saved checkpoint.
+    func claimForScheduling(
+        ownerUserID: String, roomID: String?, agentID: String, lane: LocalAgentRunLane?, nowUnixMs: Int64
+    ) throws -> ProjectAgentDelivery? {
+        if let roomID { try AgentGroupChatValidation.identifier(roomID, field: "roomID") }
+        guard let delivery = try claimNextDelivery(
+            ownerUserID: ownerUserID, roomID: roomID, agentID: agentID, lane: lane, nowUnixMs: nowUnixMs
+        ) else { return nil }
+        claimsBeingRegistered[delivery.id] = .init(owner: ownerUserID, room: delivery.roomID)
+        return delivery
+    }
+
+    func finishClaimRegistration(_ deliveryID: String) {
+        claimsBeingRegistered.removeValue(forKey: deliveryID)
+    }
+
     private func claimNextDelivery(
         ownerUserID: String,
         roomID: String?,

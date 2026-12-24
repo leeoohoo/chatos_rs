@@ -63,7 +63,7 @@ extension LocalAgentGroupChatScheduler {
                     nextRunIndex += 1
                     guard await activeDeliveryRegistry.acquire(
                         deliveryID: deliveryID, ownerUserID: ownerUserID,
-                        agentID: run.context.agentID, lane: run.context.lane
+                        agentID: run.context.agentID, lane: run.context.lane, roomID: run.context.roomID
                     ) == .acquired else {
                         await executionPermit.releaseAndWait()
                         continue
@@ -125,6 +125,9 @@ extension LocalAgentGroupChatScheduler {
             ownerUserID: ownerUserID,
             deliveryID: deliveryID
            ), (storedRun.contextRetryAtUnixMs ?? 0) <= now() else {
+            return nil
+        }
+        if try await store.isDirectRoomPaused(ownerUserID: ownerUserID, roomID: currentDelivery.roomID) {
             return nil
         }
         let currentRun = try await recoverCommittedCommunicationTool(run: storedRun, store: store) ?? storedRun
@@ -299,6 +302,7 @@ extension LocalAgentGroupChatScheduler {
         if checkpoint.inFlightCallID != nil || checkpoint.status == .needsReview {
             return .needsReview
         }
+        if checkpoint.status == .paused && checkpoint.pausedByUser == true { return .safeRetry }
         if checkpoint.isRetryableContextPause || checkpoint.status == .ready || checkpoint.status == .running {
             return .safeRetry
         }
@@ -315,7 +319,7 @@ extension LocalAgentGroupChatScheduler {
 
     static func consecutiveAutomaticRecoveryCount(_ events: [AgentRunEvent]) -> Int {
         let boundary = events.lastIndex(where: { event in
-            event.kind == "retry_authorized" || event.kind == automaticRecoveryCircuitOpenEventKind
+            event.kind == "retry_authorized" || event.kind == "user_paused" || event.kind == automaticRecoveryCircuitOpenEventKind
         })
         let start = boundary.map { events.index(after: $0) } ?? events.startIndex
         return events[start...]

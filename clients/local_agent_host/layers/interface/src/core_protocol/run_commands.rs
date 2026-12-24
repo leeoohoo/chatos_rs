@@ -1,3 +1,18 @@
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DirectRoomPauseCommand {
+    pub owner_user_id: String,
+    pub room_id: String,
+    /// Omit to read the current state without changing it.
+    pub paused: Option<bool>,
+}
+
+impl DirectRoomPauseCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("room_id", &self.room_id)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateRunCommand {
     pub run_id: String,

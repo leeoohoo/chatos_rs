@@ -386,6 +386,7 @@ private actor RejectingAgentWorkerAdmissionRuntime: AgentRuntimeExecuting {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool,
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
         executions += 1
@@ -406,6 +407,7 @@ private struct InterruptedAgentWorkerRuntime: AgentRuntimeExecuting {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool,
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
         var interrupted = checkpoint

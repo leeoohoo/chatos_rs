@@ -519,7 +519,13 @@ extension LocalAgentGroupChatScheduler {
             },
             incompletionReminder: { nil },
             contextProvider: memoryProvider,
+            shouldPause: {
+                guard room.conversationKind == .humanAgentDirect else { return false }
+                return (try? await store.isDirectRoomPaused(ownerUserID: ownerUserID, roomID: room.id)) ?? true
+            },
             record: { saved, event in
+                var event = event
+                if saved.pausedByUser == true, event.kind == "paused" { event.kind = "user_paused" }
                 try await session.record(checkpoint: saved, event: event)
             }
         )

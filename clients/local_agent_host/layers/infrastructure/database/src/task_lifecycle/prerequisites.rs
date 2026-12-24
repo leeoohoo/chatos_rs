@@ -32,8 +32,8 @@ const TASK_WRITE_SCOPE_FROM: &str = "CASE \
            ON turn_conversation.conversation_id = source_turn.conversation_id";
 
 const READY_TO_START: &str = "AND t.status = 'ready' AND t.active_run_id IS NULL \
-     AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-       WHERE f.task_id = t.task_id AND f.state = 'held') \
+     AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
+       WHERE f.task_id = t.task_id) \
      AND (payload_field(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
           OR payload_field(t.input_json, '$.schedule.run_at_unix_ms')::bigint <= $2)";
 
@@ -79,8 +79,8 @@ async fn active_write_scopes(
 ) -> Result<Vec<ActiveWriteScope>, ClientStorageError> {
     let sql = format!(
         "SELECT t.task_id, t.title, t.profile_key, t.input_json, \
-         EXISTS(SELECT 1 FROM local_task_followup_reviews f \
-           WHERE f.task_id = t.task_id AND f.state = 'held') AS paused, \
+         EXISTS(SELECT 1 FROM local_agent_held_tasks f \
+           WHERE f.task_id = t.task_id) AS paused, \
          {TASK_WRITE_SCOPE_FROM} \
          WHERE g.owner_user_id = $1 AND t.active_run_id IS NOT NULL \
            AND t.status IN ('ready','running') ORDER BY t.created_at_unix_ms, t.task_id"

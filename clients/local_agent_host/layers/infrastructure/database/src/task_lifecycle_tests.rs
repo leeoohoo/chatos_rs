@@ -424,3 +424,6 @@ mod recovery;
 mod runtime_locks;
 #[path = "task_lifecycle_tests/write_locks.rs"]
 mod write_locks;
+
+#[path = "task_lifecycle_tests/direct_room.rs"]
+mod direct_room;

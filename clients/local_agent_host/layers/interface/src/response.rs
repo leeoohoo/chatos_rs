@@ -61,6 +61,7 @@ pub enum HostResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         scheduler: Option<LocalAgentHostSchedulerSnapshot>,
     },
+    DirectRoomPause { paused: bool, draining: bool },
     SchedulerPressureUpdated {
         pressure_level: crate::LocalAgentResourcePressureLevel,
         target_concurrent_work_items: usize,

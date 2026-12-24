@@ -130,6 +130,9 @@ struct AgentDirectChatView: View {
                 .fixedSize()
             Spacer()
             if viewModel.isHumanDirect, viewModel.conversation?.defaultAgentID != nil {
+                if let service = model.directProjectTasks {
+                    DirectRoomPauseButton(chat: viewModel, service: service)
+                }
                 Button("语音通话", systemImage: showingVoice ? "phone.down.fill" : "phone.fill") {
                     showingVoice.toggle()
                 }
@@ -138,7 +141,7 @@ struct AgentDirectChatView: View {
                 Button("记忆", systemImage: "tray.full") { reviewingMemory = true }
                     .accessibilityLabel("查看和管理 Agent 记忆")
             }
-            if viewModel.isRunningAgents {
+            if viewModel.isRunningAgents, viewModel.executionState == .active {
                 ProgressView().controlSize(.small)
             }
         }

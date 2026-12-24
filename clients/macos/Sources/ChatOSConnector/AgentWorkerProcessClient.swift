@@ -84,6 +84,7 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool = { false },
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
         try policy.validate()
@@ -132,6 +133,7 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
                             completionCheck: completionCheck,
                             incompletionReminder: incompletionReminder,
                             contextProvider: contextProvider,
+                            shouldPause: shouldPause,
                             modelTransportConfiguration: modelTransportConfiguration,
                             record: record
                         )
@@ -167,6 +169,7 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool,
         modelTransportConfiguration: AgentWorkerModelTransportConfiguration?,
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
@@ -184,6 +187,7 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
                         completionCheck: completionCheck,
                         incompletionReminder: incompletionReminder,
                         contextProvider: contextProvider,
+                        shouldPause: shouldPause,
                         modelTransportConfiguration: modelTransportConfiguration,
                         record: record
                     ))
@@ -220,6 +224,7 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool,
         modelTransportConfiguration: AgentWorkerModelTransportConfiguration?,
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
@@ -373,7 +378,8 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
             case let .recordRequest(request):
                 do {
                     try await record(request.checkpoint, request.event)
-                    try await controller.send(.recordResponse(.init(requestID: request.id)))
+                    let pause = await shouldPause()
+                    try await controller.send(.recordResponse(.init(requestID: request.id, pause: pause ? true : nil)))
                 } catch {
                     try await controller.send(.recordResponse(.init(
                         requestID: request.id,

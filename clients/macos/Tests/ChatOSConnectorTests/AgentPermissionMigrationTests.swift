@@ -27,6 +27,7 @@ extension PostgresAgentGroupChatStoreTests {
                 ADD CONSTRAINT project_agent_deliveries_trigger_kind_check
                 CHECK(trigger_kind IN ('mention','default_agent','agent_mention','heartbeat','todo','todo_status'))
             """)
+        try database.run("ALTER TABLE project_agent_rooms DROP COLUMN execution_paused")
         try database.run("UPDATE desktop_components SET version = 2 WHERE component = 'agent_group_chat'")
         let insert = """
             INSERT INTO project_agent_deliveries
@@ -52,6 +53,7 @@ extension PostgresAgentGroupChatStoreTests {
         let legacy = try DesktopPostgres(at: url, component: "agent_group_chat",
                                          schema: DesktopPostgres.schemaResource("AgentGroupChat"))
         try legacy.run("ALTER TABLE local_agent_profiles DROP COLUMN permission_ids_json")
+        try legacy.run("ALTER TABLE project_agent_rooms DROP COLUMN execution_paused")
         try legacy.run("""
             INSERT INTO local_agent_profiles
             (owner_user_id, id, name, description, role_prompt, model_config_id, default_plugin_ids_json,
@@ -68,7 +70,7 @@ extension PostgresAgentGroupChatStoreTests {
             """).isEmpty)
         try legacy.run(#"UPDATE local_agent_profiles SET default_skill_ids_json = '["local.project.list"]'"#)
         _ = try AgentGroupChatDatabase.open(at: url)
-        XCTAssertEqual(try legacy.run(version).first?.integer(0), 3)
+        XCTAssertEqual(try legacy.run(version).first?.integer(0), 4)
         let row = try XCTUnwrap(legacy.run("SELECT default_skill_ids_json, permission_ids_json FROM local_agent_profiles").first)
         XCTAssertEqual(row.text(0), "[]")
         XCTAssertEqual(row.text(1), #"["local.project.list"]"#)
@@ -82,6 +84,7 @@ extension PostgresAgentGroupChatStoreTests {
         let legacy = try DesktopPostgres(at: url, component: "agent_group_chat",
                                          schema: DesktopPostgres.schemaResource("AgentGroupChat"))
         try legacy.run("ALTER TABLE local_agent_profiles DROP COLUMN permission_ids_json")
+        try legacy.run("ALTER TABLE project_agent_rooms DROP COLUMN execution_paused")
         for (owner, prompt, ids) in [
             ("alice", oldDefault, #"["skill.custom","agent.staff.hire","local.project.list","agent.staff.terminate","private.notepad.read"]"#),
             ("bob", custom, #"["builtin.project-steward","skill.other"]"#),
@@ -132,6 +135,6 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(saved.first?.draft.permissionIDs, [])
         XCTAssertEqual(saved.first?.draft.defaultSkillIDs, ["local.project.list", "agent.staff.hire", "agent.staff.terminate"])
         XCTAssertEqual(saved.first?.draft.rolePrompt, custom)
-        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 3)
+        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 4)
     }
 }

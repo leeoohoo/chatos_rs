@@ -190,9 +190,11 @@ enum AgentDeliveryRepository {
               ON m.owner_user_id = d.owner_user_id
              AND m.room_id = d.room_id AND m.agent_id = d.target_agent_id
             WHERE d.owner_user_id = ? AND d.target_agent_id = ?
-              AND d.status = 'pending' AND r.status = 'active' AND m.status = 'active'
+              AND d.status = 'pending' AND r.status = 'active' AND m.status = 'active' AND r.execution_paused = 0
               AND NOT EXISTS (
                 SELECT 1 FROM project_agent_deliveries active
+                JOIN project_agent_rooms busy ON busy.owner_user_id = active.owner_user_id
+                  AND busy.id = active.room_id AND busy.execution_paused = 0
                 WHERE active.owner_user_id = d.owner_user_id
                   AND active.target_agent_id = d.target_agent_id
                   AND active.status = 'running'
@@ -241,6 +243,11 @@ enum AgentDeliveryRepository {
             WHERE owner_user_id = ? AND target_agent_id = ?
               AND status = 'pending' AND trigger_kind IN ('mention', 'default_agent', 'agent_mention')
               AND NOT EXISTS (
+                SELECT 1 FROM project_agent_rooms paused
+                WHERE paused.owner_user_id = project_agent_deliveries.owner_user_id
+                  AND paused.id = project_agent_deliveries.room_id AND paused.execution_paused = 1
+              )
+              AND NOT EXISTS (
                 SELECT 1 FROM local_agent_group_chat_runs run
                 WHERE run.owner_user_id = project_agent_deliveries.owner_user_id
                   AND run.delivery_id = project_agent_deliveries.id
@@ -288,8 +295,9 @@ enum AgentDeliveryRepository {
             handle,
             """
             SELECT EXISTS(
-                SELECT 1 FROM project_agent_deliveries
-                WHERE owner_user_id = ? AND status IN ('pending', 'running')
+                SELECT 1 FROM project_agent_deliveries d
+                JOIN project_agent_rooms r ON r.owner_user_id = d.owner_user_id AND r.id = d.room_id
+                WHERE d.owner_user_id = ? AND d.status IN ('pending', 'running') AND r.execution_paused = 0
                   AND (?::text IS NULL OR CASE WHEN trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
                 LIMIT 1
             )
@@ -314,7 +322,7 @@ enum AgentDeliveryRepository {
                   ON m.owner_user_id = d.owner_user_id
                  AND m.room_id = d.room_id AND m.agent_id = d.target_agent_id
                 WHERE d.owner_user_id = ? AND d.status = 'pending'
-                  AND r.status = 'active' AND m.status = 'active'
+                  AND r.status = 'active' AND m.status = 'active' AND r.execution_paused = 0
             """
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID)]
         if let roomID {

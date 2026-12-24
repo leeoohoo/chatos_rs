@@ -27,6 +27,10 @@ impl CommandReceiptPolicy {
         // Intentionally exhaustive: adding an IPC command must choose a policy.
         // Do not classify by a wire name/prefix or add a fallback arm here.
         match command {
+            HostCommand::DirectRoomPause(command) => match command.paused {
+                Some(_) => Self::ReplayableWrite,
+                None => Self::ReadEphemeral,
+            },
             HostCommand::Health
             | HostCommand::SetSchedulerPressure(_)
             | HostCommand::SetSchedulerAdmission(_)

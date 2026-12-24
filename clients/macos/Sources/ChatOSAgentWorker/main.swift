@@ -4,6 +4,11 @@ import Darwin
 import Dispatch
 import Foundation
 
+private actor WorkerPause {
+    private(set) var requested = false
+    func request() { requested = true }
+}
+
 private enum WorkerExit: Int32 {
     case usage = 64
     case protocolFailure = 65
@@ -325,6 +330,7 @@ do {
         terminate(.protocolFailure)
     }
 
+    let pause = WorkerPause()
     let final = try await AgentRuntime().run(
         checkpoint: start.checkpoint,
         scope: start.scope,
@@ -378,6 +384,7 @@ do {
             return response.reminder
         },
         contextProvider: contextProvider,
+        shouldPause: { await pause.requested },
         record: { checkpoint, event in
             let request = AgentWorkerRecordRequest(
                 id: UUID(),
@@ -389,6 +396,7 @@ do {
                   response.requestID == request.id else {
                 throw AgentRuntimeError.invalidResponse
             }
+            if response.pause == true { await pause.request() }
             if let failure = response.failure {
                 throw AgentRemoteCallbackError(
                     detail: failure.detail,

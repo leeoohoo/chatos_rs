@@ -323,6 +323,7 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var stopReason: String?
     public var contextFailure: ContextFailure?
     public var waitingForUser: Bool?
+    public var pausedByUser: Bool?
 
     public enum ContextFailure: String, Codable, Sendable {
         case transientConnection, transientCompose, requiredTool, other

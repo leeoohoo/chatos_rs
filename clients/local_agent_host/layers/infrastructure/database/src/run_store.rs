@@ -259,9 +259,9 @@ impl LocalAgentRunStore for PostgresClientStorage {
                  WHERE owner_user_id = $1 AND iteration < max_iterations \
                     AND status IN ('queued', 'model_ready', 'continuation_ready', 'retry_scheduled') \
                     AND (status <> 'retry_scheduled' OR next_attempt_at_unix_ms <= $2) \
-                    AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
+                    AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
                    WHERE local_agent_runs.owner_entity_type = 'task' \
-                     AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held') \
+                     AND f.task_id = local_agent_runs.owner_entity_id) \
                  AND (payload_field(input_json, '$.task_graph_recovery.type') IS NULL OR EXISTS (\
                    SELECT 1 FROM local_conversation_turns recovery_turn \
                    WHERE recovery_turn.run_id = local_agent_runs.run_id \

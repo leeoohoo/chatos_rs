@@ -223,6 +223,8 @@ enum AgentRunRepository {
                            ORDER BY run.updated_at_unix_ms DESC, run.id DESC
                        ) AS agent_rank
                 FROM local_agent_group_chat_runs run
+                JOIN project_agent_rooms room ON room.owner_user_id = run.owner_user_id
+                  AND room.id = run.room_id AND room.execution_paused = 0
                 JOIN local_agent_profiles agent
                   ON agent.owner_user_id = run.owner_user_id
                  AND agent.id = run.agent_id
@@ -234,7 +236,9 @@ enum AgentRunRepository {
               ON delivery.owner_user_id = ? AND delivery.id = ranked.delivery_id
             JOIN local_agent_group_chat_runs run
               ON run.owner_user_id = ? AND run.id = ranked.id
-            WHERE ranked.agent_rank <= 20 AND delivery.status = 'running'
+            WHERE delivery.status = 'running'
+              AND (ranked.agent_rank <= 20 OR (run.status = 'paused'
+                   AND run.run_json::json #>> '{checkpoint,pausedByUser}' = 'true'))
               AND (?::text IS NULL OR CASE WHEN delivery.trigger_kind = 'todo' THEN 'executor' ELSE 'manager' END = ?)
               AND (run.status != 'paused' OR COALESCE((run.run_json::json #>> '{contextRetryAtUnixMs}')::bigint, 0) <= ?)
             ORDER BY ranked.name, ranked.agent_id,

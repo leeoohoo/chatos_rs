@@ -24,6 +24,7 @@ impl HostCommand {
             Self::GetRunSkillBundle(command) => Some(&command.owner_user_id),
             Self::CreateRun(command) => Some(&command.owner_user_id),
             Self::GetRun(command) => Some(&command.owner_user_id),
+            Self::DirectRoomPause(command) => Some(&command.owner_user_id),
             Self::ListRuns(command) => Some(&command.owner_user_id),
             Self::ClaimNextRun(command) => Some(&command.owner_user_id),
             Self::CommitStep(command) => Some(&command.owner_user_id),

@@ -299,7 +299,7 @@ enum AgentMessageRepository {
             LEFT JOIN project_agent_read_cursors cursor
               ON cursor.owner_user_id = msg.owner_user_id
              AND cursor.room_id = msg.room_id AND cursor.agent_id = ?
-            WHERE msg.owner_user_id = ? AND room.status = 'active'
+            WHERE msg.owner_user_id = ? AND room.status = 'active' AND room.execution_paused = 0
               AND member.status = 'active'
               AND msg.project_selection_json IS NULL AND msg.voice_call_id IS NULL
               AND NOT (msg.sender_kind = 'system' AND msg.causation_id IN ('heartbeat', 'todo', 'todo_status'))

@@ -80,6 +80,56 @@ extension LocalAgentGroupChatSchedulerTests {
         } catch AgentGroupChatError.conflict {}
     }
 
+    func testPausingMidReplyKeepsDirectMessagesOutOfTeamInboxAndResumesSameRun() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-pause-\(UUID())")
+        let suite = "manager-pause-\(UUID())"
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let (service, agent, team, direct) = try await managerFixture(folder)
+        let store = try await service.store()
+        let post = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Start"
+        ))
+        let id = try XCTUnwrap(post.deliveries.first?.id)
+        let probe = CommunicationFastLaneProbe(holdsFirstManagerCall: true)
+        let scheduler = LocalAgentGroupChatScheduler(
+            service: service, services: PausingManagerServices(probe: probe),
+            settings: .init(suiteName: suite), maximumConcurrentExecutions: 3
+        )
+        let first = Task { try await scheduler.drainCommunication(ownerUserID: "alice", roomID: direct.id, maximumRuns: 1) }
+        await probe.waitUntilManagerStarts()
+        try await store.setDirectRoomPaused(ownerUserID: "alice", roomID: direct.id, paused: true)
+        await probe.releaseManager()
+        let results = try await first.value
+        XCTAssertEqual(results.first?.outcome, .suspended)
+        let saved = try await store.run(ownerUserID: "alice", deliveryID: id)
+        XCTAssertEqual(saved?.checkpoint.pausedByUser, true)
+        let later = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Later"
+        ))
+        let held = try await scheduler.drainCommunications(ownerUserID: "alice", maximumRuns: 1)
+        XCTAssertTrue(held.isEmpty)
+        let other = try await store.postMessage(ownerUserID: "alice", roomID: team.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Team", mentionedAgentIDs: [agent.id]
+        ))
+        let unread = try await store.listAllUnreadMessages(ownerUserID: "alice", agentID: agent.id)
+        XCTAssertFalse(unread.flatMap(\.messages).contains { $0.id == later.message.id })
+        let teamResults = try await scheduler.drainCommunications(ownerUserID: "alice", maximumRuns: 1)
+        XCTAssertEqual(teamResults.first?.deliveryID, other.deliveries.first?.id)
+        XCTAssertEqual(teamResults.first?.outcome, .completed)
+        try await store.setDirectRoomPaused(ownerUserID: "alice", roomID: direct.id, paused: false)
+        let available = try await store.listAllUnreadMessages(ownerUserID: "alice", agentID: agent.id)
+        XCTAssertTrue(available.flatMap(\.messages).contains { $0.id == later.message.id })
+        let resumed = try await scheduler.drainCommunications(ownerUserID: "alice", maximumRuns: 1)
+        XCTAssertEqual(resumed.first?.deliveryID, id)
+        XCTAssertEqual(resumed.first?.outcome, .completed, resumed.first?.detail ?? "")
+        let done = try await store.run(ownerUserID: "alice", deliveryID: id)
+        XCTAssertEqual(done?.id, saved?.id)
+        XCTAssertNil(done?.checkpoint.pausedByUser)
+    }
+
     func testRunningManagerReceivesCrossRoomMessagesWithoutStartingAnotherManager() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-inbox-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -223,7 +273,7 @@ extension LocalAgentGroupChatSchedulerTests {
             ownerUserID: "alice", roomID: direct.id,
             draft: .init(senderKind: .human, senderID: "alice", content: "紧接着到达的消息"), limits: .init()
         )
-        let ownership = await service.activeDeliveryRegistry.acquire(deliveryID: "finishing-previous-cycle", ownerUserID: "alice", agentID: agent.id, lane: .manager)
+        let ownership = await service.activeDeliveryRegistry.acquire(deliveryID: "finishing-previous-cycle", ownerUserID: "alice", agentID: agent.id, lane: .manager, roomID: direct.id)
         XCTAssertEqual(ownership, .acquired)
         let suite = "manager-handoff-\(UUID())"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -349,12 +399,35 @@ private struct PausedManagerRuntime: AgentRuntimeExecuting {
         completionCheck: @escaping AgentRuntime.CompletionCheck,
         incompletionReminder: @escaping AgentRuntime.IncompletionReminder,
         contextProvider: (any AgentContextProviding)?,
+        shouldPause: @escaping @Sendable () async -> Bool,
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentRunCheckpoint {
         var paused = checkpoint
         paused.status = .paused
         paused.stopReason = AgentRuntimeError.timeout.localizedDescription
         return paused
+    }
+}
+
+// Keep the scripted model's position for the suspended call. A fresh script would
+// reissue the already-committed inbox read with the same tool call ID.
+private actor PausingManagerServices: AgentServiceProviding {
+    let probe: CommunicationFastLaneProbe
+    let directModel: CommunicationFastLaneModel
+    let memoryRegistry = SchedulerTestMemoryRegistry()
+
+    init(probe: CommunicationFastLaneProbe) {
+        self.probe = probe
+        directModel = CommunicationFastLaneModel(probe: probe)
+    }
+
+    func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient {
+        if await probe.managerCalls() == 1 { return CommunicationFastLaneModel(probe: probe) }
+        return directModel
+    }
+
+    func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {
+        await memoryRegistry.memory(for: scope)
     }
 }
 

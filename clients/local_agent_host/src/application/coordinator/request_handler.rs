@@ -252,6 +252,7 @@ fn cancelled_run(response: &HostResponseEnvelope) -> Option<&LocalAgentRunRecord
 
 fn command_wakes_scheduler(command: &HostCommand) -> bool {
     match command {
+        HostCommand::DirectRoomPause(command) => command.paused == Some(false),
         HostCommand::CreateRun(_)
         | HostCommand::CommitTool(_)
         | HostCommand::DecideToolApproval(_)

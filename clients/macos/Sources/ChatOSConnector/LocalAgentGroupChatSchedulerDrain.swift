@@ -283,20 +283,9 @@ extension LocalAgentGroupChatScheduler {
                     }
                     let delivery: ProjectAgentDelivery?
                     do {
-                        if let lane {
-                            delivery = try await store.claimNextDelivery(
-                                ownerUserID: ownerUserID,
-                                agentID: agentID,
-                                lane: lane,
-                                nowUnixMs: now()
-                            )
-                        } else {
-                            delivery = try await store.claimNextDelivery(
-                                ownerUserID: ownerUserID,
-                                agentID: agentID,
-                                nowUnixMs: now()
-                            )
-                        }
+                        delivery = try await store.claimForScheduling(
+                            ownerUserID: ownerUserID, roomID: nil, agentID: agentID, lane: lane, nowUnixMs: now()
+                        )
                     } catch {
                         await executionPermit.releaseAndWait()
                         if firstError == nil { firstError = error }
@@ -359,6 +348,7 @@ extension LocalAgentGroupChatScheduler {
                             ))
                         }
                     } catch {
+                        await store.finishClaimRegistration(delivery.id)
                         await executionPermit.releaseAndWait()
                         if firstError == nil { firstError = error }
                         shouldSchedule = false
@@ -514,22 +504,9 @@ extension LocalAgentGroupChatScheduler {
                     }
                     let delivery: ProjectAgentDelivery?
                     do {
-                        if let lane {
-                            delivery = try await store.claimNextDelivery(
-                                ownerUserID: ownerUserID,
-                                roomID: room.id,
-                                agentID: member.agentID,
-                                lane: lane,
-                                nowUnixMs: now()
-                            )
-                        } else {
-                            delivery = try await store.claimNextDelivery(
-                                ownerUserID: ownerUserID,
-                                roomID: room.id,
-                                agentID: member.agentID,
-                                nowUnixMs: now()
-                            )
-                        }
+                        delivery = try await store.claimForScheduling(
+                            ownerUserID: ownerUserID, roomID: room.id, agentID: member.agentID, lane: lane, nowUnixMs: now()
+                        )
                     } catch {
                         await executionPermit.releaseAndWait()
                         if firstError == nil { firstError = error }
@@ -567,6 +544,7 @@ extension LocalAgentGroupChatScheduler {
                             ))
                         }
                     } catch {
+                        await store.finishClaimRegistration(delivery.id)
                         if firstError == nil { firstError = error }
                         shouldSchedule = false
                         break
@@ -646,9 +624,10 @@ extension LocalAgentGroupChatScheduler {
             let handle = todoID == nil ? nil : LocalAgentExecutorCancellationHandle()
             let ownership = await activeDeliveryRegistry.acquire(
                 deliveryID: work.delivery.id, ownerUserID: ownerUserID,
-                agentID: work.delivery.targetAgentID, lane: work.delivery.lane
+                agentID: work.delivery.targetAgentID, lane: work.delivery.lane, roomID: work.delivery.roomID
             )
             guard ownership == .acquired else {
+                await store.finishClaimRegistration(work.delivery.id)
                 if ownership == .managerActive {
                     try await store.deferUnstartedManagerDelivery(
                         ownerUserID: ownerUserID, deliveryID: work.delivery.id
@@ -657,6 +636,7 @@ extension LocalAgentGroupChatScheduler {
                 await work.executionPermit.releaseAndWait()
                 return nil
             }
+            await store.finishClaimRegistration(work.delivery.id)
             if let todoID, let handle {
                 await executorTaskRegistry.register(todoID: todoID, handle: handle)
             }

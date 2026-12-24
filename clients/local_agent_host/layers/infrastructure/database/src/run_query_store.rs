@@ -145,9 +145,9 @@ pub(super) async fn next_retry_at(
         "SELECT MIN(deadline) FROM (\
            SELECT MIN(next_attempt_at_unix_ms) AS deadline FROM local_agent_runs \
              WHERE owner_user_id = $1 AND status = 'retry_scheduled' \
-               AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
+               AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
                  WHERE local_agent_runs.owner_entity_type = 'task' \
-                   AND f.task_id = local_agent_runs.owner_entity_id AND f.state = 'held') \
+                   AND f.task_id = local_agent_runs.owner_entity_id) \
            UNION ALL \
            SELECT MIN(claim_until_unix_ms) AS deadline FROM local_agent_runs \
              WHERE owner_user_id = $2 AND status = 'model_running' \
@@ -182,10 +182,9 @@ pub(super) async fn ready_host_work_count(
          WHERE owner_user_id = $1 AND iteration < max_iterations \
             AND status IN ('queued', 'model_ready', 'continuation_ready', 'retry_scheduled') \
             AND (status <> 'retry_scheduled' OR next_attempt_at_unix_ms <= $2) \
-            AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
+            AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
            WHERE local_agent_runs.owner_entity_type = 'task' \
-             AND f.task_id = local_agent_runs.owner_entity_id \
-             AND f.state = 'held')",
+             AND f.task_id = local_agent_runs.owner_entity_id)",
     )
     .bind(owner_user_id)
     .bind(now_unix_ms)
@@ -196,8 +195,8 @@ pub(super) async fn ready_host_work_count(
         "SELECT COUNT(*) FROM local_tasks t \
          INNER JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          WHERE g.owner_user_id = $1 AND t.status = 'ready' AND t.active_run_id IS NULL \
-         AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-           WHERE f.task_id = t.task_id AND f.state = 'held') \
+         AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
+           WHERE f.task_id = t.task_id) \
          AND (payload_field(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
            OR payload_field(t.input_json, '$.schedule.run_at_unix_ms')::bigint <= $2)",
     )
@@ -216,9 +215,8 @@ pub(super) async fn ready_host_work_count(
         " AND i.status = 'pending' \
           AND i.approval_status IN ('not_required','approved') \
           AND r.status = 'waiting_tool_result' \
-          AND NOT EXISTS (SELECT 1 FROM local_task_followup_reviews f \
-            WHERE r.owner_entity_type = 'task' AND f.task_id = r.owner_entity_id \
-              AND f.state = 'held')",
+          AND NOT EXISTS (SELECT 1 FROM local_agent_held_tasks f \
+            WHERE r.owner_entity_type = 'task' AND f.task_id = r.owner_entity_id)",
     );
     if let Some(tool_names) = include_tool_names {
         tool_query.push(" AND i.tool_name IN (");
