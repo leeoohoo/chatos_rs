@@ -116,21 +116,18 @@ extension ProjectDockerAPI {
 
     func inspectService(_ container: Container, mounts: [Object]) throws -> Response {
         let info = container.info, labels = container.labels
-        let owned = writable && belongsToProject(labels)
+        let directory = composeDirectory(labels)
+        let owned = writable && directory != nil
         let visibleMounts = owned ? (info["Mounts"] as? [Object] ?? []).compactMap(inspectionMount) : mounts
         let config = info["Config"] as? Object ?? [:]
         var result = info.filter { ["Id","Name","Image","Created","RestartCount","Platform"].contains($0.key) }
-        var visible: Object = ["Labels": Self.serviceLabels(labels), "Image": config["Image"] as? String ?? "",
+        var visible: Object = ["Labels": Self.serviceLabels(labels, directory: directory), "Image": config["Image"] as? String ?? "",
                                "Tty": config["Tty"] as? Bool ?? false]
         var state = (info["State"] as? Object ?? [:]).filter {
             ["Status","Running","Paused","Restarting","Dead","ExitCode","StartedAt","FinishedAt"].contains($0.key)
         }
         if selectedOwner(labels) {
-            if owned,
-               let working = labels["com.docker.compose.project.working_dir"].flatMap(projectPath) {
-                var metadata = Self.serviceLabels(labels)
-                metadata["com.docker.compose.project.working_dir"] = working
-                visible["Labels"] = metadata
+            if owned {
                 visible["Env"] = (config["Env"] as? [String] ?? []).filter(Self.visibleFlag)
                 if let entry = config["Entrypoint"] as? [String], Self.visibleEntrypoint(entry) {
                     visible["Entrypoint"] = entry
@@ -158,7 +155,7 @@ extension ProjectDockerAPI {
                 ["Type": "bind", "Source": mount["Source"] ?? "", "Target": mount["Destination"] ?? "",
                  "ReadOnly": mount["RW"] as? Bool == false]
             }.sorted { ($0["Target"] as? String ?? "") < ($1["Target"] as? String ?? "") }
-            if labels["com.chatos.project-root"] == ProjectCompose.rootKey(root), belongsToProject(labels),
+            if labels["com.chatos.project-root"] == ProjectCompose.rootKey(root), directory != nil,
                let args = config["Cmd"] as? [String], args.count == 1,
                args[0].wholeMatch(of: /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/) != nil {
                 visible["Cmd"] = args
@@ -173,7 +170,7 @@ extension ProjectDockerAPI {
         }
         result["Config"] = visible
         result["State"] = state
-        let volumes = belongsToProject(labels) ? (info["Mounts"] as? [Object] ?? []).compactMap(Self.volumeMount) : []
+        let volumes = directory != nil ? (info["Mounts"] as? [Object] ?? []).compactMap(Self.volumeMount) : []
         result["Mounts"] = visibleMounts + volumes
         return try json(result)
     }

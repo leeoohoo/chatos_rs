@@ -157,7 +157,8 @@ struct ProjectDockerAPI: Sendable {
               let rows = try JSONSerialization.jsonObject(with: fetch(endpoint)) as? [Object] else { throw Failure.unavailable }
         return rows.compactMap { row -> Object? in
             let labels = row["Labels"] as? [String: String] ?? [:]
-            let owned = belongsToProject(labels)
+            let directory = composeDirectory(labels)
+            let owned = directory != nil
             // Do not let resource predicates reveal other projects' attachments.
             if filterVolumes && !owned { return nil }
             let selected = owned || selectedOwner(labels)
@@ -169,7 +170,7 @@ struct ProjectDockerAPI: Sendable {
                     endpoint.filter { $0.key == "NetworkID" }
                 }]
             }
-            result["Labels"] = Self.serviceLabels(labels)
+            result["Labels"] = Self.serviceLabels(labels, directory: directory)
             result["Mounts"] = owned ? (row["Mounts"] as? [Object] ?? []).compactMap {
                 projectMount($0) ?? Self.volumeMount($0)
             } : []
@@ -180,26 +181,37 @@ struct ProjectDockerAPI: Sendable {
     private static let labelNames = ["com.docker.compose.project", "com.docker.compose.service",
                                      "com.docker.compose.container-number", "com.docker.compose.oneoff"]
 
-    static func serviceLabels(_ labels: [String: String]) -> [String: String] {
-        labels.filter { labelNames.contains($0.key) }
+    static func serviceLabels(_ labels: [String: String], directory: String? = nil) -> [String: String] {
+        var visible = labels.filter { labelNames.contains($0.key) }
+        visible["com.docker.compose.project.working_dir"] = directory
+        return visible
     }
 
     func belongsToProject(_ labels: [String: String]) -> Bool {
+        composeDirectory(labels) != nil
+    }
+
+    /// Only return a canonical in-project path after checking the entire
+    /// Compose identity. A read-only task can verify it without service control.
+    func composeDirectory(_ labels: [String: String]) -> String? {
         guard let working = labels["com.docker.compose.project.working_dir"], let directory = projectPath(working),
-              let files = labels["com.docker.compose.project.config_files"], !files.isEmpty else { return false }
+              let files = labels["com.docker.compose.project.config_files"], !files.isEmpty else { return nil }
         // ProjectCompose supplies the validated model via stdin. Docker records
         // "-" for this case, including for projects created by earlier versions.
         if files == "-" {
             guard let name = labels["com.docker.compose.project"],
-                  !name.isEmpty else { return false }
+                  !name.isEmpty else { return nil }
             if labels["com.chatos.compose-owner"] == ProjectCompose.managedName(root: root, name: name),
-               labels["com.chatos.project-root"] == ProjectCompose.rootKey(root) { return true }
+               labels["com.chatos.project-root"] == ProjectCompose.rootKey(root) { return directory }
             guard directory == root,
-                  let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/) else { return false }
-            return name == ProjectCompose.managedName(root: root, name: String(match.1)) ||
-                (match.1.count == 32 && labels["com.chatos.project-root"] == ProjectCompose.rootKey(root))
+                  let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/),
+                  name == ProjectCompose.managedName(root: root, name: String(match.1)) ||
+                  (match.1.count == 32 && labels["com.chatos.project-root"] == ProjectCompose.rootKey(root)) else { return nil }
+            return directory
         }
-        return files.split(separator: ",", omittingEmptySubsequences: false).allSatisfy { projectPath(String($0)) != nil }
+        guard files.split(separator: ",", omittingEmptySubsequences: false)
+            .allSatisfy({ projectPath(String($0)) != nil }) else { return nil }
+        return directory
     }
 
     func projectPath(_ path: String) -> String? {

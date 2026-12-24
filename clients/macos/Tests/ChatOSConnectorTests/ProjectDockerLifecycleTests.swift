@@ -35,6 +35,8 @@ struct ProjectDockerLifecycleTests {
             [[ "$(docker compose ps -q demo)" == "\(id)" ]]
             """)
         try await run("""
+            [[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' \(id))" == "$PWD" ]]
+            [[ "$(docker ps --filter id=\(id) --format '{{.Label "com.docker.compose.project.working_dir"}}')" == "$PWD" ]]
             docker logs --tail 10 \(id) | grep 'project-service-running'
             docker compose logs --tail 2 demo | grep 'project-service-running'
             docker volume ls --filter label=com.docker.compose.project=\(project) -q | grep '\(project)_cache'

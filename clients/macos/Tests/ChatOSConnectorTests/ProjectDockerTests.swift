@@ -120,19 +120,28 @@ struct ProjectDockerTests {
             let body = String(decoding: response.body, as: UTF8.self)
             #expect(!body.contains("hidden"))
             #expect(!body.contains("private\""))
-            #expect(!body.contains("working_dir"))
+            #expect(!body.contains("config_files"))
+            let key = "com.docker.compose.project.working_dir"
             if suffix == "json" {
                 let rows = try #require(JSONSerialization.jsonObject(with: response.body) as? [ProjectDockerAPI.Object])
                 #expect(rows.count == 4)
                 #expect(body.contains("12345"))
                 #expect(body.contains("other"))
-                for row in rows.dropFirst() { #expect((row["Mounts"] as? [ProjectDockerAPI.Object])?.isEmpty == true) }
+                #expect((rows.first?["Labels"] as? [String: String])?[key] == api.root)
+                for row in rows.dropFirst() {
+                    #expect((row["Mounts"] as? [ProjectDockerAPI.Object])?.isEmpty == true)
+                    #expect((row["Labels"] as? [String: String])?[key] == nil)
+                }
             } else if suffix == "other/json" {
+                #expect(!body.contains(key))
                 #expect(body.contains(other))
                 #expect(body.contains("Running"))
                 #expect(!body.contains("Source"))
             } else if suffix.hasSuffix("top") { #expect(body.contains("app.bin")) }
-            else { #expect(body.contains(id)) }
+            else {
+                #expect(body.contains(id))
+                #expect(body.contains(key))
+            }
         }
         for target in ["/containers/other/top", "/containers/other/archive?path=/data/file", "/containers/other/logs", "/images/prune",
                        "/containers/api/archive?path=/data/../x", "/containers/api/archive?path=/data/private/file",

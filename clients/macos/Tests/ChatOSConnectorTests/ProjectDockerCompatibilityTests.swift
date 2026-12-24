@@ -121,7 +121,11 @@ struct ProjectDockerCompatibilityTests {
                      ["nginx","-g","daemon off; env SECRET=hidden;"]] {
             #expect(try config(true, args, root)["Entrypoint"] == nil)
         }
-        for hidden in [try config(false, entry, root), try config(true, entry, root.appendingPathComponent("other"))] {
+        let readOnly = try config(false, entry, root)
+        #expect((readOnly["Labels"] as? [String: String])?["com.docker.compose.project.working_dir"] == working)
+        #expect(readOnly["Env"] == nil && readOnly["Entrypoint"] == nil)
+        for writable in [true, false] {
+            let hidden = try config(writable, entry, root.appendingPathComponent("other"))
             #expect(hidden["Env"] == nil)
             #expect(hidden["Entrypoint"] == nil)
             #expect((hidden["Labels"] as? [String: String])?["com.docker.compose.project.working_dir"] == nil)
