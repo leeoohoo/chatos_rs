@@ -117,7 +117,8 @@ struct ProjectDockerCompatibilityTests {
         #expect(visible["Env"] as? [String] == ["LOCAL_ENABLED=1","OTHER=false"])
         #expect(visible["Entrypoint"] as? [String] == entry)
         #expect((visible["Labels"] as? [String: String])?["com.docker.compose.project.working_dir"] == working)
-        for args in [["sh","-c","echo hidden"], ["app","--password","hidden"], entry + ["hidden"]] {
+        for args in [["sh","-c","echo hidden"], ["app","--password","hidden"], entry + ["hidden"],
+                     ["nginx","-g","daemon off; env SECRET=hidden;"]] {
             #expect(try config(true, args, root)["Entrypoint"] == nil)
         }
         for hidden in [try config(false, entry, root), try config(true, entry, root.appendingPathComponent("other"))] {

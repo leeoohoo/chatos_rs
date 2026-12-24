@@ -31,29 +31,34 @@ extension ProjectDockerAPI {
         if parts.count == 2, parts.first == "networks" { return try inspectNetwork(parts[1]) }
         if parts == ["images", "json"] || (parts.first == "images" && parts.count > 2 && parts.last == "json") {
             let list = parts.count == 2
-            let args = list ? try filters(query, allowed: ["reference","dangling"]) : []
+            let ref = parts.dropFirst().dropLast().joined(separator: "/").removingPercentEncoding ?? ""
+            if !list, ref.wholeMatch(of: /^(sha256:)?[a-f0-9]{64}$/) != nil {
+                return try inspectImage(ref.hasPrefix("sha256:") ? ref : "sha256:" + ref)
+            }
+            // The default list omits intermediate and untagged images that a
+            // running container may still refer to by immutable ID.
+            let args = list ? try filters(query, allowed: ["reference","dangling"]) : [URLQueryItem(name: "all", value: "1")]
             let data = try fetch(endpoint("/images/json", args))
             guard let rows = try JSONSerialization.jsonObject(with: data) as? [Object] else { throw Failure.unavailable }
             let images = rows.map { row in
                 row.filter { ["Id","ParentId","RepoTags","RepoDigests","Created","Size","SharedSize","Containers"].contains($0.key) }
             }
             if list { return try json(images) }
-            let ref = parts.dropFirst().dropLast().joined(separator: "/").removingPercentEncoding ?? ""
-            let matches = images.filter { image in
+            let matches = Set(images.compactMap { image -> String? in
                 let id = image["Id"] as? String ?? ""
                 let tags = (image["RepoTags"] as? [String] ?? []) + (image["RepoDigests"] as? [String] ?? [])
-                return tags.contains(ref) || tags.contains(ref + ":latest") ||
-                    id.hasPrefix(ref) || String(id.dropFirst("sha256:".count)).hasPrefix(ref)
-            }
-            guard !ref.isEmpty, matches.count == 1, let id = matches.first?["Id"] as? String,
+                if tags.contains(ref) || tags.contains(ref + ":latest") ||
+                    id.hasPrefix(ref) || String(id.dropFirst("sha256:".count)).hasPrefix(ref) { return id }
+                return nil
+            })
+            guard !ref.isEmpty, matches.count == 1, let id = matches.first,
                   id.wholeMatch(of: /^sha256:[a-f0-9]{64}$/) != nil else {
                 return Self.error("Image not found or ambiguous.", status: "404 Not Found")
             }
-            let info = try object("/images/\(id)/json")
-            return try json(info.filter { ["Id","RepoTags","RepoDigests","Created","Architecture","Os","Size"].contains($0.key) })
+            return try inspectImage(id)
         }
-        if parts == ["volumes"] || parts == ["networks"] {
-            let volumes = parts == ["volumes"]
+        if parts == ["volumes"] || parts == ["networks"] || (parts.count == 2 && parts.first == "volumes") {
+            let volumes = parts.first == "volumes"
             let rows = try inventory().filter { row in
                 let labels = row["Labels"] as? [String: String] ?? [:]
                 return volumes ? belongsToProject(labels) : selectedOwner(labels)
@@ -63,6 +68,17 @@ extension ProjectDockerAPI {
                 let network = row["NetworkSettings"] as? Object
                 return Array((network?["Networks"] as? Object ?? [:]).keys)
             })
+            if volumes && parts.count == 2 {
+                let name = parts[1]
+                guard names.contains(name), let item = try self.volumes().first(where: { $0["Name"] as? String == name }) else {
+                    return Self.error("No such volume in this project.", status: "404 Not Found")
+                }
+                var detail = item.filter { ["Name","Driver","Scope","CreatedAt"].contains($0.key) }
+                detail["Labels"] = (item["Labels"] as? [String: String] ?? [:]).filter {
+                    ["com.docker.compose.project","com.docker.compose.volume"].contains($0.key)
+                }
+                return try json(detail)
+            }
             let path = try endpoint("/" + parts[0], filters(query, allowed: ["label","name","driver","id"]))
             let records: [Object]
             if volumes { records = try object(path)["Volumes"] as? [Object] ?? [] }

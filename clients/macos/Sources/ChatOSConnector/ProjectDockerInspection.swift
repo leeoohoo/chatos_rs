@@ -16,6 +16,22 @@ extension ProjectDockerAPI {
         guard let executable = args.first,
               executable.wholeMatch(of: /^[A-Za-z0-9_\/.][A-Za-z0-9_\/.-]*$/) != nil else { return false }
         if args.count == 1 { return true }
+        // Expose config locations and daemon mode, never arbitrary inline
+        // directives (which can include credentials).
+        if (executable as NSString).lastPathComponent == "nginx" {
+            var options = args.dropFirst()
+            while let flag = options.popFirst() {
+                guard let value = options.popFirst() else { return false }
+                switch flag {
+                case "-c", "-p", "-e":
+                    guard value.wholeMatch(of: /^\/[A-Za-z0-9_.\/-]+$/) != nil else { return false }
+                case "-g":
+                    guard value.wholeMatch(of: /^daemon\s+(on|off);$/) != nil else { return false }
+                default: return false
+                }
+            }
+            return true
+        }
         // Only expose a JVM launcher up to its main class. Everything after
         // that (or an unknown option) could be an application credential.
         guard (executable as NSString).lastPathComponent == "java",
@@ -29,15 +45,34 @@ extension ProjectDockerAPI {
         return true
     }
 
+    func inspectImage(_ id: String) throws -> Response {
+        guard id.wholeMatch(of: /^sha256:[a-f0-9]{64}$/) != nil else { throw Failure.denied }
+        let info = try object("/images/\(id)/json")
+        guard info["Id"] as? String == id else { throw Failure.unavailable }
+        var result = info.filter { ["Id","RepoTags","RepoDigests","Created","Architecture","Os","Size"].contains($0.key) }
+        if writable, let config = info["Config"] as? Object, let labels = config["Labels"] as? [String: String],
+           labels["com.chatos.project-root"] == ProjectCompose.rootKey(root) {
+            var visible: Object = ["Labels": Self.serviceLabels(labels)]
+            if let entry = config["Entrypoint"] as? [String], Self.visibleEntrypoint(entry) {
+                visible["Entrypoint"] = entry
+            }
+            result["Config"] = visible
+        }
+        return try json(result)
+    }
+
     func inspectNetwork(_ ref: String) throws -> Response {
         guard ref.wholeMatch(of: /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) != nil else { throw Failure.denied }
         let rows = try inventory()
         let matches = try networks().filter {
             $0["Name"] as? String == ref || ($0["Id"] as? String)?.hasPrefix(ref) == true
         }
-        guard matches.count == 1, let network = matches.first, selectedBridge(network, rows: rows),
-              let id = network["Id"] as? String else {
-            throw Failure.rejected("Network not found, ambiguous or outside the selected projects.")
+        if matches.isEmpty { return Self.error("No such network.", status: "404 Not Found") }
+        guard matches.count == 1, let network = matches.first else {
+            throw Failure.rejected("Ambiguous Docker network. Use the full network ID.")
+        }
+        guard selectedBridge(network, rows: rows), let id = network["Id"] as? String else {
+            throw Failure.rejected("Network is not a verified Compose bridge of a selected project.")
         }
         let info = try object("/networks/\(id)")
         guard info["Id"] as? String == id, selectedBridge(info, rows: rows) else { throw Failure.denied }
@@ -57,6 +92,11 @@ extension ProjectDockerAPI {
         }
         result["Containers"] = endpoints
         return try json(result)
+    }
+
+    static func volumeMount(_ mount: Object) -> Object? {
+        guard mount["Type"] as? String == "volume", mount["Name"] is String else { return nil }
+        return mount.filter { ["Type","Name","Destination","RW","Mode","Driver"].contains($0.key) }
     }
 
     /// An already selected peer can supply a regular read-only bind. Report
@@ -133,7 +173,8 @@ extension ProjectDockerAPI {
         }
         result["Config"] = visible
         result["State"] = state
-        result["Mounts"] = visibleMounts
+        let volumes = belongsToProject(labels) ? (info["Mounts"] as? [Object] ?? []).compactMap(Self.volumeMount) : []
+        result["Mounts"] = visibleMounts + volumes
         return try json(result)
     }
 }

@@ -34,6 +34,7 @@ struct ProjectDockerDeploymentTests {
             [[ "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" == unix://*/chatos-docker-*/engine.sock ]]
             docker info -f '{{.OSType}}/{{.Architecture}}' | grep linux
             [[ "$(docker compose ps -q db)" == "\(db)" ]]
+            docker ps --filter network=\(name)-origin_front -q --no-trunc | grep -x '\(db)'
             [[ "$(docker compose exec -T db redis-cli get persist)" == untouched ]]
             [[ "$(printf 'hello' | docker exec -i \(db) cat)" == hello ]]
             [[ "$( (sleep 0.5; printf 'slow') | docker exec -i \(db) cat)" == slow ]]
@@ -59,6 +60,8 @@ struct ProjectDockerDeploymentTests {
             """, readOnly: true)
         try await run(client, """
             if docker network inspect \(name)-origin_front; then exit 71; fi
+            [[ -z "$(docker ps --filter volume=\(name)-origin_db -q)" ]]
+            if docker volume inspect \(name)-origin_db; then exit 74; fi
             if docker run --rm --pull=never --network \(name)-origin_front redis:7-alpine true; then exit 70; fi
             if docker compose -p \(name)-client --profile test create --no-build --no-recreate probe; then exit 72; fi
             """)
@@ -131,6 +134,7 @@ struct ProjectDockerDeploymentTests {
             if docker cp "$check":/srv/peer-file - >/dev/null; then exit 80; fi
             [[ "$(docker inspect "$check" -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" == "$PWD" ]]
             [[ "$(docker inspect "$check" -f '{{.HostConfig.ReadonlyRootfs}}')" == true ]]
+            [[ "$(docker inspect "$check" -f '{{index .Config.Entrypoint 4}}')" == /etc/nginx/probe.conf ]]
             probe=\(name)-origin_probe
             relay=\(name)-origin_relay
             pid=$(docker network inspect "$probe" -f '{{.Id}}')

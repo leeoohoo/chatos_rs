@@ -38,6 +38,9 @@ struct ProjectDockerLifecycleTests {
             docker logs --tail 10 \(id) | grep 'project-service-running'
             docker compose logs --tail 2 demo | grep 'project-service-running'
             docker volume ls --filter label=com.docker.compose.project=\(project) -q | grep '\(project)_cache'
+            [[ "$(docker ps -aq --no-trunc --filter volume=\(project)_cache)" == "\(id)" ]]
+            [[ "$(docker volume inspect \(project)_cache -f '{{.Name}}')" == \(project)_cache ]]
+            docker inspect \(id) -f '{{range .Mounts}}{{.Name}}{{end}}' | grep -F '\(project)_cache'
             docker images --format '{{.Repository}}:{{.Tag}}' | grep redis:7-alpine
             docker image inspect redis:7-alpine --format '{{.Id}}' | grep sha256:
             docker events --since 5m --until 1s --filter label=com.docker.compose.project=\(project) --format '{{.Actor.ID}}' | grep '\(id)'

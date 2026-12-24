@@ -56,6 +56,17 @@ extension ProjectCompose {
                 selected = try select(services, targets: targets,
                                       dependencies: !flags.contains("--no-deps") && operation != "build")
             }
+            if operation == "build" {
+                // Building an image does not start a container. Drop runtime
+                // paths, networks, hooks and credentials before host validation.
+                let builds = selected.mapValues { service in
+                    service.filter { ["image","build","platform","pull_policy"].contains($0.key) }
+                }
+                let input = try JSONSerialization.data(withJSONObject: ["name": name, "services": builds] as Object)
+                let (_, config) = try checked(input, target: project, api: api, rows: rows,
+                                              existing: !members.isEmpty, operation: operation)
+                return (project, config, directory)
+            }
             for row in members {
                 guard let id = row["Id"] as? String,
                       let service = (row["Labels"] as? [String: String])?["com.docker.compose.service"] else {
@@ -64,7 +75,27 @@ extension ProjectCompose {
                 if !scoped || selected[service] != nil { try api.authorizeLifecycle(api.inspectContainer(id)) }
             }
             if deploy {
-                let input = scoped ? try deployment(model, name: name, services: selected) : data
+                // A consuming service may extend a build definition owned by a
+                // different service. Never send the build if reusing its image.
+                if !flags.contains("--build") {
+                    for (id, service) in selected where service["build"] != nil {
+                        let image = service["image"] as? String ?? project + "-" + id
+                        let noBuild = flags.contains("--no-build")
+                        let localOnly = flags.contains("--pull=never") || service["pull_policy"] as? String == "never"
+                        if try noBuild || (localOnly && !api.localImages(tagged: image).isEmpty) {
+                            selected[id]?["image"] = image
+                            selected[id]?.removeValue(forKey: "build")
+                        }
+                    }
+                }
+                let input: Data
+                if scoped {
+                    input = try deployment(model, name: name, services: selected)
+                } else {
+                    var full = model
+                    full["services"] = selected
+                    input = try JSONSerialization.data(withJSONObject: full)
+                }
                 let (_, config) = try checked(input, target: project, api: api, rows: rows, existing: !members.isEmpty,
                                               operation: operation)
                 return (project, config, directory)

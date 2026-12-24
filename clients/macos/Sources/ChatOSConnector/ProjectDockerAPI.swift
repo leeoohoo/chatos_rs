@@ -125,15 +125,23 @@ struct ProjectDockerAPI: Sendable {
         // Restrict filter keys before asking Docker. Label predicates on arbitrary
         // metadata could otherwise disclose hidden values through a match.
         var args = [URLQueryItem]()
+        var filterVolumes = false, filterNetworks = false
         for item in query {
             if item.name == "all", ["1", "true"].contains(item.value) {
                 args.append(.init(name: "all", value: "1"))
             } else if item.name == "filters", let value = item.value {
                 guard let filters = try? JSONDecoder().decode([String: [String: Bool]].self, from: Data(value.utf8)),
-                      filters.keys.allSatisfy({ ["label", "name", "id", "status"].contains($0) }),
+                      filters.keys.allSatisfy({ ["label", "name", "id", "status", "network", "volume"].contains($0) }),
+                      ["network", "volume"].allSatisfy({ key in
+                          (filters[key] ?? [:]).keys.allSatisfy {
+                              $0.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil
+                          }
+                      }),
                       filters["label"]?.keys.allSatisfy({ label in
                           Self.labelNames.contains(String(label.prefix { $0 != "=" }))
                       }) != false else { throw Failure.denied }
+                filterVolumes = filterVolumes || filters["volume"] != nil
+                filterNetworks = filterNetworks || filters["network"] != nil
                 args.append(.init(name: "filters", value: String(decoding: try JSONEncoder().encode(filters), as: UTF8.self)))
             } else { throw Failure.denied }
         }
@@ -142,11 +150,17 @@ struct ProjectDockerAPI: Sendable {
         if !args.isEmpty { url.queryItems = args }
         guard let endpoint = url.string,
               let rows = try JSONSerialization.jsonObject(with: fetch(endpoint)) as? [Object] else { throw Failure.unavailable }
-        return rows.map { row in
+        return rows.compactMap { row -> Object? in
             let labels = row["Labels"] as? [String: String] ?? [:]
+            let owned = belongsToProject(labels)
+            // Do not let resource predicates reveal other projects' attachments.
+            if filterVolumes && !owned { return nil }
+            if filterNetworks && !selectedOwner(labels) { return nil }
             var result = row.filter { ["Id", "Names", "Image", "ImageID", "Created", "State", "Status", "Ports"].contains($0.key) }
             result["Labels"] = Self.serviceLabels(labels)
-            result["Mounts"] = belongsToProject(labels) ? (row["Mounts"] as? [Object] ?? []).compactMap(projectMount) : []
+            result["Mounts"] = owned ? (row["Mounts"] as? [Object] ?? []).compactMap {
+                projectMount($0) ?? Self.volumeMount($0)
+            } : []
             return result
         }
     }
