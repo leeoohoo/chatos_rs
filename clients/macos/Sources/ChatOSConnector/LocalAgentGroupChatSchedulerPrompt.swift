@@ -66,6 +66,13 @@ extension LocalAgentGroupChatScheduler {
                 (english ? "Project labels: " : "项目标签：") + String(decoding: labels, as: UTF8.self),
                 staffingInstructions, projectInstructions,
             ].joined(separator: "\n\n")
+            if delivery.triggerKind == .directTaskResult {
+                return [
+                    .init(role: .system, content: system + "\n\n" + AgentWorkPrompt.directResult.text(language)),
+                    .init(role: .user, content: english ? "Background task result received." : "后台任务结果已送达。",
+                          attachments: attachments),
+                ]
+            }
             return [
                 .init(role: .system, content: system),
                 .init(role: .user, content: english ? "Handle the current private message." : "请处理本次私聊消息。",

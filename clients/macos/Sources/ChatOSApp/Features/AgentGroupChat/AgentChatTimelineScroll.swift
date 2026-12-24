@@ -33,6 +33,7 @@ where Item.ID == String {
     let hasOlderItems: Bool
     let isLoadingOlderItems: Bool
     let scrollToLatestRequest: Int
+    var latestMessageID: String? = nil
     var rowState = AgentChatTimelineRowState()
     let loadOlderItems: () async -> String?
     @ViewBuilder let rowContent: (Item) -> RowContent
@@ -81,7 +82,7 @@ where Item.ID == String {
             .onChange(of: isInitialContentReady) {
                 positionInitially(proxy)
             }
-            .onChange(of: items.last?.id) {
+            .onChange(of: [items.last?.id, latestMessageID]) {
                 guard hasPositionedInitially else {
                     positionInitially(proxy)
                     return

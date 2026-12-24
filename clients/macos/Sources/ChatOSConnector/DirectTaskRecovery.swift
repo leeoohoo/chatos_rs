@@ -211,9 +211,18 @@ extension NativeLocalAgentDirectProjectTasks {
                   run?.ownerEntityID == task.taskID else { throw NativeLocalAgentHostError.invalidResponse }
         } else { run = nil }
         let issue = DirectTaskIssue(run: run)
-        let retryable = ["blocked", "failed"].contains(task.status) && task.activeRunID == nil
+        let delivery = try await store.delivery(ownerUserID: owner, deliveryID: context.deliveryID)
+        // The dispatching turn cannot retry itself. A result turn may act on
+        // its own exact attempt, never on another task sharing the same message.
+        let canRetryFromTurn: Bool
+        if delivery?.triggerKind == .directTaskResult {
+            canRetryFromTurn = delivery?.deduplicationKey == request.resultKey(version: task.version)
+                && context.triggerMessageID == request.source.triggerMessageID
+        } else {
+            canRetryFromTurn = context.triggerMessageID != request.source.triggerMessageID
+        }
+        let retryable = canRetryFromTurn && ["blocked", "failed"].contains(task.status) && task.activeRunID == nil
             && !issue.needsReview && (run?.status == "succeeded" || run?.status == "failed")
-            && context.triggerMessageID != request.source.triggerMessageID
         if retryRequested {
             guard retryable,
                   let version = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "version"),

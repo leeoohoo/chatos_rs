@@ -115,12 +115,22 @@ extension PostgresAgentGroupChatStore {
     ) throws {
         let version = Int64(clamping: version)
         try execute("""
-            UPDATE local_agent_direct_task_dispatches
-            SET published_status = ?, published_task_version = ?, finished = ?
-            WHERE owner_user_id = ? AND graph_id = ?
-              AND (published_task_version IS NULL OR published_task_version <= ?)
+            WITH advanced AS (
+                UPDATE local_agent_direct_task_dispatches
+                SET published_status = ?, published_task_version = ?, finished = ?
+                WHERE owner_user_id = ? AND graph_id = ?
+                  AND (published_task_version IS NULL OR published_task_version <= ?)
+                RETURNING owner_user_id, graph_id, published_task_version
+            )
+            UPDATE project_agent_deliveries AS wake
+            SET status = 'cancelled', completed_at_unix_ms = ?
+            FROM advanced AS d
+            WHERE wake.owner_user_id = d.owner_user_id AND wake.status = 'pending'
+              AND wake.trigger_kind = 'direct_task_result'
+              AND starts_with(wake.deduplication_key, 'direct-task-result:' || d.graph_id || ':')
+              AND wake.deduplication_key <> 'direct-task-result:' || d.graph_id || ':' || d.published_task_version
             """, [.text(status), .integer(version), .integer(finished ? 1 : 0),
-                  .text(ownerUserID), .text(graphID), .integer(version)])
+                  .text(ownerUserID), .text(graphID), .integer(version), .integer(Self.now())])
     }
 }
 
@@ -582,10 +592,9 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
         }
         let content = ["**\(task.title) · \(label)**", finalText].compactMap { $0 }.joined(separator: "\n\n")
-        try await publish(request, status: "\(task.status)-v\(task.version)", content: content, store: store)
-        try await store.recordDirectTaskPublication(
-            ownerUserID: owner, graphID: request.graphID, status: task.status, version: task.version, finished: true
-        )
+        if try await store.publishDirectTaskResult(request, status: task.status, version: task.version, content: content) {
+            await notifyRoom(request.source)
+        }
     }
 
     private func publishProgress(
@@ -619,14 +628,12 @@ public actor NativeLocalAgentDirectProjectTasks {
         let source = request.source
         _ = try await store.postMessageIdempotently(
             ownerUserID: source.ownerUserID, roomID: source.roomID,
-            draft: .init(
-                senderKind: .agent, senderID: source.agentID,
-                content: String(content.prefix(64_000)).trimmingCharacters(in: .whitespacesAndNewlines),
-                replyToMessageID: source.triggerMessageID, sourceRunID: source.runID,
-                causationID: "\(request.graphID)-\(status)", rootMessageID: source.rootMessageID,
-                selectedProjects: request.project.map { [$0] } ?? []
-            )
+            draft: request.receipt(status: status, content: content)
         )
+        await notifyRoom(source)
+    }
+
+    private func notifyRoom(_ source: LocalAgentChatRunContext) async {
         await groupChat.publishChange(.init(ownerUserID: source.ownerUserID, roomID: source.roomID,
                                             agentID: source.agentID, kind: .roomUpdated))
     }

@@ -3,6 +3,7 @@ import Foundation
 public enum ProjectAgentDeliveryTriggerKind: String, Codable, Sendable {
     case mention, defaultAgent = "default_agent", agentMention = "agent_mention", heartbeat, todo
     case todoStatus = "todo_status"
+    case directTaskResult = "direct_task_result"
 }
 
 public enum LocalAgentRunLane: String, Codable, Sendable {

@@ -3,7 +3,7 @@ import Foundation
 public enum AgentWorkPrompt: String, CaseIterable, Sendable {
     case autonomy = "Autonomy", delegation = "Delegation", recovery = "Recovery"
     case direct = "Direct", inbox = "Inbox", voice = "Voice", directory = "Directory"
-    case directTask = "DirectTask", discovery = "Discovery"
+    case directTask = "DirectTask", directResult = "DirectResult", discovery = "Discovery"
 
     public func text(_ language: ChatOSLanguage) -> String {
         if self == .discovery, language == .english {

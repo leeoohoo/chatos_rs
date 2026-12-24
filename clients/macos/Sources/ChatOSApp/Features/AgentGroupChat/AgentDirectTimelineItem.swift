@@ -11,7 +11,7 @@ enum AgentDirectTimelineItem: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case let .task(group): "message:\(group.latest.id)"
+        case let .task(group): group.latest.cardID
         case let .message(value): "message:\(value.id)"
         case let .agentProposal(value): "agent-proposal:\(value.id)"
         case let .teamProposal(value): "team-proposal:\(value.id)"
@@ -21,7 +21,7 @@ enum AgentDirectTimelineItem: Identifiable, Equatable {
 
     var createdAtUnixMs: Int64 {
         switch self {
-        case let .task(group): group.latest.createdAtUnixMs
+        case let .task(group): (group.earlier.first ?? group.latest).createdAtUnixMs
         case let .message(value): value.createdAtUnixMs
         case let .agentProposal(value): value.createdAtUnixMs
         case let .teamProposal(value): value.createdAtUnixMs
@@ -34,8 +34,8 @@ struct AgentTaskUpdates: Equatable {
     let latest: DirectTaskNotice
     let earlier: [DirectTaskNotice]
 
-    var progress: [DirectTaskNotice] {
-        (earlier + [latest]).filter { $0.kind == .progress }
+    var history: [DirectTaskNotice] {
+        latest.kind == .progress ? earlier + [latest] : earlier
     }
 
     var headline: String {
@@ -44,46 +44,43 @@ struct AgentTaskUpdates: Equatable {
     }
 }
 
+private extension DirectTaskNotice {
+    var cardID: String {
+        // A retry retains the dispatch. Neither its version nor the loaded page
+        // of receipts should change SwiftUI identity or reset expansion.
+        ["task", graphID, senderID, sourceID, sourceRunID, project?.id ?? ""].joined(separator: "\u{1f}")
+    }
+}
+
 extension AgentDirectTimelineItem {
-    /// A task can start before the dispatching Agent sends its acknowledgement.
-    /// Render that reply first and keep the open task batch for subsequent progress.
-    /// Unrelated conversation, a different graph, or a retry still splits the batch.
     static func timeline(_ items: [Self]) -> [Self] {
-        var output: [Self] = []
-        var batch: [DirectTaskNotice] = []
-        var sourceRun: String?
-        func flush() {
-            guard let latest = batch.popLast() else { return }
-            output.append(.task(AgentTaskUpdates(latest: latest, earlier: batch)))
-            batch = []
-            sourceRun = nil
-        }
+        var slots: [(item: Self, cardID: String?)] = []
+        var receipts: [String: [DirectTaskNotice]] = [:]
         for item in items.sorted(by: { ($0.createdAtUnixMs, $0.id) < ($1.createdAtUnixMs, $1.id) }) {
-            guard case let .message(message) = item, let notice = DirectTaskNotice(message) else {
-                if case let .message(reply) = item,
-                   let start = batch.first, start.kind == .running,
-                   batch.last?.kind.isFinal == false,
-                   reply.senderKind == .agent, reply.senderID == start.senderID,
-                   reply.sourceRunID == sourceRun, reply.replyToMessageID == start.sourceID,
-                   reply.causationID?.hasPrefix("agent-direct-graph-") != true {
-                    output.append(item)
-                    continue
-                }
-                flush()
-                output.append(item)
+            if case let .message(message) = item, let notice = DirectTaskNotice(message) {
+                let key = notice.cardID
+                if receipts[key] == nil { slots.append((item, key)) }
+                receipts[key, default: []].append(notice)
                 continue
             }
-            if let last = batch.last, sourceRun != message.sourceRunID ||
-                last.graphID != notice.graphID || last.senderID != notice.senderID ||
-                last.sourceID != notice.sourceID || last.project?.id != notice.project?.id ||
-                last.kind.isFinal || notice.kind == .running {
-                flush()
+            // The dispatch acknowledgement can arrive just after the task starts.
+            // Keep it above the card without moving unrelated conversation.
+            if case let .message(reply) = item, let key = slots.last?.cardID,
+               let batch = receipts[key], let start = batch.first, start.kind == .running,
+               batch.last?.kind.isFinal == false,
+               reply.senderKind == .agent, reply.senderID == start.senderID,
+               reply.sourceRunID == start.sourceRunID, reply.replyToMessageID == start.sourceID,
+               reply.causationID?.hasPrefix("agent-direct-graph-") != true {
+                slots.insert((item, nil), at: slots.count - 1)
+            } else {
+                slots.append((item, nil))
             }
-            sourceRun = message.sourceRunID
-            batch.append(notice)
         }
-        flush()
-        return output
+        return slots.map { slot in
+            guard let key = slot.cardID, var batch = receipts.removeValue(forKey: key),
+                  let latest = batch.popLast() else { return slot.item }
+            return .task(.init(latest: latest, earlier: batch))
+        }
     }
 
     func containsMessage(_ id: String) -> Bool {
@@ -106,12 +103,13 @@ struct AgentDirectTaskPlacement {
         var latest: [String: DirectTaskNotice] = [:]
         for case let .task(group) in items { latest[group.latest.graphID] = group.latest }
         for task in tasks {
-            if let notice = latest[task.id], notice.sourceID == task.sourceMessageID,
-               notice.kind.isFinal == task.isTerminal {
-                byMessage[notice.id] = task
-            } else {
+            guard let notice = latest[task.id], notice.sourceID == task.sourceMessageID else {
                 unattached.append(task)
+                continue
             }
+            // The Host and transcript refresh independently. A transient mismatch
+            // must not create a second card or restart a completed spinner.
+            if notice.kind.isFinal == task.isTerminal { byMessage[notice.id] = task }
         }
     }
 }

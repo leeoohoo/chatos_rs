@@ -33,8 +33,8 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         XCTAssertEqual(items.count, 1)
         guard case let .task(group) = items.first else { return XCTFail() }
         XCTAssertEqual(group.headline, "找到了窄屏溢出的原因")
-        XCTAssertEqual(group.progress.map(\.text), ["检查了布局\n\n对比了不同宽度\n第二条", "找到了窄屏溢出的原因\n有两处按钮超出屏幕。"])
-        XCTAssertEqual(items.first?.id, "message:3")
+        XCTAssertEqual(group.history.dropFirst().map(\.text), ["检查了布局\n\n对比了不同宽度\n第二条", "找到了窄屏溢出的原因\n有两处按钮超出屏幕。"])
+        XCTAssertEqual(items.first?.id, AgentDirectTimelineItem.timeline([row(3, "progress-3", header + "新进度")]).first?.id)
         XCTAssertTrue(items.first?.containsMessage("2") == true)
         let host = NSHostingView(rootView: AgentDirectTaskUpdatesView(updates: group, sender: nil).frame(width: 520))
         XCTAssertLessThan(host.fittingSize.height, 110)
@@ -69,21 +69,22 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         let reply = row(2, nil, "已提交后台任务。")
         let progress = row(3, "progress-1", "**\(title) · 进度**\n\n正在核对")
         let initial = AgentDirectTimelineItem.timeline([reply, start])
-        XCTAssertEqual(initial.map(\.id), ["message:2", "message:1"])
+        let cardID = try XCTUnwrap(AgentDirectTimelineItem.timeline([start]).first?.id)
+        XCTAssertEqual(initial.map(\.id), ["message:2", cardID])
         let rows = AgentDirectTimelineItem.timeline([progress, reply, start])
-        XCTAssertEqual(rows.map(\.id), ["message:2", "message:3"])
+        XCTAssertEqual(rows.map(\.id), ["message:2", cardID])
         XCTAssertEqual(rows.first, reply)
         guard case let .task(group) = rows.last else { return XCTFail() }
         XCTAssertEqual(group.earlier.map(\.id), ["1"])
         XCTAssertTrue(rows[1].containsMessage("1"))
-        XCTAssertEqual(group.progress.map(\.id), ["3"])
+        XCTAssertEqual(group.history.map(\.id), ["1", "3"])
         for other in [
             row(2, nil, "另一个请求", source: "another"),
             row(2, nil, "另一次运行", run: "another"),
             row(2, nil, "用户的补充", senderKind: .human)
         ] {
             let separated = AgentDirectTimelineItem.timeline([start, other, progress])
-            XCTAssertEqual(separated.map(\.id), ["message:1", "message:2", "message:3"])
+            XCTAssertEqual(separated.map(\.id), [cardID, "message:2"])
         }
     }
 
@@ -142,13 +143,14 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         }
         let command = activity("a", "waiting_tool_result")
         let model = activity("b", "model_running")
-        XCTAssertEqual(spinning([command, model]), ["2", "3"])
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(spinning([command, model]), ["3", "2"])
         XCTAssertEqual(spinning([command, activity("b", "waiting_user")]), ["3"])
         XCTAssertEqual(spinning([activity("a", "succeeded", task: "succeeded"), model]), ["2"])
         XCTAssertEqual(spinning([]), [])
     }
 
-    func testOriginalChatAndFinalReportsAreUntouchedAndSplitProgressAtRetries() throws {
+    func testRetryKeepsEarlierReportsAndDoesNotRewriteOrdinaryMessages() throws {
         let raw = "**\(title) · 进度**\n\n\(stamp) example"
         let final = "完整报告\n\n\(stamp) 原始记录\n" + String(repeating: "完整", count: 800)
         let items = AgentDirectTimelineItem.timeline([
@@ -158,13 +160,44 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
             row(7, "running-v4", "**\(title) · 开始执行**"),
             row(8, "progress-8", "An unrecognized format"),
         ])
-        XCTAssertEqual(items.count, 7)
+        XCTAssertEqual(items.count, 5)
         guard case let .message(chat) = items[0], case .message = items[1],
-              case let .task(result) = items[4], case .task = items[5], case .message = items[6]
+              case let .task(result) = items[2], case .task = items[3], case .message = items[4]
         else { return XCTFail() }
         XCTAssertEqual(chat.content, raw)
-        XCTAssertEqual(result.latest.text, final)
-        XCTAssertEqual(result.progress.count, 1)
+        XCTAssertEqual(result.latest.kind, .running)
+        XCTAssertEqual(result.history.map(\.id), ["3", "5", "6"])
+        XCTAssertEqual(result.history.last?.text, final)
         XCTAssertEqual(Set(items.map(\.id)).count, items.count)
+    }
+
+    func testResultUpdatesOriginalCardAcrossUserAndAgentReplies() throws {
+        let progress = row(1, "progress-1", "**核查 · 进度**\n\n正在核查")
+        let user = row(2, nil, "进展呢", senderKind: .human)
+        let agent = row(3, nil, "还在核查", run: "another")
+        let initial = AgentDirectTimelineItem.timeline([progress, user, agent])
+        let final = row(4, "succeeded-v3", "**核查 · 已完成**\n\n结果可用")
+        let items = AgentDirectTimelineItem.timeline([final, agent, user, progress])
+        XCTAssertEqual(items.map(\.id), initial.map(\.id))
+        XCTAssertEqual(Array(items.dropFirst()), [user, agent])
+        guard case let .task(card) = items.first else { return XCTFail() }
+        XCTAssertEqual(card.latest.text, "结果可用")
+        XCTAssertEqual(card.history.map(\.id), ["1"])
+        XCTAssertTrue(items[0].containsMessage("4"))
+        XCTAssertEqual(items[0].id, AgentDirectTimelineItem.timeline([final]).first?.id)
+        let stale = activity("a", "model_running")
+        XCTAssertFalse(AgentDirectTaskUpdatesView(updates: card, sender: nil, liveTask: stale).isExecuting)
+        XCTAssertTrue(AgentDirectTaskPlacement(items: items, tasks: [stale]).unattached.isEmpty)
+        let ended = activity("a", "succeeded", task: "succeeded")
+        XCTAssertTrue(AgentDirectTaskPlacement(items: initial, tasks: [ended]).unattached.isEmpty)
+    }
+
+    func testMismatchedDispatchesDoNotMerge() {
+        let body = "**核查 · 进度**\n\n检查中"
+        let items = AgentDirectTimelineItem.timeline([
+            row(1, "progress-1", body), row(2, "progress-2", body, source: "other"),
+            row(3, "progress-3", body, run: "other")
+        ])
+        XCTAssertEqual(Set(items.map(\.id)).count, 3)
     }
 }

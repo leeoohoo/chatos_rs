@@ -120,7 +120,11 @@ extension PostgresAgentGroupChatStore {
             let messageID = UUID().uuidString.lowercased()
             let rootMessageID = draft.rootMessageID ?? messageID
             var now = Self.now()
-            if draft.senderKind == .human, draft.selectedProjects != nil {
+            // Direct receipts may follow one another within a millisecond.
+            // Give them the same monotonic order as scoped user messages so
+            // sorting by timestamp/UUID cannot put progress after the result.
+            if draft.selectedProjects != nil,
+               draft.senderKind == .human || draft.causationID?.hasPrefix("agent-direct-graph-") == true {
                 let previous = try scalarInt64("""
                     SELECT COALESCE(MAX(created_at_unix_ms), 0)
                     FROM project_agent_messages WHERE owner_user_id = ? AND room_id = ?

@@ -19,10 +19,11 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
     public let project: ProjectAgentMessageProject?
     public let senderID: String
     public let sourceID: String
+    public let sourceRunID: String
 
     public init?(_ message: ProjectAgentMessage) {
         guard message.senderKind == .agent, message.attachmentItems.isEmpty,
-              let source = message.replyToMessageID, message.sourceRunID != nil,
+              let source = message.replyToMessageID, let sourceRun = message.sourceRunID,
               let key = message.causationID,
               let match = key.wholeMatch(of: /^(agent-direct-graph-[0-9a-f]{64})-(progress-[0-9]+|(?:running|succeeded|failed|cancelled|blocked)-v[0-9]+)$/),
               let status = match.2.split(separator: "-").first,
@@ -55,6 +56,7 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
         project = message.selectedProjects?.first
         senderID = message.senderID
         sourceID = source
+        sourceRunID = sourceRun
     }
 
     // Older clients embedded timestamps for each appended record in a tool batch.

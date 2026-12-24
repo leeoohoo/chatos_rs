@@ -73,7 +73,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         tools.append(get)
         var retry = AgentToolDefinition(
             name: Self.retryTaskName,
-            description: "根据本轮用户补充或继续执行的要求，在原范围内重试受阻或失败的原任务。使用查询返回的任务编号和版本，说明新方法或补充信息。先核对副作用。",
+            description: "收到原任务结果或用户要求继续、补充信息时，可在原授权范围内重试受阻或失败的原任务。使用查询返回的任务编号和版本，说明新方法或补充信息。先核对副作用。",
             schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"integer","minimum":1},"instruction":{"type":"string","minLength":1,"maxLength":4000}},"required":["task_ref","version","instruction"],"additionalProperties":false}"#.utf8),
             effect: .write, providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )

@@ -4,6 +4,48 @@ import Foundation
 import XCTest
 
 extension PostgresAgentGroupChatStoreTests {
+    func testVersionTwoUpgradeAddsResultTriggerWithoutReplayingDeliveries() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
+        let agent = try await store.createAgent(
+            ownerUserID: "alice", draft: .init(name: "Agent", rolePrompt: "Review", modelConfigID: "test")
+        )
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let original = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Check", selectedProjects: []
+        ))
+        let first = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 1)
+        _ = try await store.completeManagerCycleDelivery(
+            ownerUserID: "alice", deliveryID: XCTUnwrap(first?.id), agentID: agent.id,
+            readThroughMessageIDsByRoom: [room.id: original.message.id], nowUnixMs: 2
+        )
+
+        let database = try AgentGroupChatDatabase.open(at: url)
+        try database.run("""
+            ALTER TABLE project_agent_deliveries DROP CONSTRAINT project_agent_deliveries_trigger_kind_check,
+                ADD CONSTRAINT project_agent_deliveries_trigger_kind_check
+                CHECK(trigger_kind IN ('mention','default_agent','agent_mention','heartbeat','todo','todo_status'))
+            """)
+        try database.run("UPDATE desktop_components SET version = 2 WHERE component = 'agent_group_chat'")
+        let insert = """
+            INSERT INTO project_agent_deliveries
+                (owner_user_id, id, room_id, message_id, root_message_id, target_agent_id,
+                 trigger_kind, status, attempt, hop_count, deduplication_key, created_at_unix_ms)
+            SELECT owner_user_id, 'wake', room_id, message_id, root_message_id, target_agent_id,
+                   'direct_task_result', 'pending', 0, 0, 'wake', 3 FROM project_agent_deliveries
+            """
+        XCTAssertThrowsError(try database.run(insert))
+        _ = try AgentGroupChatDatabase.open(at: url)
+        let rows = try database.run("SELECT id, status FROM project_agent_deliveries")
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.text(0), first?.id)
+        XCTAssertEqual(rows.first?.text(1), "completed")
+        try database.run(insert)
+        _ = try AgentGroupChatDatabase.open(at: url)
+        XCTAssertEqual(try database.run("SELECT count(*) FROM project_agent_deliveries").first?.integer(0), 2)
+    }
+
     func testFailedPermissionMigrationPreservesLegacyStoreForRetry() throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -26,7 +68,7 @@ extension PostgresAgentGroupChatStoreTests {
             """).isEmpty)
         try legacy.run(#"UPDATE local_agent_profiles SET default_skill_ids_json = '["local.project.list"]'"#)
         _ = try AgentGroupChatDatabase.open(at: url)
-        XCTAssertEqual(try legacy.run(version).first?.integer(0), 2)
+        XCTAssertEqual(try legacy.run(version).first?.integer(0), 3)
         let row = try XCTUnwrap(legacy.run("SELECT default_skill_ids_json, permission_ids_json FROM local_agent_profiles").first)
         XCTAssertEqual(row.text(0), "[]")
         XCTAssertEqual(row.text(1), #"["local.project.list"]"#)
@@ -90,6 +132,6 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(saved.first?.draft.permissionIDs, [])
         XCTAssertEqual(saved.first?.draft.defaultSkillIDs, ["local.project.list", "agent.staff.hire", "agent.staff.terminate"])
         XCTAssertEqual(saved.first?.draft.rolePrompt, custom)
-        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 2)
+        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 3)
     }
 }

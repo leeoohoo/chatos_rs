@@ -469,6 +469,7 @@ struct AgentManagementView<Chat: View>: View {
         case .heartbeat: "主动巡检"
         case .todo: "Todo 执行"
         case .todoStatus: "Todo 状态"
+        case .directTaskResult: "私聊任务结果"
         case nil: "系统唤醒"
         }
     }
@@ -612,6 +613,7 @@ struct AgentManagementView<Chat: View>: View {
         switch kind {
         case .heartbeat: "heart.circle"
         case .todo, .todoStatus: "checklist"
+        case .directTaskResult: "arrow.turn.up.left"
         case .mention, .defaultAgent, .agentMention: "bubble.left.and.bubble.right"
         case nil: "bolt.horizontal.circle"
         }

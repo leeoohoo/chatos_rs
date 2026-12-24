@@ -35,7 +35,7 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var card: some View {
-        let steps = updates.progress
+        let steps = updates.history
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 if isExecuting {
@@ -90,18 +90,15 @@ struct AgentDirectTaskUpdatesView: View {
                 .help(latest.title)
             if expanded {
                 Divider()
-                if let started = updates.earlier.first, started.kind == .running {
-                    HStack(spacing: 12) {
-                        Text(time(started)).monospacedDigit()
-                        Text(language.localized("开始执行", english: "Started"))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
                 ForEach(steps) { step in
                     HStack(alignment: .top, spacing: 12) {
                         Text(time(step)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        document(step)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if step.kind != .progress {
+                                Text(statusLabel(step)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            }
+                            if !step.text.isEmpty { document(step) }
+                        }
                     }
                 }
             }
@@ -149,13 +146,17 @@ struct AgentDirectTaskUpdatesView: View {
         case "retry_scheduled": return language.localized("准备重试", english: "Retry scheduled")
         default: break
         }
-        switch latest.stateHint {
+        return statusLabel(latest)
+    }
+
+    private func statusLabel(_ notice: DirectTaskNotice) -> String {
+        switch notice.stateHint {
         case .retrying: return language.localized("准备重试", english: "Retry scheduled")
         case .userInput: return language.localized("等你回复", english: "Waiting for you")
         case .review: return language.localized("需要复核", english: "Needs review")
         case nil: break
         }
-        return switch latest.kind {
+        return switch notice.kind {
         case .running: language.localized("已开始", english: "Started")
         case .progress: language.localized("任务进展", english: "Progress")
         case .succeeded: language.localized("已完成", english: "Completed")

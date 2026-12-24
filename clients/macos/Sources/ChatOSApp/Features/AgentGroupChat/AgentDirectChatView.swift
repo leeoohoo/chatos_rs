@@ -153,6 +153,7 @@ struct AgentDirectChatView: View {
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingOlderMessages,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
+            latestMessageID: viewModel.messages.last?.id,
             rowState: .init(
                 profiles: viewModel.agents,
                 attachmentThumbnails: viewModel.attachmentThumbnailsByID,

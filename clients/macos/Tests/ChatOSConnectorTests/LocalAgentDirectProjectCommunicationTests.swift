@@ -214,6 +214,10 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
     }
 
+    func testResultWakeCanAdjustSameTaskWithoutAnotherHumanMessage() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, waitingFor: "unclassified")
+    }
+
     private func exerciseProjectTask(
         overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil
     ) async throws {
@@ -330,7 +334,28 @@ extension LocalAgentDirectProjectCommunicationTests {
             let notices = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
                 .compactMap(DirectTaskNotice.init).filter { $0.kind == .blocked }
             XCTAssertEqual(notices.count, 1)
-            XCTAssertEqual(notices.first?.stateHint, userInput ? .userInput : .review)
+            let wake = try await claimResult(context, store: store)
+            let ref = try XCTUnwrap(notices.first?.graphID)
+            let retry = AgentToolCall(
+                id: "retry", name: LocalAgentDirectProjectTools.retryTaskName,
+                arguments: #"{"task_ref":"\#(ref)","version":3,"instruction":"inspect local output"}"#
+            )
+            if waitingFor == "unclassified" {
+                let resumed = try await taskService.manage(context: wake, call: retry)
+                XCTAssertFalse(resumed.isError, resumed.content)
+                let duplicate = try await taskService.manage(context: wake, call: retry)
+                XCTAssertTrue(duplicate.isError)
+                let current = try await store.directTaskResult(wake)
+                XCTAssertNil(current)
+                let instructions = await host.retries
+                XCTAssertEqual(instructions, ["inspect local output"])
+            } else {
+                XCTAssertEqual(notices.first?.stateHint, userInput ? .userInput : .review)
+                if !userInput {
+                    let unsafe = try await taskService.manage(context: wake, call: retry)
+                    XCTAssertTrue(unsafe.isError)
+                }
+            }
             return
         }
         if recovery {

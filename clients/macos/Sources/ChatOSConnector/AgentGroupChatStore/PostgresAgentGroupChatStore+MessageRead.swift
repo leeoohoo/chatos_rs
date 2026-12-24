@@ -96,6 +96,7 @@ extension PostgresAgentGroupChatStore {
         query search: String? = nil,
         includeUnassigned: Bool = false,
         onlyMessageID: String? = nil,
+        excludingTaskReceipts: Bool = false,
         limit: Int
     ) throws -> [LocalAgentHistoryEntry] {
         // Only an explicitly addressed team may contribute its own project to an unlinked
@@ -152,6 +153,7 @@ extension PostgresAgentGroupChatStore {
                   AND msg.voice_call_id IS NULL
                   AND (?6::text IS NULL OR strpos(lower(msg.content), lower(?6)) > 0)
                   AND (?7::text IS NULL OR msg.id = ?7)
+                  \(excludingTaskReceipts ? "AND NOT (msg.sender_kind = 'agent' AND COALESCE(msg.causation_id, '') LIKE 'agent-direct-graph-%')" : "")
                   AND NOT (msg.sender_kind = 'system' AND COALESCE(msg.causation_id, '') IN ('heartbeat', 'todo', 'todo_status'))
             )
             SELECT owner_user_id, id, room_id, sender_kind, sender_id, content, reply_to_message_id,

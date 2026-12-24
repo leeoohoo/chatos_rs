@@ -154,6 +154,7 @@ extension LocalAgentChatToolProvider {
         let trigger: MessageResponse
         let recentHistory: [MessageResponse]
         let recentTasks: [DirectTaskInboxItem]?
+        let taskResult: DirectTaskInboxItem?
         let quotedMessage: MessageResponse?
         let voiceContext: String?
 
@@ -161,6 +162,7 @@ extension LocalAgentChatToolProvider {
             case trigger
             case recentHistory = "recent_history"
             case recentTasks = "recent_tasks"
+            case taskResult = "task_result"
             case quotedMessage = "quoted_message"
             case voiceContext = "voice_context"
         }

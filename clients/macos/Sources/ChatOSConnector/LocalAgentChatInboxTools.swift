@@ -311,6 +311,9 @@ extension LocalAgentChatToolProvider {
                       let authority = await references.messageAuthority(reference: reference) else { continue }
                 boundaries[authority.roomID] = authority.messageID
             }
+            if context.selectedProjects != nil, inbox.wakeContext != nil {
+                boundaries[context.roomID] = context.triggerMessageID
+            }
             await managerInboxSession.record(boundaries: boundaries)
         }
     }
@@ -323,8 +326,14 @@ extension LocalAgentChatToolProvider {
             ownerUserID: context.ownerUserID, roomID: context.roomID, messageID: context.triggerMessageID
         )
         let conversations: [LocalAgentUnreadConversation]
+        let isResultWake: Bool
         if context.selectedProjects != nil {
-            if receipt.didRead {
+            isResultWake = try await store.delivery(
+                ownerUserID: context.ownerUserID, deliveryID: context.deliveryID
+            )?.triggerKind == .directTaskResult
+            // A result refers to a previous request. Do not report the
+            // original message as new unread mail a second time.
+            if receipt.didRead || isResultWake {
                 conversations = []
             } else {
                 guard let room = try await store.room(ownerUserID: context.ownerUserID, roomID: context.roomID),
@@ -334,6 +343,7 @@ extension LocalAgentChatToolProvider {
                 conversations = [.init(room: room, messages: [trigger])]
             }
         } else {
+            isResultWake = false
             conversations = try await store.listInboxMessagesAfter(
                 ownerUserID: context.ownerUserID,
                 agentID: context.agentID,
@@ -347,7 +357,7 @@ extension LocalAgentChatToolProvider {
         )
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
         let wakeContext = if context.lane == .manager, let trigger {
-            try await inboxWakeContext(trigger: trigger, profiles: profilesByID)
+            try await inboxWakeContext(trigger: trigger, profiles: profilesByID, isResultWake: isResultWake)
         } else {
             nil as InboxWakeContext?
         }
@@ -394,7 +404,11 @@ extension LocalAgentChatToolProvider {
                     ? await references.conversationReference(roomID: conversation.room.id) : nil
             ))
         }
-        await managerInboxSession.record(conversations: conversations)
+        if isResultWake {
+            await managerInboxSession.record(boundaries: [context.roomID: context.triggerMessageID])
+        } else {
+            await managerInboxSession.record(conversations: conversations)
+        }
         let hasMore: Bool?
         if progressiveCommunication, context.selectedProjects == nil,
            let durableStore = store as? PostgresAgentGroupChatStore {
@@ -417,7 +431,7 @@ extension LocalAgentChatToolProvider {
 
     private func inboxWakeContext(
         trigger: ProjectAgentMessage,
-        profiles: [String: LocalAgentProfile]
+        profiles: [String: LocalAgentProfile], isResultWake: Bool
     ) async throws -> InboxWakeContext? {
         guard let store = store as? PostgresAgentGroupChatStore,
               try await store.canReadAgentHistory(context: context, roomID: trigger.roomID) else { return nil }
@@ -426,7 +440,15 @@ extension LocalAgentChatToolProvider {
         // Explicit replies may quote a message. Automatic history must not
         // reintroduce raw evidence excluded by the device Memory projection.
         let deviceHistory = await managerInboxSession.usesDeviceHistory
-        let history = if deviceHistory {
+        let taskResult = isResultWake ? try await store.directTaskResult(context) : nil
+        let history = if taskResult != nil {
+            // A result can arrive long after the original request. Read scoped
+            // conversation only, without acknowledging any newer user deliveries.
+            try await store.agentHistory(
+                context: context, roomID: trigger.roomID, includeUnassigned: includeUnassigned,
+                excludingTaskReceipts: true, limit: 8
+            ).filter { $0.message.id != trigger.id && !VoicePrivacy.sensitive($0.message.content) }
+        } else if deviceHistory {
             [] as [LocalAgentHistoryEntry]
         } else {
             try await store.agentHistory(
@@ -462,7 +484,8 @@ extension LocalAgentChatToolProvider {
         return .init(
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent.reversed(),
-            recentTasks: deviceHistory ? try await store.directTaskInbox(context) : nil,
+            recentTasks: deviceHistory || taskResult != nil ? try await store.directTaskInbox(context) : nil,
+            taskResult: taskResult,
             quotedMessage: quote,
             voiceContext: try await store.voiceReference(context: context, trigger: trigger)
         )

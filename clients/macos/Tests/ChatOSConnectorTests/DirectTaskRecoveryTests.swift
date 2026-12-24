@@ -51,8 +51,14 @@ extension LocalAgentDirectProjectCommunicationTests {
         let question = try await store.listMessages(ownerUserID: owner, roomID: context.roomID).compactMap(DirectTaskNotice.init)
         XCTAssertEqual(question.last?.stateHint, .userInput)
         XCTAssertTrue(question.last?.text.contains("Which account?") == true)
+        // The earlier block is superseded. The only queued result is v8,
+        // and reading it must not consume the later user response.
         let projects = try XCTUnwrap(context.selectedProjects)
-        var current = context
+        var current = try await claimResult(context, store: store)
+        let result = try await store.directTaskResult(current)
+        XCTAssertEqual(result?.detail, "Which account?")
+        let pending = try await store.hasPendingDeliveries(ownerUserID: owner)
+        XCTAssertFalse(pending)
         func nextMessage(_ selected: [ProjectAgentMessageProject]) async throws -> LocalAgentChatRunContext {
             _ = try await store.completeManagerCycleDelivery(
                 ownerUserID: owner, deliveryID: current.deliveryID, agentID: current.agentID,
@@ -105,5 +111,32 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(total, second + ["use test account"])
         let graphs = await host.creates
         XCTAssertEqual(graphs, 1)
+    }
+
+    func claimResult(
+        _ context: LocalAgentChatRunContext, store: PostgresAgentGroupChatStore
+    ) async throws -> LocalAgentChatRunContext {
+        _ = try await store.completeManagerCycleDelivery(
+            ownerUserID: context.ownerUserID, deliveryID: context.deliveryID, agentID: context.agentID,
+            readThroughMessageIDsByRoom: [context.roomID: context.triggerMessageID], nowUnixMs: 150
+        )
+        let claimed = try await store.claimNextDelivery(
+            ownerUserID: context.ownerUserID, agentID: context.agentID, nowUnixMs: 160
+        )
+        let delivery = try XCTUnwrap(claimed)
+        XCTAssertEqual(delivery.triggerKind, .directTaskResult)
+        XCTAssertEqual(delivery.messageID, context.triggerMessageID)
+        let id = UUID()
+        let fresh = try LocalAgentChatRunContext(
+            ownerUserID: context.ownerUserID, projectID: context.projectID, roomID: context.roomID, agentID: context.agentID,
+            deliveryID: delivery.id, triggerMessageID: delivery.messageID, rootMessageID: delivery.rootMessageID,
+            runID: id.uuidString.lowercased(), hopCount: delivery.hopCount, selectedProjects: context.selectedProjects
+        )
+        var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: fresh), messages: [])
+        checkpoint.id = id
+        checkpoint.toolVisibility = AgentToolVisibility(names: LocalAgentCommunicationToolDisclosure.coreNames)
+        try await store.saveRun(.init(id: id, context: fresh, modelConfigID: "model", policy: .init(),
+                                      checkpoint: checkpoint, createdAtUnixMs: 160, updatedAtUnixMs: 160))
+        return fresh
     }
 }

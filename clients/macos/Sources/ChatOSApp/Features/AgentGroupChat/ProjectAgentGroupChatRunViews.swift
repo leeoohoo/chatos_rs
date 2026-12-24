@@ -475,6 +475,7 @@ extension ProjectAgentDeliveryTriggerKind {
         case .heartbeat: "主动巡检"
         case .todo: "Todo 执行"
         case .todoStatus: "Todo 状态变化"
+        case .directTaskResult: "私聊任务结果"
         }
     }
 }

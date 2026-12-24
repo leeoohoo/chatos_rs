@@ -419,7 +419,7 @@ CREATE TABLE "project_agent_deliveries" (
     message_id TEXT NOT NULL,
     root_message_id TEXT NOT NULL,
     target_agent_id TEXT NOT NULL,
-    trigger_kind TEXT NOT NULL CHECK(trigger_kind IN ('mention', 'default_agent', 'agent_mention', 'heartbeat', 'todo', 'todo_status')),
+    trigger_kind TEXT NOT NULL CHECK(trigger_kind IN ('mention', 'default_agent', 'agent_mention', 'heartbeat', 'todo', 'todo_status', 'direct_task_result')),
     status TEXT NOT NULL CHECK(status IN (
         'pending', 'running', 'completed', 'failed', 'cancelled'
     )),
