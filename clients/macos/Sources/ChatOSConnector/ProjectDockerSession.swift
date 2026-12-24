@@ -101,12 +101,12 @@ final class ProjectDockerSession: Sendable {
         let tokens = line.split(separator: " ")
         guard tokens.count == 3 else { return }
         let method = String(tokens[0])
-        if method == "POST", tokens[1] == "/chatos/compose", let compose,
+        if method == "POST", tokens[1] == "/chatos/project-cli", let compose,
            let split = request.range(of: end) {
             let headers = String(decoding: request[..<split.lowerBound], as: UTF8.self).lowercased()
             let lengths = headers.components(separatedBy: "\r\n").filter { $0.hasPrefix("content-length:") }
             guard lengths.count == 1, let size = Int(lengths[0].dropFirst(15).trimmingCharacters(in: .whitespaces)),
-                  (1...1_048_576).contains(size) else { return }
+                  (1...4_194_304).contains(size) else { return }
             var body = Data(request[split.upperBound...])
             while body.count < size {
                 guard ContinuousClock.now < deadline else { return }
@@ -116,15 +116,17 @@ final class ProjectDockerSession: Sendable {
                 body.append(contentsOf: buffer.prefix(count))
             }
             guard body.count == size else { return }
-            let result: Data
+            let reply: ProjectCompose.CommandResult
             do {
-                let (status, log) = try compose.execute(body, socket: fd, api: api)
-                result = Data("\(status)\n".utf8) + log
+                reply = try compose.execute(body, socket: fd, api: api)
             } catch let error as ProjectCompose.Rejected {
-                result = Data("2\n\(error.message)".utf8)
+                reply = .failure(error.message)
             } catch ProjectDockerAPI.Failure.rejected(let reason) {
-                result = Data("2\n".utf8) + Data(reason.utf8)
-            } catch { result = Data("2\nProject Compose could not run the local configuration.".utf8) }
+                reply = .failure(reason)
+            } catch ProjectDockerAPI.Failure.denied {
+                reply = .failure("Docker operation outside the selected project.")
+            } catch { reply = .failure("Cannot run the project Docker command. Check the local engine and configuration.") }
+            let result = reply.data
             _ = send(Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: \(result.count)\r\n\r\n".utf8) + result, to: fd)
             return
         }

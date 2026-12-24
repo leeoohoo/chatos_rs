@@ -81,9 +81,9 @@ actor NativeMCPTerminalStore {
                 for (index, root) in composeReadRoots.enumerated() {
                     environment["CHATOS_COMPOSE_READ_ROOT_\(index + 1)"] = root
                 }
-                if let docker, let compose = docker.composePath {
+                if let docker {
                     try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
-                                               compose: compose, socket: docker.socketPath)
+                                               compose: docker.composePath, socket: docker.socketPath)
                     environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
                 }
             }

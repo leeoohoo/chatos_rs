@@ -73,7 +73,7 @@ struct ProjectDockerAPI: Sendable {
             if parts.first?.wholeMatch(of: /^v[0-9]+\.[0-9]+$/) != nil { parts.removeFirst() }
             if method == "POST" { return try lifecycle(parts, query: url.queryItems ?? []) }
             guard method == "GET" || method == "HEAD" else {
-                throw Failure.rejected("Unsupported Docker operation. Only project container start, stop and restart are available.")
+                throw Failure.rejected("Use the project docker CLI for supported service operations.")
             }
             if let response = try diagnostics(parts, query: url.queryItems ?? []) { return response }
             if parts == ["_ping"] || parts == ["version"] {
@@ -92,7 +92,6 @@ struct ProjectDockerAPI: Sendable {
             guard parts.count == 3, parts[0] == "containers", ["json", "top", "archive", "logs"].contains(parts[2])
             else { throw Failure.rejected("Unsupported Docker API operation in this project terminal.") }
             let (id, info, labels) = try resolveContainer(parts[1])
-            let config = info["Config"] as? Object ?? [:]
             let inProject = belongsToProject(labels)
             let mounts = inProject ? (info["Mounts"] as? [Object] ?? []) : []
             let visible = mounts.compactMap(projectMount)
@@ -107,13 +106,7 @@ struct ProjectDockerAPI: Sendable {
                 guard inProject else { throw Failure.denied }
                 return try top(id: id, mounts: visible)
             default:
-                var result = info.filter { ["Id", "Name", "Image", "Created", "RestartCount", "Platform"].contains($0.key) }
-                result["Config"] = ["Labels": Self.serviceLabels(labels), "Image": config["Image"] as? String ?? "", "Tty": config["Tty"] as? Bool ?? false] as Object
-                result["State"] = (info["State"] as? Object)?.filter {
-                    ["Status", "Running", "Paused", "Restarting", "ExitCode", "StartedAt", "FinishedAt"].contains($0.key)
-                }
-                result["Mounts"] = visible
-                return try json(result)
+                return try inspectService((id, info, labels), mounts: visible)
             }
         } catch Failure.rejected(let reason) {
             return Self.error(reason)
@@ -161,7 +154,7 @@ struct ProjectDockerAPI: Sendable {
     private static let labelNames = ["com.docker.compose.project", "com.docker.compose.service",
                                      "com.docker.compose.container-number", "com.docker.compose.oneoff"]
 
-    private static func serviceLabels(_ labels: [String: String]) -> [String: String] {
+    static func serviceLabels(_ labels: [String: String]) -> [String: String] {
         labels.filter { labelNames.contains($0.key) }
     }
 
@@ -172,7 +165,9 @@ struct ProjectDockerAPI: Sendable {
         // "-" for this case, including for projects created by earlier versions.
         if files == "-" {
             guard directory == root, let name = labels["com.docker.compose.project"],
-                  let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/) else { return false }
+                  !name.isEmpty else { return false }
+            if labels["com.chatos.compose-owner"] == ProjectCompose.managedName(root: root, name: name) { return true }
+            guard let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/) else { return false }
             return name == ProjectCompose.managedName(root: root, name: String(match.1)) ||
                 (match.1.count == 32 && labels["com.chatos.project-root"] == ProjectCompose.rootKey(root))
         }

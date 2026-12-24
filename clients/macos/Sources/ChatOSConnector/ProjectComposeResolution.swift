@@ -2,15 +2,16 @@ import Foundation
 
 extension ProjectCompose {
     /// Resolve an existing Compose name only when the engine identifies every
-    /// member as local to this project. New stacks retain the stable private name.
-    func resolve(_ data: Data, operation: String, api: ProjectDockerAPI) throws -> (String, Data) {
+    /// member as local to this project. Explicit names are kept when unambiguous.
+    func resolve(_ data: Data, operation: String, api: ProjectDockerAPI, explicitName: Bool = false) throws -> (String, Data) {
         guard let model = try JSONSerialization.jsonObject(with: data) as? Object,
               let name = model["name"] as? String, name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]{0,62}$/) != nil,
               let services = model["services"] as? [String: Object], !services.isEmpty,
               services.keys.allSatisfy({ $0.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil })
         else { throw Rejected("Invalid Compose project or service name.") }
         let managed = Self.managedName(root: root, name: name)
-        let modifying = ["start","stop","restart"].contains(operation)
+        let deploy = ["build","create","up","run"].contains(operation)
+        let modifying = deploy || ["start","stop","restart"].contains(operation)
         let rows = try api.inventory()
         var groups: [String: [String]] = [:]
         var outside = Set<String>()
@@ -24,18 +25,18 @@ extension ProjectCompose {
         guard !outside.contains(managed), groups.keys.allSatisfy({ !outside.contains($0) }) else {
             throw Rejected("Compose project name also belongs to containers outside this project.")
         }
-        if operation == "build" || operation == "up" {
-            // Never silently create a second stack instead of resuming a native one.
-            if operation == "up", groups[name] != nil, groups[managed] == nil {
-                throw Rejected("This project already has a native Compose stack. Use docker compose start for its existing services.")
-            }
-            return try checked(data)
-        }
         guard groups.count <= 1 else {
             throw Rejected("Multiple matching Compose stacks. Select a container by ID with docker ps -a.")
         }
-        let project = groups.keys.first ?? managed
+        let project = groups.keys.first ?? (explicitName ? name : managed)
+        guard !outside.contains(project) else { throw Rejected("That Compose name belongs to another project.") }
         if modifying {
+            guard writable && api.writable else { throw Rejected("This task needs project_write to change services.") }
+            if deploy {
+                for id in groups[project] ?? [] { try api.authorizeLifecycle(api.inspectContainer(id)) }
+                return try checked(data, target: project, api: api, rows: rows, existing: groups[project] != nil,
+                                   staging: operation == "create")
+            }
             guard let members = groups[project], !members.isEmpty else {
                 throw Rejected("No existing services for this project. Check docker ps -a before creating a stack.")
             }

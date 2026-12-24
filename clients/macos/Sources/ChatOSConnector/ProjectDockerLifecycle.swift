@@ -45,12 +45,23 @@ extension ProjectDockerAPI {
                   return value != "host" && !value.hasPrefix("container:")
               }),
               (host["Devices"] as? [Object] ?? []).isEmpty, (host["CapAdd"] as? [String] ?? []).isEmpty,
+              (host["VolumesFrom"] as? [String] ?? []).isEmpty,
+              (host["SecurityOpt"] as? [String] ?? []).allSatisfy({ ["no-new-privileges","no-new-privileges:true"].contains($0) }),
               let mounts = container.info["Mounts"] as? [Object] else {
             throw Failure.rejected("Unsupported privileged or shared host configuration for a project container.")
         }
         for mount in mounts {
             switch mount["Type"] as? String {
-            case "volume", "tmpfs": continue
+            case "tmpfs": continue
+            case "volume":
+                guard let name = mount["Name"] as? String,
+                      let item = try volumes().first(where: { $0["Name"] as? String == name }),
+                      Self.safeVolume(item),
+                      (item["Labels"] as? [String: String])?["com.docker.compose.project"].map({
+                          $0 == container.labels["com.docker.compose.project"]
+                      }) ?? true else {
+                    throw Failure.rejected("Host-backed and custom-driver volumes are outside project container control.")
+                }
             case "bind":
                 guard var path = mount["Source"] as? String else { throw Failure.denied }
                 if path.hasPrefix("/host_mnt/") { path.removeFirst("/host_mnt".count) }

@@ -37,35 +37,55 @@ struct ProjectCompose: Sendable {
         "chatos-" + rootKey(root + "\n" + name) + "-" + name.prefix(32)
     }
 
-    func checked(_ data: Data) throws -> (String, Data) {
+    func checked(_ data: Data, target: String? = nil, api: ProjectDockerAPI? = nil,
+                 rows: [Object] = [], existing: Bool = false, staging: Bool = false) throws -> (String, Data) {
         guard let model = try JSONSerialization.jsonObject(with: data) as? Object,
               let name = model["name"] as? String, name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]{0,62}$/) != nil,
               let services = model["services"] as? [String: Object], (1...32).contains(services.count),
               Set(model.keys).isSubset(of: ["name","networks","services","volumes"]) else {
             throw Rejected("Use a local Compose project with services and project-owned networks/volumes.")
         }
-        let project = Self.managedName(root: root, name: name)
+        let project = target ?? Self.managedName(root: root, name: name)
+        let marker = ["com.chatos.project-root": Self.rootKey(root)]
         var output: Object = ["name": project]
         var safe: [String: Object] = [:]
         for kind in ["networks","volumes"] {
             guard let items = model[kind] as? [String: Object] else { continue }
             var definitions: [String: Object] = [:]
             for (id, item) in items {
-                guard id.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil,
-                      Set(item.keys).isSubset(of: ["name", "ipam", "internal"]),
+                guard id.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil else {
+                    throw Rejected("Invalid Compose resource identifier.")
+                }
+                if kind == "networks", item["external"] as? Bool == true {
+                    guard api != nil, Set(item.keys).isSubset(of: ["name","external","ipam"]),
+                          (item["ipam"] as? Object ?? [:]).isEmpty,
+                          let external = item["name"] as? String,
+                          external.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil else {
+                        throw Rejected("Use a selected project's existing local bridge by name.")
+                    }
+                    definitions[id] = ["external": true, "name": external]
+                    continue
+                }
+                let driver = kind == "networks" ? "bridge" : "local"
+                guard Set(item.keys).isSubset(of: ["name", "ipam", "internal", "driver"]),
+                      (item["driver"] as? String ?? driver) == driver,
                       (item["name"] as? String ?? name + "_" + id) == name + "_" + id,
                       (item["ipam"] as? Object ?? [:]).isEmpty else {
-                    throw Rejected("External resources and custom drivers are unavailable in project Compose.")
+                    throw Rejected("Use project-owned volumes and bridges, or an existing bridge of a selected project.")
                 }
-                definitions[id] = item["internal"] as? Bool == true ? ["internal": true] : [:]
+                definitions[id] = ["labels": marker]
+                if item["internal"] as? Bool == true { definitions[id]?["internal"] = true }
             }
             output[kind] = definitions
         }
+        try api?.checkResources(&output, project: project, existing: existing, rows: rows)
         let allowed: Set<String> = ["build","image","command","entrypoint","environment","expose","ports",
             "networks","volumes","working_dir","user","read_only","tmpfs","cap_drop","security_opt","healthcheck",
             "depends_on","restart","init","stop_grace_period","platform","mem_limit","cpus","pids_limit","shm_size",
             "hostname","extra_hosts","network_mode","pull_policy","logging"]
         for (id, var service) in services {
+            // The in-scope CLI has already selected active profiles.
+            service.removeValue(forKey: "profiles")
             let unsupported = Set(service.keys).subtracting(allowed)
             guard id.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil, unsupported.isEmpty else {
                 throw Rejected("Unsupported project Compose fields: " + unsupported.sorted().joined(separator: ", "))
@@ -90,7 +110,12 @@ struct ProjectCompose: Sendable {
                     throw Rejected("Use a supported Compose image pull policy.")
                 }
             }
-            if name.count > 32 { service["labels"] = ["com.chatos.project-root": Self.rootKey(root)] }
+            var labels = marker
+            labels["com.chatos.compose-owner"] = Self.managedName(root: root, name: project)
+            if staging, service["read_only"] as? Bool == true, service["volumes"] == nil {
+                labels["com.chatos.disposable"] = "true"
+            }
+            service["labels"] = labels
             if let build = service["build"] as? Object {
                 guard Set(build.keys).isSubset(of: ["context","dockerfile","args","target","network","no_cache","pull"]),
                       let context = build["context"] as? String, local(context, under: root),
@@ -101,8 +126,13 @@ struct ProjectCompose: Sendable {
                       local(context + "/" + file + ".dockerignore", under: context) else {
                     throw Rejected("Use a local build context and a Dockerfile inside it, with default or no build network.")
                 }
-                // Do not let an untrusted build replace an unrelated image tag.
-                service.removeValue(forKey: "image")
+                var ownedBuild = build
+                ownedBuild["labels"] = marker
+                service["build"] = ownedBuild
+                if let api {
+                    let tag = service["image"] as? String ?? project + "-" + id + ":latest"
+                    try api.checkBuildTag(tag, project: project, service: id, existing: existing)
+                } else { service.removeValue(forKey: "image") }
             } else if service["build"] != nil || service["image"] as? String == nil {
                 throw Rejected("Use an image or a project-local build.")
             }

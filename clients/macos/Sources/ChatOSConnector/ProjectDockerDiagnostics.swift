@@ -25,6 +25,10 @@ extension ProjectDockerAPI {
     }
 
     func diagnostics(_ parts: [String], query: [URLQueryItem]) throws -> Response? {
+        if parts == ["info"] {
+            return try json(object("/info").filter { ["OSType","Architecture","ServerVersion"].contains($0.key) })
+        }
+        if parts.count == 2, parts.first == "networks" { return try inspectNetwork(parts[1]) }
         if parts == ["images", "json"] || (parts.first == "images" && parts.count > 2 && parts.last == "json") {
             let list = parts.count == 2
             let args = list ? try filters(query, allowed: ["reference","dangling"]) : []
@@ -50,7 +54,10 @@ extension ProjectDockerAPI {
         }
         if parts == ["volumes"] || parts == ["networks"] {
             let volumes = parts == ["volumes"]
-            let rows = try inventory().filter { belongsToProject($0["Labels"] as? [String: String] ?? [:]) }
+            let rows = try inventory().filter { row in
+                let labels = row["Labels"] as? [String: String] ?? [:]
+                return volumes ? belongsToProject(labels) : selectedOwner(labels)
+            }
             let names = Set(rows.flatMap { row -> [String] in
                 if volumes { return (row["Mounts"] as? [Object] ?? []).compactMap { $0["Name"] as? String } }
                 let network = row["NetworkSettings"] as? Object
