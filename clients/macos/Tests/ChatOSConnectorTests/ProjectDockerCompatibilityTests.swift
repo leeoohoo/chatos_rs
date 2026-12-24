@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+@testable import ChatOSConnector
+
+struct ProjectDockerCompatibilityTests {
+    typealias Object = ProjectDockerAPI.Object
+    private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().resolvingSymlinksInPath()
+    private var compose: ProjectCompose {
+        ProjectCompose(root: root.path, peers: [], cli: "", engine: "", writable: true)
+    }
+
+    @Test
+    func deploymentSelectsOnlyRequestedServicesResourcesAndDependencies() throws {
+        let api = ProjectDockerAPI(project: root, writable: true) { path in
+            switch path {
+            case "/volumes": return Data(#"{"Volumes":[]}"#.utf8)
+            case "/networks", "/containers/json?all=1": return Data("[]".utf8)
+            default: throw ProjectDockerAPI.Failure.denied
+            }
+        }
+        let model = Data(#"""
+        {"name":"demo","services":{
+          "app":{"image":"app","depends_on":{"cache":{}},"networks":{"front":null}},
+          "cache":{"image":"cache","depends_on":{"db":{}}},
+          "db":{"image":"db","volumes":[{"type":"volume","source":"data","target":"/data"}]},
+          "other":{"image":"other","privileged":true,"post_start":[{"command":"unrelated"}]}
+        },"networks":{"front":{},"default":{},"unused":{"driver":"host"}},
+          "volumes":{"data":{},"unused":{"driver":"other"}}}
+        """#.utf8)
+        func resolve(_ argv: [String]) throws -> Object {
+            let result = try compose.resolve(model, args: compose.command(argv), api: api)
+            return try #require(JSONSerialization.jsonObject(with: result.config) as? Object)
+        }
+        func keys(_ model: Object, _ field: String) -> [String] {
+            (model[field] as? Object ?? [:]).keys.sorted()
+        }
+        let full = try resolve(["up","app"])
+        #expect(keys(full, "services") == ["app","cache","db"])
+        #expect(keys(full, "networks") == ["default","front"])
+        #expect(keys(full, "volumes") == ["data"])
+        for argv in [["up","--no-deps","app"], ["run","--no-deps","app","other","--privileged"]] {
+            let scoped = try resolve(argv)
+            #expect(keys(scoped, "services") == ["app"])
+            #expect(keys(scoped, "networks") == ["front"])
+            #expect(scoped["volumes"] == nil)
+            #expect((scoped["services"] as? [String: Object])?["app"]?["depends_on"] == nil)
+        }
+        #expect(throws: ProjectCompose.Rejected.self) { try resolve(["up"]) }
+        #expect(throws: ProjectCompose.Rejected.self) { try resolve(["up","--no-deps","other"]) }
+        #expect(throws: ProjectCompose.Rejected.self) { try resolve(["up","unknown"]) }
+    }
+
+    @Test
+    func readOnlyQueriesAndOneOffContainersRejectHostOptions() throws {
+        let readOnly = ProjectCompose(root: root.path, peers: [], cli: "", engine: "", writable: false)
+        let api = ProjectDockerAPI(project: root, writable: true) { path in
+            #expect(path == "/networks")
+            return Data("[]".utf8)
+        }
+        #expect(try readOnly.command(["port","api","80","--protocol","tcp"]) == ["port","--protocol=tcp","api","80"])
+        for args in [["port","svc","-1"],["port","svc","80","--host=x"],["port","--index=0","svc","80"]] {
+            #expect(throws: ProjectCompose.Rejected.self) { try readOnly.command(args) }
+        }
+        #expect(throws: ProjectCompose.Rejected.self) { try readOnly.containerRunArguments(["image"], api: api) }
+        for args in [["-v","/tmp:/tmp"], ["--mount","type=bind"], ["--privileged"], ["--env-file","file"],
+                     ["--network=host"], ["--network","container:id"], ["--network","foreign"],
+                     ["--security-opt=seccomp=unconfined"], ["--cap-add=SYS_ADMIN"], ["--pid=host"], ["-p","80:80"]] {
+            #expect(throws: ProjectCompose.Rejected.self) { try compose.containerRunArguments(args + ["image"], api: api) }
+        }
+        let argv = try compose.containerRunArguments(["--rm","-i","--network=none","image","--privileged"], api: api)
+        #expect(Array(argv.suffix(3)) == ["--","image","--privileged"])
+    }
+
+    @Test
+    func rollbackRequiresAnEmptyOwnedInternalBridgeByFullID() throws {
+        let id = String(repeating: "a", count: 64)
+        func engine(owner: String, internalOnly: Bool = true, empty: Bool = true) throws -> ProjectDockerAPI {
+            let labels = ["com.docker.compose.project": "demo", "com.docker.compose.network": "front",
+                          "com.chatos.project-root": ProjectCompose.rootKey(owner)]
+            let network: Object = ["Id": id, "Name": "demo_front", "Scope": "local", "Driver": "bridge",
+                                   "Internal": internalOnly, "Labels": labels, "Containers": empty ? [:] : ["other": [:]]]
+            let response = try JSONSerialization.data(withJSONObject: network)
+            return ProjectDockerAPI(project: root, writable: true) { path in
+                if path == "/containers/json?all=1" { return Data("[]".utf8) }
+                #expect(path == "/networks/" + id)
+                return response
+            }
+        }
+        let good = try engine(owner: root.path)
+        #expect(try compose.removeNetworkArguments([id], api: good) == ["network","rm",id])
+        #expect(throws: ProjectCompose.Rejected.self) {
+            try compose.removeNetworkArguments([String(id.prefix(12))], api: good)
+        }
+        for other in [try engine(owner: root.path + "-other"), try engine(owner: root.path, internalOnly: false),
+                      try engine(owner: root.path, empty: false)] {
+            #expect(throws: ProjectCompose.Rejected.self) { try compose.removeNetworkArguments([id], api: other) }
+        }
+    }
+
+    @Test
+    func inspectionScopesFlagsWorkingDirectoryAndLaunchArguments() throws {
+        let working = root.appendingPathComponent("nested").path
+        let labels = ["com.docker.compose.project": "demo", "com.docker.compose.service": "app",
+                      "com.docker.compose.project.working_dir": working, "com.docker.compose.project.config_files": "-",
+                      "com.chatos.project-root": ProjectCompose.rootKey(root.path),
+                      "com.chatos.compose-owner": ProjectCompose.managedName(root: root.path, name: "demo")]
+        let entry = ["java","-Xmx128m","-cp","/lib:/app/*:/app","org.example.Main"]
+        func config(_ writable: Bool, _ args: [String], _ directory: URL) throws -> Object {
+            let api = ProjectDockerAPI(project: directory, writable: writable) { _ in throw ProjectDockerAPI.Failure.denied }
+            let container: Object = ["Config": ["Entrypoint": args, "Env": ["LOCAL_ENABLED=1","OTHER=false",
+                "PASSWORD=1","SECRET=0","MY_TOKEN=true","PRIVATE_KEY=0","URL=private","CONNECTION=hidden"]]]
+            let response = try api.inspectService(("id",container,labels), mounts: [])
+            let json = try #require(JSONSerialization.jsonObject(with: response.body) as? Object)
+            return try #require(json["Config"] as? Object)
+        }
+        let visible = try config(true, entry, root)
+        #expect(visible["Env"] as? [String] == ["LOCAL_ENABLED=1","OTHER=false"])
+        #expect(visible["Entrypoint"] as? [String] == entry)
+        #expect((visible["Labels"] as? [String: String])?["com.docker.compose.project.working_dir"] == working)
+        for args in [["sh","-c","echo hidden"], ["app","--password","hidden"], entry + ["hidden"]] {
+            #expect(try config(true, args, root)["Entrypoint"] == nil)
+        }
+        for hidden in [try config(false, entry, root), try config(true, entry, root.appendingPathComponent("other"))] {
+            #expect(hidden["Env"] == nil)
+            #expect(hidden["Entrypoint"] == nil)
+            #expect((hidden["Labels"] as? [String: String])?["com.docker.compose.project.working_dir"] == nil)
+        }
+    }
+}

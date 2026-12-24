@@ -164,10 +164,12 @@ struct ProjectDockerAPI: Sendable {
         // ProjectCompose supplies the validated model via stdin. Docker records
         // "-" for this case, including for projects created by earlier versions.
         if files == "-" {
-            guard directory == root, let name = labels["com.docker.compose.project"],
+            guard let name = labels["com.docker.compose.project"],
                   !name.isEmpty else { return false }
-            if labels["com.chatos.compose-owner"] == ProjectCompose.managedName(root: root, name: name) { return true }
-            guard let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/) else { return false }
+            if labels["com.chatos.compose-owner"] == ProjectCompose.managedName(root: root, name: name),
+               labels["com.chatos.project-root"] == ProjectCompose.rootKey(root) { return true }
+            guard directory == root,
+                  let match = name.wholeMatch(of: /^chatos-[0-9a-f]{16}-([a-z0-9][a-z0-9_-]{0,31})$/) else { return false }
             return name == ProjectCompose.managedName(root: root, name: String(match.1)) ||
                 (match.1.count == 32 && labels["com.chatos.project-root"] == ProjectCompose.rootKey(root))
         }
@@ -200,6 +202,6 @@ struct ProjectDockerAPI: Sendable {
     }
 
     func json(_ value: Any) throws -> Response {
-        .init(body: try JSONSerialization.data(withJSONObject: value))
+        .init(body: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]))
     }
 }

@@ -70,7 +70,8 @@ final class ProjectDockerSession: Sendable {
 
     func configure(_ environment: inout [String: String]) {
         for key in environment.keys where key.hasPrefix("DOCKER_") { environment[key] = nil }
-        environment["DOCKER_HOST"] = "unix://" + socketPath
+        // Only the wrapper needs the private socket. Keep the default
+        // context free of remote overrides for project preflight checks.
         environment["DOCKER_CONFIG"] = (environment["HOME"] ?? "") + "/.docker"
         environment["PATH"] = (cli as NSString).deletingLastPathComponent + ":" + (environment["PATH"] ?? "")
     }

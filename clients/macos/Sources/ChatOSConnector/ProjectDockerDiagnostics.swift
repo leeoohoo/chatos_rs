@@ -67,7 +67,9 @@ extension ProjectDockerAPI {
             let records: [Object]
             if volumes { records = try object(path)["Volumes"] as? [Object] ?? [] }
             else { records = try JSONSerialization.jsonObject(with: fetch(path)) as? [Object] ?? [] }
-            let visible = records.filter { names.contains($0["Name"] as? String ?? "") }.map { item in
+            let visible = records.filter {
+                names.contains($0["Name"] as? String ?? "") || (!volumes && managedBridge($0))
+            }.map { item in
                 item.filter { ["Id","Name","Driver","Scope","Created","CreatedAt"].contains($0.key) }
             }
             return try volumes ? json(["Volumes": visible]) : json(visible)

@@ -58,19 +58,31 @@ extension ProjectCompose {
     }
 
     func removeArguments(_ argv: [String], api: ProjectDockerAPI) throws -> [String] {
-        guard writable, argv.count == 1 else { throw Rejected("Only a single stopped, disposable project container can be removed.") }
-        let container = try api.resolveContainer(argv[0])
-        try api.authorizeLifecycle(container)
-        let state = container.info["State"] as? Object
-        let config = container.info["HostConfig"] as? Object
-        guard container.labels["com.chatos.disposable"] == "true",
-              container.labels["com.chatos.project-root"] == Self.rootKey(root),
-              state?["Running"] as? Bool == false,
-              config?["ReadonlyRootfs"] as? Bool == true,
-              (container.info["Mounts"] as? [Object])?.isEmpty == true else {
-            throw Rejected("Only stopped containers staged with compose create, a read-only root and no mounts can be removed.")
+        let force = argv.first == "-f" || argv.first == "--force"
+        let refs = argv.dropFirst(force ? 1 : 0)
+        guard writable, api.writable, refs.count == 1, let ref = refs.first,
+              !force || ref.wholeMatch(of: /^[a-f0-9]{64}$/) != nil else {
+            throw Rejected("Remove one disposable project container. For rollback use its full container ID.")
         }
-        return ["rm", container.id]
+        let container = try api.resolveContainer(ref)
+        try api.authorizeLifecycle(container)
+        guard let project = container.labels["com.docker.compose.project"],
+              container.labels["com.chatos.compose-owner"] == Self.managedName(root: root, name: project),
+              container.labels["com.chatos.project-root"] == Self.rootKey(root),
+              (container.info["HostConfig"] as? Object)?["ReadonlyRootfs"] as? Bool == true,
+              let mounts = container.info["Mounts"] as? [Object] else {
+            throw Rejected("Only a managed read-only container can be removed.")
+        }
+        let stopped = (container.info["State"] as? Object)?["Running"] as? Bool == false
+        if !force, stopped, mounts.isEmpty, container.labels["com.chatos.disposable"] == "true" {
+            return ["rm", container.id]
+        }
+        guard (force ? ref == container.id : stopped), container.labels["com.chatos.rollback"] == "true",
+              mounts.allSatisfy({ $0["Type"] as? String == "tmpfs" ||
+                  ($0["Type"] as? String == "bind" && $0["RW"] as? Bool == false) }) else {
+            throw Rejected("Rollback is limited to new read-only services without persistent volumes or writable binds.")
+        }
+        return force ? ["rm", "--force", container.id] : ["rm", container.id]
     }
 
     /// Never accept host file flags, new mounts, detached jobs or extra

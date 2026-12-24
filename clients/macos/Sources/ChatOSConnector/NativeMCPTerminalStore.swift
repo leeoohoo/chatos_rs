@@ -83,7 +83,7 @@ actor NativeMCPTerminalStore {
                 }
                 if let docker {
                     try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
-                                               compose: docker.composePath, socket: docker.socketPath)
+                                               compose: docker.composePath, socket: docker.socketPath, background: background)
                     environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
                 }
             }
@@ -176,6 +176,9 @@ actor NativeMCPTerminalStore {
             ])
         }
 
+        // Foreground tasks cannot receive terminal input. Give docker and its
+        // children EOF unless the shell actually redirected their stdin.
+        if docker != nil { try? input.fileHandleForWriting.close() }
         let foregroundTimeoutMilliseconds = clamp(
             timeoutMilliseconds ?? Self.defaultForegroundTimeoutMilliseconds,
             Self.minimumForegroundTimeoutMilliseconds,

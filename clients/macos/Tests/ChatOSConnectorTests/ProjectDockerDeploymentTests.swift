@@ -15,8 +15,10 @@ struct ProjectDockerDeploymentTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         try #require(db.wholeMatch(of: /^[0-9a-f]{64}$/) != nil)
         func run(_ root: URL, _ command: String, peers: [String] = [], readOnly: Bool = false) async throws {
+            let cwd = root == origin && FileManager.default.fileExists(atPath: origin.appendingPathComponent("stack/compose.yaml").path)
+                ? origin.appendingPathComponent("stack") : root
             let result = try await NativeMCPTerminalStore().execute(
-                command: "set -ex\n" + command, cwd: root, projectRoot: root,
+                command: "set -ex\n" + command, cwd: cwd, projectRoot: root,
                 background: false, timeoutMilliseconds: 90_000, readOnlyProject: readOnly,
                 restrictToWorkspace: true, projectDocker: true, composeReadRoots: peers
             )
@@ -27,10 +29,14 @@ struct ProjectDockerDeploymentTests {
             try #require(fields["success"] == .bool(true), "\(output.suffix(2000))")
         }
         try await run(origin, """
+            [[ -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]
+            [[ "$(docker context show)" == default ]]
+            [[ "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" == unix://*/chatos-docker-*/engine.sock ]]
             docker info -f '{{.OSType}}/{{.Architecture}}' | grep linux
             [[ "$(docker compose ps -q db)" == "\(db)" ]]
             [[ "$(docker compose exec -T db redis-cli get persist)" == untouched ]]
             [[ "$(printf 'hello' | docker exec -i \(db) cat)" == hello ]]
+            [[ "$( (sleep 0.5; printf 'slow') | docker exec -i \(db) cat)" == slow ]]
             if docker container exec \(db) sh -c 'echo stdout; echo stderr >&2; exit 37' >out 2>err; then exit 51; else [[ "$?" == 37 ]]; fi
             grep -x stdout out
             grep -x stderr err
@@ -42,15 +48,18 @@ struct ProjectDockerDeploymentTests {
             [[ "$(docker compose ps -q db)" == "\(db)" ]]
             [[ "$(docker exec \(db) redis-cli get persist)" == untouched ]]
             [[ "$(docker compose exec -T edge redis-cli ping)" == PONG ]]
+            [[ "$(docker inspect "$new" -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" == "$PWD" ]]
             """)
         try await run(origin, """
             if docker exec \(db) true; then exit 61; fi
             if docker compose exec -T db true; then exit 62; fi
             if docker compose create db; then exit 63; fi
             if docker compose up -d --no-deps edge; then exit 64; fi
+            if docker run --rm --pull=never redis:7-alpine true; then exit 65; fi
             """, readOnly: true)
         try await run(client, """
             if docker network inspect \(name)-origin_front; then exit 71; fi
+            if docker run --rm --pull=never --network \(name)-origin_front redis:7-alpine true; then exit 70; fi
             if docker compose -p \(name)-client --profile test create --no-build --no-recreate probe; then exit 72; fi
             """)
         try await run(client, """
@@ -68,6 +77,82 @@ struct ProjectDockerDeploymentTests {
             docker compose -p \(name)-build -f build.yaml build demo
             docker image inspect \(name)-demo:local --format '{{.Id}}' | grep sha256
             """, peers: [origin.path])
+        try await run(origin, """
+            cat >probe.conf <<'CONF'
+            pid /tmp/nginx.pid;
+            events {}
+            http {
+              access_log off;
+              client_body_temp_path /tmp/client;
+              proxy_temp_path /tmp/proxy;
+              fastcgi_temp_path /tmp/fcgi;
+              uwsgi_temp_path /tmp/uwsgi;
+              scgi_temp_path /tmp/scgi;
+              server { listen 8080; location / { return 200 "scoped-probe"; } }
+            }
+            CONF
+            cat >probe.yaml <<'YAML'
+            networks:
+              relay: { internal: true }
+              probe: { internal: true }
+            services:
+              db:
+                volumes: ["./missing:/not-in-use:ro"]
+              edge:
+                networks: [relay]
+                environment: { FEATURE_ACTIVE: "1", API_TOKEN: "1", OTHER: "hidden" }
+                depends_on: [db]
+              check:
+                image: nginx:1.30-alpine
+                user: "101:101"
+                entrypoint: [nginx, -e, /dev/null, -c, /etc/nginx/probe.conf, -g, "daemon off;"]
+                read_only: true
+                tmpfs: ["/tmp:mode=1777,noexec,nosuid,nodev"]
+                cap_drop: [ALL]
+                volumes:
+                  - ./probe.conf:/etc/nginx/probe.conf:ro
+                  - "${CHATOS_COMPOSE_READ_ROOT_1}/Dockerfile:/srv/peer-file:ro"
+                networks:
+                  relay: {}
+                  probe:
+                    aliases: [probe-target]
+            YAML
+            overlay() { docker compose -p \(name)-origin -f compose.yaml -f probe.yaml "$@"; }
+            overlay up -d --no-deps --no-build --pull never edge
+            gateway=$(overlay ps -q edge)
+            [[ "$(docker inspect "$gateway" -f '{{json .Config.Env}}')" == '["FEATURE_ACTIVE=1"]' ]]
+            overlay up --no-start --no-deps --no-build --pull never check
+            check=$(overlay ps --all -q check)
+            before=$(docker inspect "$check" -f '{{json .HostConfig.Mounts}}')
+            [[ "$before" == *"/srv/peer-file"* && "$before" == *"/etc/nginx/probe.conf"* ]]
+            docker start "$check"
+            [[ "$(docker inspect "$check" -f '{{json .HostConfig.Mounts}}')" == "$before" ]]
+            [[ "$(docker inspect "$check" -f '{{len .Mounts}}')" == 2 ]]
+            if docker cp "$check":/srv/peer-file - >/dev/null; then exit 80; fi
+            [[ "$(docker inspect "$check" -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" == "$PWD" ]]
+            [[ "$(docker inspect "$check" -f '{{.HostConfig.ReadonlyRootfs}}')" == true ]]
+            probe=\(name)-origin_probe
+            relay=\(name)-origin_relay
+            pid=$(docker network inspect "$probe" -f '{{.Id}}')
+            rid=$(docker network inspect "$relay" -f '{{.Id}}')
+            if docker network rm "$pid"; then exit 81; fi
+            if docker rm --force "$gateway"; then exit 82; fi
+            image=$(docker image inspect nginx:1.30-alpine -f '{{.Id}}')
+            printf 'GET / HTTP/1.0\\r\\nHost: probe-target\\r\\n\\r\\n' | docker run --rm -i --pull=never --network "$probe" --read-only --cap-drop=ALL --user 101:101 --security-opt no-new-privileges --entrypoint nc "$image" -w 5 probe-target 8080 >response
+            grep -F 'scoped-probe' response
+            grep -F $'HTTP/1.1 200 OK\\r' response
+            docker rm -f "$check"
+            docker compose up -d --no-deps --no-build --pull never edge
+            [[ "$(docker inspect "$(docker compose ps -q edge)" -f '{{json .Config.Env}}')" == '[]' ]]
+            for id in "$pid" "$rid"; do
+              docker network ls -q --no-trunc | grep -x "$id"
+              [[ "$(docker network inspect "$id" -f '{{len .Containers}}')" == 0 ]]
+              docker network rm "$id"
+              if docker network ls -q --no-trunc | grep -x "$id"; then exit 83; fi
+            done
+            [[ "$(docker compose ps -q db)" == "\(db)" ]]
+            [[ "$(docker exec \(db) redis-cli get persist)" == untouched ]]
+            """, peers: [client.path])
     }
 }
 

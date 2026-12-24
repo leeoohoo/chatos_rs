@@ -6,6 +6,7 @@ extension ProjectCompose {
     func command(_ argv: [String]) throws -> [String] {
         if argv.first == "run" { return try runArguments(Array(argv.dropFirst())) }
         if argv.first == "exec", writable { return argv }
+        if argv.first == "port" { return try portArguments(argv.dropFirst()) }
         let options: [String: Set<String>] = [
             "build": ["--no-cache","--pull","--quiet","-q"],
             "up": ["-d","--detach","--wait","--build","--no-build","--no-recreate","--no-deps","--no-start","--force-recreate"],
@@ -43,16 +44,41 @@ extension ProjectCompose {
         return result
     }
 
-    static func install(directory: String, cli: String, compose: String?, socket: String) throws {
+    private func portArguments(_ arguments: ArraySlice<String>) throws -> [String] {
+        var pending = arguments
+        var args = ["port"]
+        var positional: [String] = []
+        while let arg = pending.popFirst() {
+            if !arg.hasPrefix("-") { positional.append(arg); continue }
+            let pair = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(pair[0])
+            let value = pair.count == 2 ? String(pair[1]) : pending.popFirst() ?? ""
+            guard (key == "--index" && (UInt16(value) ?? 0) > 0) ||
+                  (key == "--protocol" && ["tcp","udp"].contains(value)) else {
+                throw Rejected("Use --index NUMBER or --protocol tcp|udp for compose port.")
+            }
+            args.append(key + "=" + value)
+        }
+        guard positional.count == 2, positional[0].wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil,
+              (UInt16(positional[1]) ?? 0) > 0 else { throw Rejected("Use docker compose port SERVICE PORT.") }
+        return args + positional
+    }
+
+    static func install(directory: String, cli: String, compose: String?, socket: String, background: Bool) throws {
         let bin = URL(fileURLWithPath: directory).appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         let file = bin.appendingPathComponent("docker")
         let script = #"""
         #!/bin/zsh -f
         set -eu
-        if [[ "${1:-}" == container && ("${2:-}" == exec || "${2:-}" == rm) ]]; then shift; fi
+        unset DOCKER_CONTEXT
+        export DOCKER_HOST='unix://\#(socket)'
+        if [[ "${1:-}" == container && ("${2:-}" == exec || "${2:-}" == rm || "${2:-}" == run) ]]; then shift; fi
         case "${1:-}" in
-          compose|exec|rm) mode="$1"; shift;;
+          compose|exec|run|rm) mode="$1"; shift;;
+          network)
+            [[ "${2:-}" == rm ]] || exec '\#(cli)' "$@"
+            mode=network-rm; shift 2;;
           *) exec '\#(cli)' "$@";;
         esac
         config=""
@@ -75,11 +101,11 @@ extension ProjectCompose {
           case "$1" in
             version|config) exec "$compose" "${opts[@]}" "$@";;
             exec|run) capture=1;;
-            build|up|create|ps|logs|start|stop|restart) ;;
-            *) echo "Project Compose: version config build create up ps logs start stop restart exec run" >&2; exit 2;;
+            build|up|create|ps|port|logs|start|stop|restart) ;;
+            *) echo "Project Compose: version config build create up ps port logs start stop restart exec run" >&2; exit 2;;
           esac
           config=$("$compose" "${opts[@]}" config --format json) || exit $?
-        elif [[ "$mode" == exec ]]; then
+        elif [[ "$mode" == exec || "$mode" == run ]]; then
           capture=1
         fi
         reply=$(/usr/bin/mktemp "$TMPDIR/docker-result.XXXXXXXX")
@@ -87,10 +113,14 @@ extension ProjectCompose {
         {
           printf '%s\0' "$mode" "$explicit" "$#" "$@" "$config"
           if (( capture )); then
-            # The outer terminal holds an empty stdin pipe open even in
-            # foreground mode. Only drain actual redirected input.
-            zmodload zsh/zselect
-            if zselect -t 25 0; then /bin/cat; fi
+            # Only background terminals retain an interactive input pipe.
+            # Foreground producers can take arbitrarily long to start writing.
+            if (( \#(background ? 1 : 0) )); then
+              zmodload zsh/zselect
+              if zselect -t 25 0; then /bin/cat; fi
+            else
+              /bin/cat
+            fi
           fi
         } | /usr/bin/curl -qsS --noproxy '*' --unix-socket '\#(socket)' --data-binary @- -H 'Expect:' -o "$reply" http://localhost/chatos/project-cli
         header=$(/usr/bin/head -n 1 "$reply")

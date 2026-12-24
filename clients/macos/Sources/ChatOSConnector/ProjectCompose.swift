@@ -38,7 +38,7 @@ struct ProjectCompose: Sendable {
     }
 
     func checked(_ data: Data, target: String? = nil, api: ProjectDockerAPI? = nil,
-                 rows: [Object] = [], existing: Bool = false, staging: Bool = false) throws -> (String, Data) {
+                 rows: [Object] = [], existing: Bool = false, operation: String = "") throws -> (String, Data) {
         guard let model = try JSONSerialization.jsonObject(with: data) as? Object,
               let name = model["name"] as? String, name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]{0,62}$/) != nil,
               let services = model["services"] as? [String: Object], (1...32).contains(services.count),
@@ -112,10 +112,9 @@ struct ProjectCompose: Sendable {
             }
             var labels = marker
             labels["com.chatos.compose-owner"] = Self.managedName(root: root, name: project)
-            if staging, service["read_only"] as? Bool == true, service["volumes"] == nil {
+            if operation == "create", service["read_only"] as? Bool == true, service["volumes"] == nil {
                 labels["com.chatos.disposable"] = "true"
             }
-            service["labels"] = labels
             if let build = service["build"] as? Object {
                 guard Set(build.keys).isSubset(of: ["context","dockerfile","args","target","network","no_cache","pull"]),
                       let context = build["context"] as? String, local(context, under: root),
@@ -173,6 +172,19 @@ struct ProjectCompose: Sendable {
                 }
             }
             service["security_opt"] = ["no-new-privileges:true"]
+            // A pre-existing service must never become force-removable just
+            // because it was updated via ChatOS, even if it is read-only.
+            if operation == "up", existing, service["read_only"] as? Bool == true,
+               (service["volumes"] as? [Object] ?? []).allSatisfy({
+                   $0["type"] as? String == "bind" && $0["read_only"] as? Bool == true
+               }), rows.allSatisfy({ row in
+                   let old = row["Labels"] as? [String: String] ?? [:]
+                   return old["com.docker.compose.project"] != project || old["com.docker.compose.service"] != id ||
+                       old["com.chatos.rollback"] == "true"
+               }) {
+                labels["com.chatos.rollback"] = "true"
+            }
+            service["labels"] = labels
             safe[id] = service
         }
         output["services"] = safe

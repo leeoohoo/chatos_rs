@@ -31,6 +31,14 @@ extension ProjectDockerAPI {
             && !["host", "bridge", "none"].contains(network["Name"] as? String ?? "")
     }
 
+    func managedBridge(_ network: Object) -> Bool {
+        guard Self.safeBridge(network), let labels = network["Labels"] as? [String: String],
+              labels["com.chatos.project-root"] == ProjectCompose.rootKey(root),
+              let project = labels["com.docker.compose.project"], !project.isEmpty,
+              let key = labels["com.docker.compose.network"], !key.isEmpty else { return false }
+        return network["Name"] as? String == project + "_" + key
+    }
+
     func selectedBridge(_ network: Object, rows: [Object]) -> Bool {
         guard Self.safeBridge(network), let name = network["Name"] as? String,
               let id = network["Id"] as? String, id.wholeMatch(of: /^[a-f0-9]{64}$/) != nil,
@@ -38,12 +46,13 @@ extension ProjectDockerAPI {
               let owner = labels["com.docker.compose.project"], !owner.isEmpty,
               labels["com.docker.compose.network"]?.isEmpty == false else { return false }
         let members = rows.filter { ($0["Labels"] as? [String: String])?["com.docker.compose.project"] == owner }
-        return !members.isEmpty && members.allSatisfy { selectedOwner($0["Labels"] as? [String: String] ?? [:]) }
-            && members.contains { row in
-                let settings = row["NetworkSettings"] as? Object
-                let endpoints = settings?["Networks"] as? [String: Object]
-                return endpoints?[name]?["NetworkID"] as? String == id
-            }
+        guard members.allSatisfy({ selectedOwner($0["Labels"] as? [String: String] ?? [:]) }) else { return false }
+        // Owned bridges are still identifiable between detach and rollback.
+        return managedBridge(network) || members.contains { row in
+            let settings = row["NetworkSettings"] as? Object
+            let endpoints = settings?["Networks"] as? [String: Object]
+            return endpoints?[name]?["NetworkID"] as? String == id
+        }
     }
 
     // Untrusted Compose input cannot turn an existing local-driver bind or

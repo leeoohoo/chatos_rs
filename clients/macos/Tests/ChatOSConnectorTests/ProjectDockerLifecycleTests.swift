@@ -119,12 +119,16 @@ extension ProjectDockerLifecycleTests {
         let config = Data(#"{"name":"demo","services":{"demo":{"image":"test","post_start":[{"command":"hidden"}]}}}"#.utf8)
         for op in ["start","restart","stop"] {
             #expect(throws: ProjectCompose.Rejected.self) { try readOnly.command([op]) }
-            let (name, json) = try compose.resolve(config, operation: op, api: adapter())
+            let (name, json, _) = try compose.resolve(config, args: [op], api: adapter())
             #expect(name == "demo")
             #expect(!String(decoding: json, as: UTF8.self).contains("hidden"))
-            #expect(throws: ProjectCompose.Rejected.self) { try compose.resolve(config, operation: op, api: adapter(mixed: true)) }
+            #expect(throws: ProjectCompose.Rejected.self) { try compose.resolve(config, args: [op], api: adapter(mixed: true)) }
         }
-        #expect(throws: ProjectCompose.Rejected.self) { try compose.resolve(config, operation: "up", api: adapter()) }
+        #expect(throws: ProjectCompose.Rejected.self) { try compose.resolve(config, args: ["up"], api: adapter()) }
+        let single = Data(#"{"name":"demo","services":{"other":{"image":"local"}}}"#.utf8)
+        let args = try compose.command(["up","--no-deps","other"])
+        _ = try compose.resolve(single, args: args, api: adapter(privileged: true))
+        #expect(throws: ProjectCompose.Rejected.self) { try compose.resolve(single, args: args, api: adapter(mixed: true)) }
         #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["up","--pull","--privileged"]) }
         let cmd = try compose.command(["up","--pull","never","--no-deps","--no-start","demo"])
         #expect(cmd == ["up","--pull=never","--no-deps","--no-start","demo"])

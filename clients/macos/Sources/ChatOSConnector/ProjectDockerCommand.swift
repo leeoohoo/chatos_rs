@@ -38,14 +38,20 @@ extension ProjectCompose {
         if mode == "rm" {
             return try runCLI(removeArguments(argv, api: api), stdin: Data(), socket: socket)
         }
+        if mode == "network-rm" {
+            return try runCLI(removeNetworkArguments(argv, api: api), stdin: Data(), socket: socket)
+        }
+        if mode == "run" {
+            return try runCLI(containerRunArguments(argv, api: api), stdin: Data(body), socket: socket)
+        }
         guard mode == "compose" else { throw Rejected("Unknown project Docker operation.") }
         let args = try command(argv)
-        let (project, config) = try resolve(json, operation: args[0], api: api, explicitName: explicit)
+        let (project, config, directory) = try resolve(json, args: args, api: api, explicitName: explicit)
         if args[0] == "exec" {
             let exec = try execArguments(Array(args.dropFirst()), project: project, api: api)
             return try runCLI(exec, stdin: Data(body), socket: socket)
         }
-        let base = ["compose","--project-directory",root,"--env-file","/dev/null","-p",project,"-f"]
+        let base = ["compose","--project-directory",directory,"--env-file","/dev/null","-p",project,"-f"]
         if args[0] == "run" {
             // Compose reads -f - from stdin. A private file keeps the service's
             // stdin separate, outside both the build context and the shell.

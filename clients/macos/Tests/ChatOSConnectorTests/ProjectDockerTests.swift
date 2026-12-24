@@ -14,6 +14,8 @@ struct ProjectDockerTests {
             docker compose config --quiet
             docker compose build
             docker compose up -d --pull never --no-build --no-deps demo
+            [[ "$(docker compose port demo 80)" == 127.0.0.1:39851 ]]
+            [[ "$(docker compose port --index 1 --protocol=tcp demo 80)" == 127.0.0.1:39851 ]]
             docker compose ps --format '{{.Service}} {{.State}}' | grep 'demo running'
             cid=$(docker compose ps -q demo)
             [[ -n "$cid" ]]
