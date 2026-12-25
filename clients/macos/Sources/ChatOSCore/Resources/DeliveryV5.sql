@@ -26,3 +26,10 @@ CREATE TABLE IF NOT EXISTS local_agent_visibility (
     owner_user_id TEXT NOT NULL, agent_id TEXT NOT NULL, pinned BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY(owner_user_id,agent_id)
 );
+CREATE TABLE IF NOT EXISTS local_delivery_links (
+    owner_user_id TEXT NOT NULL, project_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+    request_id TEXT NOT NULL, parent_id TEXT NOT NULL, todo_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, parent_requirement BIGINT NOT NULL,
+    PRIMARY KEY(owner_user_id,operation_id),
+    UNIQUE(owner_user_id,project_id,todo_id)
+);

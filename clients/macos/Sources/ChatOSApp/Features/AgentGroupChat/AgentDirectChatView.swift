@@ -3,6 +3,7 @@ import ChatOSCore
 import SwiftUI
 struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.chatLanguage) private var language
     @Environment(\.directTaskStatusAvailable) private var taskStatusAvailable
     @StateObject private var viewModel: AgentDirectChatViewModel
     @State private var showingVoice = false
@@ -74,7 +75,7 @@ struct AgentDirectChatView: View {
                     PausedWorkActions(model: viewModel, draft: viewModel.composerState,
                                       tasks: directTasks.filter { !$0.isTerminal })
                 } else if viewModel.composerAction == .pause {
-                    Button("暂停此私聊", systemImage: "pause.fill") { viewModel.performComposerControl() }
+                    Button(language.localized("暂停此私聊", english: "Pause this chat"), systemImage: "pause.fill") { viewModel.performComposerControl() }
                         .buttonStyle(.borderless).padding(.top, 6)
                 }
                 composer
@@ -460,7 +461,7 @@ struct AgentDirectChatView: View {
             state: viewModel.composerState,
             isSending: viewModel.isSending,
             sendDisabled: !viewModel.canSubmit,
-            action: viewModel.composerAction == .pause ? .send : viewModel.composerAction,
+            action: [.pause, .resume].contains(viewModel.composerAction) ? .send : viewModel.composerAction,
             onControl: { viewModel.performComposerControl() },
             placeholder: "输入消息，或粘贴图片、文档和长文本…",
             mentionCandidates: [],

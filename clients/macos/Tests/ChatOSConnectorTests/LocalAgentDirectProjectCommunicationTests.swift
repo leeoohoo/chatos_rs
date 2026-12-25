@@ -554,6 +554,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         let afterRestart = try await recovered.activity(ownerUserID: "alice", agentID: profile.id)
         XCTAssertEqual(afterRestart.first?.id, queued.first?.id)
         XCTAssertEqual(afterRestart.first?.taskStatus, "succeeded")
+        XCTAssertEqual(afterRestart.first?.activity?.kind, .succeeded)
+        try await verifyActivityBatchSizes(store, recovered, host, agent: profile.id)
         XCTAssertEqual(afterRestart.first?.activity?.route.taskID, queued.first?.activity?.route.taskID)
         let transcript = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
         let result = try XCTUnwrap(transcript.first { $0.content.contains("Verified in Beta") })

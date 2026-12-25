@@ -34,9 +34,12 @@ struct AgentManagementView<Chat: View>: View {
     @State private var directTasks: [LocalAgentDirectTaskActivity] = []
     @State private var archivedTasks: [LocalAgentDirectTaskActivity] = []
     @State private var archiveUnavailable = false
+    @State private var archiveTotal = 0
+    @State private var activityScope: [String] = []
     private var taskHistory: [LocalAgentDirectTaskActivity] {
         let ids = Set(directTasks.map(\.id))
-        return directTasks + archivedTasks.filter { !ids.contains($0.id) }
+        return directTasks.agentPage(index: directTaskPage, size: activityPageSize)
+            + archivedTasks.filter { !ids.contains($0.id) }
     }
     @State private var directTaskPage = 0
     @State private var triggerRunPage = 0
@@ -46,12 +49,11 @@ struct AgentManagementView<Chat: View>: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            chat(directTasks)
+            chat(activityScope == [ownerUserID, agent.id] ? directTasks : [])
                 .tabItem { Text("聊天") }
                 .tag(Tab.chat)
 
             triggerRunsPanel
-                .task { await reloadArchive() }
                 .task { await viewModel.selectAgent(agent.id) }
                 .tabItem { Text("运行状态") }
                 .tag(Tab.activity)
@@ -77,8 +79,15 @@ struct AgentManagementView<Chat: View>: View {
                 }
             }
         ))
-        .task(id: [ownerUserID, agent.id, String(describing: selectedTab)]) {
+        .task(id: [ownerUserID, agent.id, String(describing: selectedTab), String(directTaskPage)]) {
             taskRefreshGeneration += 1
+            if activityScope != [ownerUserID, agent.id] {
+                directTasks = []
+                archivedTasks = []
+                archiveTotal = 0
+                directTaskPage = 0
+                activityScope = [ownerUserID, agent.id]
+            }
             if selectedTab == .details { return }
             if selectedTab == .chat { directTasks.removeAll(where: \.isTerminal) }
             await observeDirectTasks()
@@ -190,7 +199,7 @@ struct AgentManagementView<Chat: View>: View {
                 }
 
                 if archiveUnavailable { Text("历史报告暂时无法读取").foregroundStyle(.secondary) }
-                let tasks = taskHistory
+                let tasks = activityScope == [ownerUserID, agent.id] ? taskHistory : []
                 if tasks.isEmpty, viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
                     ContentUnavailableView(
                         "还没有运行记录",
@@ -202,8 +211,8 @@ struct AgentManagementView<Chat: View>: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             if !tasks.isEmpty {
-                                activitySectionHeader("后台任务", count: tasks.count, page: $directTaskPage)
-                                ForEach(tasks.agentPage(index: directTaskPage, size: activityPageSize)) { task in
+                                activitySectionHeader("后台任务", count: directTasks.count + archiveTotal, page: $directTaskPage)
+                                ForEach(tasks) { task in
                                     AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id)
                                 }
                             }
@@ -250,7 +259,7 @@ struct AgentManagementView<Chat: View>: View {
     }
 
     private func observeDirectTasks() async {
-        guard model.directProjectTasks != nil else { return }
+        guard model.directProjectTasks != nil else { await reloadDirectTasks(); return }
         guard let eventHub = model.localAgentEventHub else {
             await reloadDirectTasks()
             return
@@ -286,31 +295,38 @@ struct AgentManagementView<Chat: View>: View {
         }
     }
 
-    private func reloadArchive() async {
-        do {
-            let store = try await model.agentGroupChatService.store()
-            let rows = try await store.directTaskArchive(ownerUserID: ownerUserID, agentID: agent.id)
-            guard !Task.isCancelled else { return }
-            archivedTasks = rows
-            archiveUnavailable = false
-        } catch {
-            if !Task.isCancelled { archiveUnavailable = true }
-        }
-    }
-
     private func reloadDirectTasks() async {
-        guard let service = model.directProjectTasks else { return }
         taskRefreshGeneration += 1
         let generation = taskRefreshGeneration
-        if selectedTab == .activity { await reloadArchive() }
+        let page = directTaskPage
+        if let service = model.directProjectTasks {
+            do {
+                let rows = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id, includeHistory: false)
+                guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
+                directTasks = rows
+                taskStatusUnavailable = false
+            } catch {
+                guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
+                taskStatusUnavailable = true
+            }
+        }
+        guard selectedTab == .activity else { return }
+        let start = page * activityPageSize
+        let live = min(activityPageSize, max(0, directTasks.count - start))
         do {
-            let activities = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id, includeHistory: selectedTab == .activity)
-            guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
-            directTasks = activities
-            taskStatusUnavailable = false
-        } catch is CancellationError {
+            let store = try await model.agentGroupChatService.store()
+            let archive = try await store.directTaskArchivePage(ownerUserID: ownerUserID, agentID: agent.id,
+                offset: max(0, start - directTasks.count), limit: activityPageSize - live)
+            guard !Task.isCancelled, taskRefreshGeneration == generation, page == directTaskPage else { return }
+            archiveTotal = archive.total
+            archivedTasks = archive.items
+            archiveUnavailable = false
+            if start >= directTasks.count + archiveTotal, page > 0 { directTaskPage = 0 }
         } catch {
-            if !Task.isCancelled, taskRefreshGeneration == generation { taskStatusUnavailable = true }
+            if !Task.isCancelled, taskRefreshGeneration == generation {
+                archiveUnavailable = true
+                archivedTasks = []
+            }
         }
     }
 

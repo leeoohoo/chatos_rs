@@ -78,17 +78,32 @@ extension PostgresAgentGroupChatStore {
 
 extension PostgresAgentGroupChatStore {
     /// Archive rows do not depend on a live execution host or its retention window.
-    public func directTaskArchive(ownerUserID: String, agentID: String) throws -> [LocalAgentDirectTaskActivity] {
+    private static let archiveScope = """
+        FROM local_agent_direct_task_dispatches d
+        JOIN project_agent_messages m ON m.owner_user_id = d.owner_user_id
+          AND m.id = d.request_json::json #>> '{source,triggerMessageID}'
+          AND m.room_id = d.request_json::json #>> '{source,roomID}'
+        WHERE d.owner_user_id = ? AND d.request_json::json #>> '{source,agentID}' = ? AND d.finished = 1
+        """
+
+    public func directTaskArchivePage(ownerUserID: String, agentID: String, offset: Int, limit: Int)
+        throws -> (items: [LocalAgentDirectTaskActivity], total: Int) {
+        guard offset >= 0, (0...100).contains(limit) else { throw AgentGroupChatError.invalidField("page") }
+        return try transaction {
+            let total = try scalarInt64("SELECT count(*) " + Self.archiveScope, [.text(ownerUserID), .text(agentID)])
+            let rows = try directTaskArchive(ownerUserID: ownerUserID, agentID: agentID, offset: offset, limit: limit)
+            return (rows, Int(total))
+        }
+    }
+
+    public func directTaskArchive(ownerUserID: String, agentID: String, offset: Int = 0, limit: Int = Int.max)
+        throws -> [LocalAgentDirectTaskActivity] {
         try query("""
             SELECT d.graph_id, m.room_id, m.id, d.request_json::json #>> '{project,name}',
                    d.request_json::json #>> '{command,tasks,0,title}', d.published_status
-            FROM local_agent_direct_task_dispatches d
-            JOIN project_agent_messages m ON m.owner_user_id = d.owner_user_id
-              AND m.id = d.request_json::json #>> '{source,triggerMessageID}'
-              AND m.room_id = d.request_json::json #>> '{source,roomID}'
-            WHERE d.owner_user_id = ? AND d.request_json::json #>> '{source,agentID}' = ? AND d.finished = 1
-            ORDER BY m.created_at_unix_ms DESC, d.graph_id DESC
-            """, [.text(ownerUserID), .text(agentID)]) { row in
+            \(Self.archiveScope)
+            ORDER BY m.created_at_unix_ms DESC, d.graph_id DESC LIMIT ? OFFSET ?
+            """, [.text(ownerUserID), .text(agentID), .integer(Int64(limit)), .integer(Int64(offset))]) { row in
             .init(id: Self.string(row, 0), roomID: Self.string(row, 1), sourceMessageID: Self.string(row, 2),
                   projectName: Self.optionalString(row, 3) ?? "本机", title: Self.optionalString(row, 4) ?? "后台任务",
                   taskStatus: Self.string(row, 5), runStatus: nil, activity: nil)

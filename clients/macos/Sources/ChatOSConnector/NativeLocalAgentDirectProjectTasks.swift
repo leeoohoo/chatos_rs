@@ -81,11 +81,12 @@ extension PostgresAgentGroupChatStore {
             LIMIT 30 + (SELECT count(*) FROM local_agent_direct_task_dispatches
                         WHERE owner_user_id = ? AND finished = 0 AND request_json::json #>> '{source,agentID}' = ?)
             """, [.text(ownerUserID), .text(agentID), .integer(includeHistory ? 1 : 0), .text(ownerUserID), .text(agentID)]) { statement in
-                let request = try JSONDecoder().decode(
+                // A partial legacy payload must not suppress unrelated activity.
+                let request = try? JSONDecoder().decode(
                     LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8)
                 )
-                return (request, statement.integer(1) != 0)
-            }
+                return request.map { ($0, statement.integer(1) != 0) }
+            }.compactMap { $0 }
     }
 
     func pendingDirectTasks(

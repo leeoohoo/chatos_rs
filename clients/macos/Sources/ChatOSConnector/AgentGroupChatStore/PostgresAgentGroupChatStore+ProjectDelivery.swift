@@ -76,6 +76,7 @@ extension PostgresAgentGroupChatStore {
         for index in items.indices {
             items[index].reviews = reviews[items[index].id]?.map(\.1) ?? []
         }
+        try loadDeliveryParents(owner: owner, project: project, items: &items)
         let links = try query("""
             SELECT item_id,successor_id FROM local_delivery_operations WHERE owner_user_id=? AND project_id=?
               AND successor_id IS NOT NULL AND item_id IN (SELECT value FROM json_array_elements_text(?::json))
@@ -208,7 +209,7 @@ extension PostgresAgentGroupChatStore {
                 guard saved == signature else { throw AgentGroupChatError.conflict }
                 return actual
             }
-            guard actual.basis == item.basis, actual.reviews == item.reviews, actual.successorID == nil,
+            guard approve || TaskChangeCommand.enabled, actual.basis == item.basis, actual.reviews == item.reviews, actual.successorID == nil,
                   actual.execution != .cancelled, !approve || actual.canApprove
             else { throw AgentGroupChatError.conflict }
             let now = Self.now()

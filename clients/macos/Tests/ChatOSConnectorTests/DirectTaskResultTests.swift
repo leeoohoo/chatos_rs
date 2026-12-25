@@ -89,6 +89,11 @@ final class DirectTaskResultTests: XCTestCase {
         }
         let archive = try await store.directTaskArchive(ownerUserID: "alice", agentID: agent.id)
         XCTAssertEqual(archive.count, 5)
+        let slice = try await store.directTaskArchivePage(ownerUserID: "alice", agentID: agent.id, offset: 2, limit: 2)
+        XCTAssertEqual(slice.total, 5)
+        XCTAssertEqual(slice.items, Array(archive[2..<4]))
+        let foreign = try await store.directTaskArchivePage(ownerUserID: "bob", agentID: agent.id, offset: 0, limit: 10)
+        XCTAssertEqual(foreign.total, 0)
         let firstID = try XCTUnwrap(archive.first(where: { $0.id.hasSuffix("a") })?.id)
         let report = try await store.directTaskReport(ownerUserID: "alice", agentID: agent.id, roomID: room.id, graphID: firstID)
         XCTAssertEqual(report.map(\.kind), [.blocked, .succeeded])

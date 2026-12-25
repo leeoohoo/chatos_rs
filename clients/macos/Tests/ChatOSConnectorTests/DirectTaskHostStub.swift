@@ -17,6 +17,11 @@ struct DirectTaskTicketProvider: LocalConnectorPairingTicketProviding {
 actor DirectTaskHostStub: LocalAgentHostClientServicing {
     let projectID: String
     private var graph: [String: Any]?
+    private var activitySizes: [Int] = []
+    func takeActivitySizes() -> [Int] {
+        defer { activitySizes.removeAll() }
+        return activitySizes
+    }
     private(set) var creates = 0
     private(set) var retries: [String] = []
     private var blocker: [String: String]?
@@ -111,6 +116,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         case "batch_direct_activity":
             let requested = try XCTUnwrap(input["targets"] as? [[String: Any]])
             XCTAssertTrue((1...64).contains(requested.count))
+            activitySizes.append(requested.count)
             let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
             var row = try XCTUnwrap(tasks.first)
             row["held"] = false

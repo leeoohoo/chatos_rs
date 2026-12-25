@@ -4,6 +4,25 @@ import Foundation
 import XCTest
 
 final class NativeLocalAgentHostContractFixtureTests: XCTestCase {
+    func testSharedTaskChangeEnvelopes() throws {
+        struct Request: Decodable { let command: TaskChangeCommand }
+        struct Success: Decodable { let receipt: TaskChangeSnapshot }
+        let command = try JSONDecoder().decode(Request.self, from: fixture("request-task-change.json")).command
+        XCTAssertEqual(command.source_message_id, "message-A")
+        let reply = try JSONDecoder().decode(ContractEnvelope<Success>.self, from: fixture("task-change-success.json"))
+        XCTAssertEqual(reply.protocolVersion, NativeLocalAgentHostProtocol.version)
+        let receipt = try XCTUnwrap(reply.result?.receipt)
+        XCTAssertEqual(receipt.task_id, command.task_id)
+        XCTAssertEqual(receipt.operation_id, command.operation_id)
+        XCTAssertEqual(receipt.requirement_version, try XCTUnwrap(command.expected_requirement_version) + 1)
+        let failure = try JSONDecoder.localAgent.decode(
+            NativeLocalAgentHealthResponse.self, from: fixture("task-change-conflict.json")
+        )
+        XCTAssertFalse(failure.ok)
+        XCTAssertEqual(failure.error?.code, "conflict")
+        XCTAssertEqual(failure.error?.retryable, false)
+    }
+
     func testSharedHealthRequestMatchesSwiftWireDTO() throws {
         let data = try fixture("health-request.json")
         let request = try JSONDecoder.localAgent.decode(

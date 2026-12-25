@@ -13,6 +13,10 @@ struct ProjectDeliveryCenter: View {
     @State private var pageSize = 40
     @State private var operationID = UUID().uuidString.lowercased()
     @State private var original: String?
+    @State private var appending: ProjectDelivery?
+    @State private var recipients: [DeliveryRecipient] = []
+    @State private var partial = false
+    @State private var hiddenChange: String?
     @State private var items: [ProjectDelivery] = []
     @State private var filter: ProjectDelivery.Stage?
     @State private var focus: String?
@@ -24,6 +28,7 @@ struct ProjectDeliveryCenter: View {
     @State private var note = ""
     @State private var saveError: String?
 
+    private var total: Int { items.count(where: { $0.matches(nil) }) }
     private var filtered: [ProjectDelivery] { items.filter { $0.matches(filter) } }
     private var visible: [ProjectDelivery] { Array(filtered.prefix(pageSize)) }
 
@@ -34,14 +39,24 @@ struct ProjectDeliveryCenter: View {
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Picker("状态", selection: $filter) {
-                    Text(message == nil ? "全项目（\(items.count)）" : "部分数据（\(items.count)）").tag(ProjectDelivery.Stage?.none)
+                    Text(!partial ? "全项目（\(total)）" : "部分数据（\(total)）").tag(ProjectDelivery.Stage?.none)
                     ForEach(ProjectDelivery.Stage.allCases, id: \.self) { stage in
                         Text("\(stage.rawValue)（\(items.filter { $0.matches(stage) }.count)）").tag(Optional(stage))
                     }
-                }.frame(width: 184).onChange(of: filter) { _, _ in pageSize = 40 }
+                }.frame(width: 184).onChange(of: filter) { _, _ in
+                    pageSize = max(40, (filtered.firstIndex(where: { $0.id == focus }) ?? 0) + 1)
+                }
                 Button("刷新", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(busy)
             }
             if let message { Text(message).font(.callout).foregroundStyle(.orange) }
+            if let id = hiddenChange {
+                Button(language.localized("有新变更，查看", english: "View new change")) {
+                    filter = nil
+                    focus = id
+                    pageSize = max(pageSize, (items.firstIndex(where: { $0.id == id }) ?? 0) + 1)
+                    hiddenChange = nil
+                }
+            }
             HSplitView {
                 VStack(spacing: 6) {
                     List(visible, selection: $focus) { item in
@@ -66,6 +81,19 @@ struct ProjectDeliveryCenter: View {
                                 .font(.subheadline).foregroundStyle(.secondary)
                             if let request = item.requestID {
                                 Text("委托 \(request.prefix(12)) · 成果 \(item.version.prefix(12))").font(.caption)
+                            }
+                            if let parent = item.parentID, let version = item.parentRequirement,
+                               let source = items.first(where: { $0.id == parent && $0.requestID == item.requestID }) {
+                                Button(language.localized("查看上项工作", english: "View parent task") + " · v\(version) · " + source.title) {
+                                    filter = source.successorID == nil ? nil : .history
+                                    focus = parent
+                                    pageSize = max(pageSize, (items.firstIndex(where: { $0.id == parent }) ?? 0) + 1)
+                                }
+                            }
+                            if ProjectDelivery.changesEnabled, !recipients.isEmpty, item.requestID != nil, item.execution != .cancelled,
+                               item.successorID == nil, [.team, .direct, .conversation].contains(item.origin) {
+                                Button(language.localized("为此委托追加工作", english: "Add work to this request"),
+                                       systemImage: "plus") { appending = item }.disabled(busy)
                             }
                             if item.sourceMessageID != nil && [.conversation, .direct].contains(item.origin) {
                                 Button(language.localized("查看原消息", english: "View original message")) {
@@ -115,7 +143,7 @@ struct ProjectDeliveryCenter: View {
                                 }
                                 if let successor = item.successorID {
                                     Button("查看返工任务") { Task { await goToTodo(item, id: successor) } }
-                                } else if item.execution != .cancelled, item.origin == .team || item.origin == .conversation {
+                                } else if ProjectDelivery.changesEnabled, item.execution != .cancelled, item.origin == .team || item.origin == .conversation {
                                     Button("变更要求") { edit(item, approve: false) }
                                 }
                                 if item.canDispatch {
@@ -126,7 +154,7 @@ struct ProjectDeliveryCenter: View {
                                         .buttonStyle(.borderedProminent)
                                 }
                             }.disabled(busy)
-                            if let draftRequest, item.stage == .review {
+                            if ProjectDelivery.changesEnabled, let draftRequest, item.stage == .review, item.origin == .team {
                                 Button("起草团队重验请求", systemImage: "bubble.left") {
                                     let change = item.reviews.last(where: { !$0.approved })?.note ?? ""
                                     draftRequest(["请复核「\(item.title)」并按最新要求更新受影响的成果，逐项报告证据。",
@@ -157,6 +185,14 @@ struct ProjectDeliveryCenter: View {
                 ScrollView { Text(original ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                 Button("关闭") { original = nil }.keyboardShortcut(.cancelAction)
             }.padding().frame(width: 520, height: 360)
+        }
+        .sheet(item: $appending) { item in
+            AppendDeliveryWorkSheet(owner: owner, project: projectID, source: item, recipients: recipients) { id in
+                appending = nil
+                focus = "todo:" + id
+                filter = nil
+                Task { await refresh() }
+            }
         }
         .sheet(item: $editing, onDismiss: {
             if !pendingRevisions.isEmpty { Task { await refresh(.revisions) } }
@@ -297,6 +333,7 @@ struct ProjectDeliveryCenter: View {
         }
         do {
             let store = try await model.agentGroupChatService.store()
+            let members = try? await store.deliveryRecipients(owner: owner, project: projectID)
             var loaded: [ProjectDelivery] = []
             do {
                 guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
@@ -306,6 +343,8 @@ struct ProjectDeliveryCenter: View {
                 loaded += try await store.projectTeamDeliveries(owner: owner, project: projectID)
             } catch { failures.append("团队任务暂时无法读取，请刷新。") }
             guard !Task.isCancelled, model.localProjectOwnerUserID == owner else { return }
+            recipients = members ?? []
+            partial = !failures.isEmpty
             items = loaded.sorted { a,b in
                 if a.decisionOrder != b.decisionOrder { return a.decisionOrder < b.decisionOrder }
                 return (a.activityTime, a.id) > (b.activityTime, b.id)
@@ -315,9 +354,10 @@ struct ProjectDeliveryCenter: View {
                 pageSize = max(pageSize, index + 1)
             }
             if let changed = items.first(where: { pending.contains($0.id) }), !changed.matches(filter) {
-                message = (message ?? "") + "有新变更，请切换到待复核。"
+                hiddenChange = changed.id
             }
         } catch {
+            partial = true
             failures.append("交付数据暂不可用。")
             message = failures.joined()
         }

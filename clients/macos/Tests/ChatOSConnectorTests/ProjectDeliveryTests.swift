@@ -141,8 +141,38 @@ final class ProjectDeliveryTests: XCTestCase {
         XCTAssertEqual(next, replay)
         let all = try await store.projectTeamDeliveries(owner: "a", project: "p")
         XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all.filter { $0.matches(nil) }.map(\.todoID), [next])
+        XCTAssertEqual(all.filter { $0.matches(.history) }.map(\.todoID), [todo.id])
+        XCTAssertFalse(all.contains { $0.matches(.review) })
         XCTAssertEqual(all.first { $0.todoID == todo.id }?.successorID, next)
         XCTAssertEqual(all.first { $0.todoID == next }?.agentID, worker)
+        XCTAssertEqual(all.first { $0.todoID == next }?.requestID, revised.requestID)
+        XCTAssertEqual(all.first { $0.todoID == next }?.parentID, revised.id)
+        XCTAssertEqual(all.first { $0.todoID == next }?.parentRequirement, 2)
+        let parent = try XCTUnwrap(all.first { $0.todoID == next })
+        let service = NativeLocalAgentMessageTaskGraphService(host: DirectTaskHostStub(projectID: "p"))
+        await service.configure(ownerUserID: "a")
+        let recipients = try await store.deliveryRecipients(owner: "a", project: "p")
+        let member = try XCTUnwrap(recipients.first { $0.id != worker })
+        let key = UUID().uuidString
+        func append(_ text: String, _ db: PostgresAgentGroupChatStore) async throws -> String {
+            try await service.appendDeliveryWork(owner: "a", project: "p", source: parent, recipient: member,
+                                                 text: text, operation: key, store: db)
+        }
+        let appended = try await append("只预览", store)
+        let repeated = try await append("只预览", reopened)
+        XCTAssertEqual(appended, repeated)
+        do {
+            _ = try await append("不同要求", store)
+            XCTFail("Reused operation ID")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
+        let linked = try await store.projectTeamDeliveries(owner: "a", project: "p")
+        XCTAssertEqual(linked.count, 3)
+        let child = try XCTUnwrap(linked.first { $0.todoID == appended })
+        XCTAssertEqual(child.title, "只预览")
+        XCTAssertEqual(child.parentID, parent.id)
+        XCTAssertEqual(child.requestID, revised.requestID)
+        XCTAssertEqual(child.agentID, member.id)
         let other = try await store.teamDeliveryPage(owner: "b", project: "p").items
         XCTAssertTrue(other.isEmpty)
         do {
@@ -242,5 +272,47 @@ extension ProjectDeliveryTests {
         let complete = try await store.projectTeamDeliveries(owner: "a", project: "p")
         XCTAssertEqual(complete.count, 101)
         XCTAssertEqual(complete.filter { $0.matches(.review) }.map(\.id), [target.id])
+        let host = ProjectIndexFixture()
+        let service = NativeLocalAgentMessageTaskGraphService(host: host)
+        await service.configure(ownerUserID: "a")
+        let tasks = try await service.projectDeliveries(owner: "a", project: "p", store: store)
+        XCTAssertEqual(tasks.count, 21)
+        XCTAssertEqual(Set((tasks + complete).filter { $0.matches(.review) }.map(\.id)), ["task:t01", target.id])
+        await host.changeDuringReview()
+        do {
+            _ = try await service.projectDeliveries(owner: "a", project: "p", store: store)
+            XCTFail("Mixed snapshot")
+        } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
+    }
+}
+
+private actor ProjectIndexFixture: LocalAgentHostClientServicing {
+    private var stale = false
+    func changeDuringReview() { stale = true }
+    func start(ownerUserID: String) async throws {}
+    func stop() async {}
+
+    func request(command: Data) async throws -> Data {
+        let query = try XCTUnwrap(JSONSerialization.jsonObject(with: command) as? [String: Any])
+        XCTAssertEqual(query["owner_user_id"] as? String, "a")
+        XCTAssertEqual(query["project_id"] as? String, "p")
+        if query["type"] as? String == "list_task_reviews" {
+            return Data("""
+                {"type":"task_reviews","page":{"reviews":[{"task_id":"t01","id":7,"task_version":1,
+                 "created_at_unix_ms":500,"approved":false,"note":"Only names"}]}}
+                """.utf8)
+        }
+        XCTAssertEqual(query["type"] as? String, "list_project_deliveries")
+        let after = query["after_task_id"] as? String
+        if after != nil { XCTAssertEqual(query["snapshot"] as? Int, 12) }
+        let range = after == nil ? 1..<21 : (after == "t20" ? 21..<22 : 22..<22)
+        let rows: [[String: Any]] = range.map { n in
+            ["graph_id": "g\(n)", "owner_user_id": "a", "task_id": String(format: "t%02d", n),
+             "title": "Export", "input": ["project_id": "p", "source_conversation_id": "c"],
+             "version": 1, "status": "succeeded", "updated_at_unix_ms": n]
+        }
+        var page: [String: Any] = ["items": rows, "snapshot": stale && rows.isEmpty ? 13 : 12]
+        if after == nil { page["next_after_task_id"] = "t20" }
+        return try JSONSerialization.data(withJSONObject: ["type": "project_deliveries", "page": page])
     }
 }

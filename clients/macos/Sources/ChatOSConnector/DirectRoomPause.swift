@@ -133,7 +133,7 @@ extension NativeLocalAgentDirectProjectTasks {
               room.status == .active, room.conversationKind == .humanAgentDirect else {
             throw AgentGroupChatError.notFound
         }
-        if !paused, try await store.pendingChange(key) != nil {
+        if try await store.pendingChange(key) != nil {
             try await reconcileChange(key, store: store)
             throw DirectRoomPausedError()
         }

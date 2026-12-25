@@ -172,11 +172,50 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         XCTAssertFalse(cancelReceipt.isError, cancelReceipt.content)
         let cancelID = try XCTUnwrap(cancelReceipt.content.split(separator: "：").last.map(String.init))
-        let pendingGraph = try await client.graph(ownerUserID: owner, graphID: cancelID)
-        let other = try XCTUnwrap(pendingGraph.tasks.first)
-        _ = try await client.cancel(ownerUserID: owner, taskID: other.taskID, expectedVersion: other.version, reason: "test")
-        _ = try await store.completeManagerCycleDelivery(ownerUserID: owner, deliveryID: delivery.id, agentID: profile.id,
-                                                       readThroughMessageIDsByRoom: [room.id: post.message.id], nowUnixMs: 200)
+        try await tasks.setPaused(true, ownerUserID: owner, roomID: room.id)
+        if remote || computerFiles {
+            // Provoke both restart windows against the real two stores. The
+            // manager has prepared the cancellation but has no local reply yet.
+            let key = DirectRoomKey(owner: owner, room: room.id)
+            let request = try await store.directTaskRequest(ownerUserID: owner, graphID: cancelID)
+            var change = TaskChangeCommand(owner_user_id: owner, task_id: try XCTUnwrap(request).taskID,
+                                           source_message_id: post.message.id, room_id: room.id)
+            let target = try await change.execute(host)
+            change.type = "request_task_change"
+            change.operation_id = UUID().uuidString.lowercased()
+            change.expected_task_version = target.task_version
+            change.expected_requirement_version = target.requirement_version
+            change.expected_review_id = target.review_id
+            change.pause_generation = target.pause_generation
+            change.mode = "cancel"
+            change.content = "cancelled_by_user"
+            try await store.prepareChange(key, graph: cancelID, command: change)
+            if remote { _ = try await change.execute(host) }
+            try await host.restart(ownerUserID: owner, credentialEnvironment: [:])
+            let chat = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("chat.pgstore"))
+            let controller = NativeLocalAgentDirectProjectTasks(host: host, conversations: conversations,
+                projects: projects, groupChat: chat, wakeWorker: {})
+            let recovered = try await controller.executionState(ownerUserID: owner, roomID: room.id)
+            XCTAssertEqual(recovered, .paused)
+            let pending = try await store.pendingChange(key)
+            XCTAssertNil(pending)
+            var receipt = TaskChangeCommand(owner_user_id: owner, task_id: change.task_id,
+                source_message_id: post.message.id, room_id: room.id)
+            receipt.operation_id = change.operation_id
+            let confirmed = try await receipt.execute(host)
+            XCTAssertEqual(confirmed.state, "cancelled")
+        } else {
+            try await tasks.changePausedWork(ownerUserID: owner, roomID: room.id, graphID: cancelID, text: nil)
+        }
+        let selected = try await client.graph(ownerUserID: owner, graphID: cancelID)
+        XCTAssertEqual(selected.tasks.first?.status, "cancelled")
+        let retired = try await store.readDelivery(ownerUserID: owner, deliveryID: delivery.id)
+        XCTAssertEqual(retired?.status, .cancelled)
+        let checkpointAfterCancel = try await store.readRun(ownerUserID: owner, deliveryID: delivery.id)
+        XCTAssertEqual(checkpointAfterCancel?.checkpoint.stopReason, "cancelled_by_user")
+        let remaining = try await tasks.executionState(ownerUserID: owner, roomID: room.id)
+        XCTAssertEqual(remaining, .paused)
+        try await tasks.setPaused(false, ownerUserID: owner, roomID: room.id)
         try await host.restart(ownerUserID: owner, credentialEnvironment: [:])
         _ = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
             senderKind: .human, senderID: owner, content: "Next message", selectedProjects: [.init(id: "p", name: "Project")]

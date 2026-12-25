@@ -61,8 +61,16 @@ extension NativeLocalAgentDirectProjectTasks {
                 case "model_running": "正在准备模型请求"
                 default: nil
                 }
+                let kind: PetActivityKind = switch row.status {
+                case "succeeded": .succeeded
+                case "failed": .failed
+                case "blocked": .blocked
+                case "cancelled": .cancelled
+                default: row.run_status == "waiting_user" ? .waitingForUser :
+                    (row.run_status == "needs_review" ? .reviewing : .working)
+                }
                 let activity = PetActivity(
-                    id: "local-task:" + row.task_id, source: .taskExecution, kind: .working,
+                    id: "local-task:" + row.task_id, source: .taskExecution, kind: kind,
                     title: row.title, detail: detail,
                     route: .init(projectID: request.project?.id, taskID: row.task_id, runID: row.run_id),
                     updatedAt: Date(timeIntervalSince1970: Double(row.updated_at_unix_ms) / 1000)

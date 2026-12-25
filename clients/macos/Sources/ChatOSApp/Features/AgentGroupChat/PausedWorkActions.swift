@@ -10,6 +10,8 @@ struct PausedWorkActions: View {
     @State private var selected: String?
     @State private var confirmingCancel = false
 
+    private var needsSelection: Bool { model.roomWork?.hasTask == true && target == nil }
+
     private var target: LocalAgentDirectTaskActivity? {
         tasks.count == 1 ? tasks.first : tasks.first { $0.id == selected }
     }
@@ -29,22 +31,37 @@ struct PausedWorkActions: View {
             HStack {
                 Button(language.localized("按新要求继续", english: "Continue with changes")) { apply(cancel: false) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(draft.draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    .disabled(needsSelection || !ProjectDelivery.changesEnabled || draft.draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               !draft.attachments.isEmpty || draft.draftMessage.count > 4000)
                 Button(language.localized("取消选中任务", english: "Cancel selected task"), role: .destructive) {
                     confirmingCancel = true
-                }
+                }.disabled(needsSelection || !ProjectDelivery.changesEnabled)
                 Spacer()
+                if tasks.contains(where: { $0.runStatus != "paused" && $0.taskStatus != "unavailable" }) {
+                    Button(language.localized("重新暂停全部", english: "Pause all again")) { pauseAll() }
+                }
                 Button(language.localized("全部按原计划继续", english: "Resume all original plans")) {
                     model.performComposerControl()
                 }
             }
-            .disabled(model.changingPause || (model.roomWork?.hasTask == true && target == nil))
+            .disabled(model.changingPause)
         }
         .padding(.horizontal, 14).padding(.top, 8)
         .confirmationDialog(language.localized("取消后不会撤销已完成的操作", english: "Completed actions will remain in effect"),
                             isPresented: $confirmingCancel, titleVisibility: .visible) {
             Button(language.localized("确认取消", english: "Confirm cancellation"), role: .destructive) { apply(cancel: true) }
+        }
+    }
+
+    private func pauseAll() {
+        guard let service = model.pauseService, !model.changingPause else { return }
+        model.changingPause = true
+        Task { @MainActor in
+            defer { model.changingPause = false }
+            do {
+                try await service.setPaused(true, ownerUserID: model.ownerUserID, roomID: model.conversationID)
+                model.executionState = .pausing
+            } catch { model.errorMessage = error.localizedDescription }
         }
     }
 

@@ -18,6 +18,7 @@ struct DeliveryTaskRow: Decodable, Equatable, Sendable {
 
 /// An optional project review does not change the underlying execution status.
 public struct ProjectDelivery: Identifiable, Equatable, Sendable {
+    public static var changesEnabled: Bool { TaskChangeCommand.enabled }
     public static let revisionReceived = Notification.Name("ChatOS.projectDeliveryRevisionReceived")
 
     public enum Stage: String, CaseIterable, Sendable {
@@ -28,6 +29,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
         case working = "进行中"
         case delivered = "已验收"
         case cancelled = "已取消"
+        case history = "历史版本"
     }
 
     public struct Review: Equatable, Sendable {
@@ -63,6 +65,8 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     public internal(set) var agentID: String?
     public internal(set) var turnID: String?
     public internal(set) var requestID: String?
+    public internal(set) var parentID: String?
+    public internal(set) var parentRequirement: Int?
     public internal(set) var changeState: String?
     public internal(set) var successorID: String?
     public internal(set) var possibleAssets: [String] = []
@@ -70,6 +74,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     public var activityTime: Int64 { max(updated, reviews.last?.timestamp ?? 0) }
     public var decisionOrder: Int { stage == .decision ? 0 : stage == .review ? 1 : stage == .blocked ? 2 : 3 }
     public func matches(_ filter: Stage?) -> Bool {
+        if successorID != nil { return filter == .history }
         guard let filter else { return true }
         return stage == filter || (filter == .ready && execution == .ready)
     }
@@ -82,6 +87,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     var basis: String { version + "|" + assetBasis }
 
     public var stage: Stage {
+        if successorID != nil { return .history }
         if execution == .cancelled { return execution }
         if let latest = reviews.last {
             if latest.approved && latest.basis == basis && execution == .ready { return .delivered }
@@ -100,6 +106,7 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
     }
 
     public var canDispatch: Bool {
+        guard Self.changesEnabled else { return false }
         if todoID != nil { return stage == .review && execution == .ready && successorID == nil }
         return changeState == "recorded" && origin == .conversation && sourceMessageID != nil
     }

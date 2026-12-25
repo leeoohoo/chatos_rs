@@ -47,7 +47,18 @@ extension NativeLocalAgentMessageTaskGraphService {
         } while after != nil
         let legacy = try await store.legacyTaskReviews(owner: owner, project: project, tasks: result)
         guard generation == ownerGeneration else { throw AgentGroupChatError.permissionDenied }
-        return try await applyingTaskReviews(owner: owner, project: project, items: legacy)
+        let reviewed = try await applyingTaskReviews(owner: owner, project: project, items: legacy)
+        // Reviews use their own pages. Check the generation once more before
+        // publishing the combined result, including the single-page case.
+        if let last = result.last, let snapshot {
+            let boundary: IndexResponse = try await client.host.request(IndexQuery(
+                owner_user_id: owner, project_id: project, after_task_id: String(last.id.dropFirst(5)), snapshot: snapshot
+            ))
+            guard generation == ownerGeneration, boundary.type == "project_deliveries",
+                  boundary.page.snapshot == snapshot, boundary.page.items.isEmpty,
+                  boundary.page.next_after_task_id == nil else { throw AgentGroupChatError.conflict }
+        }
+        return reviewed
     }
 
     public func deliverySource(_ item: ProjectDelivery) async throws -> String {
@@ -141,6 +152,7 @@ extension PostgresAgentGroupChatStore {
                 ON CONFLICT(owner_user_id,project_id,item_id,sequence) DO UPDATE SET successor_id=excluded.successor_id
                 """, [.text(owner),.text(key),.text(project),.text(item.id),.integer(Int64(current.reviews.count)),
                       .text(item.basis),.text(next.id)])
+            try linkWork(current, todoID: next.id, operationID: key, fingerprint: current.basis)
             _ = try enqueueAgentTodoReady(ownerUserID: owner, agentID: agent, todoID: next.id, nowUnixMs: now)
             return next.id
         }

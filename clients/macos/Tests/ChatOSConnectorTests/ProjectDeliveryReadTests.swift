@@ -45,6 +45,65 @@ final class ProjectDeliveryReadTests: XCTestCase {
                                "locate_task_message", "get_message_task_graph"])
     }
 
+    func testCompanionCardPreservesOriginalMessageAndInt64Versions() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let connector = try NativeLocalConnectorService(
+            configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!,
+                                 stateURL: folder.appendingPathComponent("state.json")),
+            ticketProvider: PostgresAgentGroupChatStoreTests.NoNetworkTicketProvider()
+        )
+        let host = ReadHost(legacy: false)
+        let service = NativeLocalAgentMessageTaskGraphService(host: host)
+        await service.configure(ownerUserID: "user")
+        await connector.setLocalAgentCompanionServices(host: host, conversation: nil, messageTasks: service, askUser: nil)
+        let value = try await connector.companionMessageTasks(
+            .init(conversationID: "chat", messageID: "callback", taskID: "task", taskChangeV2: true), ownerUserID: "user"
+        )
+        guard case .object(let body) = value, case .array(let items) = body["items"],
+              case .object(let first) = items.first, case .object(let revision) = first["revision"]
+        else { return XCTFail("Missing change target") }
+        XCTAssertEqual(first["can_request_revision"], .bool(true))
+        XCTAssertEqual(revision["expected_task_version"], .string(String(Int64.max)))
+        XCTAssertEqual(revision["expected_review_id"], .string(String(Int64.max)))
+        XCTAssertEqual(revision["source_message_id"], .string("msg"))
+    }
+
+    func testDisableChangesPreservesReceiptLookupAndRejectsNewSubmissions() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defaults.setVolatileDomain(previous.merging(["ChatOSDisableTaskChanges": true]) { _, new in new },
+                                   forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+        XCTAssertFalse(ProjectDelivery.changesEnabled)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stateURL = folder.appendingPathComponent("state.json")
+        var state = NativeConnectorPersistentState.empty
+        state.user = .init(id: "user", username: "user", displayName: nil, role: "user")
+        try NativeConnectorStateStore(stateURL: stateURL).save(state)
+        let connector = try NativeLocalConnectorService(
+            configuration: .init(gatewayBaseURL: URL(string: "http://127.0.0.1:1")!, stateURL: stateURL),
+            ticketProvider: PostgresAgentGroupChatStoreTests.NoNetworkTicketProvider()
+        )
+        let host = ReadHost(legacy: false)
+        let service = NativeLocalAgentMessageTaskGraphService(host: host)
+        await service.configure(ownerUserID: "user")
+        await connector.setLocalAgentCompanionServices(host: host, conversation: nil, messageTasks: service, askUser: nil)
+        let request = CompanionChange(conversation_id: "chat", task_id: "task", source_message_id: "msg",
+            operation_id: UUID(), mode: "dispatch", content: "Only names", expected_task_version: "1",
+            expected_requirement_version: "1", expected_review_id: "0")
+        do {
+            _ = try await connector.companionChange(request, owner: "user", read: false)
+            XCTFail("Disabled submission")
+        } catch NativeCompanionRelayError.unsupportedRequest {}
+        let result = try await connector.companionChange(request, owner: "user", read: true)
+        guard case .object(let receipt) = result else { return XCTFail("Missing receipt") }
+        XCTAssertEqual(receipt["state"], .string("queued"))
+        let calls = await host.calls
+        XCTAssertEqual(calls.filter { $0 != "set_active_plugin_hook_bundles" }, ["get_delivery_target"])
+    }
+
     func testDeliveryReviewSendsTaskVersionAndLastReviewAcrossPages() async throws {
         let host = ReadHost(legacy: false)
         let service = NativeLocalAgentMessageTaskGraphService(host: host)
@@ -119,6 +178,21 @@ private actor ReadHost: LocalAgentHostClientServicing {
             XCTAssertEqual(params["message_id"], .string("callback"))
             return Data("""
                 {"type":"task_message_location","location":{"user_message_id":"msg","turn_id":"turn","is_project":true}}
+                """.utf8)
+        case "get_delivery_target":
+            XCTAssertEqual(params["source_message_id"], .string("msg"))
+            XCTAssertEqual(params["conversation_id"], .string("chat"))
+            if case let .string(op)? = params["operation_id"] {
+                return Data("""
+                    {"type":"delivery_target","target":{"request_id":"request","task_id":"task","project_id":"p",
+                     "operation_id":"\(op)","task_version":2,"review_id":1,"requirement_version":2,
+                     "can_dispatch":true,"state":"queued"}}
+                    """.utf8)
+            }
+            return Data("""
+                {"type":"delivery_target","target":{"request_id":"request","task_id":"task","project_id":"p",
+                 "task_version":9223372036854775807,"review_id":9223372036854775807,"requirement_version":2,
+                 "can_dispatch":false,"state":"current"}}
                 """.utf8)
         case "get_message_task_graph":
             XCTAssertEqual(params["source_user_message_id"], .string("msg"))
