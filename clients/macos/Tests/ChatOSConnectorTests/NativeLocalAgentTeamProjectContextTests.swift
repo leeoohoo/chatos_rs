@@ -43,11 +43,13 @@ final class NativeLocalAgentTeamProjectContextTests: XCTestCase {
                 relativeRoot: "repo"
             )
         )
-        let host = TeamProjectContextHostStub(projectID: project.id)
+        let fixture = try await TeamExecutionFixture(root: root, projectID: project.id)
+        let host = TeamProjectContextHostStub(fixture: fixture)
         let executor = NativeLocalAgentProjectToolExecutor(
             host: host,
             projects: projects,
             connector: connector,
+            groupChat: fixture.chat,
             codeReadWorker: TeamProjectCodeReadWorker(expectedRoot: projectRoot)
         )
 
@@ -107,9 +109,10 @@ final class NativeLocalAgentTeamProjectContextTests: XCTestCase {
         )
 
         let brokerExecutor = NativeLocalAgentProjectToolExecutor(
-            host: TeamProjectContextHostStub(projectID: project.id, builtinKinds: ["TerminalController"]),
+            host: TeamProjectContextHostStub(fixture: fixture, builtinKinds: ["TerminalController"]),
             projects: projects,
-            connector: connector
+            connector: connector,
+            groupChat: fixture.chat
         )
         let discovery = try await brokerExecutor.execute(
             ownerUserID: "user-1",
@@ -161,16 +164,18 @@ final class NativeLocalAgentTeamProjectContextTests: XCTestCase {
             ),
             ticketProvider: TeamProjectTicketProvider()
         )
+        let fixture = try await TeamExecutionFixture(root: root, projectID: "project-1")
         let resolver = NativeLocalAgentProjectContextResolver(
             host: TeamProjectContextHostStub(
-                projectID: "project-1",
+                fixture: fixture,
                 identityProjectID: "other-project"
             ),
             projects: NativeLocalProjectsService(
                 connector: connector,
                 databaseURL: root.appendingPathComponent("projects.pgstore")
             ),
-            connector: connector
+            connector: connector,
+            groupChat: fixture.chat
         )
 
         do {
@@ -234,17 +239,59 @@ private struct TeamProjectTicketProvider: LocalConnectorPairingTicketProviding {
     func issueLocalConnectorPairingTicket() async throws -> String { "unused" }
 }
 
-private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
+private struct TeamExecutionFixture: Sendable {
+    let chat: NativeAgentGroupChatService
     let projectID: String
+    let delivery: ProjectAgentDelivery
+    let todoID: String
+
+    init(root: URL, projectID: String) async throws {
+        self.projectID = projectID
+        chat = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("team.pgstore"))
+        let store = try await chat.store()
+        let owner = "user-1"
+        let agent = try await store.createAgent(
+            ownerUserID: owner, draft: .init(name: "Executor", rolePrompt: "Test", modelConfigID: "test")
+        )
+        let room = try await store.createRoom(
+            ownerUserID: owner, projectID: projectID, draft: .init(name: "Team")
+        )
+        _ = try await store.addMember(
+            ownerUserID: owner, roomID: room.id, agentID: agent.id, draft: .init(role: "Executor")
+        )
+        let source = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
+            senderKind: .human, senderID: owner, content: "Update the team project"
+        )).message
+        let todo = try await store.createAgentTodo(
+            ownerUserID: owner, agentID: agent.id, requestKey: "team-test",
+            draft: .init(title: "Update project", teamRoomID: room.id, sourceRoomID: room.id,
+                         sourceMessageID: source.id,
+                         executionPlan: .init(builtinCapabilities: [.projectRead, .projectWrite])),
+            nowUnixMs: source.createdAtUnixMs + 1
+        )
+        todoID = todo.id
+        _ = try await store.startNextReadyAgentTodo(
+            ownerUserID: owner, agentID: agent.id, nowUnixMs: source.createdAtUnixMs + 2
+        )
+        let claimed = try await store.claimNextDelivery(
+            ownerUserID: owner, agentID: agent.id, lane: .executor, nowUnixMs: source.createdAtUnixMs + 3
+        )
+        delivery = try XCTUnwrap(claimed)
+    }
+}
+
+private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
+    let fixture: TeamExecutionFixture
+    var projectID: String { fixture.projectID }
     let identityProjectID: String
     let builtinKinds: [String]
 
     init(
-        projectID: String, identityProjectID: String? = nil,
-        builtinKinds: [String] = ["CodeMaintainerRead", "CodeMaintainerWrite"]
+        fixture: TeamExecutionFixture, identityProjectID: String? = nil,
+        builtinKinds: [String] = ["CodeMaintainerRead", "CodeMaintainerWrite", "TerminalController"]
     ) {
-        self.projectID = projectID
-        self.identityProjectID = identityProjectID ?? projectID
+        self.fixture = fixture
+        self.identityProjectID = identityProjectID ?? fixture.projectID
         self.builtinKinds = builtinKinds
     }
 
@@ -265,7 +312,7 @@ private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
                     "profile_key": "task_execution",
                     "capability_policy_revision": "policy-1",
                     "input": [
-                        "conversation_id": "agent-team-executor-delivery-1",
+                        "conversation_id": "agent-team-executor-" + fixture.delivery.id,
                         "project_id": projectID,
                         "owned_paths": [],
                         "tool_options": [
@@ -277,16 +324,16 @@ private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
                         ],
                         "team_executor_context": [
                             "schema_version": 1,
-                            "delivery_id": "delivery-1",
-                            "todo_id": "todo-1",
-                            "team_id": "team-1",
-                            "agent_id": "agent-1",
+                            "delivery_id": fixture.delivery.id,
+                            "todo_id": fixture.todoID,
+                            "team_id": fixture.delivery.roomID,
+                            "agent_id": fixture.delivery.targetAgentID,
                             "project_id": projectID,
                         ],
                         "agent_execution_context": [
                             "schema_version": 2,
-                            "room_id": "team-1",
-                            "agent_id": "agent-1",
+                            "room_id": fixture.delivery.roomID,
+                            "agent_id": fixture.delivery.targetAgentID,
                             "project_id": identityProjectID,
                         ],
                     ],
@@ -302,7 +349,7 @@ private actor TeamProjectContextHostStub: LocalAgentHostClientServicing {
                 "type": "conversation",
                 "conversation": [
                     "conversation": [
-                        "conversation_id": "agent-team-executor-delivery-1",
+                        "conversation_id": "agent-team-executor-" + fixture.delivery.id,
                         "owner_user_id": "user-1",
                         "title": "Team Project · Todo",
                         "resource": NSNull(),
