@@ -18,6 +18,33 @@ final class AgentLoopSafetyTests: XCTestCase {
         XCTAssertEqual(result.receipts["bad"]?.isError, true)
     }
 
+    func testToolImagesStayOutOfHistoryAndFollowTheCompleteResultBatch() async throws {
+        let model = ScriptModel([
+            .init(role: .assistant, toolCalls: [
+                .init(id: "image", name: "work", arguments: #"{"step":1}"#),
+                .init(id: "other", name: "work", arguments: #"{"step":2}"#),
+            ]),
+            .init(role: .assistant, toolCalls: [.init(id: "again", name: "work", arguments: #"{"step":3}"#)]),
+            .init(role: .assistant, toolCalls: [.init(id: "finish", name: "finish", arguments: "{}")]),
+        ])
+        let result = try await run(model) { call in
+            var outcome = AgentToolOutcome("metadata")
+            if call.id == "image" {
+                outcome.modelImage = .init(name: "test.png", mimeType: "image/png", kind: .image,
+                                           localFileURL: URL(fileURLWithPath: "/private/test.png"))
+            }
+            return outcome
+        }
+        let requests = await model.requests
+        XCTAssertEqual(result.status, .completed)
+        XCTAssertEqual(requests[1].suffix(3).map(\.role), [.tool, .tool, .user])
+        XCTAssertEqual(requests[1].last?.attachmentItems.map(\.name), ["test.png"])
+        XCTAssertFalse(requests[1].last!.content.contains("/private/"))
+        XCTAssertTrue(requests[2].allSatisfy { $0.attachmentItems.isEmpty })
+        XCTAssertEqual(result.messages.filter { $0.role == .user }.count, 1)
+        XCTAssertEqual(result.receipts["image"]?.content, "metadata")
+    }
+
     func testMixedTerminalBatchExecutesNeitherTool() async throws {
         let model = ScriptModel([
             .init(role: .assistant, toolCalls: [.init(id: "a", name: "finish", arguments: "{}"), .init(id: "b", name: "work", arguments: #"{"step":1}"#)]),

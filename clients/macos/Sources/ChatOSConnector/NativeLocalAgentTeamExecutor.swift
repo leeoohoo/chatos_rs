@@ -378,8 +378,7 @@ public actor NativeLocalAgentTeamExecutor {
     delivery: ProjectAgentDelivery,
     todo: LocalAgentTodo
   ) throws -> LocalAgentJSONValue {
-    var capabilities = todo.executionPlan.builtinCapabilities
-    if todo.executionPlan.requiresExecution, !capabilities.contains(.terminal) { capabilities.append(.terminal) }
+    let capabilities = todo.executionPlan.effectiveBuiltinCapabilities
     let plugins = try todo.executionPlan.plugins.map { plugin -> LocalAgentJSONValue in
       guard !plugin.pluginKey.isEmpty,
         !plugin.releaseID.isEmpty,

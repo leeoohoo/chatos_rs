@@ -89,22 +89,70 @@ struct NativeDesignScoutAssets: Sendable {
     let owner: String
     let conversation: String
 
+    struct HistoryScope: Sendable {
+        let key: NativeDesignScoutBindings.Key
+        let turnID: String
+        let messageID: String
+    }
+    let historyScope: HistoryScope?
+
+    /// Resolve only explicitly requested names. A newer upload shadows earlier
+    /// versions. Duplicate names in one upload are ambiguous, never guessed.
+    func resolve(names: Set<String>) async throws -> [LocalAgentConversationAttachmentSpec] {
+        var found = attachments.filter { names.contains($0.displayName) }
+        var missing = names.subtracting(found.map(\.displayName))
+        guard !missing.isEmpty, let scope = historyScope, scope.key.owner == owner else { return found }
+        let detail = try await client.context(ownerUserID: owner, conversationID: conversation)
+        guard detail.conversation.resource == .init(kind: .project, resourceID: scope.key.project) else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        var history = try LocalConversationUserHistory(
+            client: client, detail: detail, turnID: scope.turnID, runID: scope.key.run
+        )
+        var started = false
+        while let entry = try await history.next() {
+            let message = entry.message
+            if !started {
+                started = message.turnID == scope.turnID && message.messageID == scope.messageID
+                continue
+            }
+            guard case .object(let metadata) = message.metadata,
+                  case .object(let selection)? = metadata["explicit_capability_selection"],
+                  selection["plugin_key"] == .string(NativeDesignScoutIdentity.marketplaceKey),
+                  selection["component_key"] == .string(NativeDesignScoutIdentity.componentKey) else { continue }
+            let matches = entry.attachments.filter { missing.contains($0.displayName) }
+            for record in matches {
+                found.append(.init(
+                    attachmentID: record.attachmentID, displayName: record.displayName,
+                    mediaType: record.mediaType, byteSize: record.byteSize, sha256: record.sha256,
+                    authorizedLocalRef: record.authorizedLocalRef
+                ))
+                missing.remove(record.displayName)
+            }
+            if missing.isEmpty { break }
+        }
+        return found
+    }
+
     func read(names: Set<String>) async throws -> [NativeJSONValue] {
+        let attachments = try await resolve(names: names)
         var total: UInt64 = 0
         var result: [NativeJSONValue] = []
         for name in names.sorted() {
             let matches = attachments.filter { $0.displayName == name }
             guard matches.count == 1, let spec = matches.first else {
-                throw NativePluginRuntimeError.invalidRequest("请使用当前消息中唯一的附件名称。")
+                throw NativePluginRuntimeError.invalidRequest("请核对当前对话中已发给 Web Design Scout 的附件名称，同一条消息中不能有重名附件。")
             }
-            total += spec.byteSize
-            guard spec.byteSize <= 1_000_000, total <= 4_000_000 else {
+            guard spec.byteSize <= 1_000_000, total + spec.byteSize <= 4_000_000 else {
                 throw NativePluginRuntimeError.invalidRequest("每个站点附件最多 1 MB，每批附件最多 4 MB。")
             }
+            total += spec.byteSize
             guard let record = try await client.attachment(
                 ownerUserID: owner, conversationID: conversation, authorizedLocalRef: spec.authorizedLocalRef
-            ), record.sha256 == spec.sha256, record.byteSize == spec.byteSize else {
-                throw NativePluginRuntimeError.invalidRequest("当前消息的附件不可用。")
+            ), record.conversationID == conversation, record.attachmentID == spec.attachmentID,
+               record.authorizedLocalRef == spec.authorizedLocalRef, record.displayName == spec.displayName,
+               record.sha256 == spec.sha256, record.byteSize == spec.byteSize else {
+                throw NativePluginRuntimeError.invalidRequest("该附件不可用。")
             }
             let source = try await vault.verifiedFile(record, ownerUserID: owner, conversationID: conversation)
             let data = try Data(contentsOf: source.url, options: .mappedIfSafe)

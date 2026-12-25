@@ -26,6 +26,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         let retry = try await read()
         XCTAssertEqual(retry["version"], .number(4))
         XCTAssertEqual(retry["status"], .string("ready"))
+        XCTAssertEqual(retry["remote_bound"], .bool(false))
+        XCTAssertEqual(retry["capabilities"], .array([.string("project_read"), .string("terminal")]))
         let started = try await store.listMessages(ownerUserID: owner, roomID: context.roomID).compactMap(DirectTaskNotice.init)
         XCTAssertEqual(started.last?.stateHint, .retrying)
         XCTAssertFalse(started.contains { $0.kind == .blocked })
@@ -107,6 +109,27 @@ extension LocalAgentDirectProjectCommunicationTests {
         await host.block("replan_required", review: true, version: 11)
         let review = try await resume(11)
         XCTAssertTrue(review.isError)
+        await host.forgetGraph()
+        func lookup() async throws -> AgentToolOutcome {
+            try await service.manage(context: current, call: .init(
+                id: "archived", name: LocalAgentDirectProjectTools.getTaskName,
+                arguments: #"{"task_ref":"\#(graphID)"}"#
+            ))
+        }
+        let staleArchive = try await lookup()
+        XCTAssertTrue(staleArchive.isError, "A retry superseded the old report")
+        let saved = try await store.directTaskRequest(ownerUserID: owner, graphID: graphID)
+        _ = try await store.publishDirectTaskResult(
+            XCTUnwrap(saved), status: "succeeded", version: 12, content: "**Recovered · 已完成**\n\nFinal report"
+        )
+        let report = try await lookup()
+        XCTAssertFalse(report.isError, report.content)
+        let archive = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(report.content.utf8))
+        XCTAssertEqual(archive["archived"], .bool(true))
+        XCTAssertEqual(archive["result"], .string("Final report"))
+        XCTAssertEqual(archive["retryable"], .bool(false))
+        let cannotRecreate = try await resume(12)
+        XCTAssertTrue(cannotRecreate.isError)
         let total = await host.retries
         XCTAssertEqual(total, second + ["use test account"])
         let graphs = await host.creates

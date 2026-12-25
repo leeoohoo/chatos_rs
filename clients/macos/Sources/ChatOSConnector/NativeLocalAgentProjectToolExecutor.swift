@@ -683,9 +683,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NativeLocalAgentPlatformToolError.invalidField("command")
         }
-        guard let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments) else {
-            throw NativeLocalAgentPlatformToolError.invalidField("purpose")
-        }
+        let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments)
         let cwd = try NativeLocalAgentExecutionDirectoryResolver.resolve(
             Self.string(arguments["path"]) ?? ".",
             projectRoot: root, allowComputerFiles: context.directFileScope == .computer

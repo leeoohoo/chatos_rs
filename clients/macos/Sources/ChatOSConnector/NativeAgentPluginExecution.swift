@@ -268,7 +268,7 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             })
             if !names.isEmpty {
                 guard let assets = await bindings.assetMount(for: key) else {
-                    throw NativePluginRuntimeError.invalidRequest("请在使用 Web Design Scout 的当前消息中添加附件，或从设计库导入。")
+                    throw NativePluginRuntimeError.invalidRequest("请在此项目对话中选择 Web Design Scout，或从设计库导入。")
                 }
                 let values = try await assets.read(names: names)
                 guard call.arguments.utf8.count + NativeJSONValue.array(values).canonicalJSONString.utf8.count < 7_500_000 else {

@@ -235,9 +235,7 @@ extension NativeLocalConnectorService {
         guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NativePluginRuntimeError.invalidRequest("终端命令不能为空")
         }
-        guard let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments) else {
-            throw NativePluginRuntimeError.invalidRequest("终端命令必须提供 1 至 500 字的运行目的")
-        }
+        let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments)
         let cwd = try resolveDirectory(
             arguments["path"]?.jsonString ?? ".",
             relativeTo: projectRoot,
@@ -257,7 +255,7 @@ extension NativeLocalConnectorService {
             source: "local-agent-builtin-mcp",
             risk: risk,
             purpose: purpose,
-            requestedPermissionsDescription: purpose,
+            requestedPermissionsDescription: purpose ?? "在当前项目中执行命令",
             approvalScopeKey: "agent-project-terminal:\(resolvedProject.workspace.id)",
             workspaceID: resolvedProject.workspace.id,
             projectID: runContext.projectID
@@ -273,7 +271,7 @@ extension NativeLocalConnectorService {
             background: arguments["background"]?.jsonBool ?? false,
             timeoutMilliseconds: arguments["timeout_ms"]?.jsonNumber.map { Int($0) }
                 ?? arguments["timeout"]?.jsonNumber.map { Int($0 * 1_000) },
-            ownerRunID: runContext.runID
+            ownerRunID: runContext.runID, purpose: purpose
         )
     }
 

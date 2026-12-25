@@ -71,5 +71,33 @@ final class DirectTaskInboxTests: XCTestCase {
         let finished = try await inbox("result")
         XCTAssertEqual(finished.map(\.status), ["succeeded"])
         XCTAssertNil(finished.first?.detail)
+        // Explicit lookup also finds older dispatches and tasks without a first notice.
+        for letter in ["c", "d", "e", "f"] {
+            let source = try await post([project])
+            try await store.saveDirectTaskRequest(.init(
+                graphID: "agent-direct-graph-" + String(repeating: letter, count: 64),
+                source: source, project: project, computerFileReadWrite: false, signature: "fixture",
+                command: .object([:]), remoteTarget: .init(id: "not-for-model", version: 2), remoteLabel: "stage"
+            ))
+        }
+        let first = try await store.directTaskPage(context, before: nil, limit: 4)
+        guard case let .array(tasks)? = first["tasks"], case let .object(latest)? = tasks.first,
+              case let .string(cursor)? = first["next_before_task_ref"] else { return XCTFail("Missing page") }
+        XCTAssertEqual(tasks.count, 4)
+        XCTAssertEqual(latest["status"], .string("submitted"))
+        XCTAssertEqual(latest["remote_bound"], .bool(true))
+        XCTAssertEqual(latest["remote_target"], .string("stage"))
+        XCTAssertFalse(String(describing: first).contains("not-for-model"))
+        let last = try await store.directTaskPage(context, before: cursor, limit: 4)
+        guard case let .array(older)? = last["tasks"], case let .object(item)? = older.first else {
+            return XCTFail("Missing older task")
+        }
+        XCTAssertEqual(older.count, 1)
+        XCTAssertEqual(item["task_ref"], .string(graphID))
+        XCTAssertNil(last["next_before_task_ref"])
+        for selection in [[], [other]] {
+            let outside = try await store.directTaskPage(post(selection), before: nil)
+            XCTAssertEqual(outside["tasks"], .array([]))
+        }
     }
 }

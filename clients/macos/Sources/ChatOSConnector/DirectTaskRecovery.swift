@@ -139,6 +139,14 @@ extension NativeLocalAgentDirectProjectTasks {
 
     func canResume(_ request: LocalAgentDirectTaskRequest, store: PostgresAgentGroupChatStore) async throws -> Bool {
         guard let profile = try await store.activeDirectTaskProfile(request) else { return false }
+        if let target = request.remoteTarget {
+            let owner = request.source.ownerUserID
+            do {
+                let current = try await remoteClient.get(ownerUserID: owner, connectionID: target.id)
+                try target.validate(current, owner: owner)
+            } catch is CancellationError { throw CancellationError() }
+            catch { return false }
+        }
         if let project = request.project {
             do {
                 _ = try await projectService.pluginContext(ownerUserID: request.source.ownerUserID, projectID: project.id)
@@ -190,14 +198,30 @@ extension NativeLocalAgentDirectProjectTasks {
         guard retryRequested || call.name == LocalAgentDirectProjectTools.getTaskName else { return denied }
         guard let reference = try LocalAgentChatToolProvider.optionalString(arguments, key: "task_ref") else {
             guard !retryRequested else { return denied }
-            return try LocalAgentChatToolProvider.outcome(try await store.directTaskInbox(context) ?? [])
+            let before = try LocalAgentChatToolProvider.optionalString(arguments, key: "before_task_ref")
+            return try LocalAgentChatToolProvider.outcome(try await store.directTaskPage(context, before: before))
         }
         guard let request = try await store.directTaskRequest(ownerUserID: owner, graphID: reference),
               request.graphID == reference, request.source.ownerUserID == owner,
               request.source.roomID == context.roomID, request.source.agentID == context.agentID,
               request.project.map({ project in selection.contains { $0.id == project.id } }) ?? selection.isEmpty,
               try await store.activeDirectTaskProfile(request) != nil else { return denied }
-        let graph = try await ensureGraph(request, createIfMissing: false)
+        let graph: LocalAgentTaskGraph
+        do {
+            graph = try await ensureGraph(request, createIfMissing: false)
+        } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
+            // Losing live Host history must not cause a duplicate dispatch.
+            guard !retryRequested else { return .failure("原执行记录不可用，无法重试。请先查询留存的报告。") }
+            guard let final = try await store.publishedDirectTaskNotice(request) else {
+                return .failure("暂时无法核实原任务的实时状态。请勿重复提交任务。")
+            }
+            var archived: [String: LocalAgentJSONValue] = [
+                "task_ref": .string(reference), "status": .string(final.kind.rawValue),
+                "archived": .bool(true), "retryable": .bool(false)
+            ]
+            if !VoicePrivacy.sensitive(final.text) { archived["result"] = .string(String(final.text.prefix(4000))) }
+            return try LocalAgentChatToolProvider.outcome(archived)
+        }
         let task = graph.tasks[0]
         let run: LocalAgentRunRecord?
         if let id = task.activeRunID ?? task.terminalRunID {
@@ -216,13 +240,13 @@ extension NativeLocalAgentDirectProjectTasks {
         } else {
             canRetryFromTurn = context.triggerMessageID != request.source.triggerMessageID
         }
-        let retryable = canRetryFromTurn && ["blocked", "failed"].contains(task.status) && task.activeRunID == nil
+        let stopped = canRetryFromTurn && ["blocked", "failed"].contains(task.status) && task.activeRunID == nil
             && !issue.needsReview && (run?.status == "succeeded" || run?.status == "failed")
+        let retryable = stopped ? try await canResume(request, store: store) : false
         if retryRequested {
             guard retryable,
                   let version = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "version"),
                   UInt64(exactly: version) == task.version,
-                  try await canResume(request, store: store),
                   try await store.directMessageGrants(context) != nil else {
                 return .failure("当前任务不能重试或版本已变化，请重新查询原任务。")
             }
@@ -237,7 +261,8 @@ extension NativeLocalAgentDirectProjectTasks {
         }
         var result: [String: LocalAgentJSONValue] = [
             "task_ref": .string(reference), "status": .string(task.status), "version": .number(Double(task.version)),
-            "retryable": .bool(retryable), "needs_review": .bool(issue.needsReview)
+            "retryable": .bool(retryable), "needs_review": .bool(issue.needsReview),
+            "remote_bound": .bool(request.remoteTarget != nil)
         ]
         func include(_ key: String, _ value: String?) {
             guard let value, !value.isEmpty, !VoicePrivacy.sensitive(value) else { return }
@@ -245,6 +270,18 @@ extension NativeLocalAgentDirectProjectTasks {
         }
         include("title", task.title)
         include("project", request.project?.name)
+        include("remote_target", request.remoteLabel)
+        if case let .object(options)? = request.input?["tool_options"],
+           case let .array(kinds)? = options["enabled_builtin_kinds"] {
+            let allowed = LocalAgentDirectProjectTools.capabilities(hasProject: request.project != nil)
+            result["capabilities"] = .array(allowed.keys.sorted().compactMap { key in
+                guard let kind = allowed[key], kinds.contains(.string(kind)) else { return nil }
+                return .string(key)
+            })
+        }
+        if stopped && !retryable {
+            result["retry_unavailable"] = .string("暂时无法核实原任务的项目、连接或授权。请核对当前范围和剩余工作，不要反复重试原任务。")
+        }
         include("run_status", run?.status)
         include("classification", issue.classification)
         include("user_question", issue.question)

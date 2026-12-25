@@ -151,11 +151,13 @@ public actor NativeLocalAgentConversationService:
             }
             await NativeDesignScoutBindings.shared.set(selection, for: designBindingKey)
         }
-        if let designBindingKey, !attachments.isEmpty,
+        if let designBindingKey,
            command.explicitCapabilitySelection?.pluginKey == NativeDesignScoutIdentity.marketplaceKey {
+            let scoped = command.explicitCapabilitySelection?.componentKey == NativeDesignScoutIdentity.componentKey
             await NativeDesignScoutBindings.shared.setAssets(.init(
                 attachments: attachments, vault: attachmentVault, client: client,
-                owner: context.ownerUserID, conversation: command.sessionID
+                owner: context.ownerUserID, conversation: command.sessionID,
+                historyScope: scoped ? .init(key: designBindingKey, turnID: command.turnID, messageID: messageID) : nil
             ), for: designBindingKey)
         }
         let request = LocalAgentConversationTurnStartInput(

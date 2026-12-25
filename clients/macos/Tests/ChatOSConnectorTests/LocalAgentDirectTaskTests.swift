@@ -257,8 +257,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             .init(
                 invocationID: "inv", runID: runID, batchID: "batch", callID: "cmd", toolName: "execute_command",
                 executionRoute: "platform", arguments: .object([
-                    "command": .string(script), "path": .string(path),
-                    "purpose": .string("Exercise temporary files")
+                    // Presentation metadata is optional, including through approval and execution.
+                    "command": .string(script), "path": .string(path)
                 ]), sideEffecting: true, requiresApproval: true, approvalStatus: approved ? "approved" : "pending",
                 approvalDecidedBy: nil, approvalReason: nil, approvalDecidedAtUnixMs: nil,
                 status: "running", result: nil, error: nil, version: 1, claimToken: nil, claimUntilUnixMs: nil,

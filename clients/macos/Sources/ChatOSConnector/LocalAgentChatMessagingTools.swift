@@ -203,12 +203,17 @@ extension LocalAgentChatToolProvider {
                 nextTool: Self.readMessagesToolName
             )
         }
+        var canShowImage = false
         if let historyStore = store as? PostgresAgentGroupChatStore {
             let readable = try await historyStore.agentHistory(
                 context: context, roomID: messageAuthority.roomID, includeUnassigned: true,
                 onlyMessageID: messageAuthority.messageID, limit: 1
             )
-            guard !readable.isEmpty else { return .failure("当前 Agent 无权读取这条消息的附件。") }
+            guard let source = readable.first?.message else { return .failure("当前 Agent 无权读取这条消息的附件。") }
+            canShowImage = context.lane == .manager && source.roomID == context.roomID
+                && source.senderKind == .human && source.senderID == context.ownerUserID
+                && source.id != context.triggerMessageID
+                && source.selectedProjects.map { Set($0.map(\.id)) } == context.selectedProjects.map { Set($0.map(\.id)) }
         }
         let messageID = messageAuthority.messageID
         let attachmentID = attachmentAuthority.attachmentID
@@ -235,6 +240,17 @@ extension LocalAgentChatToolProvider {
             "kind": .string(payload.attachment.kind.rawValue),
             "size": .number(Double(payload.attachment.size)),
         ]
+        if canShowImage, payload.attachment.kind == .image,
+           ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(payload.attachment.mimeType.lowercased()) {
+            response["content"] = .null
+            response["image_attached"] = .bool(true)
+            var outcome = try Self.outcome(response)
+            outcome.modelImage = .init(
+                name: payload.attachment.name, mimeType: payload.attachment.mimeType,
+                kind: .image, localFileURL: payload.localFileURL
+            )
+            return outcome
+        }
         if !data.prefix(8_000).contains(0), let text = String(data: data, encoding: .utf8) {
             let slice = Self.attachmentTextSlice(text, offset: offset, limit: limit)
             response["content"] = .string(slice.content)
@@ -247,7 +263,7 @@ extension LocalAgentChatToolProvider {
             response["note"] = .string(
                 messageID == context.triggerMessageID
                     ? "该二进制附件已作为当前触发消息的多模态输入提供给模型。"
-                    : "该二进制附件不能作为文本读取；请让 Human 在新消息中重新附带，或使用匹配的本机 Plugin。"
+                    : "该附件只有元数据。可在当前授权范围内查找能读取此格式的工具。"
             )
         }
         return try Self.outcome(response)

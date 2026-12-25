@@ -140,7 +140,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         if projectsService != nil {
             definitions.append(.init(
                 name: Self.proposeImportedDirectoryTeamToolName,
-                description: "把 Human 当前消息明确给出的、已经存在的本机绝对目录直接注册为 ChatOS 项目并创建团队。absolute_path 必须原样使用 Human 给出的以 / 开头的目录；不得猜测、补全或编造 /。GitHub/GitLab URL、git@ 和其他远程仓库地址都不是本机路径。目录必须位于已授权工作区且不能是软链接；导入不会创建、移动、复制或链接目录。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+                description: "把 Human 在本次委托中明确给出的、已经存在的本机绝对目录直接注册为 ChatOS 项目并创建团队。absolute_path 必须原样使用 Human 给出的以 / 开头的目录。同一会话同一范围内明确续办时可沿用之前给出的唯一路径；不得猜测、补全或编造 /。GitHub/GitLab URL、git@ 和其他远程仓库地址都不是本机路径。目录必须位于已授权工作区且不能是软链接；导入不会创建、移动、复制或链接目录。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
                 schema: try JSONSerialization.data(
                     withJSONObject: importDirectorySchema,
                     options: [.sortedKeys]
@@ -223,10 +223,10 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             guard arguments.absolutePath.hasPrefix("/"),
                   !Self.looksLikeRemoteRepository(arguments.absolutePath) else {
                 return .failure(
-                    "absolute_path 只接受 Human 当前消息明确给出的、以 / 开头的已有本机目录；"
+                    "absolute_path 只接受 Human 在本次委托中明确给出的、以 / 开头的已有本机目录；"
                         + "不得猜测或编造 /。GitHub/GitLab 和其他远程仓库 URL 不是本机路径。"
                         + "若 Human 要求新建空白 ChatOS 项目并创建团队，请使用 team_propose_new_project；"
-                        + "若 Human 要求注册本地仓库，请让 Human 提供该仓库已经存在的本机绝对目录。"
+                        + "注册本地仓库时先核对用户在当前会话本次委托中给出的目录，只有确实缺少或不明确时再问。"
                 )
             }
             let prepared = try await projectsService.prepareExistingDirectoryImport(

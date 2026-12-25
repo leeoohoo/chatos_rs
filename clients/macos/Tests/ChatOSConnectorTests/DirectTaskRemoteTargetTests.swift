@@ -24,7 +24,7 @@ final class DirectTaskRemoteTargetTests: XCTestCase {
                         connections: [LocalRemoteConnectionRecord]? = nil) throws -> Target {
         try Target.resolve(label, message: message, owner: "alice",
                            connections: connections ?? [record("stage"), record("backup")],
-                           projectID: "a", history: { turns })
+                           projectID: "a", history: { _ in turns })
     }
 
     func testNewestServerWinsAndAmbiguousHistoryCannotSelectAnOlderOne() throws {
@@ -39,6 +39,8 @@ final class DirectTaskRemoteTargetTests: XCTestCase {
 
     func testHistoryRequiresExactUserLabelAndUnchangedOwnedConnection() throws {
         let exact = turn("检查一下stage")
+        XCTAssertEqual(try follow([turn("Check stage.")]).id, "id-stage")
+        XCTAssertThrowsError(try follow([turn("Check stage.other.")]))
         for text in ["stage-11", "stage.invalid", "/stage/config", "name@stage", "stage_1"] {
             XCTAssertThrowsError(try follow([turn(text)]))
         }

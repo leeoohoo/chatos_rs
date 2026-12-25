@@ -112,14 +112,12 @@ extension LocalAgentChatToolProviderTests {
             name: LocalAgentChatToolProvider.todoAddToolName,
             arguments: try toolArguments([
                 "title": "实现接口",
-                "objective": "实现客户端依赖的稳定接口",
-                "scope": "完成接口代码和验证",
-                "expected_outputs": ["接口实现"],
+                "detail": "完成接口代码和验证",
                 "team_ref": teamRef,
                 "assignee_ref": engineerRef,
-                "source_message_refs": [sourceRef],
-                "requires_execution": true,
-                "builtin_capabilities": ["project_read", "project_write"],
+                // An already-read same-team trigger needs no second reference.
+                "requires_execution": false,
+                "builtin_capabilities": ["project_read", "project_write", "project_write"],
             ])
         ))
         let persistedAfterCreate = try await store.listTeamTodos(
@@ -131,6 +129,13 @@ extension LocalAgentChatToolProviderTests {
             prerequisite.isError,
             "\(prerequisite.content); persisted=\(persistedAfterCreate.map(\.title))"
         )
+        let created = try XCTUnwrap(persistedAfterCreate.first)
+        XCTAssertEqual(created.sourceMessageID, incoming.message.id)
+        XCTAssertEqual(created.executionContract.objective, created.title)
+        XCTAssertEqual(created.executionContract.scope, created.detail)
+        XCTAssertEqual(created.executionContract.expectedOutputs, [created.title])
+        XCTAssertTrue(created.executionPlan.requiresExecution)
+        XCTAssertEqual(created.executionPlan.effectiveBuiltinCapabilities, [.projectRead, .projectWrite, .terminal])
         XCTAssertFalse(prerequisite.content.contains(engineer.id))
         XCTAssertFalse(prerequisite.content.contains(manager.id))
 
@@ -170,8 +175,8 @@ extension LocalAgentChatToolProviderTests {
                 "expected_outputs": ["客户端实现"],
                 "team_ref": teamRef,
                 "assignee_ref": managerRef,
-                "depends_on_todo_refs": [prerequisiteRef],
-                "source_message_refs": [sourceRef],
+                "depends_on_todo_refs": [prerequisiteRef, prerequisiteRef],
+                "source_message_refs": [sourceRef, sourceRef],
                 "requires_execution": true,
                 "builtin_capabilities": ["project_read", "project_write"],
             ])

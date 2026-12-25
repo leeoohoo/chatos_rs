@@ -69,14 +69,15 @@ extension LocalAgentChatToolProvider {
         let relation: LocalAgentTodoSourceRelation = arguments["priority"] == nil
             ? .updated
             : .reprioritized
-        for reference in sourceReferences {
+        var seenSources = Set<String>()
+        for reference in sourceReferences where seenSources.insert(reference).inserted {
             guard let source = await references.messageAuthority(reference: reference) else {
                 return Self.structuredFailure(
                     code: "invalid_source_message_ref",
                     field: "source_message_refs",
-                    message: "补充来源消息引用不是当前 Run 的工具签发值、已损坏，或不属于当前 Agent。若来源是本次唤醒消息，请重新调用 chat_get_trigger；若来源是新收件箱消息，请调用 chat_read_all_unread。",
+                    message: "补充来源消息引用不是当前 Run 的工具签发值、已损坏，或不属于当前 Agent。请调用 \(progressiveCommunication ? Self.inboxToolName : Self.getTriggerToolName) 核对来源，使用返回的 message_ref。",
                     retryable: true,
-                    nextTool: Self.getTriggerToolName
+                    nextTool: progressiveCommunication ? Self.inboxToolName : Self.getTriggerToolName
                 )
             }
             linkedSources.append(.init(
@@ -120,14 +121,7 @@ extension LocalAgentChatToolProvider {
                         retryable: true
                     )
                 }
-                guard dependencyIDs.insert(prerequisite.todoID).inserted else {
-                    return Self.structuredFailure(
-                        code: "duplicate_dependency",
-                        field: "depends_on_todo_refs",
-                        message: "同一个前置任务不能重复添加。",
-                        retryable: true
-                    )
-                }
+                guard dependencyIDs.insert(prerequisite.todoID).inserted else { continue }
                 parsed.append(.init(
                     prerequisiteTodoID: prerequisite.todoID,
                     prerequisiteAgentID: prerequisite.agentID

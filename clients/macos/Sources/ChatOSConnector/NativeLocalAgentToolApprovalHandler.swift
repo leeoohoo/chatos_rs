@@ -197,7 +197,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                     ownerUserID: ownerUserID,
                     invocation: invocation,
                     approve: false,
-                    reason: "终端命令缺少有效的运行目的，请重新创建任务。"
+                    reason: "未收到有效的终端命令，请核对 command 参数。"
                 ),
                 ownerUserID: ownerUserID,
                 invocation: invocation
@@ -368,10 +368,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
     )? {
         if invocation.toolName == "execute_command" {
             guard case let .object(arguments) = invocation.arguments else { return nil }
-            let command = NativeLocalAgentTerminalCommandResolver.resolve(arguments) ?? ""
-            guard let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments) else {
-                return nil
-            }
+            guard let command = NativeLocalAgentTerminalCommandResolver.resolve(arguments) else { return nil }
+            let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments)
             let shellArguments = ["-lc", command]
             let evaluation = automaticApprovalEvidence(
                 arguments: shellArguments,

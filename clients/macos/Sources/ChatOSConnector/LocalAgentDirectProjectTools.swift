@@ -48,14 +48,14 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
                           "description": "用户要的成果、明确限制、已有证据和未完成部分。仅当用户或项目明确要求时指定实现方式。"],
             "suggested_method": ["type": "string", "maxLength": 2000,
                                  "description": "可选的实现建议和尝试记录。执行者可根据实际可用工具更换方法。"],
-            "capabilities": ["type": "array", "minItems": 1, "maxItems": options.count,
-                             "uniqueItems": true, "items": ["type": "string", "enum": options]]
+            "capabilities": ["type": "array", "description": "终端和已选项目的读取能力自动可用。需要修改项目时明确选择 project_write。",
+                             "items": ["type": "string", "enum": options]]
         ]
         if !selection.isEmpty {
             properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": 32]
         }
         let schema = try JSONSerialization.data(withJSONObject: [
-            "type": "object", "properties": properties, "required": ["title", "objective", "capabilities"],
+            "type": "object", "properties": properties, "required": ["title", "objective"],
             "additionalProperties": false
         ], options: .sortedKeys)
         var task = AgentToolDefinition(
@@ -70,8 +70,8 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         tools.append(task)
         var get = AgentToolDefinition(
             name: Self.getTaskName,
-            description: "只读查询当前私聊范围内的任务进度和结果。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时列出最近的回执。",
-            schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}"#.utf8),
+            description: "只读查询当前私聊范围内的任务进度和结果。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时按委托顺序从新到旧列出任务，包括尚未发进度的任务。继续翻页只传上页 next_before_task_ref 作为 before_task_ref。",
+            schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"before_task_ref":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}"#.utf8),
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
         get.discoveryKeywords = ["任务", "进度", "状态", "结果", "task", "status", "progress"]

@@ -89,7 +89,7 @@ extension LocalAgentGroupChatScheduler {
             )
             let builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>
             if let todo = executionTodo {
-                builtinCapabilities = Set(todo.executionPlan.builtinCapabilities)
+                builtinCapabilities = Set(todo.executionPlan.effectiveBuiltinCapabilities)
             } else {
                 builtinCapabilities = []
             }

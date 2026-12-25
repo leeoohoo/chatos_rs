@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
+use chatos_service_runtime::model_transport::{ModelTransport, WireProtocol};
 use serde_json::{json, Value};
 
 use crate::input_transform::normalize_responses_request_input;
@@ -44,7 +45,13 @@ pub fn build_responses_request_payload(
     if has_prompt_cache_key && options.include_prompt_cache_retention {
         payload["prompt_cache_retention"] = Value::String(CHAT_PROMPT_CACHE_RETENTION.to_string());
     }
-    if let Some(tools) = tools.filter(|items| !items.is_empty()) {
+    if let Some(mut tools) = tools.filter(|items| !items.is_empty()) {
+        let transport = ModelTransport::resolve(provider.as_deref().unwrap_or("gpt"));
+        if transport.protocol == WireProtocol::Responses
+            && (transport.supports_strict_tools() || transport.vendor == "openai_compatible")
+        {
+            preserve_optional_arguments(&mut tools);
+        }
         payload["tools"] = Value::Array(tools);
     }
     if let Some(cwd) = normalized_option(options.request_cwd.as_deref()) {
@@ -67,6 +74,32 @@ pub fn build_responses_request_payload(
     }
     payload["stream"] = Value::Bool(options.stream);
     payload
+}
+
+// Responses may otherwise promote every property to required. Keep explicit
+// provider contracts and the original schema used by local execution intact.
+fn preserve_optional_arguments(tools: &mut [Value]) {
+    for tool in tools {
+        if tool["type"] == "function"
+            && tool.get("strict").is_none()
+            && has_optional_arguments(&tool["parameters"])
+        {
+            tool["strict"] = Value::Bool(false);
+        }
+    }
+}
+
+fn has_optional_arguments(schema: &Value) -> bool {
+    if let Some(properties) = schema["properties"].as_object() {
+        let required = schema["required"].as_array();
+        if properties.iter().any(|(name, child)| {
+            !required.is_some_and(|keys| keys.iter().any(|key| key == name))
+                || has_optional_arguments(child)
+        }) {
+            return true;
+        }
+    }
+    schema.get("items").is_some_and(has_optional_arguments)
 }
 
 fn request_reasoning_effort(
@@ -123,4 +156,48 @@ pub fn normalized_option(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_fields_remain_optional_on_responses() {
+        let schema = json!({"type":"object", "required":["command"], "properties":{
+            "command":{"type":"string"}, "purpose":{"type":"string"}
+        }});
+        let tools = vec![
+            json!({"type":"function","name":"terminal","parameters":schema}),
+            json!({"type":"function","name":"explicit","strict":true,"parameters":schema}),
+            json!({"type":"function","name":"batch","parameters":{"type":"object",
+                "required":["jobs"],"properties":{"jobs":{"type":"array","items":schema}}}}),
+            json!({"type":"function","name":"empty","parameters":{"type":"object"}}),
+            json!({"type":"web_search"}),
+        ];
+        let payload = |provider: &str| {
+            build_responses_request_payload(
+                json!([]),
+                "example".into(),
+                None,
+                Some(tools.clone()),
+                None,
+                None,
+                Some(provider.into()),
+                None,
+                &AiRequestOptions::default(),
+            )
+        };
+        let result = payload("openai_responses");
+        assert_eq!(payload("gpt")["tools"], result["tools"]);
+        assert_eq!(payload("responses_compatible")["tools"], result["tools"]);
+        assert_eq!(result["tools"][0]["strict"], false);
+        assert_eq!(result["tools"][0]["parameters"], schema);
+        assert_eq!(result["tools"][1], tools[1]);
+        assert_eq!(result["tools"][2]["strict"], false);
+        assert_eq!(result["tools"][3], tools[3]);
+        assert_eq!(result["tools"][4], tools[4]);
+        assert_eq!(payload("deepseek")["tools"], json!(tools));
+        assert_eq!(payload("chat_compatible")["tools"], json!(tools));
+    }
 }

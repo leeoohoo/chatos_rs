@@ -371,7 +371,7 @@ extension NativeLocalConnectorService {
             runContext: runContext,
             projectContext: projectContext,
             resolvedProject: resolvedProject,
-            builtinCapabilities: Set(executionPlan.builtinCapabilities),
+            builtinCapabilities: Set(executionPlan.effectiveBuiltinCapabilities),
             installedPlugins: selectedPlugins,
             skillToolNames: .agentGroupChat
         )

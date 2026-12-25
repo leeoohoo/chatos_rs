@@ -118,6 +118,30 @@ extension PostgresAgentGroupChatStore {
         }
     }
 
+    /// Match the exact finished attempt, including after the execution Host
+    /// has pruned the graph. An older final notice cannot stand in for a retry.
+    func publishedDirectTaskNotice(
+        _ request: LocalAgentDirectTaskRequest, version: UInt64? = nil
+    ) throws -> DirectTaskNotice? {
+        let source = request.source
+        guard let message = try query("""
+            SELECT m.owner_user_id, m.id, m.room_id, m.sender_kind, m.sender_id, m.content, m.reply_to_message_id,
+                   m.source_run_id, m.causation_id, m.root_message_id, m.hop_count, m.created_at_unix_ms,
+                   m.project_selection_json
+            FROM local_agent_direct_task_dispatches d JOIN project_agent_messages m
+              ON d.owner_user_id = m.owner_user_id
+             AND m.causation_id = d.graph_id || '-' || d.published_status || '-v' || d.published_task_version
+            WHERE d.owner_user_id = ? AND d.graph_id = ? AND d.finished = 1
+              AND d.published_task_version = COALESCE(?::bigint, d.published_task_version)
+              AND m.room_id = ? AND m.sender_kind = 'agent' AND m.sender_id = ? AND m.voice_call_id IS NULL
+              AND m.source_run_id = ? AND m.reply_to_message_id = ?
+            """, [.text(source.ownerUserID), .text(request.graphID), .optionalText(version.map(String.init)),
+                  .text(source.roomID), .text(source.agentID), .text(source.runID), .text(source.triggerMessageID)],
+            row: readMessageBase).first, let notice = DirectTaskNotice(message),
+              notice.kind.isFinal, notice.project?.id == request.project?.id else { return nil }
+        return notice
+    }
+
     /// Never substitute another task from the recent list. A retry can supersede
     /// this delivery even after it was claimed, including during restart recovery.
     func directTaskResult(_ context: LocalAgentChatRunContext) throws -> DirectTaskInboxItem? {
@@ -133,16 +157,7 @@ extension PostgresAgentGroupChatStore {
               request.source.ownerUserID == context.ownerUserID, request.source.agentID == context.agentID,
               request.source.roomID == context.roomID, request.source.triggerMessageID == context.triggerMessageID,
               request.source.selectedProjects == context.selectedProjects, try activeDirectTaskProfile(request) != nil,
-              let status = try query("""
-                SELECT published_status FROM local_agent_direct_task_dispatches
-                WHERE owner_user_id = ? AND graph_id = ? AND finished = 1 AND published_task_version = ?
-                """, [.text(context.ownerUserID), .text(request.graphID), .integer(Int64(clamping: version))],
-                row: { Self.string($0, 0) }).first,
-              let receipt = try AgentMessageRepository.findByCausationID(
-                database, ownerUserID: context.ownerUserID, roomID: context.roomID,
-                causationID: "\(request.graphID)-\(status)-v\(version)",
-                preparedStatement: recordPreparedStatement, row: readMessage
-              ), let notice = DirectTaskNotice(receipt) else { return nil }
+              let notice = try publishedDirectTaskNotice(request, version: version) else { return nil }
         var result = DirectTaskInboxItem(notice)
         result.sameRequest = true
         result.otherPending = try query("""

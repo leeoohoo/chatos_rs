@@ -16,11 +16,12 @@ struct DirectTaskRemoteTarget: Codable, Equatable, Sendable {
         let message: String
         let createdAtUnixMs: Int64
         let bindings: [Binding]
+        var order: Int64? = nil
     }
 
     static func resolve(
         _ label: String, message: String, owner: String, connections: [LocalRemoteConnectionRecord],
-        projectID: String? = nil, history: () throws -> [PriorTurn] = { [] }
+        projectID: String? = nil, history: (Int64?) throws -> [PriorTurn] = { _ in [] }
     ) throws -> Self {
         let target = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidLabel(target) else { throw ResolutionError.notNamed }
@@ -50,33 +51,40 @@ struct DirectTaskRemoteTarget: Codable, Equatable, Sendable {
         }
         // A newer choice is a boundary, even if the manager still proposes the old label.
         guard namedConnections(in: message).isEmpty else { throw ResolutionError.superseded }
-        for turn in try history() {
-            let named = namedConnections(in: turn.message)
-            guard named.count <= 1 else { throw ResolutionError.ambiguous }
-            let scoped = turn.bindings.filter { $0.projectID == projectID }
-            if let first = scoped.first {
-                guard scoped.allSatisfy({ $0.target == first.target }) else { throw ResolutionError.ambiguous }
-                // New receipts carry the validated label even when the user just
-                // said "continue". Legacy receipts still require the actual quote.
-                let validated = scoped.contains { $0.label?.caseInsensitiveCompare(target) == .orderedSame }
-                guard validated || mentions(target, in: turn.message) else { throw ResolutionError.superseded }
+        var before: Int64?
+        repeat {
+            let turns = try history(before)
+            for turn in turns {
+                let named = namedConnections(in: turn.message)
+                guard named.count <= 1 else { throw ResolutionError.ambiguous }
+                let scoped = turn.bindings.filter { $0.projectID == projectID }
+                if let first = scoped.first {
+                    guard scoped.allSatisfy({ $0.target == first.target }) else { throw ResolutionError.ambiguous }
+                    // New receipts carry the validated label even when the user just
+                    // said "continue". Legacy receipts still require the actual quote.
+                    let validated = scoped.contains { $0.label?.caseInsensitiveCompare(target) == .orderedSame }
+                    guard validated || mentions(target, in: turn.message) else { throw ResolutionError.superseded }
+                    let match = try resolveQuotedLabel()
+                    guard first.target.id == match.connectionID, first.target.version == match.version else {
+                        throw ResolutionError.changed
+                    }
+                    return first.target
+                }
+                guard turn.bindings.isEmpty else { throw ResolutionError.notNamed }
+                guard mentions(target, in: turn.message) else {
+                    if named.isEmpty { continue }
+                    throw ResolutionError.superseded
+                }
                 let match = try resolveQuotedLabel()
-                guard first.target.id == match.connectionID, first.target.version == match.version else {
+                // A missed dispatch has no receipt. A new or edited connection
+                // with the same name must not silently inherit that earlier request.
+                guard let updated = match.updatedAtUnixMs, updated <= turn.createdAtUnixMs else {
                     throw ResolutionError.changed
                 }
-                return first.target
+                return Self(id: match.connectionID, version: match.version)
             }
-            guard turn.bindings.isEmpty else { throw ResolutionError.notNamed }
-            if named.isEmpty && !mentions(target, in: turn.message) { continue }
-            guard mentions(target, in: turn.message) else { throw ResolutionError.superseded }
-            let match = try resolveQuotedLabel()
-            // A missed dispatch has no receipt. A new or edited connection
-            // with the same name must not silently inherit that earlier request.
-            guard let updated = match.updatedAtUnixMs, updated <= turn.createdAtUnixMs else {
-                throw ResolutionError.changed
-            }
-            return Self(id: match.connectionID, version: match.version)
-        }
+            before = turns.last?.order
+        } while before != nil
         throw ResolutionError.notNamed
     }
 
@@ -87,8 +95,9 @@ struct DirectTaskRemoteTarget: Codable, Equatable, Sendable {
     private static func mentions(_ target: String, in message: String) -> Bool {
         guard isValidLabel(target), message.range(of: target, options: .caseInsensitive) != nil else { return false }
         // Allow adjacent Chinese text, but not a partial hostname, address or path.
-        let token = "[a-zA-Z0-9_./@-]"
-        let pattern = "(?<!\(token))" + NSRegularExpression.escapedPattern(for: target) + "(?!\(token))"
+        let token = "[a-zA-Z0-9_/@-]"
+        let pattern = "(?<![a-zA-Z0-9_./@-])" + NSRegularExpression.escapedPattern(for: target)
+            + "(?!\(token)|\\.\(token))"
         return message.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
@@ -125,11 +134,13 @@ extension PostgresAgentGroupChatStore {
     ) throws -> DirectTaskRemoteTarget {
         try DirectTaskRemoteTarget.resolve(
             label, message: trigger.content, owner: context.ownerUserID, connections: connections, projectID: project?.id
-        ) {
+        ) { before in
+            try Task.checkCancellation()
             _ = try activeDirectProfile(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
             guard let selected = context.selectedProjects else { return [] }
             // Only look backwards from the actual delivery. Stop at the first change
-            // of scope, including switching away and back. Never read voice transcripts.
+            // of scope, including switching away and back. Page size bounds each
+            // read, not the age of a valid target. Never read voice transcripts.
             let turns: [DirectTaskRemoteTarget.PriorTurn?] = try query("""
                 WITH recent AS (
                   SELECT m.id, m.insertion_order, m.created_at_unix_ms, m.content, m.project_selection_json
@@ -137,8 +148,8 @@ extension PostgresAgentGroupChatStore {
                   JOIN project_agent_messages t ON t.owner_user_id = m.owner_user_id AND t.room_id = m.room_id
                   WHERE m.owner_user_id = ?1 AND m.room_id = ?2 AND t.id = ?3
                     AND t.voice_call_id IS NULL AND m.voice_call_id IS NULL
-                    AND m.insertion_order < t.insertion_order AND m.sender_kind = 'human' AND m.sender_id = ?1
-                  ORDER BY m.insertion_order DESC LIMIT 8
+                    AND m.insertion_order < LEAST(t.insertion_order, ?5::bigint) AND m.sender_kind = 'human' AND m.sender_id = ?1
+                  ORDER BY m.insertion_order DESC LIMIT 24
                 ), targets AS (
                   SELECT d.request_json::json #>> '{source,triggerMessageID}' AS message_id,
                          json_agg(json_build_object('target', d.request_json::json->'remoteTarget',
@@ -151,20 +162,22 @@ extension PostgresAgentGroupChatStore {
                     AND d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL
                   GROUP BY 1
                 )
-                SELECT r.project_selection_json, r.content, r.created_at_unix_ms, targets.bindings
+                SELECT r.project_selection_json, r.content, r.created_at_unix_ms, targets.bindings, r.insertion_order
                 FROM recent r LEFT JOIN targets ON targets.message_id = r.id
                 ORDER BY r.insertion_order DESC
                 """, [.text(context.ownerUserID), .text(context.roomID), .text(context.triggerMessageID),
-                      .text(context.agentID)]) { row in
+                      .text(context.agentID), .integer(before ?? .max)]) { row in
                 let decoder = JSONDecoder()
                 guard let json = Self.optionalString(row, 0),
                       let projects = try? decoder.decode([ProjectAgentMessageProject].self, from: Data(json.utf8)),
                       projects.count == selected.count, Set(projects.map(\.id)) == Set(selected.map(\.id)) else { return nil }
                 let bindings = try decoder.decode([DirectTaskRemoteTarget.PriorTurn.Binding].self,
                     from: Data((Self.optionalString(row, 3) ?? "[]").utf8))
-                return .init(message: Self.string(row, 1), createdAtUnixMs: row.integer(2), bindings: bindings)
+                return .init(message: Self.string(row, 1), createdAtUnixMs: row.integer(2), bindings: bindings, order: row.integer(4))
             }
-            return turns.prefix { $0 != nil }.compactMap { $0 }
+            var page = turns.prefix { $0 != nil }.compactMap { $0 }
+            if page.count < 24, !page.isEmpty { page[page.count - 1].order = nil }
+            return page
         }
     }
 }

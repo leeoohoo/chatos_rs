@@ -87,41 +87,47 @@ extension LocalAgentChatToolProvider {
                     nextTool: Self.todoDependencyOptionsToolName
                 )
             }
-            guard dependencyIDs.insert(authority.todoID).inserted else {
-                return Self.structuredFailure(
-                    code: "duplicate_dependency",
-                    field: "depends_on_todo_refs",
-                    message: "同一个前置任务不能重复添加。",
-                    retryable: true
-                )
-            }
+            guard dependencyIDs.insert(authority.todoID).inserted else { continue }
             dependencies.append(.init(
                 prerequisiteTodoID: authority.todoID,
                 prerequisiteAgentID: authority.agentID
             ))
         }
-        let sourceReferences = try Self.optionalStringArray(
+        var sourceReferences = try Self.optionalStringArray(
             arguments,
             key: "source_message_refs"
         )
+        // The current team's already-read human trigger is unambiguous. Never
+        // substitute it for an invalid reference, a cross-room handoff or a wake.
+        if sourceReferences.isEmpty, teamID == context.roomID, context.lane == .manager,
+           let issued = await references.issuedMessageReference(roomID: teamID, messageID: context.triggerMessageID),
+           let delivery = try await store.delivery(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
+           delivery.status == .running, delivery.roomID == teamID, delivery.targetAgentID == context.agentID,
+           delivery.messageID == context.triggerMessageID,
+           let trigger = try await store.message(ownerUserID: context.ownerUserID, roomID: teamID,
+                                                 messageID: context.triggerMessageID),
+           trigger.senderKind == .human, trigger.senderID == context.ownerUserID {
+            sourceReferences = [issued]
+        }
         guard !sourceReferences.isEmpty else {
             return Self.structuredFailure(
                 code: "missing_source_messages",
                 field: "source_message_refs",
                 message: "Todo 必须关联至少一条本轮已经读取的来源消息。",
                 retryable: true,
-                nextTool: Self.readAllUnreadToolName
+                nextTool: inboxToolForRun
             )
         }
         var sources: [LocalAgentTodoSourceDraft] = []
-        for reference in sourceReferences {
+        var seenSources = Set<String>()
+        for reference in sourceReferences where seenSources.insert(reference).inserted {
             guard let source = await references.messageAuthority(reference: reference) else {
                 return Self.structuredFailure(
                     code: "invalid_source_message_ref",
                     field: "source_message_refs",
-                    message: "来源消息引用不是当前 Run 的工具签发值、已损坏，或不属于当前 Agent。若来源是本次唤醒消息，请重新调用 chat_get_trigger；若来源是新收件箱消息，请调用 chat_read_all_unread。",
+                    message: "来源消息引用不是当前 Run 的工具签发值、已损坏，或不属于当前 Agent。请调用 \(progressiveCommunication ? Self.inboxToolName : Self.getTriggerToolName) 核对来源，使用返回的 message_ref。",
                     retryable: true,
-                    nextTool: Self.getTriggerToolName
+                    nextTool: progressiveCommunication ? Self.inboxToolName : Self.getTriggerToolName
                 )
             }
             sources.append(.init(roomID: source.roomID, messageID: source.messageID))
@@ -134,8 +140,8 @@ extension LocalAgentChatToolProvider {
         }
         let expectedOutputs = try Self.optionalStringArray(arguments, key: "expected_outputs")
         let executionContract = LocalAgentTodoExecutionContract(
-            objective: try Self.requiredString(arguments, key: "objective"),
-            scope: try Self.requiredString(arguments, key: "scope"),
+            objective: try Self.optionalString(arguments, key: "objective") ?? "",
+            scope: try Self.optionalString(arguments, key: "scope") ?? "",
             expectedOutputs: expectedOutputs,
             constraints: try Self.optionalStringArray(arguments, key: "constraints")
         )

@@ -325,6 +325,17 @@ public actor AgentResponsesModelClient: AgentModelClient {
             : preview.text
     }
 
+    private static func hasOptionalArguments(_ value: Any?) -> Bool {
+        guard let schema = value as? [String: Any] else { return false }
+        if let properties = schema["properties"] as? [String: Any] {
+            let required = Set(schema["required"] as? [String] ?? [])
+            if properties.contains(where: { !required.contains($0.key) || hasOptionalArguments($0.value) }) {
+                return true
+            }
+        }
+        return hasOptionalArguments(schema["items"])
+    }
+
     private static func responseTool(_ tool: AgentToolDefinition) throws -> [String: Any] {
         var result: [String: Any] = [
             "type": "function",
@@ -332,8 +343,8 @@ public actor AgentResponsesModelClient: AgentModelClient {
             "description": tool.description,
             "parameters": try JSONSerialization.jsonObject(with: tool.modelSchema ?? tool.schema),
         ]
-        // Responses can otherwise normalize optional pagination fields to required ones.
-        if tool.modelSchema != nil { result["strict"] = false }
+        // Responses may otherwise promote optional defaults to required arguments.
+        if tool.modelSchema != nil || hasOptionalArguments(result["parameters"]) { result["strict"] = false }
         return result
     }
 

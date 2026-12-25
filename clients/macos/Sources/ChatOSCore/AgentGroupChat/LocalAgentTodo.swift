@@ -139,6 +139,14 @@ public struct LocalAgentTodoExecutionPlan: Codable, Sendable, Equatable {
         for plugin in plugins { try plugin.validate() }
     }
 
+    /// Match the Host execution environment in the scheduler, broker and
+    /// model-facing Todo context, including previously saved plans.
+    public var effectiveBuiltinCapabilities: [LocalAgentTodoBuiltinCapability] {
+        var result = Self.completingDependencies(in: builtinCapabilities)
+        if requiresExecution && !result.contains(.terminal) { result.append(.terminal) }
+        return result
+    }
+
     public static func completingDependencies(
         in capabilities: [LocalAgentTodoBuiltinCapability]
     ) -> [LocalAgentTodoBuiltinCapability] {

@@ -164,7 +164,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             }
             if let index = definitions.firstIndex(where: { $0.name == Self.agentSkillActivateToolName }) {
                 definitions[index].description = "打开能力目录中指定的 Skill。提供 tool_names 来展开本次需要的工具。省略时读取 Skill 说明。"
-                definitions[index].schema = Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"tool_names":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":120}}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
+                definitions[index].schema = Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"tool_names":{"type":"array","items":{"type":"string","minLength":1,"maxLength":120}}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
             }
             definitions.append(try Self.historyDefinition())
         }

@@ -208,7 +208,9 @@ actor LocalAgentCommunicationToolDisclosure {
     private func open(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let args = try LocalAgentChatToolProvider.arguments(call)
         let ref = try LocalAgentChatToolProvider.requiredString(args, key: "skill_ref")
+        var seen = Set<String>()
         let requested = try LocalAgentChatToolProvider.optionalStringArray(args, key: "tool_names")
+            .filter { seen.insert($0).inserted }
         let allowed = toolsBySkill[ref] ?? []
         guard requested.allSatisfy(allowed.contains) else {
             return .failure("只能打开目录中属于该能力的工具。")

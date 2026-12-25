@@ -11,7 +11,7 @@ Choose exactly one setup mode:
 
 - Use `team_propose_existing` for an existing ChatOS project that the catalog says has no active team.
 - Use `team_propose_new_project` when the Human explicitly wants a new ChatOS-managed project and team.
-- Use `team_propose_import_directory` only when the Human supplied an existing local absolute directory. Preserve that path exactly.
+- Use `team_propose_import_directory` only when the Human supplied an existing local absolute directory. Preserve that path exactly. On a clear follow-up in the same conversation and scope, check the original user message and any corrections before requesting a missing path.
 
 A remote Git URL, `git@...` address, repository name, or imagined `/path` is not a local directory. Do not turn a request to clone, inspect, or run a repository into a project-team proposal; route that work through Todo execution and its approved capabilities.
 

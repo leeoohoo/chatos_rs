@@ -59,6 +59,8 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     func start(ownerUserID: String) async throws {}
     func stop() async {}
 
+    func forgetGraph() { graph = nil }
+
     func startRunning() {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         tasks[0]["status"] = "running"

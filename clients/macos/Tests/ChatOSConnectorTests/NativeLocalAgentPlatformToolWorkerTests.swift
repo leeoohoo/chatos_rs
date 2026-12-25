@@ -294,7 +294,7 @@ final class NativeLocalAgentPlatformToolWorkerTests: XCTestCase {
         XCTAssertNotNil(properties["purpose"])
         XCTAssertEqual(
             parameters["required"],
-            NativeJSONValue.array([.string("purpose"), .string("command")])
+            NativeJSONValue.array([.string("command")])
         )
     }
 

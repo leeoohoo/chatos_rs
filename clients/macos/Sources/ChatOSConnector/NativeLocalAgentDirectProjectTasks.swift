@@ -60,6 +60,13 @@ extension PostgresAgentGroupChatStore {
         }.first
     }
 
+    func directTaskWasPublished(owner: String, graphID: String) throws -> Bool {
+        try scalarInt64("""
+            SELECT count(*) FROM local_agent_direct_task_dispatches
+            WHERE owner_user_id = ? AND graph_id = ? AND published_status IS NOT NULL
+            """, [.text(owner), .text(graphID)]) != 0
+    }
+
     func directTaskRequests(ownerUserID: String, agentID: String) throws -> [(LocalAgentDirectTaskRequest, Bool)] {
         try query("""
             SELECT dispatch.request_json, dispatch.published_status IS NOT NULL
@@ -146,7 +153,7 @@ extension PostgresAgentGroupChatStore {
 public actor NativeLocalAgentDirectProjectTasks {
     private static let logger = Logger(subsystem: "com.chatos.swift-client", category: "DirectProjectTasks")
     let client: NativeLocalAgentTaskClient
-    private let remoteClient: NativeLocalAgentRemoteConnectionClient
+    let remoteClient: NativeLocalAgentRemoteConnectionClient
     private let controls: NativeLocalAgentControlPlaneClient
     private let conversations: NativeLocalAgentProjectConversationService
     let projectService: NativeLocalProjectsService
@@ -212,6 +219,11 @@ public actor NativeLocalAgentDirectProjectTasks {
             guard saved.source == context, saved.project == project, saved.signature == signature else {
                 return .failure("同一次工具调用不能更换任务或项目。")
             }
+            // Replaying an acknowledged tool call is a read, even if the Host
+            // has since pruned the graph. Never create another execution.
+            if try await store.directTaskWasPublished(owner: context.ownerUserID, graphID: graphID) {
+                return .init("该任务已提交过。请用 agent_project_get_task 查询最新状态。\n任务编号：\(graphID)")
+            }
             _ = try await ensureGraph(saved)
             await wakeWorker()
             return taskReceipt(saved)
@@ -232,8 +244,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         let supported = LocalAgentDirectProjectTools.capabilities(hasProject: project != nil)
         var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "remote_target"]
         if project != nil { fields.insert("project_slot") }
-        guard !capabilities.isEmpty, Set(capabilities).count == capabilities.count,
-              capabilities.allSatisfy({ supported[$0] != nil }),
+        guard capabilities.allSatisfy({ supported[$0] != nil }),
               Set(arguments.keys).isSubset(of: fields) else {
             return .failure("任务请求超出了本轮授权范围。")
         }
@@ -573,6 +584,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         let graph: LocalAgentTaskGraph
         do {
             graph = try await ensureGraph(request, createIfMissing: publication.status == nil)
+        } catch NativeLocalAgentHostError.hostError("not_found", _, _) where publication.finished {
+            // The versioned report remains available locally after Host retention.
+            return
         } catch AgentGroupChatError.permissionDenied where request.project == nil {
             // An archived room cannot receive a cancellation message.
             try await store.recordDirectTaskPublication(

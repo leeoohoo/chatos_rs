@@ -159,10 +159,12 @@ actor LocalAgentRunReferenceVault {
         return reference
     }
 
+    func issuedMessageReference(roomID: String, messageID: String) -> String? {
+        messages.first { $0.value.roomID == roomID && $0.value.messageID == messageID }?.key
+    }
+
     func messageReference(roomID: String, messageID: String) -> String {
-        if let existing = messages.first(where: {
-            $0.value.roomID == roomID && $0.value.messageID == messageID
-        })?.key { return existing }
+        if let existing = issuedMessageReference(roomID: roomID, messageID: messageID) { return existing }
         let authority = MessageAuthority(roomID: roomID, messageID: messageID)
         let reference = sealedReference(
             prefix: "message_",

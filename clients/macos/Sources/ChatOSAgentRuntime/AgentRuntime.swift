@@ -313,6 +313,7 @@ public struct AgentRuntime: Sendable {
                         )
                     }
                 }
+                messages = Self.projectToolImages(messages, receipts: state.receipts)
                 var response: AgentMessage?
                 for attempt in 0...policy.maximumRequestRetries {
                     try Task.checkCancellation()

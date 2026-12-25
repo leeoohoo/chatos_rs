@@ -30,32 +30,17 @@ extension LocalAgentChatToolProvider {
             }
             builtinCapabilities.append(capability)
         }
-        guard Set(builtinCapabilities).count == builtinCapabilities.count else {
-            return .rejected(Self.structuredFailure(
-                code: "duplicate_builtin_capability",
-                field: "builtin_capabilities",
-                message: "同一种基础能力不能重复选择。",
-                retryable: true
-            ))
-        }
         builtinCapabilities = LocalAgentTodoExecutionPlan.completingDependencies(
             in: builtinCapabilities
         )
-        let requiresExecution = try Self.optionalBoolean(
+        let requestedExecution = try Self.optionalBoolean(
             arguments,
             key: "requires_execution"
         ) ?? previous?.requiresExecution ?? true
-        if !requiresExecution,
-           builtinCapabilities.contains(where: {
-               $0 != .projectRead
-           }) {
-            return .rejected(Self.structuredFailure(
-                code: "execution_required",
-                field: "requires_execution",
-                message: "写入类能力或终端能力需要执行环境，请将 requires_execution 设为 true。",
-                retryable: true
-            ))
-        }
+        // A prior read-only Todo can gain an execution tool in a later update.
+        // Derive the environment from the requested tools instead of rejecting
+        // a stale flag. This never adds project writes or extra plugins.
+        let requiresExecution = requestedExecution || builtinCapabilities.contains { $0 != .projectRead }
         let pluginHints = try Self.optionalObjectArray(arguments, key: "plugin_hints")
         var pluginSelections: [LocalAgentTodoPluginSelection] =
             arguments["plugin_hints"] == nil ? previous?.plugins ?? [] : []
@@ -71,14 +56,7 @@ extension LocalAgentChatToolProvider {
                     nextTool: Self.todoExecutionOptionsToolName
                 ))
             }
-            guard selectedPluginComponents.insert("\(option.pluginID):\(option.componentKey)").inserted else {
-                return .rejected(Self.structuredFailure(
-                    code: "duplicate_plugin",
-                    field: "plugin_hints[\(index)].plugin_ref",
-                    message: "同一个 Plugin 不能被重复选择。",
-                    retryable: true
-                ))
-            }
+            guard selectedPluginComponents.insert("\(option.pluginID):\(option.componentKey)").inserted else { continue }
             guard (assigneeProfile.draft.defaultPluginIDs.isEmpty
                     || assigneeProfile.draft.defaultPluginIDs.contains(option.pluginID)),
                   (assigneeMember.draft.pluginAllowlist.isEmpty

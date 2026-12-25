@@ -210,74 +210,89 @@ struct NativeLocalAgentPluginInstallerToolExecutor: Sendable {
         ) else {
             throw NativeLocalAgentPluginInstallerToolError.unauthorizedConversation
         }
-        let detail = try await conversations.context(
-            ownerUserID: ownerUserID,
-            conversationID: conversationID
+        return try await Self.installerRequest(
+            client: conversations, owner: ownerUserID, conversationID: conversationID,
+            turnID: run.ownerEntityID, runID: runID, installing: installing
         )
-        guard detail.conversation.ownerUserID == ownerUserID,
-              detail.conversation.resource == .init(
-                kind: .contact,
-                resourceID: WorkspaceSystemContact.pluginInstallerID
-              ) else {
+    }
+
+    static func installerRequest(
+        client: NativeLocalAgentConversationClient, owner: String, conversationID: String,
+        turnID: String, runID: String, installing: Bool
+    ) async throws -> String {
+        let detail = try await client.context(
+            ownerUserID: owner, conversationID: conversationID, headerOnly: !installing
+        )
+        guard NativeLocalAgentConversationService.usesPluginInstallerCapability(for: detail.conversation.resource) else {
             throw NativeLocalAgentPluginInstallerToolError.unauthorizedConversation
         }
-        let latestUserMessage = detail.messages
-            .filter { $0.turnID == run.ownerEntityID && $0.role == "user" }
-            .max(by: { $0.ordinal < $1.ordinal })
-            .flatMap { message -> String? in
-                guard case let .string(value) = message.content else { return nil }
-                return value
-            }
-        let originalMessage: String? = if case let .object(input) = run.input,
-                                          case let .string(value)? = input["message"] {
-            value
-        } else {
-            nil
-        }
-        guard let userMessage = latestUserMessage ?? originalMessage else {
-            throw NativeLocalAgentPluginInstallerToolError.unauthorizedConversation
-        }
-        let currentOrdinal = detail.messages
-            .filter { $0.turnID == run.ownerEntityID && $0.role == "user" }
-            .map(\.ordinal).max()
-        if installing, let currentOrdinal, detail.messages.contains(where: {
-            $0.role == "user" && $0.turnID != run.ownerEntityID && $0.ordinal > currentOrdinal
-        }) {
+        guard installing else { return "" }
+        var history = try LocalConversationUserHistory(
+            client: client, detail: detail, turnID: turnID, runID: runID
+        )
+        guard let latest = try await history.next(), latest.message.turnID == turnID else {
             throw NativeLocalAgentPlatformToolError.pluginInstallerRejected("用户已发送新消息，请按最新要求重新核对更新范围")
         }
-        let previousUserMessages = detail.messages
-            .filter { message in
-                message.role == "user" && currentOrdinal.map { message.ordinal < $0 } == true
-            }
-            .sorted { $0.ordinal < $1.ordinal }
-            .compactMap { message -> String? in
-                guard case let .string(value) = message.content else { return nil }
-                return value
-            }
-        return Self.authorizedInstallerRequest(current: userMessage, previous: previousUserMessages)
+        guard let current = latest.text else {
+            throw NativeLocalAgentPluginInstallerToolError.unauthorizedConversation
+        }
+        var preceding: [String] = []
+        var text = current
+        while isInstallerContinuation(text) || NativePluginUpdateScope.isShortUpdate(text) {
+            guard let entry = try await history.next(), let previous = entry.text else { break }
+            preceding.append(previous)
+            text = previous
+        }
+        return authorizedInstallerRequest(current: current, previous: preceding.reversed())
+    }
+
+    private static func repository(_ message: String) -> String? {
+        let value = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let url = URL(string: value), url.scheme == "https", url.host == "github.com",
+              url.user == nil, url.password == nil, url.port == nil, url.pathComponents.count == 3,
+              !value.contains(where: \.isWhitespace) else { return nil }
+        let path = url.path.lowercased()
+        return path.hasSuffix(".git") ? String(path.dropLast(4)) : path
+    }
+
+    private static func isInstallerContinuation(_ message: String) -> Bool {
+        let value = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.isEmpty || repository(value) != nil || matches(
+            #"^(?:继续|好的?|可以|确认|就这个|就是这个|重新试试[呢吧]?|再试[试一遍下]*|重试|看不到[吗么]?|能看到[吗么]?|这[张个]图|截图|yes|ok|continue|retry|try again)[\s。.!！?？]*$"#,
+            in: value
+        )
     }
 
     /// Image-only replies and short continuations keep the user's pending request.
     /// A new question, cancellation, or unrelated message ends that continuation chain.
     static func authorizedInstallerRequest(current: String, previous: [String]) -> String {
-        func isContinuation(_ message: String) -> Bool {
-            let value = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if let url = URL(string: value), url.scheme == "https", url.host == "github.com",
-               url.user == nil, url.password == nil, !value.contains(where: \.isWhitespace) { return true }
-            return value.isEmpty || matches(
-                #"^(?:继续|好的?|可以|确认|就这个|就是这个|重新试试[呢吧]?|再试[试一遍下]*|重试|看不到[吗么]?|能看到[吗么]?|这[张个]图|截图|yes|ok|continue|retry|try again)[\s。.!！?？]*$"#,
-                in: value
-            )
-        }
+        var source = repository(current)
         var repeatUpdate = NativePluginUpdateScope.isShortUpdate(current)
-        guard repeatUpdate || (!hasExplicitInstallIntent(current) && isContinuation(current)) else { return current }
+        guard repeatUpdate || (!hasExplicitInstallIntent(current) && isInstallerContinuation(current)) else { return current }
         for message in previous.reversed() {
             if NativePluginUpdateScope.isShortUpdate(message) { repeatUpdate = true; continue }
             if hasExplicitInstallIntent(message) {
                 if repeatUpdate, !matches(#"更新|升级|\b(?:update|upgrade)\b"#, in: message.lowercased()) { return current }
+                if let source {
+                    let request = message.lowercased()
+                    if request.contains("github.com/") {
+                        let escaped = NSRegularExpression.escapedPattern(for: "https://github.com" + source)
+                        guard matches(escaped + #"(?:\.git)?(?:[\s，。！!]|$)"#, in: request) else { return current }
+                    } else {
+                        let name = source.split(separator: "/").last.map(String.init) ?? ""
+                        let parts = name.split(whereSeparator: { "-_.".contains($0) })
+                        let pattern = parts.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"[\s._-]+"#)
+                        guard !pattern.isEmpty, matches("(?<![a-z0-9_-])" + pattern + "(?![a-z0-9_-])", in: request)
+                        else { return current }
+                    }
+                }
                 return message
             }
-            if !isContinuation(message) { return current }
+            guard isInstallerContinuation(message) else { return current }
+            if let repo = repository(message) {
+                if let source, source != repo { return current }
+                source = repo
+            }
         }
         return current
     }

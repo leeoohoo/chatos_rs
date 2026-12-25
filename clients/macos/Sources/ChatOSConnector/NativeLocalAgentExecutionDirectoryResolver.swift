@@ -3,6 +3,8 @@ import Foundation
 enum NativeLocalAgentExecutionDirectoryResolver {
     static func resolve(_ path: String, projectRoot: URL, allowComputerFiles: Bool = false) throws -> URL {
         let root = projectRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let path = allowComputerFiles && (path == "~" || path.hasPrefix("~/"))
+            ? (path as NSString).expandingTildeInPath : path
         let candidate = path.hasPrefix("/")
             ? URL(fileURLWithPath: path)
             : root.appendingPathComponent(path)

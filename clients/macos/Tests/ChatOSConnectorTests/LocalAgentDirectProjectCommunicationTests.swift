@@ -298,6 +298,11 @@ extension LocalAgentDirectProjectCommunicationTests {
             }
             try await previous(original, selected.reversed())
             try await previous("再看一次", followUp == .changedScope ? [selected[1]] : selected)
+            if namedServer {
+                // Follow-ups can span multiple database pages. Switching away and back
+                // still ends the chain, even at the boundary of a page.
+                for i in 0..<24 { try await previous("查看进度 \(i)", selected) }
+            }
         }
         let remoteMessage = followUp == nil ? original : "重新在看看呢"
         let posted = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
@@ -383,12 +388,18 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertEqual(creates, 1)
             return
         }
-        let submitted = try await registry.execute(call)
-        XCTAssertFalse(submitted.isError)
+        var submission = call
+        if followUp != nil {
+            submission.arguments = #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","suggested_method":"try the existing script"}"#
+        }
+        let submitted = try await registry.execute(submission)
+        XCTAssertFalse(submitted.isError, submitted.content)
         if followUp != nil {
             let requests = try await store.pendingDirectTasks(ownerUserID: "alice")
             let saved = try XCTUnwrap(requests.first?.request)
             XCTAssertNil(saved.remoteTarget)
+            guard case let .object(options)? = saved.input?["tool_options"] else { return XCTFail("Missing tools") }
+            XCTAssertEqual(options["enabled_builtin_kinds"], .array([.string("CodeMaintainerRead"), .string("TerminalController")]))
             XCTAssertNil(saved.input?["remote_connection_id"])
             return
         }
@@ -452,6 +463,9 @@ extension LocalAgentDirectProjectCommunicationTests {
             let notices = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
                 .compactMap(DirectTaskNotice.init).filter { $0.kind == .blocked }
             XCTAssertEqual(notices.count, 1)
+            let replay = try await registry.execute(call)
+            XCTAssertFalse(replay.isError, replay.content)
+            XCTAssertTrue(replay.content.contains("agent_project_get_task"))
             let wake = try await claimResult(context, store: store)
             let stopped = try await store.directRoomWork(ownerUserID: "alice", roomID: room.id)
             XCTAssertFalse(stopped.hasTask)

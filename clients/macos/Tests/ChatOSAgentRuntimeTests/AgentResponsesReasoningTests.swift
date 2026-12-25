@@ -14,7 +14,8 @@ final class AgentResponsesReasoningTests: XCTestCase {
                 let parameters = try XCTUnwrap(tools[0]["parameters"] as? [String: Any])
                 let properties = try XCTUnwrap(parameters["properties"] as? [String: Any])
                 XCTAssertEqual(Set(properties.keys), ["cursor"])
-                XCTAssertNil(tools[1]["strict"])
+                XCTAssertEqual(tools[1]["strict"] as? Bool, false)
+                XCTAssertNil(tools[2]["strict"])
                 return (Data(#"{"id":"response","status":"completed","output":[]}"#.utf8), 200)
             }
         )
@@ -22,7 +23,10 @@ final class AgentResponsesReasoningTests: XCTestCase {
         var history = AgentToolDefinition(name: "history", description: "history", schema: legacy)
         history.modelSchema = Data(#"{"type":"object","properties":{"cursor":{"type":"string"}}}"#.utf8)
         _ = try await client.complete(messages: [.init(role: .user, content: "read")],
-                                      tools: [history, .init(name: "other", description: "other", schema: legacy)], timeout: 5)
+                                      tools: [history, .init(name: "other", description: "other", schema: legacy),
+                                              .init(name: "required", description: "required", schema: Data(
+                                                #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#.utf8
+                                              ))], timeout: 5)
     }
 
     func testKnownModelRepairsLegacyEffortsAndPreservesSupportedValues() async throws {

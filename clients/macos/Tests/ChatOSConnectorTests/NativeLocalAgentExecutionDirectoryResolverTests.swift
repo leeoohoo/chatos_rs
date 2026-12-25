@@ -34,6 +34,18 @@ final class NativeLocalAgentExecutionDirectoryResolverTests: XCTestCase {
         )
     }
 
+    func testHomeShortcutUsesOnlyTheGrantedComputerScope() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for path in ["~", "~/"] {
+            XCTAssertThrowsError(try NativeLocalAgentExecutionDirectoryResolver.resolve(path, projectRoot: fixture.projectRoot))
+            let directory = try NativeLocalAgentExecutionDirectoryResolver.resolve(
+                path, projectRoot: fixture.projectRoot, allowComputerFiles: true
+            )
+            XCTAssertEqual(directory.path, FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path)
+        }
+    }
+
     func testResolverRejectsTraversalOutsideProject() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

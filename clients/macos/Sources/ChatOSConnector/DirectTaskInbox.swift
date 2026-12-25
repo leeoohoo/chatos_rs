@@ -114,3 +114,56 @@ extension PostgresAgentGroupChatStore {
         return rows.compactMap(DirectTaskNotice.init).filter { $0.graphID == graphID && $0.project?.id == request.project?.id }
     }
 }
+
+/// The automatic wake keeps a compact preview. Explicit lookup pages the durable
+/// dispatches, including a task that has not produced a progress message yet.
+extension PostgresAgentGroupChatStore {
+    func directTaskPage(_ context: LocalAgentChatRunContext, before: String?,
+                        limit: Int = 12) throws -> [String: LocalAgentJSONValue] {
+        guard let selected = context.selectedProjects, context.lane == .manager, (1...50).contains(limit)
+        else { throw AgentGroupChatError.permissionDenied }
+        _ = try activeDirectProfile(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
+        let rows: [[String: LocalAgentJSONValue]] = try query("""
+            WITH scoped AS (
+              SELECT d.graph_id, d.published_status, d.finished, m.insertion_order, m.created_at_unix_ms, m.id,
+                     d.request_json::json #>> '{command,tasks,0,title}' AS title,
+                     d.request_json::json #>> '{project,name}' AS project,
+                     d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL AS remote_bound,
+                     d.request_json::json->>'remoteLabel' AS remote_label
+              FROM local_agent_direct_task_dispatches d
+              JOIN project_agent_messages m ON m.owner_user_id = d.owner_user_id
+               AND m.id = d.request_json::json #>> '{source,triggerMessageID}'
+               AND m.room_id = d.request_json::json #>> '{source,roomID}'
+              WHERE d.owner_user_id = ?1 AND m.room_id = ?2 AND m.sender_kind = 'human' AND m.sender_id = ?1
+                AND m.voice_call_id IS NULL AND d.request_json::json #>> '{source,agentID}' = ?3
+                AND CASE WHEN json_array_length(?4::json) = 0
+                  THEN d.request_json::json #>> '{project,id}' IS NULL AND m.project_selection_json::jsonb = '[]'::jsonb
+                  ELSE d.request_json::json #>> '{project,id}' IN (SELECT value FROM json_array_elements_text(?4::json))
+                END
+            )
+            SELECT graph_id, published_status, finished, created_at_unix_ms, id, title, project, remote_bound, remote_label
+            FROM scoped WHERE ?5::text IS NULL OR (insertion_order, graph_id) <
+              (SELECT insertion_order, graph_id FROM scoped WHERE graph_id = ?5)
+            ORDER BY insertion_order DESC, graph_id DESC LIMIT ?6
+            """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID),
+                  .text(try encodeStrings(selected.map(\.id))), .optionalText(before), .integer(Int64(limit + 1))]) { row in
+            var item: [String: LocalAgentJSONValue] = [
+                "task_ref": .string(Self.string(row, 0)),
+                "status": .string(Self.optionalString(row, 1) ?? "submitted"),
+                "finished": .bool(row.integer(2) != 0),
+                "requested_at_unix_ms": .number(Double(row.integer(3))),
+                "same_request": .bool(Self.string(row, 4) == context.triggerMessageID),
+                "remote_bound": .bool(row.integer(7) != 0)
+            ]
+            for (key, column) in [("title", Int32(5)), ("project", 6), ("remote_target", 8)] {
+                if let text = Self.optionalString(row, column), !VoicePrivacy.sensitive(text) {
+                    item[key] = .string(text)
+                }
+            }
+            return item
+        }
+        var result: [String: LocalAgentJSONValue] = ["tasks": .array(rows.prefix(limit).map(LocalAgentJSONValue.object))]
+        if rows.count > limit { result["next_before_task_ref"] = rows[limit - 1]["task_ref"] }
+        return result
+    }
+}
