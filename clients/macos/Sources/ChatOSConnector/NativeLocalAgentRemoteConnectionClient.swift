@@ -26,6 +26,7 @@ struct LocalRemoteConnectionRecord: Decodable, Sendable, Equatable {
     let hasJumpPassword: Bool
     let lastActiveAtUnixMs: Int64?
     let version: UInt64
+    let updatedAtUnixMs: Int64?
 
     enum CodingKeys: String, CodingKey {
         case name, host, port, username, version
@@ -48,6 +49,7 @@ struct LocalRemoteConnectionRecord: Decodable, Sendable, Equatable {
         case hasJumpCertificatePath = "has_jump_certificate_path"
         case hasJumpPassword = "has_jump_password"
         case lastActiveAtUnixMs = "last_active_at_unix_ms"
+        case updatedAtUnixMs = "updated_at_unix_ms"
     }
 }
 

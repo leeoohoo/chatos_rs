@@ -91,7 +91,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
                 "host_key_policy": "strict", "local_connector_device_id": "test-device",
                 "local_connector_workspace_id": "test-space", "jump_enabled": false,
                 "has_jump_private_key_path": false, "has_jump_certificate_path": false, "has_jump_password": false,
-                "version": 7
+                "version": 7, "updated_at_unix_ms": 1
             ]]]
         case "list_conversations":
             result = ["type": "conversations", "page": ["conversations": [[

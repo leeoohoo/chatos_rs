@@ -42,7 +42,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         let options = Self.capabilities(hasProject: !selection.isEmpty).keys.sorted()
         var properties: [String: Any] = [
             "remote_target": ["type": "string", "minLength": 1, "maxLength": 256,
-                              "description": "远程操作时照录用户本条消息中指定的 ChatOS 连接名称或主机地址。程序绑定已保存连接，无需手动连接。仅本地工作时省略。"],
+                              "description": "远程操作时填用户指定的已保存连接名或主机地址。明确接续同一操作时，可沿用本私聊、同一项目范围内用户最近点名的唯一目标。用户改选时以新目标为准。本地任务省略。"],
             "title": ["type": "string", "minLength": 1, "maxLength": 160],
             "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
                           "description": "用户要的成果、明确限制、已有证据和未完成部分。仅当用户或项目明确要求时指定实现方式。"],

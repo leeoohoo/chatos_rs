@@ -230,9 +230,24 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, namedServer: true)
     }
 
+    func testFollowUpBindsUsersPreviousServerEvenWhenOriginalDispatchWasMissed() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, namedServer: true, followUp: .sameScope)
+    }
+
+    func testFollowUpCannotReachPastAnInterveningProjectChange() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, namedServer: true, followUp: .changedScope)
+    }
+
+    func testOrdinaryLocalWorkDoesNotInheritAServer() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, followUp: .sameScope)
+    }
+
+    private enum FollowUp { case sameScope, changedScope }
+
     private func exerciseProjectTask(
         overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil,
-        checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false
+        checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false,
+        followUp: FollowUp? = nil
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -270,8 +285,24 @@ extension LocalAgentDirectProjectCommunicationTests {
                                                permissionIDs: [LocalAgentPermission.computerFileReadWrite])
         )
         let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: profile.id)
+        let original = "请帮我查一下stage服务器上的 Beta"
+        if let followUp {
+            func previous(_ text: String, _ scope: [ProjectAgentMessageProject]) async throws {
+                let post = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                    senderKind: .human, senderID: "alice", content: text, selectedProjects: scope
+                ))
+                let next = try await store.claimNextDelivery(ownerUserID: "alice", agentID: profile.id, nowUnixMs: 50)
+                let delivery = try XCTUnwrap(next)
+                _ = try await store.completeManagerCycleDelivery(ownerUserID: "alice", deliveryID: delivery.id,
+                    agentID: profile.id, readThroughMessageIDsByRoom: [room.id: post.message.id], nowUnixMs: 60)
+            }
+            try await previous(original, selected.reversed())
+            try await previous("再看一次", followUp == .changedScope ? [selected[1]] : selected)
+        }
+        let remoteMessage = followUp == nil ? original : "重新在看看呢"
         let posted = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
-            senderKind: .human, senderID: "alice", content: namedServer ? "请帮我查一下stage服务器上的 Beta" : "Verify Beta and tell me the result", selectedProjects: selected
+            senderKind: .human, senderID: "alice", content: namedServer ? remoteMessage : "Verify Beta and tell me the result",
+            selectedProjects: selected
         ))
         let claimed = try await store.claimNextDelivery(ownerUserID: "alice", agentID: profile.id, nowUnixMs: 100)
         let delivery = try XCTUnwrap(claimed)
@@ -331,6 +362,12 @@ extension LocalAgentDirectProjectCommunicationTests {
                 XCTAssertTrue(rejected.isError)
             }
             let sent = try await registry.execute(withField("remote_target", "stage"))
+            if followUp == .changedScope {
+                XCTAssertTrue(sent.isError)
+                let creates = await host.creates
+                XCTAssertEqual(creates, 0)
+                return
+            }
             XCTAssertFalse(sent.isError, sent.content)
             XCTAssertFalse(sent.content.contains("saved-server"))
             let requests = try await store.pendingDirectTasks(ownerUserID: "alice")
@@ -340,10 +377,21 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertEqual(saved.remoteTarget, DirectTaskRemoteTarget(id: "saved-server", version: 7))
             XCTAssertEqual(saved.computerFileReadWrite, false)
             XCTAssertEqual(saved.input?["remote_connection_id"], .string("saved-server"))
+            XCTAssertEqual(saved.input?["source_user_message"], .string(remoteMessage))
+            _ = try await registry.execute(withField("remote_target", "stage"))
+            let creates = await host.creates
+            XCTAssertEqual(creates, 1)
             return
         }
         let submitted = try await registry.execute(call)
         XCTAssertFalse(submitted.isError)
+        if followUp != nil {
+            let requests = try await store.pendingDirectTasks(ownerUserID: "alice")
+            let saved = try XCTUnwrap(requests.first?.request)
+            XCTAssertNil(saved.remoteTarget)
+            XCTAssertNil(saved.input?["remote_connection_id"])
+            return
+        }
         _ = try await registry.execute(call)
         let creates = await host.creates
         XCTAssertEqual(creates, 1)

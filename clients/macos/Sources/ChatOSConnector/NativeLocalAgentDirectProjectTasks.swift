@@ -12,6 +12,9 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let signature: String
     let command: LocalAgentJSONValue
     var remoteTarget: DirectTaskRemoteTarget? = nil
+    // Preserve the verified user label across repeated follow-ups, without
+    // exposing a connection ID, host aliases or credentials to the manager.
+    var remoteLabel: String? = nil
 }
 
 public struct LocalAgentDirectTaskActivity: Identifiable, Equatable, Sendable {
@@ -237,10 +240,14 @@ public actor NativeLocalAgentDirectProjectTasks {
         var kinds = Set(capabilities.compactMap { supported[$0] })
         kinds.insert("TerminalController")
         var remoteTarget: DirectTaskRemoteTarget?
-        if let label = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target") {
+        let remoteLabel = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let label = remoteLabel {
             do {
-                remoteTarget = try await .resolve(label, message: trigger.content, owner: context.ownerUserID,
-                    connections: remoteClient.list(ownerUserID: context.ownerUserID))
+                let connections = try await remoteClient.list(ownerUserID: context.ownerUserID)
+                remoteTarget = try await store.resolveDirectRemoteTarget(
+                    label, context: context, trigger: trigger, project: project, connections: connections
+                )
                 kinds.insert("RemoteConnectionController")
             } catch let error as DirectTaskRemoteTarget.ResolutionError {
                 return .failure(error.localizedDescription)
@@ -325,7 +332,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         ])
         let request = LocalAgentDirectTaskRequest(
             graphID: graphID, source: context, project: project, computerFileReadWrite: computerFileReadWrite,
-            signature: signature, command: command, remoteTarget: remoteTarget
+            signature: signature, command: command, remoteTarget: remoteTarget, remoteLabel: remoteLabel
         )
         try await store.saveDirectTaskRequest(request)
         guard let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID),
