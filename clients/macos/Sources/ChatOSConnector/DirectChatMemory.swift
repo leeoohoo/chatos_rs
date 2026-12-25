@@ -23,6 +23,18 @@ struct DirectChatMemory: Sendable {
     static let callMarker = "[voice_call]"
     static let summaryPrefix = "[voice_summary] "
 
+    // Keep only complete paragraphs preceding a sensitive section. Do not
+    // recover text following a credential label (it may be a multiline value).
+    static func safeText(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard VoicePrivacy.sensitive(trimmed) else { return trimmed }
+        let prefix = trimmed.components(separatedBy: "\n\n").prefix { !VoicePrivacy.sensitive($0) }
+            .joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty, !prefix.contains("```") else { return nil }
+        return prefix
+    }
+
     // The outbox contains references, never a second transcript. Import with
     // immutable IDs, then acknowledge only the specific rows accepted by the Host.
     func flush(before trigger: String? = nil, rootMessageID: String? = nil) async throws {
@@ -61,18 +73,24 @@ extension PostgresAgentGroupChatStore {
 
     func pendingDirectMemory(owner: String, room: String, agent: String,
                              projects: [ProjectAgentMessageProject], before trigger: String?,
-                             rootMessageID: String? = nil) throws -> [DirectMemoryBatchItem] {
+                             rootMessageID: String? = nil, replayAfter: Int64? = nil) throws -> [DirectMemoryBatchItem] {
         _ = try activeDirectProfile(owner: owner, room: room, agent: agent)
         let projectIDs = projects.map(\.id)
         let ids = try encodeStrings(projectIDs)
         let partition = DirectMemoryPartition.projectID(Set(projectIDs))
         // Limit to 16 items because a summary produces a complete two-record
         // turn. Host import accepts at most 32 records per transaction.
+        let order = replayAfter == nil ? "q.sequence" : "m.insertion_order"
+        let queue = replayAfter == nil ? """
+            JOIN local_agent_direct_memory_queue q ON m.owner_user_id = q.owner_user_id AND m.id = q.message_id
+            """ : ""
         return try query("""
-            SELECT q.sequence, m.id, m.root_message_id, m.sender_kind, m.causation_id, m.content, m.created_at_unix_ms
-            FROM local_agent_direct_memory_queue q JOIN project_agent_messages m
-              ON m.owner_user_id = q.owner_user_id AND m.id = q.message_id
-            WHERE q.owner_user_id = ?1 AND m.room_id = ?2 AND m.voice_call_id IS NULL
+            SELECT \(order), m.id, m.root_message_id, m.sender_kind, m.causation_id, m.content, m.created_at_unix_ms
+            FROM project_agent_messages m \(queue)
+            WHERE m.owner_user_id = ?1 AND m.room_id = ?2 AND m.voice_call_id IS NULL
+              AND m.insertion_order > ?7
+              AND COALESCE(m.causation_id,'') NOT LIKE 'agent-direct-graph-%'
+              AND COALESCE(m.causation_id,'') NOT LIKE 'voice-task-%'
               AND ((m.sender_kind = 'human' AND m.sender_id = ?1) OR (m.sender_kind = 'agent' AND m.sender_id = ?3))
               AND (?5::text IS NULL OR m.insertion_order < (
                 SELECT insertion_order FROM project_agent_messages WHERE owner_user_id = ?1 AND id = ?5 AND room_id = ?2
@@ -88,13 +106,13 @@ extension PostgresAgentGroupChatStore {
                     FROM json_array_elements(m.project_selection_json::json)
                 )
               END
-            ORDER BY q.sequence LIMIT 16
-            """, [.text(owner), .text(room), .text(agent), .text(ids), .optionalText(trigger), .optionalText(rootMessageID)]) { row in
+            ORDER BY \(order) LIMIT 16
+            """, [.text(owner), .text(room), .text(agent), .text(ids), .optionalText(trigger),
+                  .optionalText(rootMessageID), .integer(replayAfter ?? 0)]) { row in
             let sequence = row.integer(0)
             let human = Self.string(row, 3) == "human"
             let summary = !human && Self.string(row, 4).hasPrefix("voice-summary-")
-            let content = Self.string(row, 5).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !content.isEmpty, !VoicePrivacy.sensitive(content),
+            guard let content = DirectChatMemory.safeText(Self.string(row, 5)),
                   let id = UUID(uuidString: Self.string(row, summary ? 1 : 2)) else {
                 return .init(sequence: sequence, entries: [])
             }
@@ -114,7 +132,10 @@ extension PostgresAgentGroupChatStore {
                     entry(.assistant, DirectChatMemory.summaryPrefix + content, 1)
                 ])
             }
-            return .init(sequence: sequence, entries: [entry(human ? .user : .assistant, content, Int(sequence))])
+            // Reserve a disjoint index range for historical imports. The Host
+            // reconciles existing outbox records by the original turn and timestamp.
+            let index = Int(sequence) + (replayAfter == nil ? 0 : 1 << 48)
+            return .init(sequence: sequence, entries: [entry(human ? .user : .assistant, content, index)])
         }
     }
 
@@ -123,5 +144,25 @@ extension PostgresAgentGroupChatStore {
         let slots = Array(repeating: "?", count: sequences.count).joined(separator: ",")
         try execute("DELETE FROM local_agent_direct_memory_queue WHERE owner_user_id = ? AND sequence IN (\(slots))",
                     [.text(owner)] + sequences.map(Value.integer))
+    }
+}
+
+extension NativeDeviceAgentMemory {
+    public func restoreDirectHistory(store: PostgresAgentGroupChatStore, room: String, agent: String,
+                                     projects: [ProjectAgentMessageProject]) async throws {
+        guard scope.subjectID == "agent:" + agent,
+              scope.threadID == "client-agent:agent:" + agent,
+              scope.projectSubjectID == DirectMemoryPartition.projectID(Set(projects.map(\.id))).map({ "project:" + $0 })
+        else { throw AgentRuntimeError.scopeMismatch }
+        var cursor: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            let batch = try await store.pendingDirectMemory(owner: scope.tenantID, room: room, agent: agent,
+                projects: projects, before: nil, replayAfter: cursor)
+            guard let last = batch.last else { return }
+            let entries = batch.flatMap(\.entries)
+            if !entries.isEmpty { try await sync(entries, reconciling: true) }
+            cursor = last.sequence
+        }
     }
 }

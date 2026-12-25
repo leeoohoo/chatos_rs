@@ -7,6 +7,8 @@ struct DirectTaskInboxItem: Codable, Sendable {
     let taskRef: String
     let status: String
     let finished: Bool
+    var sameRequest: Bool?
+    var otherPending: Int?
     let updatedAtUnixMs: Int64
     let project: String?
     let title: String?
@@ -14,6 +16,8 @@ struct DirectTaskInboxItem: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case taskRef = "task_ref"
+        case sameRequest = "same_request"
+        case otherPending = "other_pending"
         case status, finished, project, title, detail
         case updatedAtUnixMs = "updated_at_unix_ms"
     }
@@ -63,7 +67,50 @@ extension PostgresAgentGroupChatStore {
             ORDER BY m.created_at_unix_ms DESC, latest.insertion_order DESC LIMIT 3
             """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID),
                   .text(try encodeStrings(selected.map(\.id)))], row: readMessageBase)
-        let items = rows.compactMap(DirectTaskNotice.init).map(DirectTaskInboxItem.init)
+        let items = rows.compactMap(DirectTaskNotice.init).map { notice in
+            var item = DirectTaskInboxItem(notice)
+            item.sameRequest = notice.sourceID == context.triggerMessageID
+            return item
+        }
         return items.isEmpty ? nil : items
+    }
+}
+
+extension PostgresAgentGroupChatStore {
+    /// Archive rows do not depend on a live execution host or its retention window.
+    public func directTaskArchive(ownerUserID: String, agentID: String) throws -> [LocalAgentDirectTaskActivity] {
+        try query("""
+            SELECT d.graph_id, m.room_id, m.id, d.request_json::json #>> '{project,name}',
+                   d.request_json::json #>> '{command,tasks,0,title}', d.published_status
+            FROM local_agent_direct_task_dispatches d
+            JOIN project_agent_messages m ON m.owner_user_id = d.owner_user_id
+              AND m.id = d.request_json::json #>> '{source,triggerMessageID}'
+              AND m.room_id = d.request_json::json #>> '{source,roomID}'
+            WHERE d.owner_user_id = ? AND d.request_json::json #>> '{source,agentID}' = ? AND d.finished = 1
+            ORDER BY m.created_at_unix_ms DESC, d.graph_id DESC
+            """, [.text(ownerUserID), .text(agentID)]) { row in
+            .init(id: Self.string(row, 0), roomID: Self.string(row, 1), sourceMessageID: Self.string(row, 2),
+                  projectName: Self.optionalString(row, 3) ?? "本机", title: Self.optionalString(row, 4) ?? "后台任务",
+                  taskStatus: Self.string(row, 5), runStatus: nil, activity: nil)
+        }
+    }
+
+    public func directTaskReport(ownerUserID: String, agentID: String, roomID: String,
+                                 graphID: String) throws -> [DirectTaskNotice] {
+        guard let request = try directTaskRequest(ownerUserID: ownerUserID, graphID: graphID),
+              request.graphID == graphID, request.source.roomID == roomID,
+              request.source.ownerUserID == ownerUserID, request.source.agentID == agentID else {
+            throw AgentGroupChatError.notFound
+        }
+        let rows = try query("""
+            SELECT owner_user_id, id, room_id, sender_kind, sender_id, content, reply_to_message_id,
+                   source_run_id, causation_id, root_message_id, hop_count, created_at_unix_ms, project_selection_json
+            FROM project_agent_messages
+            WHERE owner_user_id = ? AND room_id = ? AND sender_id = ? AND sender_kind = 'agent'
+              AND source_run_id = ? AND reply_to_message_id = ? AND causation_id LIKE ? AND voice_call_id IS NULL
+            ORDER BY insertion_order
+            """, [.text(ownerUserID), .text(roomID), .text(agentID), .text(request.source.runID),
+                  .text(request.source.triggerMessageID), .text(graphID + "-%")], row: readMessageBase)
+        return rows.compactMap(DirectTaskNotice.init).filter { $0.graphID == graphID && $0.project?.id == request.project?.id }
     }
 }

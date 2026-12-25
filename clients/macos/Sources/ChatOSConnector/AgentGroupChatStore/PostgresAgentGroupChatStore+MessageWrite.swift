@@ -153,7 +153,7 @@ extension PostgresAgentGroupChatStore {
                 ]
             )
             if draft.selectedProjects != nil, voiceRoute == nil, draft.senderKind != .system,
-               !draft.content.isEmpty, !VoicePrivacy.sensitive(draft.content),
+               DirectChatMemory.safeText(draft.content) != nil,
                draft.causationID?.hasPrefix("voice-task-") != true,
                draft.causationID?.hasPrefix("agent-direct-graph-") != true {
                 try execute("""

@@ -298,7 +298,9 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         var directFileScope: DirectTaskFileScope?
         if let binding = detail.conversation.resource, binding.isDirectRoom {
             guard let groupChat, await connector.state.user?.id == ownerUserID,
-                  authorization.enabledBuiltinKinds == ["TerminalController"], authorization.requiresExecution,
+                  authorization.enabledBuiltinKinds == (toolScope?.remoteTarget == nil
+                    ? ["TerminalController"] : ["TerminalController", "RemoteConnectionController"]),
+                  authorization.requiresExecution,
                   let scope = try await groupChat.store().directTaskFileScope(run, binding: binding) else {
                 throw NativeLocalAgentPlatformToolError.capabilityNotSelected
             }
@@ -459,6 +461,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     private let fileReads = NativeTaskFileReadCache()
     private let pluginTools: NativeLocalAgentPluginToolExecutor
     private let remoteConnections: NativeMCPRemoteConnectionController?
+    private let remoteClient: NativeLocalAgentRemoteConnectionClient
     private let gitService: NativeProjectGitService
 
     init(
@@ -476,6 +479,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
         self.terminalStore = terminalStore
         self.codeReadWorker = codeReadWorker
         gitService = .init(connector: connector)
+        remoteClient = .init(host: host)
         pluginTools = .init(connector: connector, host: host)
         remoteConnections = remoteConnectionProvider.map {
             NativeMCPRemoteConnectionController(provider: $0)
@@ -554,6 +558,13 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 guard let remoteConnections,
                       let remoteConnectionID = context.remoteConnectionID else {
                     throw NativeLocalAgentPlatformToolError.projectToolFailed
+                }
+                if let scope = context.toolScope {
+                    guard let target = scope.remoteTarget, target.id == remoteConnectionID else {
+                        throw NativeLocalAgentPlatformToolError.capabilityNotSelected
+                    }
+                    let record = try await remoteClient.get(ownerUserID: ownerUserID, connectionID: target.id)
+                    try target.validate(record, owner: ownerUserID)
                 }
                 let upstreamName = String(invocation.toolName.dropFirst(
                     NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix.count

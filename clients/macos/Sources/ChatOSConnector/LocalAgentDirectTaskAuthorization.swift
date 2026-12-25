@@ -65,7 +65,7 @@ extension PostgresAgentGroupChatStore {
               let submitted = request.input,
               // Host may add task_graph_context but must preserve the submitted fields.
               submitted.allSatisfy({ input[$0.key] == $0.value }),
-              input["remote_connection_id"] == nil, let profile = try activeDirectTaskProfile(request) else { return nil }
+              request.matchesRemoteScope(input), let profile = try activeDirectTaskProfile(request) else { return nil }
         // Recheck on every invocation. A later grant cannot widen an older task.
         return request.computerFileReadWrite == true &&
             profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) ? .computer : .workspace

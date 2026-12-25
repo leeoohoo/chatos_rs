@@ -11,6 +11,7 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     let computerFileReadWrite: Bool?
     let signature: String
     let command: LocalAgentJSONValue
+    var remoteTarget: DirectTaskRemoteTarget? = nil
 }
 
 public struct LocalAgentDirectTaskActivity: Identifiable, Equatable, Sendable {
@@ -66,8 +67,9 @@ extension PostgresAgentGroupChatStore {
              AND message.room_id = (dispatch.request_json::json #>> '{source,roomID}')
             WHERE dispatch.owner_user_id = ? AND (dispatch.request_json::json #>> '{source,agentID}') = ?
             ORDER BY dispatch.finished ASC, message.created_at_unix_ms DESC, dispatch.graph_id DESC
-            LIMIT 30
-            """, [.text(ownerUserID), .text(agentID)]) { statement in
+            LIMIT 30 + (SELECT count(*) FROM local_agent_direct_task_dispatches
+                        WHERE owner_user_id = ? AND finished = 0 AND request_json::json #>> '{source,agentID}' = ?)
+            """, [.text(ownerUserID), .text(agentID), .text(ownerUserID), .text(agentID)]) { statement in
                 let request = try JSONDecoder().decode(
                     LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8)
                 )
@@ -141,6 +143,7 @@ extension PostgresAgentGroupChatStore {
 public actor NativeLocalAgentDirectProjectTasks {
     private static let logger = Logger(subsystem: "com.chatos.swift-client", category: "DirectProjectTasks")
     let client: NativeLocalAgentTaskClient
+    private let remoteClient: NativeLocalAgentRemoteConnectionClient
     private let controls: NativeLocalAgentControlPlaneClient
     private let conversations: NativeLocalAgentProjectConversationService
     let projectService: NativeLocalProjectsService
@@ -171,6 +174,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         wakeWorker: @escaping @Sendable () async -> Void
     ) {
         client = .init(host: host)
+        remoteClient = .init(host: host)
         controls = .init(host: host)
         self.conversations = conversations
         projectService = projects
@@ -207,7 +211,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
             _ = try await ensureGraph(saved)
             await wakeWorker()
-            return taskReceipt(project: project, graphID: graphID)
+            return taskReceipt(saved)
         }
 
         let arguments = try LocalAgentChatToolProvider.arguments(call)
@@ -223,13 +227,25 @@ public actor NativeLocalAgentDirectProjectTasks {
         guard suggestion.count <= 2000 else { return .failure("实现建议过长。") }
         let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
         let supported = LocalAgentDirectProjectTools.capabilities(hasProject: project != nil)
+        var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "remote_target"]
+        if project != nil { fields.insert("project_slot") }
         guard !capabilities.isEmpty, Set(capabilities).count == capabilities.count,
               capabilities.allSatisfy({ supported[$0] != nil }),
-              project != nil || Set(arguments.keys).isSubset(of: ["title", "objective", "capabilities", "suggested_method"]) else {
+              Set(arguments.keys).isSubset(of: fields) else {
             return .failure("任务请求超出了本轮授权范围。")
         }
         var kinds = Set(capabilities.compactMap { supported[$0] })
         kinds.insert("TerminalController")
+        var remoteTarget: DirectTaskRemoteTarget?
+        if let label = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target") {
+            do {
+                remoteTarget = try await .resolve(label, message: trigger.content, owner: context.ownerUserID,
+                    connections: remoteClient.list(ownerUserID: context.ownerUserID))
+                kinds.insert("RemoteConnectionController")
+            } catch let error as DirectTaskRemoteTarget.ResolutionError {
+                return .failure(error.localizedDescription)
+            }
+        }
         let conversationID: String
         let computerFileReadWrite: Bool
         if let project {
@@ -294,6 +310,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             input["project_id"] = .string(project.id)
             input["project_name"] = .string(project.name)
         }
+        if let remoteTarget { input["remote_connection_id"] = .string(remoteTarget.id) }
         let command: LocalAgentJSONValue = .object([
             "type": .string("create_direct_project_task_graph"), "owner_user_id": .string(context.ownerUserID),
             "graph_id": .string(graphID), "source_entity_type": .string("agent_direct_message"),
@@ -308,7 +325,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         ])
         let request = LocalAgentDirectTaskRequest(
             graphID: graphID, source: context, project: project, computerFileReadWrite: computerFileReadWrite,
-            signature: signature, command: command
+            signature: signature, command: command, remoteTarget: remoteTarget
         )
         try await store.saveDirectTaskRequest(request)
         guard let saved = try await store.directTaskRequest(ownerUserID: context.ownerUserID, graphID: graphID),
@@ -320,7 +337,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         ))
         _ = try await ensureGraph(saved)
         await wakeWorker()
-        return taskReceipt(project: project, graphID: graphID)
+        return taskReceipt(saved)
     }
 
     public func activity(ownerUserID: String, agentID: String) async throws -> [LocalAgentDirectTaskActivity] {
@@ -353,7 +370,12 @@ public actor NativeLocalAgentDirectProjectTasks {
             let task = graph.tasks[0]
             let run: LocalAgentRunRecord?
             if let runID = task.activeRunID ?? task.terminalRunID {
-                run = try await client.run(ownerUserID: ownerUserID, runID: runID)
+                do {
+                    run = try await client.run(ownerUserID: ownerUserID, runID: runID)
+                } catch NativeLocalAgentHostError.hostError("not_found", _, _) where LocalAgentDirectTaskActivity.isTerminal(task.status) {
+                    // A retained chat receipt outlives the optional process log.
+                    continue
+                }
             } else {
                 run = nil
             }
@@ -388,8 +410,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         return activities
     }
 
-    private func taskReceipt(project: ProjectAgentMessageProject?, graphID: String) -> AgentToolOutcome {
-        .init("已提交「\(project?.name ?? "本机")」后台任务。进度和结果会回到这条私聊。\n任务编号：\(graphID)")
+    private func taskReceipt(_ request: LocalAgentDirectTaskRequest) -> AgentToolOutcome {
+        let target = request.remoteTarget == nil ? "" : "已绑定用户点名的服务器。"
+        return .init("已提交后台任务（\(request.displayName)）。\(target)执行记录在运行状态，收到结果后请回复用户。\n任务编号：\(request.graphID)")
     }
 
     /// Revalidate source message, project, agent and graph. Never create work
@@ -448,7 +471,8 @@ public actor NativeLocalAgentDirectProjectTasks {
               graph.sourceEntityType == "agent_direct_message", graph.sourceEntityID == request.source.triggerMessageID,
               case let .object(input) = graph.tasks[0].input, let original = request.input,
               original.allSatisfy({ input[$0.key] == $0.value }),
-              request.matchesSelection, input["project_id"] == request.project.map({ .string($0.id) }),
+              request.matchesSelection, request.matchesRemoteScope(input),
+              input["project_id"] == request.project.map({ .string($0.id) }),
               input["source_conversation_id"] == request.input?["source_conversation_id"],
               graph.tasks[0].taskID == request.taskID,
               input["agent_direct_room_id"] == .string(request.source.roomID),

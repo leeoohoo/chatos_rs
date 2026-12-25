@@ -53,11 +53,11 @@ impl LocalMemory {
             ..Default::default()
         };
         let units = sqlx::query_scalar::<_, String>(
-            "SELECT r.unit FROM mem_records r LEFT JOIN mem_coverage c USING(ns,scope,unit)
+            concat!("SELECT r.unit FROM mem_records r LEFT JOIN mem_coverage c USING(ns,scope,unit)
              WHERE r.ns=$1 AND r.scope=$2 AND c.unit IS NULL
              AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
              AND ($3 IS NULL OR r.turn<>$4)
-             GROUP BY r.unit ORDER BY max(r.at_us) DESC,r.unit DESC LIMIT $5",
+             GROUP BY r.unit HAVING NOT bool_or(",legacy_wake!(),") ORDER BY max(r.at_us) DESC,r.unit DESC LIMIT $5"),
         )
         .bind(&self.ns)
         .bind(&key)

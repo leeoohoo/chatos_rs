@@ -123,25 +123,34 @@ impl LocalMemory {
         // Match the serialized SummaryInput array, counting one separator per
         // message and one extra byte for the two brackets less the last separator.
         // The window aggregate runs before LIMIT and returns no extra text.
-        let units = sqlx::query_as::<_, (String, i64)>(
-            "WITH eligible AS (
+        let units = sqlx::query_as::<_, (String, i64, i64)>(
+            concat!("WITH eligible AS (
                SELECT unit, min(at_us) AS first_at,
+                      bool_and(conversation=turn AND payload::json->>'thread_kind'='client_agent') AS direct,
                       sum(octet_length(to_json(body)::text) + octet_length(to_json(payload::json->>'role')::text) + 18) AS bytes
                FROM mem_records r WHERE ns=$1 AND scope=$2 AND NOT EXISTS(
                  SELECT 1 FROM mem_coverage c WHERE c.ns=r.ns AND c.scope=r.scope AND c.unit=r.unit)
                AND NOT EXISTS (SELECT 1 FROM mem_muted m WHERE (m.ns,m.scope,m.unit)=(r.ns,r.scope,r.unit))
                GROUP BY unit HAVING bool_and(local_origin) AND bool_or((payload::json->>'role')='user')
-               AND bool_or((payload::json->>'role')='assistant')
+               AND bool_or((payload::json->>'role')='assistant') AND NOT bool_or(",legacy_wake!(),")
              )
-             SELECT unit, (1+sum(bytes) OVER ())::bigint FROM eligible ORDER BY first_at,unit LIMIT $3")
+             SELECT unit, (1+sum(bytes) OVER ())::bigint, count(*) FILTER (WHERE direct) OVER ()
+             FROM eligible ORDER BY first_at,unit LIMIT $3"))
             .bind(&self.ns).bind(&key).bind(policy.max_turns as i64).fetch_all(&mut *tx).await?;
-        let pending = units.first().map_or(0, |(_, bytes)| {
+        let pending = units.first().map_or(0, |(_, bytes, _)| {
             estimate_utf8_bytes_tokens(usize::try_from(*bytes).unwrap_or(usize::MAX))
         });
-        let ready = match limits {
-            Some((capacity, _)) => pending >= policy.automatic_threshold_tokens.resolve(capacity),
-            None => units.len() == policy.max_turns,
-        };
+        let direct_batch = thread.starts_with("client-agent:agent:")
+            && units
+                .first()
+                .is_some_and(|(_, _, count)| *count >= policy.direct_chat_turns as i64);
+        let ready = direct_batch
+            || match limits {
+                Some((capacity, _)) => {
+                    pending >= policy.automatic_threshold_tokens.resolve(capacity)
+                }
+                None => units.len() == policy.max_turns,
+            };
         if units.is_empty() || (!forced && !ready) {
             // A new local message or explicit compaction will enqueue the scope again.
             sqlx::query("DELETE FROM mem_jobs WHERE ns=$1 AND scope=$2")
@@ -156,7 +165,7 @@ impl LocalMemory {
         let mut used = 1usize;
         let mut sources = Evidence::new();
         let mut turns = Vec::new();
-        for (unit, _) in units {
+        for (unit, _, _) in units {
             let rows = sqlx::query_as::<_, (String, String, String, String)>(
                 "SELECT id,digest,(payload::json->>'role'),body FROM mem_records
                  WHERE ns=$1 AND scope=$2 AND unit=$3 ORDER BY at_us,id",

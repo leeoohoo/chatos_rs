@@ -4,6 +4,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var directTaskStatusAvailable = true
+    @Entry var directTaskStatusSelection: Binding<Bool> = .constant(false)
 }
 
 extension LocalAgentDirectTaskActivity {
@@ -48,7 +49,10 @@ struct AgentDirectTaskActivityCard: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.directTaskStatusAvailable) private var statusAvailable
     @State private var showsProcess = false
+    @State private var showsReport = false
     let task: LocalAgentDirectTaskActivity
+    let owner: String
+    let agentID: String
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -70,6 +74,11 @@ struct AgentDirectTaskActivityCard: View {
                 }
             }
             Spacer(minLength: 10)
+            if task.isTerminal {
+                Button("报告") { showsReport = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
             if task.activity != nil {
                 Button("查看") { showsProcess = true }
                     .buttonStyle(.bordered)
@@ -78,6 +87,9 @@ struct AgentDirectTaskActivityCard: View {
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .sheet(isPresented: $showsReport) {
+            AgentDirectReportSheet(task: task, owner: owner, agentID: agentID)
+        }
         .sheet(isPresented: $showsProcess) {
             if let activity = task.activity {
                 AgentDirectTaskProcessSheet(activity: activity)
@@ -105,6 +117,7 @@ struct AgentDirectTaskActivityCard: View {
             default: break
             }
         }
+        if state == "succeeded" { return model.localized("执行已结束", english: "Execution ended") }
         return MessageTaskStatusPresentation.title(forRawStatus: state) { model.localized($0, english: $1) }
     }
 }

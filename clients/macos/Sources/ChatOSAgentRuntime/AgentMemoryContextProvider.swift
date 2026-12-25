@@ -45,9 +45,11 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
     private static let foregroundCompactionWaitSeconds = 5.0
     public let scope: AgentMemoryScope
     private let service: any AgentMemoryServicing
+    private let transcriptManagedByChat: Bool
 
-    public init(scope: AgentMemoryScope, service: any AgentMemoryServicing) {
+    public init(scope: AgentMemoryScope, service: any AgentMemoryServicing, transcriptManagedByChat: Bool = false) {
         self.scope = scope; self.service = service
+        self.transcriptManagedByChat = transcriptManagedByChat
     }
 
     /// Binds the application-selected Memory Engine scope to a durable checkpoint.
@@ -108,23 +110,29 @@ public struct AgentMemoryContextProvider: AgentContextProviding, Sendable {
                 let reconciling = state.memory!.syncInFlightEnd != nil
                 let end = state.memory!.syncInFlightEnd ?? min(start + 32, state.messages.count)
                 guard end > start, end <= state.messages.count, end - start <= 32 else { throw AgentContextError.invalidHistory }
-                let entries = try (start..<end).map { index in
-                    AgentMemoryEntry(
-                        id: scope.recordID(at: index),
-                        index: index,
-                        message: state.messages[index],
-                        createdAt: bound.recordEpoch.addingTimeInterval(Double(index) / 1_000),
-                        conversationTurnID: conversationTurnID(state.messages, index: index),
-                        toolExchange: try toolExchange(state.messages, index: index)
-                    )
+                // Direct chats publish the real conversation from the durable message outbox.
+                // Checkpoints contain internal wake messages, not a second transcript.
+                if !transcriptManagedByChat {
+                    let entries = try (start..<end).map { index in
+                        AgentMemoryEntry(
+                            id: scope.recordID(at: index),
+                            index: index,
+                            message: state.messages[index],
+                            createdAt: bound.recordEpoch.addingTimeInterval(Double(index) / 1_000),
+                            conversationTurnID: conversationTurnID(state.messages, index: index),
+                            toolExchange: try toolExchange(state.messages, index: index)
+                        )
+                    }
+                    state.memory!.syncInFlightEnd = end
+                    try await emit(state, "memory_syncing", "正在同步运行记录 \(start + 1)–\(end)", record: record)
+                    try await service.sync(entries, reconciling: reconciling)
                 }
-                state.memory!.syncInFlightEnd = end
-                try await emit(state, "memory_syncing", "正在同步运行记录 \(start + 1)–\(end)", record: record)
-                try await service.sync(entries, reconciling: reconciling)
                 state.memory!.syncedMessageCount = end
                 state.memory!.syncInFlightEnd = nil
                 state.memory!.syncedDigest = try AgentContextBudget.digest(state.messages.prefix(end))
-                try await emit(state, "memory_synced", "已同步 \(end) 条运行记录", record: record)
+                if !transcriptManagedByChat {
+                    try await emit(state, "memory_synced", "已同步 \(end) 条运行记录", record: record)
+                }
             }
             if synchronizeOnly { return .init(checkpoint: state, messages: []) }
             try await check(deadline: deadline, shouldPause: shouldPause)

@@ -977,3 +977,11 @@
 "无法确认会话位置或访问权限，读取聊天记录已暂停。" = "Chat history paused because the conversation or access permission could not be verified.";
 "允许私聊读取记事本" = "Allow reading Notepad in private chat";
 "允许私聊新建和修改笔记" = "Allow creating and editing notes in private chat";
+"任务报告" = "Task Report";
+"共同讨论" = "Combined discussion";
+"历史报告暂时无法读取" = "Historical reports are temporarily unavailable";
+"报告" = "Report";
+"整理记忆" = "Organize memory";
+"近期会话摘要" = "Recent chat summaries";
+"这里只显示共同讨论的内容，可在上方切换到单个项目。" = "Only discussions covering this combination appear here. Select a single project above to see its separate history.";
+"项目范围" = "Project scope";

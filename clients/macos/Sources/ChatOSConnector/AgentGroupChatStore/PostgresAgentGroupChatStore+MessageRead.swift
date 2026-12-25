@@ -55,6 +55,7 @@ extension PostgresAgentGroupChatStore {
                 JOIN project_agent_rooms room
                   ON room.owner_user_id = msg.owner_user_id AND room.id = msg.room_id
                 WHERE msg.owner_user_id = ? AND room.status = 'active' AND msg.voice_call_id IS NULL
+                  AND \(AgentMessageRepository.conversationPredicate("msg."))
                   AND NOT (
                     msg.sender_kind = 'system'
                     AND msg.causation_id IN ('heartbeat', 'todo', 'todo_status')
@@ -300,6 +301,17 @@ extension PostgresAgentGroupChatStore {
         beforeMessageID: String? = nil,
         limit: Int = 100
     ) throws -> ProjectAgentMessagePage {
+        try pageRecentMessages(ownerUserID: ownerUserID, roomID: roomID, beforeMessageID: beforeMessageID,
+                               limit: limit, excludingTaskReceipts: false)
+    }
+
+    public func pageRecentMessages(
+        ownerUserID: String,
+        roomID: String,
+        beforeMessageID: String? = nil,
+        limit: Int = 100,
+        excludingTaskReceipts: Bool
+    ) throws -> ProjectAgentMessagePage {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(roomID, field: "roomID")
         guard (1...500).contains(limit) else {
@@ -326,6 +338,7 @@ extension PostgresAgentGroupChatStore {
             roomID: roomID,
             before: messageCursor,
             limit: limit,
+            excludingTaskReceipts: excludingTaskReceipts,
             preparedStatement: recordPreparedStatement,
             row: readMessageBase
         ), ownerUserID: ownerUserID)

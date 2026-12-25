@@ -87,6 +87,19 @@ final class DirectTaskResultTests: XCTestCase {
                 XCTAssertEqual(result, accepted)
             }
         }
+        let archive = try await store.directTaskArchive(ownerUserID: "alice", agentID: agent.id)
+        XCTAssertEqual(archive.count, 5)
+        let firstID = try XCTUnwrap(archive.first(where: { $0.id.hasSuffix("a") })?.id)
+        let report = try await store.directTaskReport(ownerUserID: "alice", agentID: agent.id, roomID: room.id, graphID: firstID)
+        XCTAssertEqual(report.map(\.kind), [.blocked, .succeeded])
+        XCTAssertEqual(report.last?.text, "result-a")
+        do {
+            _ = try await store.directTaskReport(ownerUserID: "alice", agentID: "another", roomID: room.id, graphID: firstID)
+            XCTFail("Report must remain scoped")
+        } catch AgentGroupChatError.notFound {}
+        let page = try await store.pageRecentMessages(ownerUserID: "alice", roomID: room.id, limit: 1, excludingTaskReceipts: true)
+        XCTAssertFalse(page.hasMore)
+        XCTAssertEqual(page.messages.map(\.id), [original.message.id])
         let next = try await post("Please keep the report local", [project])
         let unrelated = try await post("Beta-only message", [other])
         let occupied = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 2)
@@ -122,6 +135,8 @@ final class DirectTaskResultTests: XCTestCase {
             XCTAssertEqual(wake.trigger.content, "Check Alpha")
             XCTAssertTrue(wake.recentHistory.contains { $0.content == "Please keep the report local" })
             let task = try XCTUnwrap(wake.taskResult)
+            XCTAssertEqual(task.otherPending, 0)
+            XCTAssertEqual(task.sameRequest, true)
             XCTAssertNotNil(expected.remove(task.taskRef))
             XCTAssertEqual(task.detail, "result-" + String(task.taskRef.suffix(1)))
             XCTAssertEqual(task.status, task.taskRef.hasSuffix("d") ? "failed" : "succeeded")

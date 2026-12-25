@@ -168,9 +168,11 @@ struct NativeMCPRemoteConnectionControllerTests {
     }
 }
 
-private actor RemoteRuntimeStub: NativeRemoteConnectionRuntimeProviding {
+actor RemoteRuntimeStub: NativeRemoteConnectionRuntimeProviding {
+    private(set) var testedIDs: [String] = []
     func testSaved(id: String, verificationCode: String?) async throws -> RemoteConnectionTestResult {
-        .init(success: true, message: "连接成功")
+        testedIDs.append(id)
+        return .init(success: true, message: "连接成功")
     }
 
     func resolvedDraft(id: String) async throws -> RemoteConnectionDraft {

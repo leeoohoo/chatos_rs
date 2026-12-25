@@ -101,6 +101,9 @@ async fn execute(db: &LocalMemory, cmd: &Command) -> Result<HostResult, Error> {
             context = Some(serde_json::to_value(receipt)?);
         }
         Operation::RequestSummary => db.request_summary(&scope).await?,
+        Operation::Overview => {
+            context = Some(serde_json::to_value(db.overview(&scope).await?)?);
+        }
         Operation::Compose {
             current_turn_id,
             revision,

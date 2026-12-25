@@ -32,6 +32,12 @@ struct AgentManagementView<Chat: View>: View {
     @State private var agentPendingDeletion: LocalAgentProfile?
     @State private var expandedRunIDs: Set<UUID> = []
     @State private var directTasks: [LocalAgentDirectTaskActivity] = []
+    @State private var archivedTasks: [LocalAgentDirectTaskActivity] = []
+    @State private var archiveUnavailable = false
+    private var taskHistory: [LocalAgentDirectTaskActivity] {
+        let ids = Set(directTasks.map(\.id))
+        return directTasks + archivedTasks.filter { !ids.contains($0.id) }
+    }
     @State private var directTaskPage = 0
     @State private var triggerRunPage = 0
     @State private var taskStatusUnavailable = false
@@ -45,6 +51,7 @@ struct AgentManagementView<Chat: View>: View {
                 .tag(Tab.chat)
 
             triggerRunsPanel
+                .task { await reloadArchive() }
                 .task { await viewModel.selectAgent(agent.id) }
                 .tabItem { Text("运行状态") }
                 .tag(Tab.activity)
@@ -61,6 +68,15 @@ struct AgentManagementView<Chat: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.directTaskStatusAvailable, !taskStatusUnavailable)
+        .environment(\.directTaskStatusSelection, Binding(
+            get: { selectedTab == .activity },
+            set: { show in
+                if show {
+                    directTaskPage = 0
+                    selectedTab = .activity
+                }
+            }
+        ))
         .task { await observeDirectTasks() }
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
@@ -168,7 +184,9 @@ struct AgentManagementView<Chat: View>: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if directTasks.isEmpty, viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
+                if archiveUnavailable { Text("历史报告暂时无法读取").foregroundStyle(.secondary) }
+                let tasks = taskHistory
+                if tasks.isEmpty, viewModel.triggerRuns.isEmpty, !viewModel.isLoadingTriggerRuns {
                     ContentUnavailableView(
                         "还没有运行记录",
                         systemImage: "bolt.horizontal.circle",
@@ -178,17 +196,17 @@ struct AgentManagementView<Chat: View>: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
-                            if !directTasks.isEmpty {
-                                activitySectionHeader("后台任务", count: directTasks.count, page: $directTaskPage)
-                                ForEach(directTasks.agentPage(index: directTaskPage, size: activityPageSize)) { task in
-                                    AgentDirectTaskActivityCard(task: task)
+                            if !tasks.isEmpty {
+                                activitySectionHeader("后台任务", count: tasks.count, page: $directTaskPage)
+                                ForEach(tasks.agentPage(index: directTaskPage, size: activityPageSize)) { task in
+                                    AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id)
                                 }
                             }
                             if !viewModel.triggerRuns.isEmpty {
                                 activitySectionHeader(
                                     "通讯与团队运行", count: viewModel.triggerRuns.count, page: $triggerRunPage
                                 )
-                                .padding(.top, directTasks.isEmpty ? 0 : 8)
+                                .padding(.top, tasks.isEmpty ? 0 : 8)
                                 ForEach(viewModel.triggerRuns.agentPage(index: triggerRunPage, size: activityPageSize)) { item in
                                     triggerRunCard(item)
                                 }
@@ -263,10 +281,23 @@ struct AgentManagementView<Chat: View>: View {
         }
     }
 
+    private func reloadArchive() async {
+        do {
+            let store = try await model.agentGroupChatService.store()
+            let rows = try await store.directTaskArchive(ownerUserID: ownerUserID, agentID: agent.id)
+            guard !Task.isCancelled else { return }
+            archivedTasks = rows
+            archiveUnavailable = false
+        } catch {
+            if !Task.isCancelled { archiveUnavailable = true }
+        }
+    }
+
     private func reloadDirectTasks() async {
         guard let service = model.directProjectTasks else { return }
         taskRefreshGeneration += 1
         let generation = taskRefreshGeneration
+        if selectedTab == .activity { await reloadArchive() }
         do {
             let activities = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id)
             guard !Task.isCancelled, taskRefreshGeneration == generation else { return }

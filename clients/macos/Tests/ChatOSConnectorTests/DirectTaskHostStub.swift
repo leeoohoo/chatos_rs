@@ -83,6 +83,16 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         let input = try XCTUnwrap(JSONSerialization.jsonObject(with: command) as? [String: Any])
         let result: [String: Any]
         switch input["type"] as? String {
+        case "list_remote_connections":
+            result = ["type": "remote_connections", "connections": [[
+                "connection_id": "saved-server", "owner_user_id": "alice", "name": "stage",
+                "host": "stage.invalid", "port": 22, "username": "fixture", "authentication_type": "password",
+                "has_password": true, "has_private_key_path": false, "has_certificate_path": false,
+                "host_key_policy": "strict", "local_connector_device_id": "test-device",
+                "local_connector_workspace_id": "test-space", "jump_enabled": false,
+                "has_jump_private_key_path": false, "has_jump_certificate_path": false, "has_jump_password": false,
+                "version": 7
+            ]]]
         case "list_conversations":
             result = ["type": "conversations", "page": ["conversations": [[
                 "conversation_id": "beta-workspace", "owner_user_id": "alice", "title": "Beta",
@@ -131,7 +141,11 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             XCTAssertTrue((taskInput["prompt"] as? String)?.contains("try the existing script") == true)
             XCTAssertEqual(taskInput["project_id"] as? String, projectID)
             XCTAssertEqual(taskInput["source_conversation_id"] as? String, "beta-workspace")
-            XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String], ["CodeMaintainerRead", "TerminalController"])
+            let remote = taskInput["remote_connection_id"] as? String
+            if let remote { XCTAssertEqual(remote, "saved-server") }
+            XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String],
+                remote == nil ? ["CodeMaintainerRead", "TerminalController"] :
+                    ["CodeMaintainerRead", "RemoteConnectionController", "TerminalController"])
             let graphID = try XCTUnwrap(input["graph_id"] as? String)
             let source = try XCTUnwrap(input["source_entity_id"] as? String)
             task["graph_id"] = graphID

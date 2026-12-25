@@ -19,6 +19,7 @@ pub struct DevicePolicy {
 #[serde(deny_unknown_fields)]
 pub struct SummaryPolicy {
     pub automatic_threshold_tokens: AutomaticThreshold,
+    pub direct_chat_turns: usize,
     pub system_prompt: String,
     pub schedule_delay_ms: i64,
     pub retry_delay_ms: i64,
@@ -67,6 +68,7 @@ fn parse(source: &str) -> Result<DevicePolicy, &'static str> {
         || !(1..=86_400_000).contains(&s.poll_ms)
         || !(1..s.lease_ms as u64).contains(&s.request_timeout_ms)
         || !(1..=64).contains(&s.max_turns)
+        || !(1..=s.max_turns).contains(&s.direct_chat_turns)
     {
         return Err("invalid device summary policy");
     }

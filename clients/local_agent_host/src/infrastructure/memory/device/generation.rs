@@ -153,6 +153,9 @@ impl DeviceSummaryWorker {
     /// One consumer per device. Dropping the sender stops the loop, including in-flight HTTP.
     /// An interrupted generation becomes eligible again after its durable lease expires.
     pub async fn run_until_shutdown(&self, mut stop: watch::Receiver<bool>) {
+        if self.db.schedule_direct_backlog().await.is_err() {
+            eprintln!("Device memory backlog scheduling deferred");
+        }
         let mut ticker = tokio::time::interval(Duration::from_millis(self.policy.poll_ms));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while !*stop.borrow() {

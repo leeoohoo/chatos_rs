@@ -222,16 +222,28 @@ enum AgentMessageRepository {
         )
     }
 
+    // Exclude only the publisher's envelope, before counting a page or picking
+    // the sidebar preview. Inbox and audit readers still get the raw rows.
+    static func conversationPredicate(_ prefix: String = "") -> String {
+        """
+        NOT (\(prefix)sender_kind = 'agent' AND \(prefix)source_run_id IS NOT NULL
+          AND \(prefix)reply_to_message_id IS NOT NULL AND \(prefix)content LIKE '**%'
+          AND COALESCE(\(prefix)causation_id, '') ~ '^agent-direct-graph-[0-9a-f]{64}-(progress-[0-9]+|(running|succeeded|failed|cancelled|blocked)-v[0-9]+)$')
+        """
+    }
+
     static func pageBackward(
         _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         before cursor: Cursor?,
         limit: Int,
+        excludingTaskReceipts: Bool = false,
         preparedStatement: () -> Void,
         row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var predicate = historyPredicate
+        if excludingTaskReceipts { predicate += " AND " + conversationPredicate() }
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
         if let cursor {
             predicate += " AND (created_at_unix_ms < ? OR (created_at_unix_ms = ? AND id < ?))"

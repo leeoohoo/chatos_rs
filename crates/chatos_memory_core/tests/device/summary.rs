@@ -3,6 +3,60 @@
 
 use super::*;
 
+#[tokio::test]
+async fn private_history_is_recovered_once_and_isolated_from_wakeups_and_other_projects() {
+    let p = pool().await;
+    let db = LocalMemory::open(p.clone(), p.clone(), "account", "chatos")
+        .await
+        .unwrap()
+        .with_summary_enabled(true);
+    let mut scope = scope();
+    scope.thread = "client-agent:agent:alice".into();
+    let mut records: Vec<_> = (1..=4).flat_map(turn).collect();
+    for record in &mut records {
+        record.thread_id = scope.thread.clone();
+        let meta = record.metadata.as_mut().unwrap();
+        meta["conversation_id"] = meta["conversation_turn_id"].clone();
+        meta["thread_kind"] = json!("client_agent");
+    }
+    let mut wake = records[0].clone();
+    wake.id = "client-agent:run:message:1".into();
+    wake.content = "Background task result received.".into();
+    let meta = wake.metadata.as_mut().unwrap();
+    meta["conversation_id"] = json!("run");
+    meta["conversation_turn_id"] = json!("agent:run:turn:1");
+    db.import(&scope, &[wake]).await.unwrap();
+    assert!(db
+        .compose(&scope, None, "v", &policy())
+        .await
+        .unwrap()
+        .recent_records
+        .is_empty());
+    db.import(&scope, &records).await.unwrap();
+    for record in &mut records {
+        record.id.push_str("-replayed");
+    }
+    assert_eq!(db.import(&scope, &records).await.unwrap(), 0);
+    sqlx::query("DELETE FROM mem_jobs")
+        .execute(&p)
+        .await
+        .unwrap();
+    db.schedule_direct_backlog().await.unwrap();
+    db.schedule_direct_backlog().await.unwrap();
+    let stats = db.overview(&scope).await.unwrap();
+    assert_eq!(stats.pending_turns, 4);
+    assert!(stats.queued && stats.enabled);
+    let job = db.claim_without_window().await.unwrap().unwrap();
+    assert_eq!(job.input.len(), 8);
+    assert!(db.overview(&scope).await.unwrap().running);
+    db.finish(job,Some(r#"{"summary":"one summary","facts":[{"scope":"project","key":"platform","value":"macOS"}]}"#.into())).await.unwrap();
+    let stats = db.overview(&scope).await.unwrap();
+    assert_eq!(stats.pending_turns, 0);
+    assert_eq!(stats.summaries, ["one summary"]);
+    scope.project = "project:other".into();
+    assert!(db.overview(&scope).await.unwrap().summaries.is_empty());
+}
+
 async fn due(p: &sqlx::PgPool) {
     sqlx::query("UPDATE mem_jobs SET due_ms=0")
         .execute(p)

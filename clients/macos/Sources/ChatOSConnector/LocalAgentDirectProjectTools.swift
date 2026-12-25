@@ -41,6 +41,8 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         try await productSkills.register(providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding)
         let options = Self.capabilities(hasProject: !selection.isEmpty).keys.sorted()
         var properties: [String: Any] = [
+            "remote_target": ["type": "string", "minLength": 1, "maxLength": 256,
+                              "description": "远程操作时照录用户本条消息中指定的 ChatOS 连接名称或主机地址。程序绑定已保存连接，无需手动连接。仅本地工作时省略。"],
             "title": ["type": "string", "minLength": 1, "maxLength": 160],
             "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
                           "description": "用户要的成果、明确限制、已有证据和未完成部分。仅当用户或项目明确要求时指定实现方式。"],
@@ -64,7 +66,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
             schema: schema, effect: .write,
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
-        task.discoveryKeywords = ["任务", "执行", "终端", "命令", "文件", "task", "terminal", "command", "files"]
+        task.discoveryKeywords = ["任务", "执行", "终端", "命令", "文件", "远程", "服务器", "SSH", "remote", "server", "task", "terminal", "command", "files"]
         tools.append(task)
         var get = AgentToolDefinition(
             name: Self.getTaskName,

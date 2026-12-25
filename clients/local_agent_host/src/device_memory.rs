@@ -41,7 +41,8 @@ pub(super) async fn assemble(
     let db = storage
         .device_memory(owner, source)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_summary_enabled(snapshot.is_some());
     let worker = snapshot
         .map(|s| {
             DeviceSummaryWorker::new(

@@ -351,7 +351,8 @@ extension LocalAgentGroupChatScheduler {
                                                 room: room.id, agent: profile.id, projects: projects)
                 try await directMemory?.flush(before: delivery.messageID)
             }
-            let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory)
+            let provider = AgentMemoryContextProvider(scope: memoryScope, service: memory,
+                                                      transcriptManagedByChat: directMemory != nil)
             checkpoint = try provider.bind(checkpoint)
             checkpoint.memory?.threadCreated = true
             memoryProvider = provider

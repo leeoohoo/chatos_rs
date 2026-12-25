@@ -2,50 +2,55 @@ import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
-/// Automatic receipts sit on the Agent side without impersonating a new chat reply.
+struct AgentDirectReportSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let task: LocalAgentDirectTaskActivity
+    let owner: String
+    let agentID: String
+    @State private var report: AgentTaskUpdates?
+    @State private var issue: String?
+
+    var body: some View {
+        VStack {
+            HStack {
+                Text("任务报告").font(.headline)
+                Spacer()
+                Button("关闭") { dismiss() }
+            }.padding()
+            Divider()
+            ScrollView {
+                if let report { AgentDirectTaskUpdatesView(updates: report).padding() }
+                else if let issue { Text(issue).padding().foregroundStyle(.secondary) }
+                else { ProgressView().padding() }
+            }
+        }
+        .frame(width: 680, height: 520)
+        .task(id: task.id) {
+            do {
+                let store = try await model.agentGroupChatService.store()
+                var notices = try await store.directTaskReport(ownerUserID: owner, agentID: agentID,
+                                                               roomID: task.roomID, graphID: task.id)
+                if let latest = notices.popLast() {
+                    report = .init(latest: latest, earlier: notices)
+                } else { issue = model.localized("这次执行没有保存报告。", english: "No report was saved for this run.") }
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}
+
 struct AgentDirectTaskUpdatesView: View {
     @Environment(\.chatLanguage) private var language
     @State private var expanded = false
     let updates: AgentTaskUpdates
-    let sender: LocalAgentProfile?
-    var liveTask: LocalAgentDirectTaskActivity? = nil
-    var inspect: (() -> Void)? = nil
-
     private var latest: DirectTaskNotice { updates.latest }
-    private var runStatus: String? { liveTask?.isTerminal == false ? liveTask?.runStatus : nil }
-    var isExecuting: Bool { !latest.kind.isFinal && liveTask?.isExecuting == true }
 
     var body: some View {
-        let name = sender?.draft.name ?? "Agent"
-        HStack(alignment: .top, spacing: 12) {
-            AgentAvatarView(
-                name: name,
-                data: sender?.draft.avatarData,
-                size: AgentAvatarMetrics.message,
-                cornerRadius: 20
-            )
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: name)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                card
-            }
-        }
-    }
-
-    private var card: some View {
         let steps = updates.history
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                if isExecuting {
-                    AgentDirectTaskSpinner()
-                } else {
-                    Image(systemName: icon)
-                        .foregroundStyle(tint)
-                        .accessibilityHidden(true)
-                }
-                Text(status)
+                Image(systemName: icon).foregroundStyle(tint).accessibilityHidden(true)
+                Text(statusLabel(latest))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
                     .fixedSize()
@@ -57,12 +62,6 @@ struct AgentDirectTaskUpdatesView: View {
                 }
                 Text(time(latest)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                if let inspect {
-                    Button(language.localized("执行详情", english: "Task details"), action: inspect)
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .foregroundStyle(Color.accentColor)
-                }
                 if !steps.isEmpty {
                     Button {
                         expanded.toggle()
@@ -125,30 +124,6 @@ struct AgentDirectTaskUpdatesView: View {
             .formatted(date: .omitted, time: .shortened)
     }
 
-    private var attention: DirectTaskNotice.StateHint? {
-        if isExecuting { return nil }
-        return switch runStatus {
-        case "waiting_user": .userInput
-        case "needs_review": .review
-        case "retry_scheduled": .retrying
-        case "paused": nil
-        default: latest.stateHint
-        }
-    }
-
-    private var status: String {
-        if isExecuting { return language.localized("执行中", english: "Running") }
-        switch runStatus {
-        case "queued": return language.localized("排队中", english: "Queued")
-        case "waiting_user": return language.localized("等你回复", english: "Waiting for you")
-        case "paused": return language.localized("已暂停", english: "Paused")
-        case "needs_review": return language.localized("需要确认", english: "Needs review")
-        case "retry_scheduled": return language.localized("准备重试", english: "Retry scheduled")
-        default: break
-        }
-        return statusLabel(latest)
-    }
-
     private func statusLabel(_ notice: DirectTaskNotice) -> String {
         switch notice.stateHint {
         case .retrying: return language.localized("准备重试", english: "Retry scheduled")
@@ -159,7 +134,7 @@ struct AgentDirectTaskUpdatesView: View {
         return switch notice.kind {
         case .running: language.localized("已开始", english: "Started")
         case .progress: language.localized("任务进展", english: "Progress")
-        case .succeeded: language.localized("已完成", english: "Completed")
+        case .succeeded: language.localized("执行已结束", english: "Execution ended")
         case .failed: language.localized("执行失败", english: "Failed")
         case .cancelled: language.localized("已取消", english: "Cancelled")
         case .blocked: language.localized("执行受阻", english: "Blocked")
@@ -167,9 +142,7 @@ struct AgentDirectTaskUpdatesView: View {
     }
 
     private var icon: String {
-        if runStatus == "queued" { return "clock" }
-        if runStatus == "paused" { return "pause.circle" }
-        switch attention {
+        switch latest.stateHint {
         case .userInput: return "bubble.left.fill"
         case .review: return "eye.circle"
         case .retrying: return "arrow.clockwise.circle"
@@ -178,22 +151,21 @@ struct AgentDirectTaskUpdatesView: View {
         return switch latest.kind {
         case .running: "play.circle"
         case .progress: "chart.line.uptrend.xyaxis"
-        case .succeeded: "checkmark.circle.fill"
+        case .succeeded: "doc.text"
         case .failed, .blocked: "exclamationmark.triangle.fill"
         case .cancelled: "minus.circle"
         }
     }
 
     private var tint: Color {
-        if runStatus == "paused" { return .secondary }
-        switch attention {
+        switch latest.stateHint {
         case .userInput: return .blue
         case .review: return .purple
         case .retrying: return .accentColor
         case nil: break
         }
         return switch latest.kind {
-        case .succeeded: .green
+        case .succeeded: .secondary
         case .failed: .red
         case .blocked: .orange
         case .cancelled: .secondary

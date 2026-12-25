@@ -218,7 +218,8 @@ final class AgentDirectChatViewModel: ObservableObject {
                 ownerUserID: ownerUserID,
                 roomID: conversationID,
                 beforeMessageID: nil,
-                limit: messagePageSize
+                limit: messagePageSize,
+                excludingTaskReceipts: true
             )
             guard let conversation = try await loadedConversation,
                   conversation.conversationKind.isDirect else {
@@ -394,7 +395,8 @@ final class AgentDirectChatViewModel: ObservableObject {
                 ownerUserID: ownerUserID,
                 roomID: conversationID,
                 beforeMessageID: firstMessageID,
-                limit: messagePageSize
+                limit: messagePageSize,
+                excludingTaskReceipts: true
             )
             messages = mergeMessages(messages, with: page.messages)
             hasOlderMessages = page.hasMore

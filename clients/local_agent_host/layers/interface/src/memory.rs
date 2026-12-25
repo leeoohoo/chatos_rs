@@ -73,6 +73,7 @@ pub enum DeviceAgentMemoryOperation {
         budget: usize,
     },
     RequestSummary,
+    Overview,
     Review {
         scope: String,
     },

@@ -143,6 +143,16 @@ extension PostgresAgentGroupChatStore {
                 causationID: "\(request.graphID)-\(status)-v\(version)",
                 preparedStatement: recordPreparedStatement, row: readMessage
               ), let notice = DirectTaskNotice(receipt) else { return nil }
-        return DirectTaskInboxItem(notice)
+        var result = DirectTaskInboxItem(notice)
+        result.sameRequest = true
+        result.otherPending = try query("""
+            SELECT count(*) FROM local_agent_direct_task_dispatches
+            WHERE owner_user_id = ? AND finished = 0 AND graph_id <> ?
+              AND request_json::json #>> '{source,roomID}' = ?
+              AND request_json::json #>> '{source,agentID}' = ?
+              AND request_json::json #>> '{source,triggerMessageID}' = ?
+            """, [.text(context.ownerUserID), .text(request.graphID), .text(context.roomID),
+                  .text(context.agentID), .text(context.triggerMessageID)]) { Int($0.integer(0)) }.first
+        return result
     }
 }

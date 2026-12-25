@@ -3,9 +3,20 @@
 
 //! Device-local memory. The caller binds one authenticated owner/source, never a model secret.
 //! Host IPC and transport credentials are deliberately outside this crate.
+// Older devices saved manager wakes as the first user record of a runtime
+// turn. Exclude that whole turn, including a possible assistant checkpoint.
+// Real messages use the originating root message as both conversation and turn.
+macro_rules! legacy_wake {
+    () => { "r.turn='agent:' || r.conversation || ':turn:1'
+                 AND r.id='client-agent:' || r.conversation || ':message:1'
+                 AND r.body IN ('请处理本次私聊消息。','后台任务结果已送达。',
+                                'Handle the current private message.','Background task result received.')" };
+}
+
 mod archive;
 mod dream;
 mod history;
+mod overview;
 mod recall;
 pub mod replica;
 mod summary;
@@ -19,6 +30,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
 pub use history::TranscriptPage;
+pub use overview::MemoryOverview;
 pub use summary::{Generation, SummaryInput};
 
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +57,7 @@ pub struct LocalMemory {
     owner: String,
     source: String,
     ns: String,
+    summary_enabled: bool,
 }
 
 /// A thread can carry multiple project partitions. Never infer one from the latest message.
@@ -166,6 +179,7 @@ impl LocalMemory {
             owner: owner.into(),
             source: source.into(),
             ns,
+            summary_enabled: false,
         })
     }
     pub fn owner(&self) -> &str {
@@ -291,6 +305,19 @@ impl LocalMemory {
                     .into(),
                 ui_id: meta["ui_message_id"].as_str().map(str::to_owned),
             };
+            // A direct transcript replay has a stable message coordinate, whereas
+            // older clients used an ephemeral outbox sequence for the record id.
+            // Match only the same immutable message in the exact same partition.
+            if msg.thread_kind == "client_agent" && msg.conversation == msg.turn
+                && scope.thread.starts_with("client-agent:agent:")
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM mem_records WHERE ns=$1 AND scope=$2
+                     AND conversation=$3 AND turn=$3 AND at_us=$4 AND body=$5 AND payload::json->>'role'=$6 AND id<>$7)")
+                    .bind(&self.ns).bind(&key).bind(&msg.conversation).bind(msg.validate()?)
+                    .bind(&msg.text).bind(&msg.role).bind(&msg.id).fetch_one(&mut *tx).await?
+            {
+                continue;
+            }
             if self.put(&mut tx, scope, &key, &msg, true).await? {
                 inserted += 1
             }

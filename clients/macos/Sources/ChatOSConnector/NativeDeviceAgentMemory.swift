@@ -6,7 +6,7 @@ import Foundation
 /// provider continuation remain in the native checkpoint.
 public struct NativeDeviceAgentMemory: AgentMemoryServicing {
     private let host: any LocalAgentHostClientServicing
-    private let scope: AgentMemoryScope
+    let scope: AgentMemoryScope
     public let usesDeviceMemory = true
 
     public init(host: any LocalAgentHostClientServicing, scope: AgentMemoryScope) {

@@ -226,9 +226,13 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, checkProgress: true)
     }
 
+    func testNamedServerIsBoundAlongsideOnlyTheChosenProject() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, namedServer: true)
+    }
+
     private func exerciseProjectTask(
         overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil,
-        checkProgress: Bool = false, cancelBlocked: Bool = false
+        checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -267,7 +271,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         )
         let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: profile.id)
         let posted = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
-            senderKind: .human, senderID: "alice", content: "Verify Beta and tell me the result", selectedProjects: selected
+            senderKind: .human, senderID: "alice", content: namedServer ? "请帮我查一下stage服务器上的 Beta" : "Verify Beta and tell me the result", selectedProjects: selected
         ))
         let claimed = try await store.claimNextDelivery(ownerUserID: "alice", agentID: profile.id, nowUnixMs: 100)
         let delivery = try XCTUnwrap(claimed)
@@ -318,6 +322,26 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertTrue(rejected.content.contains("项目编号不在本轮选择范围内"))
         let call = AgentToolCall(id: "delegate", name: LocalAgentDirectProjectTools.startTaskName,
             arguments: #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","suggested_method":"try the existing script","capabilities":["project_read"]}"#)
+        if namedServer {
+            func withField(_ key: String, _ value: String) -> AgentToolCall {
+                .init(id: "remote", name: call.name, arguments: "{\"" + key + "\":\"" + value + "\"," + call.arguments.dropFirst())
+            }
+            for attempt in [withField("remote_connection_id", "saved-server"), withField("remote_target", "stage.invalid")] {
+                let rejected = try await registry.execute(attempt)
+                XCTAssertTrue(rejected.isError)
+            }
+            let sent = try await registry.execute(withField("remote_target", "stage"))
+            XCTAssertFalse(sent.isError, sent.content)
+            XCTAssertFalse(sent.content.contains("saved-server"))
+            let requests = try await store.pendingDirectTasks(ownerUserID: "alice")
+            let saved = try XCTUnwrap(requests.first?.request)
+            XCTAssertEqual(requests.count, 1)
+            XCTAssertEqual(saved.project, selected[1])
+            XCTAssertEqual(saved.remoteTarget, DirectTaskRemoteTarget(id: "saved-server", version: 7))
+            XCTAssertEqual(saved.computerFileReadWrite, false)
+            XCTAssertEqual(saved.input?["remote_connection_id"], .string("saved-server"))
+            return
+        }
         let submitted = try await registry.execute(call)
         XCTAssertFalse(submitted.isError)
         _ = try await registry.execute(call)

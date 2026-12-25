@@ -57,6 +57,33 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(finished.flatMap(\.entries).map(\.message.content), ["第一条", "第一条回复"])
     }
 
+    func testDirectHistoryReplayPagesInOriginalScopeAndExcludesCredentialsAndReceipts() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
+        let agent = try await makeAgent(store, name: "Tutor")
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let project = ProjectAgentMessageProject(id: "p", name: "Alpha")
+        for index in 1...17 {
+            _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "消息 \(index)", selectedProjects: [project]))
+        }
+        for (cause, body) in [("agent-direct-graph-x", "不要导入"), ("reply", "已完成核对。\n\npassword: hidden\nmore")] {
+            _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .agent, senderID: agent.id, content: body, causationID: cause, selectedProjects: [project]))
+        }
+        _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "另一个范围", selectedProjects: []))
+        try executePostgres(url, sql: "DELETE FROM local_agent_direct_memory_queue")
+        let first = try await store.pendingDirectMemory(owner: "alice", room: room.id, agent: agent.id,
+            projects: [project], before: nil, replayAfter: 0)
+        XCTAssertEqual(first.count, 16)
+        let second = try await store.pendingDirectMemory(owner: "alice", room: room.id, agent: agent.id,
+            projects: [project], before: nil, replayAfter: try XCTUnwrap(first.last?.sequence))
+        XCTAssertEqual(second.flatMap(\.entries).map(\.message.content), ["消息 17", "已完成核对。"])
+        XCTAssertNil(DirectChatMemory.safeText("password: hidden\n\nsecret"))
+    }
+
     func testMemoryProjectSelectionIsStableAndDistinctFromPlainAndSingleProjectChats() {
         XCTAssertNil(DirectMemoryPartition.projectID([]))
         XCTAssertEqual(DirectMemoryPartition.projectID(["a"]), "a")

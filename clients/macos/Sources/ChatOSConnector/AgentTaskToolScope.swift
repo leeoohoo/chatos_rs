@@ -8,6 +8,7 @@ struct AgentTaskToolScope: Sendable, Equatable {
     let allowlist: [String]
     let selectedProjects: [ProjectAgentMessageProject]
     var loginScope: BrowserLoginScope? = nil
+    var remoteTarget: DirectTaskRemoteTarget? = nil
 
     func permits(_ id: String) -> Bool {
         (defaults.isEmpty || defaults.contains(id)) && (allowlist.isEmpty || allowlist.contains(id))
@@ -44,11 +45,10 @@ extension PostgresAgentGroupChatStore {
 
     func taskToolScope(run: LocalAgentRunRecord) throws -> AgentTaskToolScope {
         let denied = NativeLocalAgentPlatformToolError.capabilityNotSelected
-        guard run.profileKey == "task_execution", case let .object(input) = run.input,
-              input["remote_connection_id"] == nil else { throw denied }
+        guard run.profileKey == "task_execution", case let .object(input) = run.input else { throw denied }
         let owner = run.ownerUserID
         if case let .object(team)? = input["team_executor_context"] {
-            guard case let .string(id)? = team["delivery_id"],
+            guard input["remote_connection_id"] == nil, case let .string(id)? = team["delivery_id"],
                   input["conversation_id"] == .string("agent-team-executor-" + id),
                   let delivery = try delivery(ownerUserID: owner, deliveryID: id),
                   delivery.status == .running, delivery.lane == .executor,
@@ -67,12 +67,15 @@ extension PostgresAgentGroupChatStore {
                 graphID: "agent-direct-graph-" + run.ownerEntityID.dropFirst(prefix.count)),
               request.taskID == run.ownerEntityID, request.source.ownerUserID == owner,
               let original = request.input, original.allSatisfy({ input[$0.key] == $0.value }),
+              request.matchesRemoteScope(input),
               input["project_id"] == request.project.map({ .string($0.id) }),
               input["agent_direct_room_id"] == .string(request.source.roomID),
               input["agent_id"] == .string(request.source.agentID),
               try activeDirectTaskProfile(request) != nil else { throw denied }
-        return try taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID,
-                                 projects: request.source.selectedProjects ?? [])
+        var scope = try taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID,
+                                      projects: request.source.selectedProjects ?? [])
+        scope.remoteTarget = request.remoteTarget
+        return scope
     }
 }
 

@@ -34,7 +34,13 @@ fn bound_remote_connection_context(input: &Value, main_chat: bool) -> Value {
         "context_authority": "current_run",
         "remote_connection_id": connection,
         "target_selected": connection.is_some(),
-        "guidance": if connection.is_some() {
+        "guidance": if input.get("agent_direct_room_id").is_some() {
+            if connection.is_some() {
+                "ChatOS bound the saved SSH connection named in this private request. Use remote_connection_controller tools directly for the requested remote operations. Never ask for another selection or credentials. Local terminal output and project files do not establish remote state. Inspect without mutation unless the user requested changes. Report what was actually observed, including any access error. Do not claim successful verification without remote evidence."
+            } else {
+                "This private task has no remote target. If remote work is required, report the missing binding to the delegating agent so it can bind the saved name from the original request. Do not tell the user to select a server in the sidebar or send credentials. Do not substitute local results for remote observations."
+            }
+        } else if connection.is_some() {
             "The user has already selected a remote server in ChatOS. This program-owned connection id is the authoritative remote target for this Run; it is not a missing requirement. Do not ask the user to re-enter its hostname, IP, connection name, credentials, or connection id in a survey. The selection makes RemoteConnectionController available but does not replace, relocate, or invalidate the current ChatOS project and its program-bound local root. Use project tools for requests about the current project's files, Git history, build, or tests. Select RemoteConnectionController only when the user's request actually requires operating on or inspecting the selected remote host; the Host inherits and binds the connection automatically. Use authorized read-only discovery to identify remote services and configuration paths only for such remote work. A server selection alone does not require a Requirement Survey. Never infer authorization for unrelated changes or print secret values."
         } else {
             "No remote server is bound to this Run. Historical conversation text, plans and Memory do not establish a current connection. If remote access is needed, ask the user to select the target server in ChatOS; never guess a target or request credentials in a survey."

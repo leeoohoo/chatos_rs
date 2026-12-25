@@ -35,6 +35,7 @@ impl CreateTaskGraphCommand {
             "agent_direct_room_id",
             "agent_direct_message_id",
             "agent_id",
+            "remote_connection_id",
             "project_id",
             "project_name",
             "acceptance_report_version",
@@ -68,19 +69,30 @@ impl CreateTaskGraphCommand {
             .get("enabled_builtin_kinds")
             .and_then(Value::as_array)
             .ok_or("Missing private Task tool capabilities")?;
+        // A private task may carry one app-resolved target. Both halves must
+        // be present. Never inherit a setting from the project conversation.
+        let remote = input.get("remote_connection_id");
+        if let Some(id) = remote {
+            validate_identifier("remote_connection_id", id.as_str().unwrap_or(""))?;
+        }
+        let mut local = kinds.clone();
+        local.retain(|kind| kind != "RemoteConnectionController");
+        if kinds.len() - local.len() != usize::from(remote.is_some()) {
+            return Err("Private Task remote target and capability must match".into());
+        }
         let valid_kinds = if project.is_some() {
-            (1..=3).contains(&kinds.len())
-                && kinds
+            (1..=3).contains(&local.len())
+                && local
                     .iter()
                     .any(|kind| kind.as_str() == Some("CodeMaintainerRead"))
-                && kinds.iter().all(|kind| {
+                && local.iter().all(|kind| {
                     matches!(
                         kind.as_str(),
                         Some("CodeMaintainerRead" | "CodeMaintainerWrite" | "TerminalController")
                     )
                 })
         } else {
-            matches!(kinds.as_slice(), [kind] if kind.as_str() == Some("TerminalController"))
+            matches!(local.as_slice(), [kind] if kind.as_str() == Some("TerminalController"))
         };
         if options.keys().any(|key| {
             ![
@@ -108,5 +120,52 @@ impl CreateTaskGraphCommand {
             return Err("Invalid private Task capabilities".to_string());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn direct_remote_target_and_capability_are_a_pair() {
+        let key = "a".repeat(64);
+        let mut graph: CreateTaskGraphCommand = serde_json::from_value(json!({
+            "owner_user_id":"owner", "graph_id":format!("agent-direct-graph-{key}"),
+            "source_entity_type":"agent_direct_message", "source_entity_id":"msg",
+            "tasks":[{"task_id":format!("agent-direct-task-{key}"), "title":"Inspect",
+                "profile_key":"task_execution", "model_config_ref":"model",
+                "model_config_revision":"rev", "capability_policy_revision":"rev", "max_iterations":2,
+                "input":{"source_conversation_id":"chat", "agent_direct_room_id":"room",
+                    "agent_id":"agent", "agent_direct_message_id":"msg", "tool_options":{
+                        "enabled_builtin_kinds":["TerminalController"], "requires_execution":true,
+                        "external_mcp_config_ids":[], "plugin_hints":[]}}}]
+        })).unwrap();
+        let validate = |g: &CreateTaskGraphCommand| g.validate_direct_project_task().is_ok();
+        assert!(validate(&graph));
+        graph.tasks[0].input["remote_connection_id"] = json!("target");
+        assert!(!validate(&graph));
+        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"] =
+            json!(["RemoteConnectionController", "TerminalController"]);
+        assert!(validate(&graph));
+        graph.tasks[0].input["project_id"] = json!("project");
+        assert!(!validate(&graph));
+        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"] = json!([
+            "CodeMaintainerRead",
+            "TerminalController",
+            "RemoteConnectionController"
+        ]);
+        assert!(validate(&graph));
+        for invalid in [json!(null), json!(""), json!(10)] {
+            graph.tasks[0].input["remote_connection_id"] = invalid;
+            assert!(!validate(&graph));
+        }
+        graph.tasks[0]
+            .input
+            .as_object_mut()
+            .unwrap()
+            .remove("remote_connection_id");
+        assert!(!validate(&graph));
     }
 }

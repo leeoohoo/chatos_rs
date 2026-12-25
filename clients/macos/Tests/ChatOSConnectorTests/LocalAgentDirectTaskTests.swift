@@ -13,7 +13,11 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         try await exercise(computerFiles: true)
     }
 
-    private func exercise(computerFiles: Bool) async throws {
+    func testRemoteToolUsesNamedServerAndRejectsConfigurationChanges() async throws {
+        try await exercise(computerFiles: false, remote: true)
+    }
+
+    private func exercise(computerFiles: Bool, remote: Bool = false) async throws {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
             throw XCTSkip("Requires a built Local Agent Host")
         }
@@ -26,7 +30,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         do {
             try await host.startForBootstrap(ownerUserID: "alice")
-            try await verifyTask(host: host, root: root, computerFiles: computerFiles)
+            try await verifyTask(host: host, root: root, computerFiles: computerFiles, remote: remote)
             await host.stop()
         } catch {
             await host.stop()
@@ -34,7 +38,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         }
     }
 
-    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool) async throws {
+    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool, remote: Bool) async throws {
         let owner = "alice"
         let controls = NativeLocalAgentControlPlaneClient(host: host)
         try await controls.publishModel(directTaskModel)
@@ -79,12 +83,27 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model",
                   permissionIDs: enabled ? [LocalAgentPermission.computerFileReadWrite] : [])
         }
+        let mock = RemoteRuntimeStub()
+        let connections = NativeLocalAgentRemoteConnectionClient(host: host)
+        var draftServer = try await mock.resolvedDraft(id: "fixture")
+        draftServer.host = "stage.invalid"
+        draftServer.name = "stage-1"
+        let server = remote ? try await connections.create(ownerUserID: owner, draft: draftServer) : nil
+        if let server {
+            for text in ["stage-11", "/stage-1/config", "stage-1.invalid", "other"] {
+                XCTAssertThrowsError(try DirectTaskRemoteTarget.resolve("stage-1", message: text, owner: owner, connections: [server]))
+            }
+            XCTAssertThrowsError(try DirectTaskRemoteTarget.resolve("stage-1", message: "stage-1", owner: "bob", connections: [server]))
+            XCTAssertThrowsError(try DirectTaskRemoteTarget.resolve("stage-1", message: "stage-1", owner: owner, connections: [server, server]))
+            let target = try DirectTaskRemoteTarget.resolve("stage.invalid", message: "查一下stage.invalid", owner: owner, connections: [server])
+            XCTAssertThrowsError(try target.validate(nil, owner: owner))
+        }
         let profile = try await store.createAgent(ownerUserID: owner, draft: draft(computerFiles))
         let room = try await store.openHumanAgentDirect(ownerUserID: owner, agentID: profile.id)
         let members = try await store.listMembers(ownerUserID: owner, roomID: room.id)
         let member = try XCTUnwrap(members.first)
         let post = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
-            senderKind: .human, senderID: owner, content: "Test a temporary file", selectedProjects: []
+            senderKind: .human, senderID: owner, content: remote ? "Check stage-1" : "Test a temporary file", selectedProjects: []
         ))
         let claimed = try await store.claimNextDelivery(ownerUserID: owner, agentID: profile.id, nowUnixMs: 100)
         let delivery = try XCTUnwrap(claimed)
@@ -102,7 +121,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
                                       checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
         let name = LocalAgentDirectProjectTools.startTaskName
         let call = AgentToolCall(id: "run-local", name: name,
-            arguments: #"{"title":"Check","objective":"Test temporary file\n","capabilities":["terminal"]}"#)
+            arguments: remote ? #"{"title":"Check","objective":"Test remote connection","remote_target":"stage-1","capabilities":["terminal"]}"# :
+                #"{"title":"Check","objective":"Test temporary file\n","capabilities":["terminal"]}"#)
         let skills = ProductToolSkillSession()
         let providers = try await assemble(profile, member, context, skills)
         let relay = try await LocalAgentRelayMCPServer(service: service).connect(
@@ -174,7 +194,32 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         let runID = try XCTUnwrap(run).runID
-        let executor = NativeLocalAgentProjectToolExecutor(host: host, projects: projects, connector: connector, groupChat: service)
+        let executor = NativeLocalAgentProjectToolExecutor(host: host, projects: projects, connector: connector,
+                                                           groupChat: service, remoteConnectionProvider: mock)
+        if let server {
+            XCTAssertEqual(input["remote_connection_id"], .string(server.connectionID))
+            XCTAssertFalse(receipt.content.contains(server.connectionID))
+            XCTAssertFalse(String(describing: input).contains("local-password"))
+            let probe = LocalAgentToolInvocationRecord(
+                invocationID: "probe", runID: runID, batchID: "batch", callID: "probe",
+                toolName: "remote_connection_controller_test_connection", executionRoute: "platform",
+                arguments: .object(["connection_id": .string("forged")]), sideEffecting: false,
+                requiresApproval: false, approvalStatus: "not_required", approvalDecidedBy: nil,
+                approvalReason: nil, approvalDecidedAtUnixMs: nil, status: "running", result: nil, error: nil,
+                version: 1, claimToken: nil, claimUntilUnixMs: nil, createdAtUnixMs: 1, updatedAtUnixMs: 1)
+            _ = try await executor.execute(ownerUserID: owner, invocation: probe)
+            draftServer.host = "other.invalid"
+            _ = try await connections.update(ownerUserID: owner, connectionID: server.connectionID,
+                                             expectedVersion: server.version, draft: draftServer)
+            do {
+                _ = try await executor.execute(ownerUserID: owner, invocation: probe)
+                XCTFail("A changed connection must be rejected")
+            } catch NativeLocalAgentPlatformToolError.projectToolRejected {}
+            let tested = await mock.testedIDs
+            XCTAssertEqual(tested, [server.connectionID])
+            await executor.reset()
+            return
+        }
         let activation = try await executor.execute(ownerUserID: owner, invocation: .init(
             invocationID: "activate", runID: runID, batchID: "batch", callID: "skill", toolName: "agent_skill_activate",
             executionRoute: "platform", arguments: .object([
