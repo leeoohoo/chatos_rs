@@ -11,11 +11,16 @@ struct AgentMemoryReviewSheet: View {
     var roomID: String? = nil
     var projects: [ProjectAgentMessageProject] = []
     @State private var selectedProject: String?
+    @State private var preferredScope: MemoryReviewScope?
 
     var body: some View {
         let selection = selectedProject.map { id in projects.filter { $0.id == id } } ?? projects
         MemoryReviewContent(tenantID: tenantID, agentID: agentID, projectID: selectedProject ?? projectID,
-            roomID: roomID, projects: projects, selection: selection, selectedProject: $selectedProject)
+            roomID: roomID, projects: projects, selection: selection, selectedProject: $selectedProject,
+            selectedScope: Binding(
+                get: { preferredScope ?? (roomID != nil ? .thread : projectID == nil ? .agent : .project) },
+                set: { preferredScope = $0 }
+            ))
             .id(selectedProject ?? projectID)
     }
 }
@@ -39,7 +44,8 @@ private struct MemoryReviewContent: View {
         let pending_turns, batch_turns: Int
         let summaries: [String]
     }
-    @State private var selectedScope: MemoryReviewScope = .agent
+    @Binding var selectedScope: MemoryReviewScope
+    @State private var loadedScope: MemoryReviewScope?
     @State private var facts: [MemoryReviewFact] = []
     @State private var loading = true
     @State private var errorMessage: String?
@@ -55,17 +61,8 @@ private struct MemoryReviewContent: View {
         let operationID = UUID()
     }
 
-    init(tenantID: String, agentID: String, projectID: String?, roomID: String?,
-         projects: [ProjectAgentMessageProject], selection: [ProjectAgentMessageProject],
-         selectedProject: Binding<String?>) {
-        self.roomID = roomID
-        self.projects = projects
-        self.selection = selection
-        _selectedProject = selectedProject
-        self.tenantID = tenantID
-        self.agentID = agentID
-        self.projectID = projectID
-        _selectedScope = State(initialValue: roomID != nil ? .thread : projectID == nil ? .agent : .project)
+    private var combinedTitle: String {
+        model.localized("同时选择 \(projects.count) 个项目", english: "All \(projects.count) projects together")
     }
 
     private var scopes: [MemoryReviewScope] { projectID == nil ? [.agent, .thread] : [.agent, .project, .thread] }
@@ -76,15 +73,22 @@ private struct MemoryReviewContent: View {
                 Text("记忆").font(.title2.bold())
                 if projects.count > 1 {
                     Picker("项目范围", selection: $selectedProject) {
-                        Text("共同讨论").tag(String?.none)
+                        Text(combinedTitle).tag(String?.none)
                         ForEach(projects, id: \.id) { item in
                             Text(verbatim: item.name).tag(Optional(item.id))
                         }
-                    }.labelsHidden().fixedSize().disabled(loading || organizing)
+                    }.labelsHidden().frame(maxWidth: 195)
+                    .help(selection.map(\.name).joined(separator: "、"))
+                    .disabled(loading || organizing)
                 } else if let project = projects.first {
                     Text(verbatim: project.name).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
+                if let overview, roomID != nil {
+                    Button("整理记忆") { Task { await organize() } }
+                        .disabled(!overview.enabled || loading || organizing || overview.running || overview.queued)
+                        .help(model.localized("核对当前范围的聊天记录并整理记忆", english: "Review chat history and organize memories in this scope"))
+                }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Picker("记忆范围", selection: $selectedScope) {
@@ -93,15 +97,14 @@ private struct MemoryReviewContent: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .disabled(loading || organizing)
-            if let overview, roomID != nil {
-                HStack {
+            if let overview, roomID != nil, let message = status(overview) {
+                HStack(spacing: 8) {
                     if organizing || overview.running { ProgressView().controlSize(.small) }
-                    Text(status(overview)).foregroundStyle(.secondary).lineLimit(2)
-                    Spacer()
-                    Button("整理记忆") { Task { await organize() } }
-                        .disabled(!overview.enabled || loading || organizing || overview.running)
-                }.font(.callout)
+                    Text(message).foregroundStyle(.secondary)
+                }
+                .font(.callout)
             }
             if let errorMessage {
                 Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
@@ -115,14 +118,15 @@ private struct MemoryReviewContent: View {
                     }.disabled(loading)
                 }
             }
-            if loading && facts.isEmpty {
+            if loading && (facts.isEmpty || loadedScope != selectedScope) {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if facts.isEmpty && summaries.isEmpty && errorMessage == nil {
                 ContentUnavailableView {
                     Label(emptyLabel, systemImage: "tray")
                 } description: {
                     if selection.count > 1 {
-                        Text("这里只显示共同讨论的内容，可在上方切换到单个项目。")
+                        Text(model.localized("这里只显示同时选中这些项目时的记忆。可在上方切换到单个项目。",
+                                             english: "These memories are from chats with these projects selected together. Select a project above to see its own memories."))
                     }
                 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -135,44 +139,12 @@ private struct MemoryReviewContent: View {
                             }
                         }
                     }
-                    ForEach(facts) { fact in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(fact.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                            Menu {
-                                Button("更正") { replacement = fact.text; pendingFact = fact }
-                                if fact.corrected {
-                                    Button("撤销更正") { Task { await change(fact, action: .clearCorrection) } }
-                                }
-                                Button(fact.pinned ? "取消固定" : "固定") {
-                                    Task { await change(fact, action: fact.pinned ? .unpin : .pin) }
-                                }
-                                Button(fact.deprioritized ? "恢复召回优先级" : "降低召回优先级") {
-                                    Task { await change(fact, action: fact.deprioritized ? .restorePriority : .deprioritize) }
-                                }
-                                Button("遗忘", role: .destructive) { forgettingFact = fact }
-                            } label: {
-                                Image(systemName: "ellipsis.circle").accessibilityLabel("记忆操作")
-                            }
-                            .fixedSize()
-                            .disabled(loading)
+                    if !facts.isEmpty {
+                        if !summaries.isEmpty {
+                            Section(model.localized("会话要点", english: "Key points")) { factRows }
+                        } else {
+                            factRows
                         }
-                        HStack {
-                            if fact.corrected { Text("已更正") }
-                            if fact.pinned { Label("已固定", systemImage: "pin.fill") }
-                            if fact.deprioritized { Text("降低召回频率") }
-                            if fact.state == "superseded" { Text("历史状态") }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        if !fact.source_refs.isEmpty {
-                            DisclosureGroup("来源") {
-                                Text(fact.source_refs.joined(separator: "\n"))
-                                    .font(.caption.monospaced()).textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 6)
                     }
                 }
                 .listStyle(.inset)
@@ -193,6 +165,10 @@ private struct MemoryReviewContent: View {
         .sheet(item: $pendingFact) { fact in
             VStack(alignment: .leading, spacing: 16) {
                 Text("更正记忆").font(.headline)
+                let copy = AgentMemoryPresentation(key: fact.fact_key, value: fact.text, language: model.interfaceLanguage)
+                if copy.text != fact.text || copy.heading != nil {
+                    Text(verbatim: copy.heading ?? copy.text).foregroundStyle(.secondary)
+                }
                 TextEditor(text: $replacement).frame(minHeight: 100)
                 HStack {
                     Button("取消") { pendingFact = nil }
@@ -218,6 +194,17 @@ private struct MemoryReviewContent: View {
         }
     }
 
+    private var factRows: some View {
+        ForEach(facts) { fact in
+            AgentMemoryFactRow(
+                fact: fact, scopeName: scopeTitle(selectedScope),
+                edit: { replacement = fact.text; pendingFact = fact },
+                forget: { forgettingFact = fact },
+                change: { action in Task { await change(fact, action: action) } }
+            )
+        }
+    }
+
     private var summaries: [String] { selectedScope == .thread ? overview?.summaries ?? [] : [] }
 
     private var emptyLabel: String {
@@ -228,13 +215,16 @@ private struct MemoryReviewContent: View {
         }
     }
 
-    private func status(_ info: Overview) -> String {
+    private func status(_ info: Overview) -> String? {
         if !info.enabled { return model.localized("请在模型设置中选择记忆摘要模型", english: "Select a memory summary model in Model Settings") }
         if organizing { return model.localized("正在核对聊天记录…", english: "Checking chat history…") }
         if info.running { return model.localized("正在整理记忆…", english: "Organizing memory…") }
         if info.queued { return model.localized("已排队，待整理 \(info.pending_turns) 轮对话", english: "Queued · \(info.pending_turns) pending turns") }
-        if info.pending_turns > 0 { return model.localized("待整理 \(info.pending_turns) 轮对话，满 \(info.batch_turns) 轮自动整理", english: "\(info.pending_turns) pending · Automatic summaries every \(info.batch_turns) turns") }
-        return checkedHistory ? model.localized("聊天记录已核对，没有待整理的完整对话", english: "History checked. No complete turns pending.") : model.localized("没有待整理的完整对话", english: "No complete turns pending")
+        if info.pending_turns > 0 {
+            return model.localized("有 \(info.pending_turns) 轮新对话，满 \(info.batch_turns) 轮自动整理",
+                                   english: "\(info.pending_turns) new turns · Automatic summaries every \(info.batch_turns) turns")
+        }
+        return checkedHistory ? model.localized("聊天记录已核对", english: "Chat history checked") : nil
     }
 
     private func organize() async {
@@ -255,9 +245,9 @@ private struct MemoryReviewContent: View {
 
     private func scopeTitle(_ scope: MemoryReviewScope) -> String {
         switch scope {
-        case .agent: "Agent"
-        case .project: model.localized("项目", english: "Project")
-        case .thread: model.localized("会话", english: "Chat")
+        case .agent: model.localized("个人偏好", english: "Your preferences")
+        case .project: model.localized("项目要点", english: "Project notes")
+        case .thread: model.localized("会话回顾", english: "Chat recap")
         }
     }
 
@@ -316,7 +306,10 @@ private struct MemoryReviewContent: View {
         do {
             let result = try await read(scope)
             let info: Overview? = roomID == nil ? nil : try await local(scope, overview: true)
-            if scope == selectedScope { facts = result; overview = info }
+            guard !Task.isCancelled, scope == selectedScope else { return }
+            facts = result
+            loadedScope = scope
+            overview = info
         } catch {
             facts = []
             overview = nil
