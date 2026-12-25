@@ -1,0 +1,312 @@
+{
+  "protocol_version": 54,
+  "command_id": "contract-message-task-graph-1",
+  "ok": true,
+  "result": {
+    "type": "message_task_graph",
+    "graph": {
+      "refresh_policy": {
+        "has_active_tasks": true,
+        "realtime_interval_ms": 60000,
+        "fallback_interval_ms": 2000,
+        "empty_retry_interval_ms": 600,
+        "empty_retry_limit": 0
+      },
+      "root_task_ids": [
+        "task-1",
+        "task-2",
+        "task-3",
+        "task-4",
+        "task-5",
+        "task-6"
+      ],
+      "nodes": [
+        {
+          "task": {
+            "graph_id": "graph-1",
+            "owner_user_id": "user-1",
+            "source_entity_type": "conversation_turn",
+            "source_entity_id": "turn-1",
+            "task_id": "task-1",
+            "title": "Inspect project",
+            "profile_key": "default",
+            "model_config_ref": "model-config-1",
+            "model_config_revision": "revision-1",
+            "capability_policy_revision": "capability-1",
+            "input": {
+              "message_id": "message-user-1",
+              "followup_review_state": "pending"
+            },
+            "max_iterations": 8,
+            "status": "running",
+            "run_evidence_version": 1,
+            "display_status": "reviewing_followup",
+            "active_run_id": "run-1",
+            "version": 3,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000
+          },
+          "latest_run": {
+            "run_id": "run-1",
+            "owner_entity_id": "task-1",
+            "status": "model_running",
+            "next_attempt_at_unix_ms": null,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000
+          },
+          "depth": 0,
+          "is_root": true,
+          "is_current_message": true,
+          "presentation": {
+            "status": "reviewing_followup",
+            "can_retry": false,
+            "can_cancel": true,
+            "can_force_restart": false
+          }
+        },
+        {
+          "task": {
+            "graph_id": "graph-1",
+            "owner_user_id": "user-1",
+            "source_entity_type": "conversation_turn",
+            "source_entity_id": "turn-1",
+            "task_id": "task-2",
+            "title": "Interrupted operation",
+            "profile_key": "default",
+            "model_config_ref": "model-config-1",
+            "model_config_revision": "revision-1",
+            "capability_policy_revision": "capability-1",
+            "input": {
+              "message_id": "message-user-1"
+            },
+            "max_iterations": 8,
+            "status": "failed",
+            "run_evidence_version": 1,
+            "display_status": "failed",
+            "active_run_id": null,
+            "version": 3,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_run_id": "run-2"
+          },
+          "latest_run": {
+            "run_id": "run-2",
+            "owner_entity_id": "task-2",
+            "status": "failed",
+            "next_attempt_at_unix_ms": null,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_outcome": {
+              "reason_code": "execution_interrupted",
+              "error": "Unable to verify the last step"
+            }
+          },
+          "depth": 0,
+          "is_root": true,
+          "is_current_message": true,
+          "presentation": {
+            "status": "execution_failed",
+            "can_retry": true,
+            "can_cancel": false,
+            "can_force_restart": true
+          }
+        },
+        {
+          "task": {
+            "graph_id": "graph-1",
+            "owner_user_id": "user-1",
+            "source_entity_type": "conversation_turn",
+            "source_entity_id": "turn-1",
+            "task_id": "task-3",
+            "title": "Collect evidence",
+            "profile_key": "default",
+            "model_config_ref": "model-config-1",
+            "model_config_revision": "revision-1",
+            "capability_policy_revision": "capability-1",
+            "input": {
+              "message_id": "message-user-1"
+            },
+            "max_iterations": 8,
+            "status": "succeeded",
+            "run_evidence_version": 1,
+            "display_status": "succeeded",
+            "active_run_id": null,
+            "version": 3,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_run_id": "run-3"
+          },
+          "latest_run": {
+            "run_id": "run-3",
+            "owner_entity_id": "task-3",
+            "status": "succeeded",
+            "next_attempt_at_unix_ms": null,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_outcome": {
+              "task_acceptance": {
+                "result_status": "blocked",
+                "reason": "Requires approval",
+                "acceptance_checks": []
+              }
+            }
+          },
+          "depth": 0,
+          "is_root": true,
+          "is_current_message": true,
+          "presentation": {
+            "status": "result_blocked",
+            "can_retry": false,
+            "can_cancel": false,
+            "can_force_restart": false
+          }
+        },
+        {
+          "task": {
+            "graph_id": "graph-1",
+            "owner_user_id": "user-1",
+            "source_entity_type": "conversation_turn",
+            "source_entity_id": "turn-1",
+            "task_id": "task-4",
+            "title": "Wait for evidence",
+            "profile_key": "default",
+            "model_config_ref": "model-config-1",
+            "model_config_revision": "revision-1",
+            "capability_policy_revision": "capability-1",
+            "input": {
+              "message_id": "message-user-1"
+            },
+            "max_iterations": 8,
+            "status": "blocked",
+            "run_evidence_version": 1,
+            "display_status": "blocked",
+            "active_run_id": null,
+            "version": 3,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_run_id": null
+          },
+          "latest_run": null,
+          "depth": 0,
+          "is_root": true,
+          "is_current_message": true,
+          "presentation": {
+            "status": "dependency_delivery_blocked",
+            "can_retry": false,
+            "can_cancel": false,
+            "can_force_restart": false
+          }
+        },
+        {
+          "task": {
+            "graph_id": "graph-1",
+            "owner_user_id": "user-1",
+            "source_entity_type": "conversation_turn",
+            "source_entity_id": "turn-1",
+            "task_id": "task-5",
+            "title": "Write project",
+            "profile_key": "default",
+            "model_config_ref": "model-config-1",
+            "model_config_revision": "revision-1",
+            "capability_policy_revision": "capability-1",
+            "input": {
+              "message_id": "message-user-1"
+            },
+            "max_iterations": 8,
+            "status": "ready",
+            "run_evidence_version": 1,
+            "display_status": "ready",
+            "active_run_id": null,
+            "version": 3,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_run_id": null
+          },
+          "latest_run": null,
+          "depth": 0,
+          "is_root": true,
+          "is_current_message": true,
+          "presentation": {
+            "status": "waiting_project_lock",
+            "can_retry": false,
+            "can_cancel": true,
+            "can_force_restart": false
+          },
+          "write_lock_blocker": {
+            "task_id": "task-1",
+            "title": "Inspect project",
+            "paused": false,
+            "can_start_without_terminal": true
+          }
+        },
+        {
+          "task": {
+            "graph_id": "graph-1",
+            "owner_user_id": "user-1",
+            "source_entity_type": "conversation_turn",
+            "source_entity_id": "turn-1",
+            "task_id": "task-6",
+            "title": "Check evidence",
+            "profile_key": "default",
+            "model_config_ref": "model-config-1",
+            "model_config_revision": "revision-1",
+            "capability_policy_revision": "capability-1",
+            "input": {
+              "message_id": "message-user-1"
+            },
+            "max_iterations": 8,
+            "status": "succeeded",
+            "run_evidence_version": 1,
+            "display_status": "succeeded",
+            "active_run_id": null,
+            "version": 3,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_run_id": "run-6"
+          },
+          "latest_run": {
+            "run_id": "run-6",
+            "owner_entity_id": "task-6",
+            "status": "succeeded",
+            "next_attempt_at_unix_ms": null,
+            "created_at_unix_ms": 1792454403000,
+            "updated_at_unix_ms": 1792454460000,
+            "terminal_outcome": {
+              "task_acceptance": {
+                "result_status": "failed",
+                "reason": "No log",
+                "acceptance_checks": [
+                  {
+                    "criterion_index": 0,
+                    "status": "not_verified",
+                    "evidence": "Log unavailable"
+                  }
+                ]
+              }
+            }
+          },
+          "depth": 0,
+          "is_root": true,
+          "is_current_message": true,
+          "presentation": {
+            "status": "execution_failed",
+            "can_retry": false,
+            "can_cancel": false,
+            "can_force_restart": false
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source_task_id": "task-3",
+          "target_task_id": "task-4",
+          "kind": "prerequisite"
+        }
+      ],
+      "source_conversation_id": "conversation-1",
+      "source_turn_id": "turn-1",
+      "source_user_message_id": "message-user-1"
+    }
+  },
+  "error": null
+}

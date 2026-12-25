@@ -214,6 +214,12 @@ fn companion_request_allowed(method: &Method, path: &str) -> bool {
         (&Method::GET,
             [device_id, "conversations", conversation_id, "messages", message_id, "tasks"])
             if !device_id.is_empty() && !conversation_id.is_empty() && !message_id.is_empty()
+    ) || matches!((method, segments.as_slice()),
+        (&Method::POST, [device, "conversations", chat, "tasks", task, "changes"])
+            if !device.is_empty() && !chat.is_empty() && !task.is_empty()
+    ) || matches!((method, segments.as_slice()),
+        (&Method::GET, [device, "conversations", chat, "tasks", task, "changes", operation])
+            if !device.is_empty() && !chat.is_empty() && !task.is_empty() && !operation.is_empty()
     )
 }
 
@@ -438,6 +444,8 @@ mod tests {
                 Method::POST,
                 "/api/local-connectors/companion/devices/device-1/conversations/conversation-1/ask-user-prompts/prompt-1/cancel",
             ),
+            (Method::POST, "/api/local-connectors/companion/devices/device-1/conversations/c/tasks/t/changes"),
+            (Method::GET, "/api/local-connectors/companion/devices/device-1/conversations/c/tasks/t/changes/op"),
             (
                 Method::GET,
                 "/api/local-connectors/companion/devices/device-1/conversations/conversation-1/messages/message-1/tasks",

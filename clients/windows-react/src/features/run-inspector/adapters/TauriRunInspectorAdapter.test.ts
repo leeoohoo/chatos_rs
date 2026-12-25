@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it, vi } from "vitest";
-import fixture from "../../../../../contracts/local-agent/v53/fixtures/message-task-graph-summary-success.json";
+import fixture from "../../../../../contracts/local-agent/v54/fixtures/message-task-graph-summary-success.json";
 import { primaryTaskDisplayStatus } from "../domain/runInspector";
 import { TauriRunInspectorAdapter } from "./TauriRunInspectorAdapter";
 

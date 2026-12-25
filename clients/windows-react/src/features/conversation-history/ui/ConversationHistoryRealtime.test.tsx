@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import historyFixture from "../../../../../contracts/local-agent/v53/fixtures/conversation-presentation-success.json";
-import graphFixture from "../../../../../contracts/local-agent/v53/fixtures/message-task-graph-success.json";
+import historyFixture from "../../../../../contracts/local-agent/v54/fixtures/conversation-presentation-success.json";
+import graphFixture from "../../../../../contracts/local-agent/v54/fixtures/message-task-graph-success.json";
 import { conversationHistoryResponseSchema } from "../../../contracts/conversationRunContract";
 import type { ConversationRealtimeCursor } from "../../conversation-realtime/domain/conversationRealtime";
 import { useRunInspectorStore } from "../../run-inspector/application/runInspectorStore";

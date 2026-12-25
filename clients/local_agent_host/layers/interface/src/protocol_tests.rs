@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 fn shared_fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../contracts/local-agent/v53/fixtures")
+        .join("../../../contracts/local-agent/v54/fixtures")
         .join(name);
     std::fs::read(&path).unwrap_or_else(|error| {
         panic!(
@@ -32,14 +32,14 @@ fn conversation_context_keeps_existing_wire_format_by_default() {
     context.header_only = true;
     let header = serde_json::to_value(HostCommand::GetConversationContext(context)).unwrap();
     assert_eq!(header["header_only"], true);
-    // This was the DTO used by earlier v53 Hosts for both read commands.
+    // This was the DTO used by earlier v54 Hosts for both read commands.
     let old_reader: GetConversationCommand = serde_json::from_value(header).unwrap();
     assert_eq!(old_reader.conversation_id, "c");
     assert_eq!(old_reader.owner_user_id, "user-1");
 }
 
 #[test]
-fn shared_health_fixtures_match_protocol_v53() {
+fn shared_health_fixtures_match_protocol_v54() {
     let request: HostRequestEnvelope =
         serde_json::from_slice(&shared_fixture("health-request.json")).expect("health request");
     request.validate().expect("valid health request");

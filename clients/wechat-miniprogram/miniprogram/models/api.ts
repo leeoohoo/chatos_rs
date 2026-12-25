@@ -123,6 +123,13 @@ export type CompanionTaskLastRun = {
 
 export type CompanionTask = {
   can_request_revision?: boolean
+  revision?: {
+    source_message_id: string
+    expected_task_version: string
+    expected_requirement_version: string
+    expected_review_id: string
+    can_dispatch: boolean
+  }
   id: string
   title: string
   description?: string

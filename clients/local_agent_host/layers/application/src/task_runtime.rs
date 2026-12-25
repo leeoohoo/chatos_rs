@@ -54,6 +54,18 @@ impl LocalAgentRuntime {
                     .await?
                     .ok_or(ClientStorageError::NotFound(command.task_id))?,
             }),
+            HostCommand::BatchDirectActivity(command) => Ok(HostResult::DirectActivities {
+                items: self.store.batch_direct_activity(&command).await?,
+            }),
+            HostCommand::GetDeliveryTarget(command) => Ok(HostResult::DeliveryTarget {
+                target: self.store.get_delivery_target(&command).await?,
+            }),
+            HostCommand::RequestTaskChange(command) => Ok(HostResult::TaskChange {
+                receipt: self
+                    .store
+                    .request_task_change(&command, idempotency, self.now()?)
+                    .await?,
+            }),
             HostCommand::LocateTaskMessage(command) => Ok(HostResult::TaskMessageLocation {
                 location: self.store.locate_task_message(&command).await?,
             }),

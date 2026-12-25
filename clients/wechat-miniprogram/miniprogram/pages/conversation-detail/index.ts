@@ -13,11 +13,20 @@ import { ApiError } from '../../services/api-client'
 import { approvalService } from '../../services/approval-service'
 import { askUserService } from '../../services/ask-user-service'
 import { companionListCache } from '../../services/companion-list-cache'
-import { conversationService } from '../../services/conversation-service'
+import { conversationService, type ChangeReceipt } from '../../services/conversation-service'
 import { sessionStore } from '../../stores/session-store'
 import { deviceSelectionStore } from '../../stores/device-selection-store'
 import { promptView, type AskUserPromptView } from '../../utils/ask-user'
 import { messageText } from '../../utils/presentation'
+
+type PendingChange = {
+  operation: string
+  target: string
+  digest: string
+  source: string
+  versions: string[]
+  mode: string
+}
 
 type MarkdownNode = ReturnType<typeof parseMarkdown>[number]
 
@@ -129,6 +138,10 @@ Page({
     disconnected: false,
     handoffStatus: '',
     reviewTaskId: '',
+    reviewVersion: '',
+    canDispatch: false,
+    dispatchRevision: false,
+    hasChangeReceipt: false,
     reviewTaskTitle: '',
     scrollTarget: 'timeline-bottom',
     keyboardHeight: 0,
@@ -153,6 +166,7 @@ Page({
   refreshingApprovals: false,
   reconciling: false,
   reconcileFailures: 0,
+  revisionTarget: undefined as TaskView['revision'],
   pendingKey: '',
   pendingHandoff: undefined as PendingHandoff | undefined,
   runtimeEpoch: 0,
@@ -186,6 +200,7 @@ Page({
     wx.onKeyboardHeightChange(this.keyboardListener)
     if (this.conversationId) this.startInterventionPolling()
     void this.loadInitial()
+    void this.checkChangeReceipt()
   },
 
   onShow() {
@@ -494,7 +509,92 @@ Page({
     if (this.data.submitting) return
     const task = this.data.taskPanelTasks.find(item => item.id === event.currentTarget.dataset.taskId)
     if (!task?.can_request_revision) return
-    this.setData({ reviewTaskId: task.id, reviewTaskTitle: task.title, taskPanelVisible: false, handoffStatus: '' })
+    this.revisionTarget = task.revision
+    this.setData({ reviewTaskId: task.id, reviewTaskTitle: task.title, taskPanelVisible: false, handoffStatus: '',
+      reviewVersion: task.revision?.expected_requirement_version || '', canDispatch: task.revision?.can_dispatch === true,
+      actionError: task.revision ? '' : '请升级电脑端与转发服务后再提交。', dispatchRevision: false })
+  },
+
+  toggleRevisionMode() {
+    if (this.data.canDispatch && !this.data.submitting)
+      this.setData({ dispatchRevision: !this.data.dispatchRevision })
+  },
+
+  changeKey() {
+    return this.pendingKey + '.changes.v2'
+  },
+
+  changeScopeMatches() {
+    const scope = [sessionStore.user()?.id, sessionStore.clientSessionId(), deviceSelectionStore.get(), this.conversationId]
+    return this.pendingKey === 'chatos.handoff.v1.' + deviceIdentityStore.bodyDigest(JSON.stringify(scope)) &&
+      this.deviceId === deviceSelectionStore.get() && !this.pageDisposed
+  },
+
+  acceptChange(pending: PendingChange, receipt: ChangeReceipt) {
+    const stages = { recorded: '已记录，等待桌面处理', queued: '已交给原负责人排队', applied: '已开始按新要求执行',
+      superseded: '已被后续要求取代', cancelled: '已取消' }
+    if (receipt.operation_id !== pending.operation || receipt.target_id !== pending.target ||
+        !stages[receipt.state] || !this.changeScopeMatches() ||
+        wx.getStorageSync<PendingChange>(this.changeKey())?.operation !== pending.operation) throw Error('回执不匹配')
+    const same = this.data.reviewTaskId === pending.target && pending.digest === this.intentDigest(this.data.input.trim())
+    this.setData({ hasChangeReceipt: true, handoffStatus: '要求第 ' + receipt.requirement_version + ' 版 · ' + stages[receipt.state],
+      ...(same ? { input: '', canSend: false, reviewTaskId: '', reviewTaskTitle: '', actionError: '' } : {}) })
+  },
+
+  async checkChangeReceipt() {
+    if (this.data.submitting || !this.changeScopeMatches()) return
+    const pending = wx.getStorageSync<PendingChange>(this.changeKey())
+    if (!pending) return
+    this.setData({ hasChangeReceipt: true })
+    try {
+      const result = await conversationService.changeReceipt(this.deviceId, this.conversationId, pending.target,
+        pending.operation, pending.source)
+      if (!this.data.submitting) this.acceptChange(pending, result)
+    } catch {
+      if (this.changeScopeMatches() && !this.data.submitting)
+        this.setData({ handoffStatus: '变更尚未确认。请重新核对原任务，未自动重发。' })
+    }
+  },
+
+  async submitRevision(input: string) {
+    const target = this.data.reviewTaskId
+    const revision = this.revisionTarget
+    if (!revision || !this.changeScopeMatches()) {
+      this.setData({ actionError: '请升级或重新选择原设备和任务，草稿已保留。' })
+      return
+    }
+    if (input.length > 4000) {
+      this.setData({ actionError: '变更说明最多 4000 个字符。' })
+      return
+    }
+    const { source_message_id: source, expected_task_version, expected_requirement_version, expected_review_id } = revision
+    const versions = [expected_task_version, expected_requirement_version, expected_review_id]
+    const mode = this.data.dispatchRevision && revision.can_dispatch ? 'dispatch' : 'record'
+    const digest = this.intentDigest(input)
+    this.setData({ submitting: true, actionError: '' })
+    try {
+      const old = wx.getStorageSync<PendingChange>(this.changeKey())
+      const same = old && old.digest === digest && old.target === target && old.source === source &&
+        old.mode === mode && JSON.stringify(old.versions) === JSON.stringify(versions)
+      const operation = same ? old.operation : createAgentClientMessageId()
+      const pending = { target, operation, source, versions, digest, mode }
+      wx.setStorageSync(this.changeKey(), pending)
+      this.setData({ hasChangeReceipt: true })
+      const receipt = await conversationService.changeTask(this.deviceId, this.conversationId, target, {
+        operation_id: operation, source_message_id: source, expected_task_version,
+        expected_requirement_version, expected_review_id, content: input, mode,
+      })
+      this.acceptChange(pending, receipt)
+    } catch (error) {
+      if (error instanceof ApiError && error.statusCode === 409) {
+        this.revisionTarget = undefined
+        this.setData({ handoffStatus: '版本冲突。请重新打开原任务核对最新要求，草稿已保留。' })
+      } else {
+        this.setData({ handoffStatus: '变更尚未确认，请查看回执。未发送普通消息。' })
+      }
+    } finally {
+      this.setData({ submitting: false })
+    }
   },
 
   clearRevision() {
@@ -564,10 +664,7 @@ Page({
   async submitMessage() {
     const input = this.data.input.trim()
     if (!input || this.data.submitting || this.data.disconnected || this.data.loading || this.data.error) return
-    if (this.data.reviewTaskId) {
-      this.setData({ actionError: '当前版本不支持指定任务变更，请升级或在桌面处理。草稿已保留。' })
-      return
-    }
+    if (this.data.reviewTaskId) return this.submitRevision(input)
     const content = input
     if (content.length > 20_000) {
       this.setData({ actionError: '单条消息最多 20,000 个字符' })

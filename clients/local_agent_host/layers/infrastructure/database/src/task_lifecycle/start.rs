@@ -71,6 +71,7 @@ pub(super) async fn start_next_task_run(
     let input_json: String = candidate.try_get("input_json").db()?;
     let input_json =
         task_input_with_prerequisites(connection, &graph_id, &task_id, &input_json).await?;
+    let input_json = super::delivery_changes::bind_run(connection, &task_id, run_id, input_json).await?;
     sqlx::query(
         "INSERT INTO local_agent_runs(\
          run_id, owner_user_id, owner_entity_type, owner_entity_id, profile_key, \

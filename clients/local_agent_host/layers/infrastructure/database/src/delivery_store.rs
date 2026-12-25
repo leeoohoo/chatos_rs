@@ -50,6 +50,26 @@ pub(super) async fn record_companion_change(
 
 #[async_trait::async_trait]
 impl LocalDeliveryStore for PostgresClientStorage {
+    async fn batch_direct_activity(
+        &self,
+        query: &chatos_local_agent_protocol::BatchDirectActivityCommand,
+    ) -> Result<Vec<chatos_local_agent_protocol::DirectActivity>, ClientStorageError> {
+        super::delivery_changes::batch_direct_activity(self, query).await
+    }
+    async fn get_delivery_target(
+        &self,
+        query: &chatos_local_agent_protocol::DeliveryTarget,
+    ) -> Result<chatos_local_agent_protocol::DeliverySnapshot, ClientStorageError> {
+        super::delivery_changes::get_delivery_target(self, query).await
+    }
+    async fn request_task_change(
+        &self,
+        query: &chatos_local_agent_protocol::RequestTaskChangeCommand,
+        command: &IdempotentCommand,
+        now: i64,
+    ) -> Result<chatos_local_agent_protocol::DeliverySnapshot, ClientStorageError> {
+        super::delivery_changes::request_task_change(self, query, command, now).await
+    }
     async fn locate_task_message(
         &self,
         q: &LocateTaskMessageCommand,
@@ -183,7 +203,8 @@ async fn check_review(
              SELECT MAX(id) FROM local_task_reviews
              WHERE owner_user_id=g.owner_user_id AND project_id=$1 AND task_id=t.task_id)
          WHERE g.owner_user_id=$2 AND t.task_id=$3 AND t.version=$4
-           AND payload_field(t.input_json,'$.project_id')=$5 AND COALESCE(r.id,0)=$6",
+           AND payload_field(t.input_json,'$.project_id')=$5 AND COALESCE(r.id,0)=$6
+           AND NOT EXISTS(SELECT FROM local_task_change_holds WHERE task_id=t.task_id AND reason='revision')",
     )
     .bind(&q.project_id)
     .bind(&q.owner_user_id)

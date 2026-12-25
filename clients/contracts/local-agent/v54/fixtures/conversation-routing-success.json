@@ -1,0 +1,91 @@
+{
+  "protocol_version": 54,
+  "command_id": "contract-conversation-routing",
+  "ok": true,
+  "result": {
+    "type": "events",
+    "events": [
+      {
+        "cursor": 1,
+        "event_id": "unrelated",
+        "run_id": "other",
+        "event_type": "run_succeeded",
+        "payload": {
+          "conversation_id": "other",
+          "turn_id": "other-turn",
+          "conversation_version": 99,
+          "conversation_change": "terminal",
+          "history_refresh": "always"
+        },
+        "created_at_unix_ms": 1000
+      },
+      {
+        "cursor": 2,
+        "event_id": "progress",
+        "run_id": "r-1",
+        "event_type": "model_response_saved",
+        "payload": {
+          "conversation_id": "c",
+          "turn_id": "one",
+          "conversation_version": 7,
+          "conversation_change": "other",
+          "history_refresh": "if_changed"
+        },
+        "created_at_unix_ms": 1001
+      },
+      {
+        "cursor": 3,
+        "event_id": "task",
+        "run_id": "child",
+        "event_type": "run_claimed",
+        "payload": {
+          "conversation_id": "c",
+          "task_turn_id": "two",
+          "conversation_version": 7,
+          "conversation_change": "other"
+        },
+        "created_at_unix_ms": 1002
+      },
+      {
+        "cursor": 4,
+        "event_id": "late",
+        "run_id": "r-3",
+        "event_type": "run_succeeded",
+        "payload": {
+          "conversation_id": "c",
+          "turn_id": "three",
+          "conversation_version": 7,
+          "conversation_change": "terminal",
+          "history_refresh": "always"
+        },
+        "created_at_unix_ms": 1003
+      },
+      {
+        "cursor": 5,
+        "event_id": "writeback",
+        "run_id": "callback",
+        "event_type": "task_callback_written_back",
+        "payload": {
+          "conversation_id": "c",
+          "turn_id": "four",
+          "conversation_version": 7,
+          "conversation_change": "writeback",
+          "history_refresh": "always"
+        },
+        "created_at_unix_ms": 1004
+      },
+      {
+        "cursor": 6,
+        "event_id": "unbound",
+        "run_id": "detached",
+        "event_type": "run_succeeded",
+        "payload": {
+          "conversation_version": null,
+          "conversation_change": "terminal"
+        },
+        "created_at_unix_ms": 1005
+      }
+    ],
+    "next_cursor": 6
+  }
+}

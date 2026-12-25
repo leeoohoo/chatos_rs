@@ -115,6 +115,14 @@ fn protected_api(state: &AppState) -> Router<AppState> {
             get(super::companion::list_companion_message_tasks),
         )
         .route(
+            "/api/local-connectors/companion/devices/{device_id}/conversations/{conversation_id}/tasks/{task_id}/changes",
+            post(super::companion::change_task),
+        )
+        .route(
+            "/api/local-connectors/companion/devices/{device_id}/conversations/{conversation_id}/tasks/{task_id}/changes/{operation_id}",
+            get(super::companion::change_receipt),
+        )
+        .route(
             "/api/local-connectors/companion/devices/{device_id}/approvals",
             get(super::companion::list_companion_approvals),
         )

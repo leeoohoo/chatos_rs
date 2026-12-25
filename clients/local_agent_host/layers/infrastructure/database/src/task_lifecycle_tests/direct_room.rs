@@ -14,6 +14,15 @@ async fn pause(store: &PostgresClientStorage, id: &str, paused: Option<bool>) ->
 
 #[tokio::test]
 async fn direct_room_pause_survives_reopen_and_drains_without_replaying_writes() {
+    exercise_paused_batch(false).await;
+}
+
+#[tokio::test]
+async fn delivery_redirect_retires_pending_tool_and_binds_prior_effects() {
+    exercise_paused_batch(true).await;
+}
+
+async fn exercise_paused_batch(redirect: bool) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("host.pgstore");
     let store = PostgresClientStorage::connect_local(&path).await.unwrap();
@@ -212,6 +221,74 @@ async fn direct_room_pause_survives_reopen_and_drains_without_replaying_writes()
         .await
         .unwrap()
         .is_none());
+    if redirect {
+        use chatos_local_agent_ports::LocalDeliveryStore;
+        use chatos_local_agent_protocol::{ChangeMode, DeliveryTarget, RequestTaskChangeCommand};
+        let mut target = DeliveryTarget {
+            owner_user_id: "user-1".into(),
+            task_id: direct.tasks[0].task_id.clone(),
+            source_message_id: "message".into(),
+            room_id: Some("private-room".into()),
+            conversation_id: None,
+            operation_id: None,
+        };
+        let before = reopened.get_delivery_target(&target).await.unwrap();
+        target.operation_id = Some("replace".into());
+        let mut q = RequestTaskChangeCommand {
+            target,
+            expected_task_version: before.task_version,
+            expected_requirement_version: 1,
+            expected_review_id: 0,
+            pause_generation: Some(0),
+            mode: ChangeMode::Dispatch,
+            content: "preview only".into(),
+        };
+        assert!(reopened
+            .request_task_change(&q, &command("stale"), 415)
+            .await
+            .is_err());
+        q.pause_generation = before.pause_generation;
+        let receipt = reopened
+            .request_task_change(&q, &command("redirect"), 416)
+            .await
+            .unwrap();
+        assert_eq!(receipt.state, "queued");
+        assert_eq!(
+            receipt,
+            reopened
+                .request_task_change(&q, &command("redirect-retry"), 417)
+                .await
+                .unwrap()
+        );
+        let old = reopened
+            .claim_next_tool(
+                &command("old"),
+                "user-1",
+                "worker",
+                "old",
+                418,
+                9000,
+                "old",
+                None,
+                &[],
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(old.is_none());
+        let new = reopened
+            .start_next_task_run("user-1", "new-run", "new-start", 420)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.input["completed_effects"].as_array().unwrap().len(), 1);
+        assert!(new.input["delivery_revisions"][0]
+            .as_str()
+            .unwrap()
+            .contains("preview only"));
+        assert_eq!(new.input["requirement_version"], 2);
+        return;
+    }
     pause(&reopened, "resume-after", Some(false)).await;
     let next = reopened
         .claim_next_tool(

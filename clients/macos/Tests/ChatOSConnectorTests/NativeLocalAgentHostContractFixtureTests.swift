@@ -266,7 +266,7 @@ final class NativeLocalAgentHostContractFixtureTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         return try Data(contentsOf: clients
-            .appendingPathComponent("contracts/local-agent/v53/fixtures")
+            .appendingPathComponent("contracts/local-agent/v54/fixtures")
             .appendingPathComponent(name))
     }
 

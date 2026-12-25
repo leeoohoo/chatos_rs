@@ -9,7 +9,27 @@ import type {
 } from '../models/api'
 import { apiRequest } from './api-client'
 
+export type ChangeReceipt = {
+  operation_id: string
+  target_id: string
+  requirement_version: string
+  state: 'recorded' | 'queued' | 'applied' | 'superseded' | 'cancelled'
+}
+
+function changesPath(device: string, conversation: string, task: string) {
+  return [base(device), 'conversations', encodeURIComponent(conversation), 'tasks', encodeURIComponent(task), 'changes'].join('/')
+}
+
 export const conversationService = {
+  changeTask(device: string, conversation: string, task: string, data: Record<string, string>): Promise<ChangeReceipt> {
+    return apiRequest({ surface: 'local', method: 'POST', path: changesPath(device, conversation, task), data })
+  },
+
+  changeReceipt(device: string, conversation: string, task: string, operation: string, source: string): Promise<ChangeReceipt> {
+    const path = changesPath(device, conversation, task) + '/' + encodeURIComponent(operation)
+    return apiRequest({ surface: 'local', path: path + '?source_message_id=' + encodeURIComponent(source) })
+  },
+
   resources(deviceId: string): Promise<CompanionResource[]> {
     return apiRequest({
       surface: 'local',

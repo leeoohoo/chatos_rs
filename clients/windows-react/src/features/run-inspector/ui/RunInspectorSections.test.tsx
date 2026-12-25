@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenInspectorPhase } from "../application/runInspectorStore";
-import evidenceFixture from "../../../../../contracts/local-agent/v53/fixtures/task-run-evidence-success.json";
+import evidenceFixture from "../../../../../contracts/local-agent/v54/fixtures/task-run-evidence-success.json";
 import { taskInspectorDetailSchema } from "../domain/runInspector";
 import { TaskCapabilitiesSection, TaskDetailSection, TaskProcessSection } from "./RunInspectorSections";
 

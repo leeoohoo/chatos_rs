@@ -1,0 +1,38 @@
+{
+  "protocol_version": 54,
+  "command_id": "contract-message-task-graph-summary",
+  "ok": true,
+  "result": {
+    "type": "message_task_graph_summary",
+    "summary": {
+      "owner_user_id": "user-1",
+      "source_conversation_id": "conversation-1",
+      "source_turn_id": "turn-1",
+      "source_user_message_id": "message-user-1",
+      "preferred_task_id": "task-4",
+      "display_statuses": [
+        "dependency_delivery_blocked",
+        "execution_failed",
+        "result_blocked",
+        "reviewing_followup",
+        "waiting_project_lock"
+      ],
+      "run_ids": [
+        "run-1",
+        "run-2",
+        "run-3",
+        "run-6"
+      ],
+      "task_turn_ids": [
+        "turn-1"
+      ],
+      "refresh_policy": {
+        "has_active_tasks": true,
+        "realtime_interval_ms": 60000,
+        "fallback_interval_ms": 2000,
+        "empty_retry_interval_ms": 600,
+        "empty_retry_limit": 0
+      }
+    }
+  }
+}

@@ -77,7 +77,12 @@ struct AgentManagementView<Chat: View>: View {
                 }
             }
         ))
-        .task { await observeDirectTasks() }
+        .task(id: [ownerUserID, agent.id, String(describing: selectedTab)]) {
+            taskRefreshGeneration += 1
+            if selectedTab == .details { return }
+            if selectedTab == .chat { directTasks.removeAll(where: \.isTerminal) }
+            await observeDirectTasks()
+        }
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
                 viewModel: viewModel,
@@ -299,7 +304,7 @@ struct AgentManagementView<Chat: View>: View {
         let generation = taskRefreshGeneration
         if selectedTab == .activity { await reloadArchive() }
         do {
-            let activities = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id)
+            let activities = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id, includeHistory: selectedTab == .activity)
             guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
             directTasks = activities
             taskStatusUnavailable = false

@@ -165,7 +165,7 @@ pub use tool::{
     SEARCH_PROJECT_HISTORY_TOOL_NAME, SEARCH_TASK_PLUGINS_TOOL_NAME,
 };
 
-pub const LOCAL_AGENT_PROTOCOL_VERSION: u32 = 53;
+pub const LOCAL_AGENT_PROTOCOL_VERSION: u32 = 54;
 /// Maximum bytes in one physical IPC frame. The high bit of the frame prefix is reserved
 /// as the continuation flag, so this limit must stay below `i32::MAX`.
 pub const LOCAL_AGENT_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;

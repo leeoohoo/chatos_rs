@@ -91,13 +91,13 @@ extension NativeLocalAgentDirectProjectTasks {
         let paused: Bool?
     }
 
-    private struct PauseReply: Decodable, Sendable {
+    struct PauseReply: Decodable, Sendable {
         let type: String
         let paused: Bool
         let draining: Bool
     }
 
-    private func hostPause(_ key: DirectRoomKey, _ value: Bool?) async throws -> PauseReply {
+    func hostPause(_ key: DirectRoomKey, _ value: Bool?) async throws -> PauseReply {
         let reply: PauseReply = try await client.host.request(PauseCommand(
             owner_user_id: key.owner, room_id: key.room, paused: value
         ))
@@ -133,6 +133,10 @@ extension NativeLocalAgentDirectProjectTasks {
               room.status == .active, room.conversationKind == .humanAgentDirect else {
             throw AgentGroupChatError.notFound
         }
+        if !paused, try await store.pendingChange(key) != nil {
+            try await reconcileChange(key, store: store)
+            throw DirectRoomPausedError()
+        }
         if onlyIfIdle {
             let current = try await store.directRoomWork(ownerUserID: ownerUserID, roomID: roomID)
             guard current.isPaused else { return }
@@ -167,6 +171,11 @@ extension NativeLocalAgentDirectProjectTasks {
             if changingPause.contains(key) { return .pausing }
             try await setPaused(true, ownerUserID: ownerUserID, roomID: roomID)
             return .pausing
+        }
+        if reconcile, try await store.pendingChange(key) != nil {
+            guard changingPause.insert(key).inserted else { return .pausing }
+            defer { changingPause.remove(key) }
+            try await reconcileChange(key, store: store)
         }
         if host.draining { return .pausing }
         if await store.claimsBeingRegistered.values.contains(key) { return .pausing }

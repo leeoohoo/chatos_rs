@@ -67,7 +67,7 @@ extension PostgresAgentGroupChatStore {
             """, [.text(owner), .text(graphID)]) != 0
     }
 
-    func directTaskRequests(ownerUserID: String, agentID: String) throws -> [(LocalAgentDirectTaskRequest, Bool)] {
+    func directTaskRequests(ownerUserID: String, agentID: String, includeHistory: Bool) throws -> [(LocalAgentDirectTaskRequest, Bool)] {
         try query("""
             SELECT dispatch.request_json, dispatch.published_status IS NOT NULL
             FROM local_agent_direct_task_dispatches dispatch
@@ -76,10 +76,11 @@ extension PostgresAgentGroupChatStore {
              AND message.id = (dispatch.request_json::json #>> '{source,triggerMessageID}')
              AND message.room_id = (dispatch.request_json::json #>> '{source,roomID}')
             WHERE dispatch.owner_user_id = ? AND (dispatch.request_json::json #>> '{source,agentID}') = ?
+            AND (dispatch.finished = 0 OR ? = 1)
             ORDER BY dispatch.finished ASC, message.created_at_unix_ms DESC, dispatch.graph_id DESC
             LIMIT 30 + (SELECT count(*) FROM local_agent_direct_task_dispatches
                         WHERE owner_user_id = ? AND finished = 0 AND request_json::json #>> '{source,agentID}' = ?)
-            """, [.text(ownerUserID), .text(agentID), .text(ownerUserID), .text(agentID)]) { statement in
+            """, [.text(ownerUserID), .text(agentID), .integer(includeHistory ? 1 : 0), .text(ownerUserID), .text(agentID)]) { statement in
                 let request = try JSONDecoder().decode(
                     LocalAgentDirectTaskRequest.self, from: Data(Self.string(statement, 0).utf8)
                 )
@@ -358,9 +359,10 @@ public actor NativeLocalAgentDirectProjectTasks {
         return taskReceipt(saved)
     }
 
-    public func activity(ownerUserID: String, agentID: String) async throws -> [LocalAgentDirectTaskActivity] {
+    public func activity(ownerUserID: String, agentID: String, includeHistory: Bool = true) async throws -> [LocalAgentDirectTaskActivity] {
         let store = try await groupChat.store()
-        let requests = try await store.directTaskRequests(ownerUserID: ownerUserID, agentID: agentID)
+        let requests = try await store.directTaskRequests(ownerUserID: ownerUserID, agentID: agentID, includeHistory: includeHistory)
+        guard !requests.isEmpty else { return [] }
         let held = try await store.pausedDirectRoomIDs(ownerUserID: ownerUserID)
         var pausedRooms = Set<String>()
         for id in Set(requests.map { $0.0.source.roomID }).intersection(held) {
@@ -368,64 +370,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                 pausedRooms.insert(id)
             }
         }
-        var activities: [LocalAgentDirectTaskActivity] = []
-        for (request, published) in requests {
-            try Task.checkCancellation()
-            let graph: LocalAgentTaskGraph
-            do {
-                graph = try await ensureGraph(request, createIfMissing: false)
-            } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
-                guard !published, case let .object(command) = request.command,
-                      case let .array(tasks)? = command["tasks"], case let .object(task)? = tasks.first,
-                      case let .string(title)? = task["title"] else { continue }
-                activities.append(.init(
-                    id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
-                    projectName: request.displayName, title: title, taskStatus: nil,
-                    runStatus: pausedRooms.contains(request.source.roomID) ? "paused" : nil, activity: nil
-                ))
-                continue
-            }
-            let task = graph.tasks[0]
-            let run: LocalAgentRunRecord?
-            if let runID = task.activeRunID ?? task.terminalRunID {
-                do {
-                    run = try await client.run(ownerUserID: ownerUserID, runID: runID)
-                } catch NativeLocalAgentHostError.hostError("not_found", _, _) where LocalAgentDirectTaskActivity.isTerminal(task.status) {
-                    // A retained chat receipt outlives the optional process log.
-                    continue
-                }
-            } else {
-                run = nil
-            }
-            if let run, run.ownerUserID != ownerUserID || run.ownerEntityType != "task" || run.ownerEntityID != task.taskID {
-                throw NativeLocalAgentHostError.invalidResponse
-            }
-
-            let presentation: PetActivity
-            if let run {
-                presentation = await NativeLocalAgentPetActivityService.activity(for: run, taskClient: client)
-            } else {
-                let conversationID: String?
-                if case let .object(input) = task.input, case let .string(id)? = input["source_conversation_id"] {
-                    conversationID = id
-                } else {
-                    conversationID = nil
-                }
-                presentation = .init(
-                    id: "local-task:\(task.taskID)", source: .taskExecution, kind: .working,
-                    title: task.title, detail: task.resultSummary,
-                    route: .init(conversationID: conversationID, taskID: task.taskID),
-                    updatedAt: Date(timeIntervalSince1970: Double(task.updatedAtUnixMs) / 1_000)
-                )
-            }
-            activities.append(.init(
-                id: request.graphID, roomID: request.source.roomID, sourceMessageID: request.source.triggerMessageID,
-                projectName: request.displayName, title: task.title, taskStatus: task.status,
-                runStatus: pausedRooms.contains(request.source.roomID) && !LocalAgentDirectTaskActivity.isTerminal(task.status)
-                    ? "paused" : run?.status, activity: presentation
-            ))
-        }
-        return activities
+        return try await activitySummaries(requests, owner: ownerUserID, agent: agentID, pausedRooms: pausedRooms)
     }
 
     private func taskReceipt(_ request: LocalAgentDirectTaskRequest) -> AgentToolOutcome {

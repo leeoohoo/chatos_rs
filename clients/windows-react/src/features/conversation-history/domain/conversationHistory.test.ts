@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fixture from "../../../../../contracts/local-agent/v53/fixtures/conversation-presentation-success.json";
+import fixture from "../../../../../contracts/local-agent/v54/fixtures/conversation-presentation-success.json";
 import { conversationHistoryResponseSchema } from "../../../contracts/conversationRunContract";
 import { mergeLatestHistory, mergeOlderHistory, orderHistory } from "./conversationHistory";
 

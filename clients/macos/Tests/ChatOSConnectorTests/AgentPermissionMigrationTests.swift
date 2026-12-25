@@ -70,7 +70,7 @@ extension PostgresAgentGroupChatStoreTests {
             """).isEmpty)
         try legacy.run(#"UPDATE local_agent_profiles SET default_skill_ids_json = '["local.project.list"]'"#)
         _ = try AgentGroupChatDatabase.open(at: url)
-        XCTAssertEqual(try legacy.run(version).first?.integer(0), 4)
+        XCTAssertEqual(try legacy.run(version).first?.integer(0), 5)
         let row = try XCTUnwrap(legacy.run("SELECT default_skill_ids_json, permission_ids_json FROM local_agent_profiles").first)
         XCTAssertEqual(row.text(0), "[]")
         XCTAssertEqual(row.text(1), #"["local.project.list"]"#)
@@ -135,6 +135,6 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(saved.first?.draft.permissionIDs, [])
         XCTAssertEqual(saved.first?.draft.defaultSkillIDs, ["local.project.list", "agent.staff.hire", "agent.staff.terminate"])
         XCTAssertEqual(saved.first?.draft.rolePrompt, custom)
-        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 4)
+        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 5)
     }
 }

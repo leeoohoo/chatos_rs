@@ -241,3 +241,113 @@ async fn delivery_history_pagination_and_old_message_lookup_are_scoped() {
     assert_eq!(last.next_after_id, None);
     assert_eq!(last.reviews[2].id, q.expected_review_id);
 }
+
+#[tokio::test]
+async fn delivery_revision_is_bound_to_the_original_and_replayed_across_commands() {
+    use chatos_local_agent_protocol::{ChangeMode, DeliveryTarget, RequestTaskChangeCommand};
+    let db = setup().await;
+    finish(&db).await;
+    let mut target = DeliveryTarget {
+        owner_user_id: "user-1".into(),
+        conversation_id: Some("conversation-1".into()),
+        task_id: "t".into(),
+        source_message_id: "message-original".into(),
+        room_id: None,
+        operation_id: None,
+    };
+    let original = db.get_delivery_target(&target).await.unwrap();
+    assert_eq!(original.requirement_version, 1);
+    for (owner, msg) in [("other", "message-original"), ("user-1", "message-B")] {
+        let invalid = DeliveryTarget {
+            owner_user_id: owner.into(),
+            source_message_id: msg.into(),
+            ..target.clone()
+        };
+        assert!(db.get_delivery_target(&invalid).await.is_err());
+    }
+    target.operation_id = Some("phone".into());
+    let mut q = RequestTaskChangeCommand {
+        target: target.clone(),
+        expected_task_version: 2,
+        expected_requirement_version: 1,
+        expected_review_id: 0,
+        pause_generation: None,
+        mode: ChangeMode::Record,
+        content: "Only names".into(),
+    };
+    let before = db
+        .get_conversation_snapshot(
+            &chatos_local_agent_protocol::GetConversationSnapshotCommand {
+                owner_user_id: "user-1".into(),
+                conversation_id: "conversation-1".into(),
+                include_message_count: true,
+                message_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = db
+        .request_task_change(&q, &idempotency("post"), 4000)
+        .await
+        .unwrap();
+    assert_eq!(saved.requirement_version, 2);
+    assert_eq!(db.get_delivery_target(&target).await.unwrap(), saved);
+    assert_eq!(
+        db.request_task_change(&q, &idempotency("retry-post"), 4001)
+            .await
+            .unwrap(),
+        saved
+    );
+    q.content = "different".into();
+    assert!(db
+        .request_task_change(&q, &idempotency("mismatch"), 4002)
+        .await
+        .is_err());
+    let mut stale = decision();
+    stale.expected_review_id = saved.review_id;
+    assert!(db
+        .review_task_delivery(&idempotency("old-basis"), &stale, 4003)
+        .await
+        .is_err());
+    assert_eq!(
+        db.list_task_reviews(&query()).await.unwrap().reviews.len(),
+        1
+    );
+    q.mode = ChangeMode::Apply;
+    q.expected_requirement_version = 2;
+    q.expected_review_id = saved.review_id;
+    q.target.operation_id = Some("desktop".into());
+    let queued = db
+        .request_task_change(&q, &idempotency("dispatch"), 4004)
+        .await
+        .unwrap();
+    assert_eq!(queued.state, "queued");
+    let after = db
+        .get_conversation_snapshot(
+            &chatos_local_agent_protocol::GetConversationSnapshotCommand {
+                owner_user_id: "user-1".into(),
+                conversation_id: "conversation-1".into(),
+                include_message_count: true,
+                message_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before, after);
+    let run = db
+        .start_next_task_run("user-1", "revised", "revision-event", 5000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.input["requirement_version"], 2);
+    assert!(run.input["delivery_revisions"][0]
+        .as_str()
+        .unwrap()
+        .contains("Only names"));
+    assert_eq!(
+        db.get_delivery_target(&q.target).await.unwrap().state,
+        "applied"
+    );
+}

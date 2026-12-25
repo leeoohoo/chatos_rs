@@ -130,6 +130,8 @@ impl ConnectorRelay {
                 | "companion_conversation_send_response"
                 | "companion_conversation_guidance_response"
                 | "companion_conversation_stop_response"
+                | "companion_task_change_response"
+                | "companion_change_receipt_response"
                 | "companion_legacy_receipt_response"
                 | "companion_message_tasks_response"
                 | "companion_ask_user_prompts_response"

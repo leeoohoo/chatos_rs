@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 
 enum NativeLocalAgentHostProtocol {
-    static let version = 53
+    static let version = 54
 }
 
 public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {

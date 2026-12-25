@@ -38,7 +38,7 @@ final class ProjectDeliveryReadTests: XCTestCase {
             guard case .object(let body) = result, case .array(let items) = body["items"],
                   case .object(let first) = items.first else { return XCTFail("Missing task") }
             XCTAssertEqual(first["id"], .string("task"))
-            XCTAssertEqual(first["can_request_revision"], .bool(true))
+            XCTAssertEqual(first["can_request_revision"], .bool(false), "Old relay cannot carry targeted changes")
         }
         let calls = await host.calls
         XCTAssertEqual(calls, ["locate_task_message", "get_message_task_graph",

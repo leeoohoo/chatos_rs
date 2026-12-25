@@ -96,13 +96,18 @@
 
   <view class="composer-shell" style="padding-bottom: {{keyboardHeight > 0 ? '12px' : 'calc(12px + env(safe-area-inset-bottom))'}};">
     <view class="revision-target" wx:if="{{reviewTaskId}}">
-      <text>变更要求 · {{reviewTaskTitle}}</text><button bindtap="clearRevision" disabled="{{submitting}}">取消关联</button>
+      <text>{{reviewTaskTitle}} · 要求第 {{reviewVersion}} 版</text><button bindtap="clearRevision" disabled="{{submitting}}">取消关联</button>
     </view>
+    <view wx:if="{{reviewTaskId}}" class="revision-target">
+      <text>{{dispatchRevision ? '将停止旧计划并交给原负责人' : '仅记录变更，暂停后续领取'}}</text>
+      <button wx:if="{{canDispatch}}" bindtap="toggleRevisionMode" disabled="{{submitting}}">{{dispatchRevision ? '仅记录' : '交给原负责人'}}</button>
+    </view>
+    <button wx:if="{{hasChangeReceipt}}" size="mini" bindtap="checkChangeReceipt">查看上次变更回执</button>
     <view class="handoff-status" wx:if="{{handoffStatus}}">{{handoffStatus}}</view>
     <view class="action-error" wx:if="{{actionError}}">{{actionError}}</view>
     <view class="composer">
-      <textarea class="composer-input" disabled="{{submitting}}" auto-height fixed="{{true}}" maxlength="20000" cursor-spacing="16" value="{{input}}" placeholder="{{activeTurnId ? '追加一条指令…' : '发送消息…'}}" bindinput="onInput" bindconfirm="submitMessage" confirm-type="send" />
-      <button class="send-button" loading="{{submitting}}" disabled="{{!canSend || submitting || disconnected || loading || error}}" bindtap="submitMessage">↑</button>
+      <textarea class="composer-input" disabled="{{submitting}}" auto-height fixed="{{true}}" maxlength="20000" cursor-spacing="16" value="{{input}}" placeholder="{{reviewTaskId ? '填写这项任务的新要求…' : activeTurnId ? '追加一条指令…' : '发送消息…'}}" bindinput="onInput" bindconfirm="submitMessage" confirm-type="send" />
+      <button class="send-button" loading="{{submitting}}" disabled="{{!canSend || submitting || disconnected || loading || error}}" style="{{reviewTaskId ? 'width:auto;padding:0 10px;font-size:14px' : ''}}" bindtap="submitMessage">{{reviewTaskId ? '提交给这项任务' : '↑'}}</button>
     </view>
   </view>
 

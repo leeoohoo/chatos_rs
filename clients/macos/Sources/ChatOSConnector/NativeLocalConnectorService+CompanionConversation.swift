@@ -178,7 +178,24 @@ extension NativeLocalConnectorService {
                 )
             }
             let canRevise = location.is_project && !["cancelled", "superseded"].contains(detail.status ?? "")
-            tasks.append(Self.companionTask(detail, canRevise: canRevise))
+            var value = Self.companionTask(detail, canRevise: false)
+            if request.taskChangeV2 == true, canRevise, TaskChangeCommand.enabled,
+               case var .object(fields) = value,
+               let target = try? await service.deliverySnapshot(.init(
+                owner_user_id: ownerUserID, task_id: task.id, source_message_id: location.user_message_id,
+                conversation_id: request.conversationID
+               )), target.state != "cancelled" {
+                fields["can_request_revision"] = .bool(true)
+                fields["revision"] = .object([
+                    "source_message_id": .string(location.user_message_id),
+                    "expected_task_version": .string(String(target.task_version)),
+                    "expected_requirement_version": .string(String(target.requirement_version)),
+                    "expected_review_id": .string(String(target.review_id)),
+                    "can_dispatch": .bool(target.can_dispatch)
+                ])
+                value = .object(fields)
+            }
+            tasks.append(value)
         }
         return .object(["items": .array(tasks)])
     }

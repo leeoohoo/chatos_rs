@@ -314,6 +314,17 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 reassert_after_latest_compaction(&mut current_input_items, &agent_runtime, "agent_task_runtime");
                 capabilities.prefixed_input_items.push(agent_runtime);
             }
+            if let Some(notes) = claim.run.input.get("delivery_revisions").and_then(Value::as_array) {
+                let revision = message_item("user", Value::String(json!({
+                    "type": "delivery_revision",
+                    "requirement_version": claim.run.input.get("requirement_version"),
+                    "changes_in_order": notes,
+                    "completed_effects": claim.run.input.get("completed_effects"),
+                    "guidance": "Apply the user's changes in order. Later changes take precedence over earlier plans. Verify completed actions without repeating them. If a side effect cannot be verified, stop and ask for review."
+                }).to_string()));
+                reassert_after_latest_compaction(&mut current_input_items, &revision, "delivery_revision");
+                capabilities.prefixed_input_items.push(revision);
+            }
             if let Some(instructions) = claim
                 .run
                 .input

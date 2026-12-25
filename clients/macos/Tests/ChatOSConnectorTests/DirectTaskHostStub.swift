@@ -108,6 +108,15 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         case "get_latest_capability_policy_snapshot":
             let cap = LocalAgentCapabilityPolicySnapshot(ownerUserID: "alice", profileKey: "task_execution", capabilityPolicyRevision: "cap")
             result = ["type": "capability_policy_snapshot", "snapshot": try JSONSerialization.jsonObject(with: JSONEncoder().encode(cap))]
+        case "batch_direct_activity":
+            let requested = try XCTUnwrap(input["targets"] as? [[String: Any]])
+            XCTAssertTrue((1...64).contains(requested.count))
+            let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
+            var row = try XCTUnwrap(tasks.first)
+            row["held"] = false
+            row["run_id"] = row["active_run_id"] ?? row["terminal_run_id"]
+            row["run_status"] = "waiting_tool_result"
+            result = ["type": "direct_activities", "items": [row]]
         case "get_task_graph":
             guard let graph else { throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false) }
             result = ["type": "task_graph", "graph": graph]

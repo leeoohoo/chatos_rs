@@ -17,6 +17,8 @@ function pageFixture(post, saved = new Map()) {
     removeStorageSync: k => saved.delete(k),
   }
   const mocks = {
+    'session-store': { sessionStore: { user: () => ({ id: 'user' }), clientSessionId: () => 'session' } },
+    'device-selection-store': { deviceSelectionStore: { get: () => 'mac' } },
     'api-client': { apiRequest: post, ApiError },
     'device-identity': { deviceIdentityStore: { bodyDigest: value => 'test-' + value } },
     'approval-service': { approvalService: { resolve: (device, id, decision) => post({ device, id, decision }) } },
@@ -181,4 +183,62 @@ test('history returning before the send ack leaves one authoritative row', async
   await sending
   assert.deepEqual(Array.from(page.data.messages, m => m.id), ['message_companion_uuid-1'])
   assert.equal(page.data.messages[0].sequence_no, 5)
+})
+
+function selectChange(page) {
+  page.pendingKey = 'chatos.handoff.v1.test-' + JSON.stringify(['user','session','mac','c'])
+  page.setData({ taskPanelTasks: [{id:'csv',title:'CSV',can_request_revision:true,revision:{
+    expected_task_version:'9223372036854775807',expected_review_id:'0',expected_requirement_version:'2',
+    source_message_id:'message-a', can_dispatch:true,
+  }}], activeTurnId:'turn-b' })
+  page.requestRevision({ currentTarget: { dataset: {taskId: 'csv'} } })
+}
+test('changes pin A and never use active B or a new turn on retries and double taps', async () => {
+  const posts = []
+  const {page} = pageFixture(async req => {
+    posts.push(req)
+    if (posts.length === 1) throw Error('offline')
+    return {target_id:'csv', operation_id:req.data.operation_id, state:'queued', requirement_version:'3'}
+  })
+  selectChange(page)
+  page.toggleRevisionMode()
+  await page.submitMessage()
+  assert.equal(page.data.input,'去掉电话')
+  page.setData({activeTurnId:'turn-c'})
+  await Promise.all([page.submitMessage(),page.submitMessage()])
+  assert.equal(posts.length,2)
+  assert.match(posts[0].path,/conversations\/c\/tasks\/csv\/changes$/)
+  assert.equal(posts[0].data.expected_task_version,'9223372036854775807')
+  assert.equal(posts[0].data.operation_id,posts[1].data.operation_id)
+  assert.equal(posts[1].data.mode,'dispatch')
+  assert.equal(posts[1].data.turn_id,undefined)
+  assert.equal(page.data.messages.length,0)
+  assert.equal(page.data.activeTurnId,'turn-c')
+  assert.equal(page.data.input,'')
+})
+test('reopening checks a lost change receipt without posting again', async () => {
+  const saved = new Map()
+  const {page} = pageFixture(async () => {throw Error('timeout')},saved)
+  selectChange(page)
+  await page.submitMessage()
+  const resumed = pageFixture(async req => {
+    assert.match(req.path,/tasks\/csv\/changes\/uuid-1\?source_message_id=message-a$/)
+    assert.notEqual(req.method,'POST')
+    return {target_id:'csv',operation_id:'uuid-1',state:'recorded',requirement_version:'3'}
+  },saved).page
+  resumed.pendingKey=page.pendingKey
+  resumed.setData({input:'另一条消息'})
+  await resumed.checkChangeReceipt()
+  assert.match(resumed.data.handoffStatus,/已记录/)
+  assert.equal(resumed.data.input,'另一条消息')
+})
+test('a conflict keeps the draft and requires an explicit refresh of the target', async () => {
+  let count=0
+  const {page,ApiError}=pageFixture(async () => { count++; throw new ApiError('conflict') })
+  selectChange(page)
+  await page.submitMessage()
+  await page.submitMessage()
+  assert.equal(count,1)
+  assert.equal(page.data.input,'去掉电话')
+  assert.equal(page.data.reviewTaskId,'csv')
 })

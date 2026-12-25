@@ -337,7 +337,87 @@ pub(super) async fn list_companion_message_tasks(
         json!({
             "conversation_id": conversation_id,
             "message_id": message_id,
+            "task_change_v2": true,
             "task_id": task_id,
+        }),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskChange {
+    operation_id: Uuid,
+    source_message_id: String,
+    expected_task_version: String,
+    expected_requirement_version: String,
+    expected_review_id: String,
+    mode: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReceiptQuery {
+    source_message_id: String,
+}
+
+pub(super) async fn change_task(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((device, chat, task)): Path<(String, String, String)>,
+    Json(body): Json<TaskChange>,
+) -> Result<Response, ApiError> {
+    if !matches!(body.mode.as_str(), "record" | "dispatch")
+        || [
+            &body.expected_task_version,
+            &body.expected_requirement_version,
+            &body.expected_review_id,
+        ]
+        .iter()
+        .any(|s| {
+            s.parse::<i64>()
+                .map_or(true, |n| n < 0 || n.to_string() != **s)
+        })
+    {
+        return Err(ApiError::bad_request("invalid change mode or version"));
+    }
+    let path = format!("/companion/conversations/{chat}/tasks/{task}/changes");
+    companion_relay(
+        &state,
+        &user,
+        device,
+        "companion_task_change_request",
+        &path,
+        "POST",
+        json!({
+            "conversation_id": chat, "task_id": task, "operation_id": body.operation_id,
+            "source_message_id": required_path_value(body.source_message_id,"source_message_id")?,
+            "expected_task_version": body.expected_task_version,
+            "expected_requirement_version": body.expected_requirement_version,
+            "expected_review_id": body.expected_review_id, "mode": body.mode,
+            "content": required_body_text(Some(body.content), "content", 4000)?,
+        }),
+    )
+    .await
+}
+
+pub(super) async fn change_receipt(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((device, chat, task, operation)): Path<(String, String, String, Uuid)>,
+    Query(query): Query<ReceiptQuery>,
+) -> Result<Response, ApiError> {
+    let path = format!("/companion/conversations/{chat}/tasks/{task}/changes/{operation}");
+    companion_relay(
+        &state,
+        &user,
+        device,
+        "companion_change_receipt_request",
+        &path,
+        "GET",
+        json!({
+            "conversation_id": chat, "task_id": task, "operation_id": operation,
+            "source_message_id": required_path_value(query.source_message_id,"source_message_id")?,
         }),
     )
     .await

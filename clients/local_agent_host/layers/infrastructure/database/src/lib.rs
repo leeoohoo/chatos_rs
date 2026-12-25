@@ -59,6 +59,7 @@ mod run_store;
 mod schema;
 mod storage_health;
 use chatos_local_agent_domain::task_callback_display;
+mod delivery_changes;
 mod delivery_store;
 mod direct_room_pause;
 mod task_commands;
@@ -269,12 +270,17 @@ impl PostgresClientStorage {
             .fetch_one(&mut *tx)
             .await
             .db()?;
-        if version != 1 {
+        if !(1..=2).contains(&version) {
             return Err(ClientStorageError::InvalidState(format!(
                 "unsupported Host database version {version}"
             )));
         }
-        // Also install on existing v1 databases before workers can claim work.
+        if version == 1 {
+            sqlx::raw_sql(include_str!("delivery_v2.sql"))
+                .execute(&mut *tx)
+                .await
+                .db()?;
+        }
         sqlx::raw_sql(include_str!("direct_room_pause.sql"))
             .execute(&mut *tx)
             .await

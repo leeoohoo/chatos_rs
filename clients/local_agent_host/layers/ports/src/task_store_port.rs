@@ -25,6 +25,20 @@ pub struct TaskRunEvidenceSource {
 
 #[async_trait]
 pub trait LocalDeliveryStore: Send + Sync {
+    async fn batch_direct_activity(
+        &self,
+        query: &chatos_local_agent_protocol::BatchDirectActivityCommand,
+    ) -> Result<Vec<chatos_local_agent_protocol::DirectActivity>, ClientStorageError>;
+    async fn get_delivery_target(
+        &self,
+        query: &chatos_local_agent_protocol::DeliveryTarget,
+    ) -> Result<chatos_local_agent_protocol::DeliverySnapshot, ClientStorageError>;
+    async fn request_task_change(
+        &self,
+        query: &chatos_local_agent_protocol::RequestTaskChangeCommand,
+        command: &IdempotentCommand,
+        now: i64,
+    ) -> Result<chatos_local_agent_protocol::DeliverySnapshot, ClientStorageError>;
     async fn locate_task_message(
         &self,
         query: &chatos_local_agent_protocol::LocateTaskMessageCommand,
