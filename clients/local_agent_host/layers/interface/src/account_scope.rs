@@ -49,6 +49,7 @@ impl HostCommand {
             Self::BatchDirectActivity(command) => Some(&command.owner_user_id),
             Self::GetDeliveryTarget(command) => Some(&command.owner_user_id),
             Self::RequestTaskChange(command) => Some(&command.target.owner_user_id),
+            Self::ListProjectDeliveries(command) => Some(&command.owner_user_id),
             Self::ListTaskReviews(command) => Some(&command.owner_user_id),
             Self::ReviewTaskDelivery(command) => Some(&command.owner_user_id),
             Self::GetTaskGraphForTask(command) => Some(&command.owner_user_id),

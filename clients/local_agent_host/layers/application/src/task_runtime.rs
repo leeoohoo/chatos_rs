@@ -69,6 +69,9 @@ impl LocalAgentRuntime {
             HostCommand::LocateTaskMessage(command) => Ok(HostResult::TaskMessageLocation {
                 location: self.store.locate_task_message(&command).await?,
             }),
+            HostCommand::ListProjectDeliveries(command) => Ok(HostResult::ProjectDeliveries {
+                page: self.store.list_project_deliveries(&command).await?,
+            }),
             HostCommand::ListTaskReviews(command) => Ok(HostResult::TaskReviews {
                 page: self.store.list_task_reviews(&command).await?,
             }),

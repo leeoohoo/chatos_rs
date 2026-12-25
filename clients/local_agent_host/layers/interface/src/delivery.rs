@@ -207,3 +207,30 @@ pub struct DirectActivity {
     pub version: i64,
     pub held: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListProjectDeliveriesCommand {
+    pub owner_user_id: String,
+    pub project_id: String,
+    pub after_task_id: Option<String>,
+    pub snapshot: Option<i64>,
+}
+impl ListProjectDeliveriesCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_identifier("owner_user_id", &self.owner_user_id)?;
+        validate_identifier("project_id", &self.project_id)?;
+        if self.after_task_id.is_some() != self.snapshot.is_some() {
+            return Err("invalid delivery cursor".into());
+        }
+        if let Some(id) = &self.after_task_id {
+            validate_identifier("after_task_id", id)?
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectDeliveryPage {
+    pub items: Vec<crate::LocalDeliveryTask>,
+    pub snapshot: i64,
+    pub next_after_task_id: Option<String>,
+}

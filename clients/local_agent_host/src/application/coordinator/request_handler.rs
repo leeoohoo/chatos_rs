@@ -301,6 +301,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::LocateTaskMessage(_)
         | HostCommand::BatchDirectActivity(_)
         | HostCommand::GetDeliveryTarget(_)
+        | HostCommand::ListProjectDeliveries(_)
         | HostCommand::ListTaskReviews(_)
         | HostCommand::ReviewTaskDelivery(_)
         | HostCommand::GetTaskGraphForTask(_)

@@ -61,6 +61,17 @@ final class DirectRoomPauseTests: XCTestCase {
             try await tasks.resumeIdleRoomForSend(ownerUserID: "alice", roomID: room.id)
             let ready = try await tasks.executionState(ownerUserID: "alice", roomID: room.id)
             XCTAssertEqual(ready, .active)
+            let pendingChange = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "Write files", selectedProjects: []
+            ))
+            try await tasks.setPaused(true, ownerUserID: "alice", roomID: room.id)
+            try await tasks.changePausedWork(ownerUserID: "alice", roomID: room.id, graphID: nil, text: "Preview only")
+            let old = try await store.delivery(ownerUserID: "alice", deliveryID: XCTUnwrap(pendingChange.deliveries.first?.id))
+            XCTAssertEqual(old?.status, .cancelled)
+            let transcript = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(transcript.filter { $0.content == "Preview only" }.count, 1)
+            try await tasks.setPaused(true, ownerUserID: "alice", roomID: room.id)
+            try await tasks.changePausedWork(ownerUserID: "alice", roomID: room.id, graphID: nil, text: nil)
             let initial = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
                 senderKind: .human, senderID: "alice", content: "First"
             ))

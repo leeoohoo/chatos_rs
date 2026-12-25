@@ -70,6 +70,12 @@ impl LocalDeliveryStore for PostgresClientStorage {
     ) -> Result<chatos_local_agent_protocol::DeliverySnapshot, ClientStorageError> {
         super::delivery_changes::request_task_change(self, query, command, now).await
     }
+    async fn list_project_deliveries(
+        &self,
+        query: &chatos_local_agent_protocol::ListProjectDeliveriesCommand,
+    ) -> Result<chatos_local_agent_protocol::ProjectDeliveryPage, ClientStorageError> {
+        super::task_query_store::project_deliveries(self, query).await
+    }
     async fn locate_task_message(
         &self,
         q: &LocateTaskMessageCommand,

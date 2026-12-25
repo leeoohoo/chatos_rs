@@ -49,6 +49,35 @@ final class ProjectDeliveryTests: XCTestCase {
         })
     }
 
+    func testTemplateReplayPinArchiveAndReusePreserveIdentity() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("db")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
+        func create(_ key: String, reuse: Bool = false) async throws -> ProjectAgentRoom {
+            try await store.createDeliveryTeam(ownerUserID: "a", projectID: "p", draft: .init(name: "Sales"),
+                                               modelConfigID: "m", requestKey: key, reuseArchived: reuse)
+        }
+        let room = try await create("one")
+        let replay = try await create("one")
+        XCTAssertEqual(replay.id, room.id)
+        let manager = try XCTUnwrap(room.projectManagerAgentID)
+        let initial = try await store.agentDirectory(owner: "a")
+        XCTAssertEqual(initial[manager]?.teams, ["Sales"])
+        try await store.pinAgent(owner: "a", id: manager, pinned: true)
+        _ = try await store.archiveRoom(ownerUserID: "a", roomID: room.id, nowUnixMs: 200)
+        let archived = try await store.agentDirectory(owner: "a")
+        XCTAssertEqual(archived.values.filter(\.collapsed).count, 3)
+        XCTAssertEqual(archived[manager]?.pinned, true)
+        let rebuilt = try await create("two", reuse: true)
+        XCTAssertNotEqual(rebuilt.id, room.id)
+        XCTAssertEqual(rebuilt.projectManagerAgentID, manager)
+        let after = try await store.agentDirectory(owner: "a")
+        XCTAssertEqual(Set(initial.keys), Set(after.keys))
+        XCTAssertFalse(after.values.contains(where: \.collapsed))
+        let foreign = try await store.agentDirectory(owner: "other")
+        XCTAssertTrue(foreign.isEmpty)
+    }
+
     func testRevisionReviewSurvivesReopenAndRejectsStaleApprovals() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("chat.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -89,20 +118,31 @@ final class ProjectDeliveryTests: XCTestCase {
             XCTFail("Stale sheet")
         } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
         let changed = try await first(store)
-        XCTAssertEqual(changed.stage, .ready)
+        XCTAssertEqual(changed.execution, .ready)
+        XCTAssertEqual(changed.stage, .review)
         XCTAssertEqual(changed.changedAssets, ["导出字段 · v1 → v2"])
         try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: changed, approve: true, note: "checked CSV v2")
         let reopened = try PostgresAgentGroupChatStore(databaseURL: url)
         let approved = try await first(reopened)
-        XCTAssertEqual(approved.stage, .ready)
+        XCTAssertEqual(approved.execution, .ready)
+        XCTAssertEqual(approved.stage, .delivered)
         try await reopened.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "禁用发布")
         let revised = try await first(store)
-        XCTAssertEqual(revised.stage, .ready)
+        XCTAssertEqual(revised.execution, .ready)
+        XCTAssertEqual(revised.stage, .review)
         XCTAssertEqual(revised.reviews.map(\.note), ["checked CSV v2", "禁用发布"])
         do {
             try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: approved, approve: false, note: "dup")
             XCTFail("Stale review")
         } catch { XCTAssertEqual(error as? AgentGroupChatError, .conflict) }
+        XCTAssertEqual(revised.requirementVersion, 2)
+        let next = try await store.dispatchTeamRevision(owner: "a", project: "p", item: revised)
+        let replay = try await reopened.dispatchTeamRevision(owner: "a", project: "p", item: revised)
+        XCTAssertEqual(next, replay)
+        let all = try await store.projectTeamDeliveries(owner: "a", project: "p")
+        XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all.first { $0.todoID == todo.id }?.successorID, next)
+        XCTAssertEqual(all.first { $0.todoID == next }?.agentID, worker)
         let other = try await store.teamDeliveryPage(owner: "b", project: "p").items
         XCTAssertTrue(other.isEmpty)
         do {
@@ -199,5 +239,8 @@ extension ProjectDeliveryTests {
         try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: target, approve: false, note: "new")
         let updated = try await store.teamDelivery(owner: "a", project: "p", item: target)
         XCTAssertEqual(updated.reviews.map(\.note), ["new"])
+        let complete = try await store.projectTeamDeliveries(owner: "a", project: "p")
+        XCTAssertEqual(complete.count, 101)
+        XCTAssertEqual(complete.filter { $0.matches(.review) }.map(\.id), [target.id])
     }
 }

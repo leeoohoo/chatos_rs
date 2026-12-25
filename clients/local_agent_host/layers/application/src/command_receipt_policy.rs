@@ -55,6 +55,7 @@ impl CommandReceiptPolicy {
             | HostCommand::LocateTaskMessage(_)
             | HostCommand::BatchDirectActivity(_)
             | HostCommand::GetDeliveryTarget(_)
+            | HostCommand::ListProjectDeliveries(_)
             | HostCommand::ListTaskReviews(_)
             | HostCommand::GetTaskGraphForTask(_)
             | HostCommand::GetMessageTaskGraph(_)

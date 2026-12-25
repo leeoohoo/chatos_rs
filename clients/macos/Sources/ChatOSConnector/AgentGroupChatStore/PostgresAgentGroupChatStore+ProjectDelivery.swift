@@ -43,7 +43,18 @@ extension PostgresAgentGroupChatStore {
         guard tasks.allSatisfy({ $0.owner == owner && $0.project == project && $0.todoID == nil }) else {
             throw AgentGroupChatError.permissionDenied
         }
-        return try loadingReviews(owner: owner, project: project, items: tasks)
+        var items = try loadingReviews(owner: owner, project: project, items: tasks)
+        let messages = items.filter { $0.origin == .direct }.compactMap(\.sourceMessageID)
+        if !messages.isEmpty {
+            let voice = Set(try query("""
+                SELECT id FROM project_agent_messages WHERE owner_user_id=? AND voice_call_id IS NOT NULL
+                  AND id IN (SELECT value FROM json_array_elements_text(?::json))
+                """, [.text(owner),.text(try encodeStrings(messages))]) { Self.string($0,0) })
+            for index in items.indices where items[index].origin == .direct {
+                if let id = items[index].sourceMessageID, voice.contains(id) { items[index].origin = .voice }
+            }
+        }
+        return items
     }
 
     private func loadingReviews(owner: String, project: String, items input: [ProjectDelivery]) throws -> [ProjectDelivery] {
@@ -65,6 +76,15 @@ extension PostgresAgentGroupChatStore {
         for index in items.indices {
             items[index].reviews = reviews[items[index].id]?.map(\.1) ?? []
         }
+        let links = try query("""
+            SELECT item_id,successor_id FROM local_delivery_operations WHERE owner_user_id=? AND project_id=?
+              AND successor_id IS NOT NULL AND item_id IN (SELECT value FROM json_array_elements_text(?::json))
+            ORDER BY sequence
+            """, [.text(owner),.text(project),.text(try encodeStrings(items.map(\.id)))]) {
+                (Self.string($0,0),Self.string($0,1))
+            }
+        let linked = Dictionary(links, uniquingKeysWith: { _, last in last })
+        for index in items.indices { items[index].successorID = linked[items[index].id] }
         return items.sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
     }
 
@@ -111,6 +131,10 @@ extension PostgresAgentGroupChatStore {
                 let old = baseline[asset.id]
                 guard asset.category != "current_progress" || (old != nil && old?.category != "current_progress") else { continue }
                 guard old != nil || (asset.created >= start && asset.status == "active" && todo.status != .pending) else { continue }
+                guard old != nil else {
+                    item.possibleAssets.append("\(asset.title) · 新增 v\(asset.version)")
+                    continue
+                }
                 basis.append("\(asset.id):\(asset.version):\(asset.status)")
                 guard asset.status != "active" || old?.version != asset.version else { continue }
                 let from = old.map { "v\($0.version)" } ?? "新增"
@@ -143,7 +167,9 @@ extension PostgresAgentGroupChatStore {
             criteria: [], evidence: [],
             result: todo.result, blocker: todo.blockedReason, updated: todo.updatedAtUnixMs,
             execution: stage, todoID: todo.id, roomID: todo.teamRoomID, version: digest,
-            owner: todo.ownerUserID, project: project
+            owner: todo.ownerUserID, project: project, origin: .team,
+            sourceMessageID: todo.sourceMessageID, agentID: todo.agentID,
+            requestID: todo.sourceMessageID ?? todo.id
         )
     }
 
@@ -167,14 +193,23 @@ extension PostgresAgentGroupChatStore {
     /// Reject an old sheet after another edit, a refreshed result, or a change of project material.
     @discardableResult
     public func reviewDelivery(
-        ownerUserID owner: String, projectID project: String, item: ProjectDelivery, approve: Bool, note: String
+        ownerUserID owner: String, projectID project: String, item: ProjectDelivery, approve: Bool, note: String,
+        operationID: String = UUID().uuidString.lowercased()
     ) throws -> ProjectDelivery {
         guard item.owner == owner, item.project == project else { throw AgentGroupChatError.permissionDenied }
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         try AgentGroupChatValidation.text(text, field: "deliveryReview", maximumLength: 4000)
         return try transaction {
             var actual = try teamDelivery(owner: owner, project: project, item: item)
-            guard actual == item, actual.execution != .cancelled, !approve || actual.canApprove
+            let signature = Self.fingerprint(try encodeJSON([project, item.id, item.basis, String(item.reviews.count), String(approve), text]))
+            if let saved = try query("""
+                SELECT fingerprint FROM local_delivery_operations WHERE owner_user_id=? AND operation_id=?
+                """, [.text(owner),.text(operationID)], row: { Self.string($0,0) }).first {
+                guard saved == signature else { throw AgentGroupChatError.conflict }
+                return actual
+            }
+            guard actual.basis == item.basis, actual.reviews == item.reviews, actual.successorID == nil,
+                  actual.execution != .cancelled, !approve || actual.canApprove
             else { throw AgentGroupChatError.conflict }
             let now = Self.now()
             try execute(
@@ -186,6 +221,11 @@ extension PostgresAgentGroupChatStore {
                 [.text(owner), .text(project), .text(item.id), .integer(Int64(item.reviews.count + 1)),
                  .text(item.basis), .integer(approve ? 1 : 0), .text(text), .integer(now)]
             )
+            try execute("""
+                INSERT INTO local_delivery_operations(owner_user_id,operation_id,project_id,item_id,sequence,fingerprint)
+                VALUES (?,?,?,?,?,?)
+                """, [.text(owner),.text(operationID),.text(project),.text(item.id),
+                      .integer(Int64(item.reviews.count + 1)),.text(signature)])
             actual.reviews.append(.init(sequence: item.reviews.count + 1, approved: approve,
                                         note: text, timestamp: now, basis: item.basis))
             return actual

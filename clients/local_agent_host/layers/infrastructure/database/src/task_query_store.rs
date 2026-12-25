@@ -307,6 +307,13 @@ async fn delivery_tasks(
     .fetch_all(connection)
     .await
     .db()?;
+    let (items, overflow) = project_rows(rows)?;
+    Ok((!overflow).then_some(items))
+}
+
+fn project_rows(
+    rows: Vec<sqlx::postgres::PgRow>,
+) -> Result<(Vec<LocalDeliveryTask>, bool), ClientStorageError> {
     let mut tasks = Vec::with_capacity(rows.len());
     let mut bytes = 0;
     for row in rows {
@@ -316,6 +323,10 @@ async fn delivery_tasks(
                 matches!(
                     key.as_str(),
                     "project_id"
+                        | "source_conversation_id"
+                        | "agent_direct_room_id"
+                        | "agent_direct_message_id"
+                        | "agent_id"
                         | "agent_name"
                         | "objective"
                         | "expected_outputs"
@@ -323,6 +334,19 @@ async fn delivery_tasks(
                         | "followup_review_state"
                 )
             });
+        }
+        if let Some(fields) = input.as_object_mut() {
+            for key in [
+                "delivery_source",
+                "delivery_message",
+                "delivery_turn",
+                "delivery_request",
+                "delivery_change",
+            ] {
+                if let Ok(Some(value)) = row.try_get::<Option<String>, _>(key) {
+                    fields.insert(key.into(), value.into());
+                }
+            }
         }
         let status: String = row.try_get("status").db()?;
         let outcome = row
@@ -357,10 +381,65 @@ async fn delivery_tasks(
                 .and_then(super::task_result::terminal_outcome_text),
         };
         bytes += serde_json::to_vec(&task)?.len();
-        if bytes > 2 * 1024 * 1024 {
-            return Ok(None);
+        if bytes > 2 * 1024 * 1024 && !tasks.is_empty() {
+            return Ok((tasks, true));
         }
         tasks.push(task);
     }
-    Ok(Some(tasks))
+    Ok((tasks, false))
+}
+
+/// Scan by immutable target key rather than activity time. A changed project
+/// generation invalidates the cursor instead of mixing two different counts.
+pub(super) async fn project_deliveries(
+    db: &PostgresClientStorage,
+    query: &chatos_local_agent_protocol::ListProjectDeliveriesCommand,
+) -> Result<chatos_local_agent_protocol::ProjectDeliveryPage, ClientStorageError> {
+    query.validate().map_err(ClientStorageError::InvalidState)?;
+    let mut tx = db.pool.begin().await.db()?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .db()?;
+    let snapshot: i64 =
+        sqlx::query_scalar("SELECT generation FROM local_delivery_generations WHERE project_id=$1")
+            .bind(&query.project_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .db()?
+            .unwrap_or(0);
+    if query.snapshot.is_some_and(|s| s != snapshot) {
+        return Err(ClientStorageError::Conflict(
+            "delivery snapshot changed".into(),
+        ));
+    }
+    let mut rows=sqlx::query(
+        "SELECT g.owner_user_id,t.graph_id,t.task_id,t.title,t.status,t.version,t.active_run_id,
+          t.updated_at_unix_ms,t.input_json,f.state AS followup_review_state,
+          r.terminal_outcome_json AS latest_terminal_outcome_json,
+          o.source_entity_type AS delivery_source,o.source_message_id AS delivery_message,
+          g.source_entity_id AS delivery_turn,o.request_id AS delivery_request,
+          (SELECT state FROM local_task_changes h WHERE h.task_id=t.task_id
+           ORDER BY requirement_version DESC,created_at_unix_ms DESC LIMIT 1) AS delivery_change
+         FROM local_tasks t JOIN local_task_graphs g ON g.graph_id=t.graph_id
+         JOIN local_delivery_origins o ON o.task_id=t.task_id
+         LEFT JOIN local_task_followup_reviews f ON f.task_id=t.task_id
+         LEFT JOIN local_agent_runs r ON r.run_id=t.terminal_run_id AND r.owner_user_id=g.owner_user_id
+         WHERE g.owner_user_id=$1 AND payload_field(t.input_json,'$.project_id')=$2 AND t.task_id>$3
+         ORDER BY t.task_id LIMIT 257")
+        .bind(&query.owner_user_id).bind(&query.project_id).bind(query.after_task_id.as_deref().unwrap_or(""))
+        .fetch_all(&mut *tx).await.db()?;
+    tx.commit().await.db()?;
+    let more = rows.len() > 256;
+    rows.truncate(256);
+    let (items, overflow) = project_rows(rows)?;
+    let next_after_task_id = items
+        .last()
+        .filter(|_| more || overflow)
+        .map(|item| item.task_id.clone());
+    Ok(chatos_local_agent_protocol::ProjectDeliveryPage {
+        items,
+        snapshot,
+        next_after_task_id,
+    })
 }

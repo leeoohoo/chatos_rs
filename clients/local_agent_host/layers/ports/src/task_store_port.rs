@@ -39,6 +39,10 @@ pub trait LocalDeliveryStore: Send + Sync {
         command: &IdempotentCommand,
         now: i64,
     ) -> Result<chatos_local_agent_protocol::DeliverySnapshot, ClientStorageError>;
+    async fn list_project_deliveries(
+        &self,
+        query: &chatos_local_agent_protocol::ListProjectDeliveriesCommand,
+    ) -> Result<chatos_local_agent_protocol::ProjectDeliveryPage, ClientStorageError>;
     async fn locate_task_message(
         &self,
         query: &chatos_local_agent_protocol::LocateTaskMessageCommand,

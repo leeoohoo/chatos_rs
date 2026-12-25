@@ -52,3 +52,26 @@ FROM local_tasks t JOIN local_task_graphs g ON g.graph_id=t.graph_id
 LEFT JOIN local_conversation_turns u ON g.source_entity_type='conversation_turn'
  AND u.turn_id=g.source_entity_id AND u.conversation_id=payload_field(t.input_json,'$.source_conversation_id');
 INSERT INTO client_schema VALUES (2);
+
+CREATE TABLE local_delivery_generations (
+    project_id TEXT PRIMARY KEY, generation BIGINT NOT NULL
+);
+CREATE FUNCTION bump_delivery_generation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE old_project text;
+        new_project text;
+BEGIN
+    IF TG_TABLE_NAME='local_tasks' THEN
+        IF TG_OP <> 'INSERT' THEN old_project := payload_field(OLD.input_json,'$.project_id'); END IF;
+        IF TG_OP <> 'DELETE' THEN new_project := payload_field(NEW.input_json,'$.project_id'); END IF;
+    ELSE
+        new_project := NEW.project_id;
+    END IF;
+    INSERT INTO local_delivery_generations(project_id,generation)
+        SELECT DISTINCT p,1 FROM unnest(ARRAY[old_project,new_project]) p WHERE p IS NOT NULL
+        ON CONFLICT(project_id) DO UPDATE SET generation = local_delivery_generations.generation+1;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER task_delivery_generation AFTER INSERT OR UPDATE OR DELETE ON local_tasks
+    FOR EACH ROW EXECUTE FUNCTION bump_delivery_generation();
+CREATE TRIGGER review_delivery_generation AFTER INSERT ON local_task_reviews
+    FOR EACH ROW EXECUTE FUNCTION bump_delivery_generation();

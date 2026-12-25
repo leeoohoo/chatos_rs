@@ -22,6 +22,8 @@ struct AgentGroupChatWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var viewModel: AgentGroupChatWorkspaceViewModel
     @State private var showsCreateTeam = false
+    @State private var showsCreateProject = false
+    @State private var showCollapsed = false
     @State private var destination: AgentGroupChatWorkspaceDestination = .empty
     @State private var showsCreateAgent = false
     @State private var isPreparingCreateAgent = false
@@ -80,14 +82,23 @@ struct AgentGroupChatWorkspaceView: View {
                 destination = .agent(profile.id)
             }
         }
+        .sheet(isPresented: $showsCreateProject) {
+            if let creator = model.localProjectCreator, let owner = model.localProjectOwnerUserID {
+                CreateProjectSheetHost(connectorStatus: model.localConnectorControl.status,
+                    filesystemService: model.projectFilesystemService, creationService: creator) { project in
+                    guard model.localProjectOwnerUserID == owner else { return }
+                    model.registerCreatedProject(project)
+                }
+            }
+        }
         .sheet(isPresented: $showsCreateTeam) {
             CreateAgentTeamSheet(
                 projects: availableProjects,
                 viewModel: viewModel
-            ) { projectID, name, goal, managerID, deliveryModelID in
+            ) { projectID, name, goal, managerID, deliveryModelID, key, reuse in
                 let created = await viewModel.createRoom(
                     projectID: projectID, name: name, goal: goal, projectManagerAgentID: managerID,
-                    deliveryModelID: deliveryModelID
+                    deliveryModelID: deliveryModelID, requestKey: key, reuseArchived: reuse
                 )
                 if created, let roomID = viewModel.selectedRoomID {
                     destination = .room(roomID)
@@ -132,6 +143,12 @@ struct AgentGroupChatWorkspaceView: View {
                 roomPendingDeletion = nil
             }
         } message: {
+            if let room = roomPendingDeletion {
+                let members = viewModel.directory.values.filter { $0.teamIDs.contains(room.id) }
+                let shared = members.filter { $0.teamIDs.count > 1 }.count
+                let chats = members.filter { $0.hasChat }.count
+                Text("专属 \(members.count - shared) · 共享 \(shared) · 有私聊 \(chats)。保留历史和置顶，未使用的专属模板成员将收起。")
+            }
             Text(model.localized(
                 "团队会立即从列表移除，尚未开始的工作会取消，正在运行的记录会停止；历史消息和运行记录仍保留在本机以保证数据完整。",
                 english: "The team will disappear immediately. Queued work will be cancelled and active run records stopped; local history is retained for data integrity."
@@ -175,8 +192,15 @@ struct AgentGroupChatWorkspaceView: View {
                 Menu {
                     Button("创建 Agent", systemImage: "person.badge.plus", action: createAgent)
                         .disabled(isPreparingCreateAgent)
-                    Button("创建 Agent 团队", systemImage: "person.3") { showsCreateTeam = true }
-                        .disabled(availableProjects.isEmpty)
+                    if availableProjects.isEmpty {
+                        Button("先创建项目", systemImage: "folder.badge.plus") { showsCreateProject = true }
+                            .disabled(model.localProjectCreator == nil)
+                        if let team = viewModel.rooms.first {
+                            Button("所有项目已绑定 · 打开已有团队") { destination = .room(team.id) }
+                        }
+                    } else {
+                        Button("创建 Agent 团队", systemImage: "person.3") { showsCreateTeam = true }
+                    }
                 } label: {
                     if isPreparingCreateAgent {
                         ProgressView().controlSize(.small)
@@ -200,22 +224,13 @@ struct AgentGroupChatWorkspaceView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
-                        sidebarSectionTitle("我的私聊")
-                        ForEach(sidebarAgents) { agent in
-                            navigationRow(.agent(agent.id)) {
-                                HStack(spacing: 12) {
-                                    AgentAvatarView(
-                                        name: agent.draft.name,
-                                        data: agent.draft.avatarData,
-                                        size: AgentAvatarMetrics.navigation,
-                                        cornerRadius: 15
-                                    )
-                                    Text(agent.draft.name)
-                                        .font(.body.weight(.medium))
-                                        .lineLimit(1)
-                                }
-                                .frame(minHeight: AgentAvatarMetrics.navigation + 8)
-                            }
+                        directorySection("置顶", group: 0)
+                        directorySection("我的私聊", group: 1)
+                        directorySection("团队成员", group: 2)
+                        if sidebarAgents.contains(where: { directoryGroup($0) == 3 }) {
+                            DisclosureGroup("已收起", isExpanded: $showCollapsed) {
+                                directorySection("已归档团队的成员", group: 3)
+                            }.padding(.horizontal, 10)
                         }
 
                         navigationRow(.artifacts) {
@@ -308,6 +323,40 @@ struct AgentGroupChatWorkspaceView: View {
                     .lineLimit(1)
             }
             .frame(minHeight: AgentAvatarMetrics.navigation + 8)
+        }
+    }
+
+    private func directoryGroup(_ agent: LocalAgentProfile) -> Int {
+        guard let entry = viewModel.directory[agent.id] else { return 1 }
+        if entry.pinned { return 0 }
+        if entry.collapsed { return 3 }
+        return entry.hasChat || entry.teams.isEmpty ? 1 : 2
+    }
+
+    @ViewBuilder
+    private func directorySection(_ title: LocalizedStringKey, group: Int) -> some View {
+        let members = sidebarAgents.filter { directoryGroup($0) == group }
+        if !members.isEmpty {
+            sidebarSectionTitle(title)
+            ForEach(members) { agent in
+                navigationRow(.agent(agent.id)) {
+                    HStack(spacing: 12) {
+                        AgentAvatarView(name: agent.draft.name, data: agent.draft.avatarData,
+                                        size: AgentAvatarMetrics.navigation, cornerRadius: 15)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(agent.draft.name).font(.body.weight(.medium)).lineLimit(1)
+                            if let entry = viewModel.directory[agent.id] {
+                                let detail = entry.affiliation.isEmpty ? entry.templateProjects.first.map(projectName) : entry.affiliation
+                                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            }
+                        }
+                    }.frame(minHeight: AgentAvatarMetrics.navigation + 8)
+                }.contextMenu {
+                    Button(viewModel.directory[agent.id]?.pinned == true ? "取消置顶" : "置顶") {
+                        Task { await viewModel.pin(agent) }
+                    }
+                }
+            }
         }
     }
 
@@ -461,7 +510,7 @@ struct AgentGroupChatWorkspaceView: View {
         default:
             return
         }
-        destination = sidebarAgents.first.map { .agent($0.id) } ?? .empty
+        destination = sidebarAgents.first(where: { directoryGroup($0) != 3 }).map { .agent($0.id) } ?? .empty
     }
 
     private func createAgent() {

@@ -95,6 +95,9 @@ pub enum HostResult {
     TaskChange {
         receipt: crate::DeliverySnapshot,
     },
+    ProjectDeliveries {
+        page: crate::ProjectDeliveryPage,
+    },
     TaskDeliveryReviewed {
         review: crate::TaskReview,
     },

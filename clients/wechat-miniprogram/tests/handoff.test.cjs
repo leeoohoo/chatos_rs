@@ -39,6 +39,7 @@ function pageFixture(post, saved = new Map()) {
   }
   mocks.handoff = load('utils/handoff')
   mocks['conversation-service'] = load('services/conversation-service')
+  mocks['revision-actions'] = load('pages/conversation-detail/revision-actions')
   load('pages/conversation-detail/index')
   const page = Object.assign(definition, {
     deviceId: 'mac', conversationId: 'c', pendingKey: 'key',

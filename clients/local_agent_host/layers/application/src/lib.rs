@@ -603,6 +603,7 @@ impl LocalAgentRuntime {
             | HostCommand::LocateTaskMessage(_)
             | HostCommand::BatchDirectActivity(_)
             | HostCommand::GetDeliveryTarget(_)
+            | HostCommand::ListProjectDeliveries(_)
             | HostCommand::ListTaskReviews(_)
             | HostCommand::RequestTaskChange(_)
             | HostCommand::ReviewTaskDelivery(_)

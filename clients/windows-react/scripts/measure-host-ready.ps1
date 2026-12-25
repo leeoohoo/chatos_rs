@@ -57,7 +57,7 @@ function Invoke-HealthHandshake {
 
     $deadline = [DateTimeOffset]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
     $request = [ordered]@{
-        protocol_version = 53
+        protocol_version = 54
         command_id = "host-ready-$Sequence"
         command = @{ type = "health" }
     }
@@ -126,7 +126,7 @@ $report = [ordered]@{
     completedAtUtc = $null
     executablePath = $resolvedExecutable
     executableSha256 = (Get-FileHash -LiteralPath $resolvedExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
-    protocolVersion = 53
+    protocolVersion = 54
     iterations = $Iterations
     readyTimeoutMilliseconds = $ReadyTimeoutMilliseconds
     samples = @()

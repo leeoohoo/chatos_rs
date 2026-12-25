@@ -99,7 +99,7 @@ async fn seed(pool: &crate::db::Db, tenant: &str) {
 
 async fn request(child: &mut Child, id: usize, command: Value) -> (Value, usize, u128) {
     let bytes = serde_json::to_vec(&json!({
-        "protocol_version":53,"command_id":format!("read-{id:04}"),"command":command
+        "protocol_version":54,"command_id":format!("read-{id:04}"),"command":command
     }))
     .unwrap();
     let input = child.stdin.as_mut().unwrap();

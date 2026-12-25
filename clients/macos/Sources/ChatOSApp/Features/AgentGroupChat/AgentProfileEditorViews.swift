@@ -251,7 +251,10 @@ struct CreateAgentTeamSheet: View {
     @Environment(\.dismiss) private var dismiss
     let projects: [ResourceItem]
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
-    let create: (String, String, String, String?, String?) async -> Bool
+    @EnvironmentObject private var model: AppModel
+    let create: (String, String, String, String?, String?, String, Bool) async -> Bool
+    @State private var requestKey = UUID().uuidString.lowercased()
+    @State private var reuse = false
 
     @State private var useTemplate = true
     @State private var modelID = ""
@@ -280,11 +283,17 @@ struct CreateAgentTeamSheet: View {
                 Text("手动组建").tag(false)
             }.pickerStyle(.segmented)
             if useTemplate {
-                Text("新建项目经理、开发、文档、验收四位成员。经理负责分工，成员共用所选模型。默认关闭主动巡检，不授予额外插件或人员管理权限。")
+                if viewModel.directory.values.contains(where: { $0.templateProjects.contains(selectedProjectID) }) {
+                    Toggle("复用该项目上次归档的四位成员", isOn: $reuse)
+                        .onChange(of: selectedProjectID) { _, _ in reuse = false }
+                }
+                Text(reuse ? "保留原成员的身份和记忆。若模型、权限或角色指令已变，请新建独立成员。" :
+                     "新建项目经理、开发、文档、验收四位成员。默认关闭主动巡检，不授予额外插件或人员管理权限。")
                     .font(.callout)
                 if viewModel.availableModels.isEmpty {
                     HStack {
                         Text("请先在设置中配置可用模型，或选择手动组建。")
+                        Button("模型设置") { model.openGlobalSearchSettings(tab: .models) }
                         Button("刷新模型") { Task { _ = await viewModel.refreshModelCatalog(reportErrors: true) } }
                     }
                 } else {
@@ -294,7 +303,7 @@ struct CreateAgentTeamSheet: View {
                 Picker("项目经理", selection: $managerID) {
                     Text("暂不指定").tag("")
                     ForEach(viewModel.agents.filter { $0.status == .active }) { agent in
-                        Text(agent.draft.name).tag(agent.id)
+                        Text(viewModel.agentLabel(agent)).tag(agent.id)
                     }
                 }
             }
@@ -314,7 +323,7 @@ struct CreateAgentTeamSheet: View {
                     Task {
                         if await create(selectedProjectID, resolvedName, goal,
                                         useTemplate || managerID.isEmpty ? nil : managerID,
-                                        useTemplate ? modelID : nil) {
+                                        useTemplate ? modelID : nil, requestKey, useTemplate && reuse) {
                             dismiss()
                         }
                     }

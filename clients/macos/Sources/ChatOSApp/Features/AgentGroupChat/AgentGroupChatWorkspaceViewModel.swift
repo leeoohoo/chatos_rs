@@ -45,6 +45,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
 
     @Published private(set) var rooms: [ProjectAgentRoom] = []
     @Published private(set) var directConversations: [ProjectAgentRoom] = []
+    @Published private(set) var directory: [String: AgentDirectoryEntry] = [:]
     @Published private(set) var agents: [LocalAgentProfile] = []
     @Published private(set) var availableModels: [LocalAgentBuilderModelOption] = []
     @Published private(set) var modelCatalogStatus: AgentModelCatalogStatus = .notLoaded
@@ -162,6 +163,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             let agents = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
             self.rooms = rooms
             self.directConversations = directConversations
+            self.directory = try await store.agentDirectory(owner: ownerUserID)
             self.agents = agents
             hasLoadedInitialSnapshot = true
             if let selectedAgentID,
@@ -555,8 +557,22 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         }
     }
 
+    func pin(_ agent: LocalAgentProfile) async {
+        do {
+            let store = try await resolveStore()
+            try await store.pinAgent(owner: ownerUserID, id: agent.id, pinned: directory[agent.id]?.pinned != true)
+            directory = try await store.agentDirectory(owner: ownerUserID)
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func agentLabel(_ agent: LocalAgentProfile) -> String {
+        guard let name = directory[agent.id]?.affiliation, !name.isEmpty else { return agent.draft.name }
+        return agent.draft.name + " · " + name
+    }
+
     func createRoom(
-        projectID: String, name: String, goal: String, projectManagerAgentID: String? = nil, deliveryModelID: String? = nil
+        projectID: String, name: String, goal: String, projectManagerAgentID: String? = nil, deliveryModelID: String? = nil,
+        requestKey: String = UUID().uuidString.lowercased(), reuseArchived: Bool = false
     ) async -> Bool {
         guard !isCreating else { return false }
         isCreating = true
@@ -574,7 +590,8 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                     throw LocalAgentBuilderError.modelUnavailable
                 }
                 room = try await store.createDeliveryTeam(
-                    ownerUserID: ownerUserID, projectID: projectID, draft: draft, modelConfigID: deliveryModelID
+                    ownerUserID: ownerUserID, projectID: projectID, draft: draft, modelConfigID: deliveryModelID,
+                    requestKey: requestKey, reuseArchived: reuseArchived
                 )
                 await service.publishChange(.init(ownerUserID: ownerUserID, roomID: room.id, kind: .roomUpdated))
                 await load()
@@ -605,6 +622,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                 nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
             rooms = try await store.listRooms(ownerUserID: ownerUserID)
+            directory = try await store.agentDirectory(owner: ownerUserID)
             if selectedRoomID == room.id { selectedRoomID = nil }
             errorMessage = nil
             await service.publishChange(.init(

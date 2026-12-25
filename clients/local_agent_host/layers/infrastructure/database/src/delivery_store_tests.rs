@@ -351,3 +351,47 @@ async fn delivery_revision_is_bound_to_the_original_and_replayed_across_commands
         "applied"
     );
 }
+
+#[tokio::test]
+async fn delivery_project_index_covers_ten_thousand_ties_and_rejects_changed_cursor() {
+    use chatos_local_agent_protocol::ListProjectDeliveriesCommand;
+    let db = setup().await;
+    sqlx::raw_sql(
+        "INSERT INTO local_tasks(task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,
+            capability_policy_revision,input_json,max_iterations,status,version,created_at_unix_ms,updated_at_unix_ms)
+         SELECT 'bulk-'||n, 'graph','Export','task_execution','model','v','policy',
+            json_build_object('project_id',CASE WHEN n=10000 THEN 'other' ELSE 'p' END,
+                              'source_conversation_id','conversation-1')::text,
+            5,'succeeded',1,100,100 FROM generate_series(1,10000) n")
+        .execute(&db.pool).await.unwrap();
+    let mut q = ListProjectDeliveriesCommand {
+        owner_user_id: "user-1".into(),
+        project_id: "p".into(),
+        snapshot: None,
+        after_task_id: None,
+    };
+    let mut ids = std::collections::HashSet::new();
+    let started = std::time::Instant::now();
+    let mut pages = 0;
+    loop {
+        let page = db.list_project_deliveries(&q).await.unwrap();
+        pages += 1;
+        for task in page.items {
+            assert_eq!(task.input["delivery_message"], "message-original");
+            assert_ne!(task.task_id, "bulk-10000");
+            assert!(ids.insert(task.task_id));
+        }
+        let Some(next) = page.next_after_task_id else {
+            break;
+        };
+        q.after_task_id = Some(next);
+        q.snapshot = Some(page.snapshot);
+    }
+    eprintln!("10000 deliveries in {pages} pages: {:?}", started.elapsed());
+    assert_eq!(ids.len(), 10000);
+    finish(&db).await;
+    assert!(matches!(
+        db.list_project_deliveries(&q).await,
+        Err(ClientStorageError::Conflict(_))
+    ));
+}

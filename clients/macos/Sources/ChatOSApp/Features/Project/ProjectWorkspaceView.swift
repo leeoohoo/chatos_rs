@@ -34,7 +34,7 @@ struct ProjectWorkspaceView: View {
         .sheet(isPresented: $showDeliveries) {
             if let owner = model.localProjectOwnerUserID {
                 VStack(alignment: .trailing) {
-                    ProjectDeliveryCenter(owner: owner, projectID: projectID, openTodo: nil, draftRequest: nil)
+                    ProjectDeliveryCenter(owner: owner, projectID: projectID, closeProjectSheet: { showDeliveries = false })
                         .id(owner + "/" + projectID)
                     Button("关闭") { showDeliveries = false }.keyboardShortcut(.cancelAction).padding()
                 }.frame(minWidth: 760, idealWidth: 880, minHeight: 480, idealHeight: 640)
