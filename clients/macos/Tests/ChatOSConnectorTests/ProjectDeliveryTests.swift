@@ -243,6 +243,39 @@ extension ProjectDeliveryTests {
         XCTAssertNil(NativeLocalAgentMessageTaskGraphService.delivery(task, owner: "other", project: "p"))
     }
 
+    func testRecordingPendingTodoHoldsBothSchedulersAndPreservesContractOnDispatch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: root.appendingPathComponent("chat.pgstore"))
+        let room = try await store.createDeliveryTeam(ownerUserID: "a", projectID: "p", draft: .init(name: "team"),
+                                                      modelConfigID: "m")
+        let manager = try XCTUnwrap(room.projectManagerAgentID)
+        let recipients = try await store.deliveryRecipients(owner: "a", project: "p")
+        let agent = try XCTUnwrap(recipients.first?.id)
+        let todo = try await store.createAgentTodo(ownerUserID: "a", agentID: agent, requestKey: "first",
+            draft: .init(title: "Export", detail: "CSV", teamRoomID: room.id, creatorAgentID: manager), nowUnixMs: 10)
+        let list = try await store.projectTeamDeliveries(owner: "a", project: "p")
+        let item = try XCTUnwrap(list.first)
+        let held = try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: item, approve: false,
+                                                 note: "Only names", operationID: "change")
+        let replay = try await store.reviewDelivery(ownerUserID: "a", projectID: "p", item: item, approve: false,
+                                                   note: "Only names", operationID: "change")
+        XCTAssertEqual(held, replay)
+        XCTAssertTrue(held.canDispatch)
+        let batch = try await store.enqueuePendingAgentTodos(ownerUserID: "a", nowUnixMs: 20)
+        let individual = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: agent, nowUnixMs: 21)
+        XCTAssertTrue(batch.isEmpty)
+        XCTAssertNil(individual)
+        let id = try await store.dispatchTeamRevision(owner: "a", project: "p", item: held)
+        XCTAssertEqual(id, todo.id)
+        let latest = try await store.agentTodo(ownerUserID: "a", agentID: agent, todoID: id)
+        XCTAssertEqual(latest?.status, .pending)
+        XCTAssertTrue(latest?.executionContract.scope.contains("Only names") == true)
+        let started = try await store.startNextReadyAgentTodo(ownerUserID: "a", agentID: agent,
+                                                             nowUnixMs: try XCTUnwrap(latest?.updatedAtUnixMs) + 1)
+        XCTAssertEqual(started?.todoID, id)
+    }
+
     func testTeamDeliveryPaginationWithTiesAndSingleItemReview() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("c.db")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

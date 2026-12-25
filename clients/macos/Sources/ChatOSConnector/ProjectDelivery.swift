@@ -107,7 +107,10 @@ public struct ProjectDelivery: Identifiable, Equatable, Sendable {
 
     public var canDispatch: Bool {
         guard Self.changesEnabled else { return false }
-        if todoID != nil { return stage == .review && execution == .ready && successorID == nil }
+        if todoID != nil {
+            return stage == .review && successorID == nil &&
+                (execution == .ready || (execution == .blocked && changeState == "recorded"))
+        }
         return changeState == "recorded" && origin == .conversation && sourceMessageID != nil
     }
 }

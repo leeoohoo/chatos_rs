@@ -12,7 +12,7 @@ CREATE INDEX IF NOT EXISTS local_direct_activity_lookup ON local_agent_direct_ta
 CREATE TABLE IF NOT EXISTS local_delivery_operations (
     owner_user_id TEXT NOT NULL, operation_id TEXT NOT NULL,
     project_id TEXT NOT NULL, item_id TEXT NOT NULL, sequence BIGINT NOT NULL,
-    fingerprint TEXT NOT NULL, successor_id TEXT,
+    fingerprint TEXT NOT NULL, successor_id TEXT, held_version TEXT,
     PRIMARY KEY(owner_user_id, operation_id),
     UNIQUE(owner_user_id, project_id, item_id, sequence)
 );

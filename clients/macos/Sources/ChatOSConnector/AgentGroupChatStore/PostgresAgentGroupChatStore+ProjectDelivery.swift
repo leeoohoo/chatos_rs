@@ -78,14 +78,18 @@ extension PostgresAgentGroupChatStore {
         }
         try loadDeliveryParents(owner: owner, project: project, items: &items)
         let links = try query("""
-            SELECT item_id,successor_id FROM local_delivery_operations WHERE owner_user_id=? AND project_id=?
-              AND successor_id IS NOT NULL AND item_id IN (SELECT value FROM json_array_elements_text(?::json))
-            ORDER BY sequence
+            SELECT item_id,successor_id,held_version FROM local_delivery_operations WHERE owner_user_id=? AND project_id=?
+              AND (successor_id IS NOT NULL OR held_version IS NOT NULL)
+              AND item_id IN (SELECT value FROM json_array_elements_text(?::json)) ORDER BY sequence
             """, [.text(owner),.text(project),.text(try encodeStrings(items.map(\.id)))]) {
-                (Self.string($0,0),Self.string($0,1))
+                (Self.string($0,0),(Self.optionalString($0,1),Self.optionalString($0,2)))
             }
         let linked = Dictionary(links, uniquingKeysWith: { _, last in last })
-        for index in items.indices { items[index].successorID = linked[items[index].id] }
+        for index in items.indices {
+            guard let (successor, held) = linked[items[index].id] else { continue }
+            items[index].successorID = successor
+            if items[index].todoID != nil, held == items[index].version { items[index].changeState = "recorded" }
+        }
         return items.sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
     }
 
@@ -213,6 +217,25 @@ extension PostgresAgentGroupChatStore {
                   actual.execution != .cancelled, !approve || actual.canApprove
             else { throw AgentGroupChatError.conflict }
             let now = Self.now()
+            var heldVersion: String?
+            if !approve, let agent = actual.agentID, let id = actual.todoID,
+               let todo = try readTodo(ownerUserID: owner, agentID: agent, todoID: id),
+               todo.status == .pending || (todo.status == .blocked && actual.changeState == "recorded") {
+                // No executor owns this Todo. Keep its dependencies and grants,
+                // retire the old contract and block both scheduling paths.
+                let revision = "用户要求 v\(actual.requirementVersion + 1)\n" + text
+                let detail = [todo.detail, revision].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                let contract = todo.executionContract
+                let scope = [contract.scope, revision].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                _ = try updateAgentTodo(ownerUserID: owner, agentID: agent, todoID: id,
+                    update: .init(detail: detail, status: .blocked, blockedReason: "要求已变更，等待确认派发",
+                                  executionContract: .init(objective: contract.objective, scope: scope,
+                                    expectedOutputs: contract.expectedOutputs, constraints: contract.constraints)),
+                    nowUnixMs: now)
+                actual = try teamDelivery(owner: owner, project: project, item: item)
+                actual.changeState = "recorded"
+                heldVersion = actual.version
+            }
             try execute(
                 """
                 INSERT INTO local_project_delivery_reviews
@@ -223,10 +246,10 @@ extension PostgresAgentGroupChatStore {
                  .text(item.basis), .integer(approve ? 1 : 0), .text(text), .integer(now)]
             )
             try execute("""
-                INSERT INTO local_delivery_operations(owner_user_id,operation_id,project_id,item_id,sequence,fingerprint)
-                VALUES (?,?,?,?,?,?)
+                INSERT INTO local_delivery_operations(owner_user_id,operation_id,project_id,item_id,sequence,fingerprint,held_version)
+                VALUES (?,?,?,?,?,?,?)
                 """, [.text(owner),.text(operationID),.text(project),.text(item.id),
-                      .integer(Int64(item.reviews.count + 1)),.text(signature)])
+                      .integer(Int64(item.reviews.count + 1)),.text(signature),.optionalText(heldVersion)])
             actual.reviews.append(.init(sequence: item.reviews.count + 1, approved: approve,
                                         note: text, timestamp: now, basis: item.basis))
             return actual

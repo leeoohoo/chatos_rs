@@ -139,6 +139,13 @@ extension PostgresAgentGroupChatStore {
             else { throw AgentGroupChatError.conflict }
             if let id = current.successorID { return id }
             guard current.canDispatch else { throw AgentGroupChatError.conflict }
+            if current.changeState == "recorded", current.execution == .blocked {
+                let now = Self.now()
+                _ = try updateAgentTodo(ownerUserID: owner, agentID: agent, todoID: todoID,
+                                        update: .init(status: .pending), nowUnixMs: now)
+                _ = try enqueueAgentTodoReady(ownerUserID: owner, agentID: agent, todoID: todoID, nowUnixMs: now)
+                return todoID
+            }
             let notes = current.reviews.filter { !$0.approved }.map(\.note) + current.changedAssets
             let detail = ([current.objective, current.result] + notes).filter { !$0.isEmpty }.joined(separator: "\n")
             let now = Self.now()
