@@ -138,9 +138,10 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
         model.startGlobalUtilitiesIfNeeded()
 
         if let smokeExitDelay = Self.buildSmokeTestExitDelay {
-            DispatchQueue.main.asyncAfter(deadline: .now() + smokeExitDelay) {
-                NSApp.terminate(nil)
-            }
+            // AppKit waits in a nested run loop for .terminateLater. Calling
+            // terminate inside a main-queue block prevents the main-actor cleanup
+            // task from running. Deliver it as a run-loop event, like a menu quit.
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: smokeExitDelay)
         }
 
         // A document-open Apple event may arrive before didFinishLaunching.
