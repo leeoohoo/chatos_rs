@@ -32,10 +32,38 @@ fn conversation_context_keeps_existing_wire_format_by_default() {
     context.header_only = true;
     let header = serde_json::to_value(HostCommand::GetConversationContext(context)).unwrap();
     assert_eq!(header["header_only"], true);
-    // This was the DTO used by earlier v54 Hosts for both read commands.
+    // This was the DTO used by earlier v53 Hosts for both read commands.
     let old_reader: GetConversationCommand = serde_json::from_value(header).unwrap();
     assert_eq!(old_reader.conversation_id, "c");
     assert_eq!(old_reader.owner_user_id, "user-1");
+}
+
+#[test]
+fn shared_delivery_change_contract() {
+    let mut request: HostRequestEnvelope =
+        serde_json::from_slice(&shared_fixture("request-task-change.json")).unwrap();
+    request.validate().unwrap();
+    let HostCommand::RequestTaskChange(change) = &request.command else {
+        panic!()
+    };
+    assert_eq!(change.target.source_message_id, "message-A");
+    let success: HostResponseEnvelope =
+        serde_json::from_slice(&shared_fixture("task-change-success.json")).unwrap();
+    let Some(HostResult::TaskChange { receipt }) = success.result else {
+        panic!()
+    };
+    assert_eq!(receipt.task_id, change.target.task_id);
+    assert_eq!(receipt.operation_id, change.target.operation_id);
+    assert_eq!(
+        receipt.requirement_version,
+        change.expected_requirement_version + 1
+    );
+    let failure: HostResponseEnvelope =
+        serde_json::from_slice(&shared_fixture("task-change-conflict.json")).unwrap();
+    assert!(!failure.ok);
+    assert!(!failure.error.unwrap().retryable);
+    request.protocol_version -= 1;
+    assert!(request.validate().is_err());
 }
 
 #[test]

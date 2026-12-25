@@ -37,7 +37,7 @@ export const revisionActions = bindPage({
     const task = this.data.taskPanelTasks.find(item => item.id === event.currentTarget.dataset.taskId)
     if (!task?.can_request_revision) return
     this.revisionTarget = task.revision
-    this.setData({ reviewTaskId: task.id, reviewTaskTitle: task.title, taskPanelVisible: false, handoffStatus: '',
+    this.setData({ hasChangeReceipt: !!wx.getStorageSync(this.changeKey(task.id)), reviewTaskId: task.id, reviewTaskTitle: task.title, taskPanelVisible: false, handoffStatus: '',
       reviewVersion: task.revision?.expected_requirement_version || '', canDispatch: task.revision?.can_dispatch === true,
       actionError: task.revision ? '' : '请升级电脑端与转发服务后再提交。', dispatchRevision: false })
   },
@@ -47,8 +47,9 @@ export const revisionActions = bindPage({
       this.setData({ dispatchRevision: !this.data.dispatchRevision })
   },
 
-  changeKey() {
-    return this.pendingKey + '.changes.v2'
+  changeKey(task = '') {
+    const key = this.pendingKey + '.changes.v2'
+    return task ? key + '.' + deviceIdentityStore.bodyDigest(task) : key
   },
 
   changeScopeMatches() {
@@ -62,23 +63,29 @@ export const revisionActions = bindPage({
       superseded: '已被后续要求取代', cancelled: '已取消' }
     if (receipt.operation_id !== pending.operation || receipt.target_id !== pending.target ||
         !stages[receipt.state] || !this.changeScopeMatches() ||
-        wx.getStorageSync<PendingChange>(this.changeKey())?.operation !== pending.operation) throw Error('回执不匹配')
-    const same = this.data.reviewTaskId === pending.target && pending.digest === this.intentDigest(this.data.input.trim())
+        (this.data.reviewTaskId && this.data.reviewTaskId !== pending.target) ||
+        wx.getStorageSync<PendingChange>(this.changeKey(this.data.reviewTaskId))?.operation !== pending.operation) throw Error('回执不匹配')
+    const revision = this.revisionTarget
+    const same = revision && this.data.reviewTaskId === pending.target && revision.source_message_id === pending.source &&
+      pending.mode === (this.data.dispatchRevision && revision.can_dispatch ? 'dispatch' : 'record') &&
+      pending.versions[0] === revision.expected_task_version && pending.versions[1] === revision.expected_requirement_version &&
+      pending.versions[2] === revision.expected_review_id && pending.digest === this.intentDigest(this.data.input.trim())
     this.setData({ hasChangeReceipt: true, handoffStatus: '要求第 ' + receipt.requirement_version + ' 版 · ' + stages[receipt.state],
       ...(same ? { input: '', canSend: false, reviewTaskId: '', reviewTaskTitle: '', actionError: '' } : {}) })
   },
 
   async checkChangeReceipt() {
     if (this.data.submitting || !this.changeScopeMatches()) return
-    const pending = wx.getStorageSync<PendingChange>(this.changeKey())
+    const key = this.changeKey(this.data.reviewTaskId)
+    const pending = wx.getStorageSync<PendingChange>(key)
     if (!pending) return
     this.setData({ hasChangeReceipt: true })
     try {
       const result = await conversationService.changeReceipt(this.deviceId, this.conversationId, pending.target,
         pending.operation, pending.source)
-      if (!this.data.submitting) this.acceptChange(pending, result)
+      if (!this.data.submitting && key === this.changeKey(this.data.reviewTaskId)) this.acceptChange(pending, result)
     } catch {
-      if (this.changeScopeMatches() && !this.data.submitting)
+      if (this.changeScopeMatches() && !this.data.submitting && key === this.changeKey(this.data.reviewTaskId))
         this.setData({ handoffStatus: '变更尚未确认。请重新核对原任务，未自动重发。' })
     }
   },
@@ -100,11 +107,13 @@ export const revisionActions = bindPage({
     const digest = this.intentDigest(input)
     this.setData({ submitting: true, actionError: '' })
     try {
-      const old = wx.getStorageSync<PendingChange>(this.changeKey())
+      const old = wx.getStorageSync<PendingChange>(this.changeKey(target))
       const same = old && old.digest === digest && old.target === target && old.source === source &&
         old.mode === mode && JSON.stringify(old.versions) === JSON.stringify(versions)
       const operation = same ? old.operation : createAgentClientMessageId()
       const pending = { target, operation, source, versions, digest, mode }
+      // Preserve each task's retry identity when another card is opened.
+      wx.setStorageSync(this.changeKey(target), pending)
       wx.setStorageSync(this.changeKey(), pending)
       this.setData({ hasChangeReceipt: true })
       const receipt = await conversationService.changeTask(this.deviceId, this.conversationId, target, {
@@ -125,7 +134,9 @@ export const revisionActions = bindPage({
   },
 
   clearRevision() {
-    if (!this.data.submitting) this.setData({ reviewTaskId: '', reviewTaskTitle: '' })
+    if (this.data.submitting) return
+    this.revisionTarget = undefined
+    this.setData({ reviewTaskId: '', reviewTaskTitle: '', handoffStatus: '', hasChangeReceipt: !!wx.getStorageSync(this.changeKey()) })
   },
 
   intentDigest(input: string) {

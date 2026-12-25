@@ -568,7 +568,7 @@ mod tests {
     #[test]
     fn inspector_graph_is_scoped_before_selecting_a_node() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../contracts/local-agent/v53/fixtures/message-task-graph-success.json"
+            "../../../../contracts/local-agent/v54/fixtures/message-task-graph-success.json"
         ))
         .unwrap();
         let mut graph: LocalMessageTaskGraph =

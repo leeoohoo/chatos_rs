@@ -356,7 +356,25 @@ pub(super) struct TaskChange {
     content: String,
 }
 
+impl TaskChange {
+    fn validate(&self) -> Result<(), ApiError> {
+        let valid = |s: &str, min: i64| {
+            s.parse::<i64>()
+                .is_ok_and(|n| n >= min && n.to_string() == s)
+        };
+        if !matches!(self.mode.as_str(), "record" | "dispatch")
+            || !valid(&self.expected_task_version, 1)
+            || !valid(&self.expected_requirement_version, 1)
+            || !valid(&self.expected_review_id, 0)
+        {
+            return Err(ApiError::bad_request("invalid change mode or version"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ReceiptQuery {
     source_message_id: String,
 }
@@ -367,20 +385,9 @@ pub(super) async fn change_task(
     Path((device, chat, task)): Path<(String, String, String)>,
     Json(body): Json<TaskChange>,
 ) -> Result<Response, ApiError> {
-    if !matches!(body.mode.as_str(), "record" | "dispatch")
-        || [
-            &body.expected_task_version,
-            &body.expected_requirement_version,
-            &body.expected_review_id,
-        ]
-        .iter()
-        .any(|s| {
-            s.parse::<i64>()
-                .map_or(true, |n| n < 0 || n.to_string() != **s)
-        })
-    {
-        return Err(ApiError::bad_request("invalid change mode or version"));
-    }
+    body.validate()?;
+    let task = required_path_value(task, "task_id")?;
+    let chat = required_path_value(chat, "conversation_id")?;
     let path = format!("/companion/conversations/{chat}/tasks/{task}/changes");
     companion_relay(
         &state,
@@ -407,6 +414,8 @@ pub(super) async fn change_receipt(
     Path((device, chat, task, operation)): Path<(String, String, String, Uuid)>,
     Query(query): Query<ReceiptQuery>,
 ) -> Result<Response, ApiError> {
+    let task = required_path_value(task, "task_id")?;
+    let chat = required_path_value(chat, "conversation_id")?;
     let path = format!("/companion/conversations/{chat}/tasks/{task}/changes/{operation}");
     companion_relay(
         &state,
@@ -701,4 +710,37 @@ async fn companion_relay(
     )
     .await?;
     Ok(relay_response_to_http(response))
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    #[test]
+    fn change_versions_are_exact_and_the_target_cannot_be_overridden() {
+        let request = json!({
+            "source_message_id":"msg", "operation_id":Uuid::new_v4(), "content":"Preview only",
+            "mode":"record", "expected_task_version":i64::MAX.to_string(),
+            "expected_requirement_version":"2", "expected_review_id":"0"
+        });
+        let valid = |body: Value| {
+            serde_json::from_value::<TaskChange>(body).is_ok_and(|change| change.validate().is_ok())
+        };
+        assert!(valid(request.clone()));
+        for (key, value) in [
+            ("task_id", json!("different")),
+            ("turn_id", json!("current")),
+            ("owner_user_id", json!("other")),
+            ("mode", json!("cancel")),
+            ("expected_task_version", json!(9007199254740992_i64)),
+            ("expected_task_version", json!("0")),
+            ("expected_review_id", json!("01")),
+            ("expected_requirement_version", json!("-1")),
+            ("expected_task_version", json!("9223372036854775808")),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = value;
+            assert!(!valid(bad), "{key}");
+        }
+    }
 }

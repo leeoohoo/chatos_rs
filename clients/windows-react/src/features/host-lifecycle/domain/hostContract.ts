@@ -57,3 +57,53 @@ export const healthResponseSchema = z.discriminatedUnion("ok", [
 
 export type HealthRequest = z.infer<typeof healthRequestSchema>;
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+// A raw JSON number outside this range has already lost precision in JS.
+// Only accept safe Host versions at this boundary.
+const positiveVersion = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const changeEnvelope = {
+  protocol_version: z.literal(LOCAL_AGENT_PROTOCOL_VERSION),
+  command_id: z.string().min(1),
+};
+export const projectChangeRequestSchema = z.object({
+  ...changeEnvelope,
+  command: z.object({
+    type: z.literal("request_task_change"),
+    owner_user_id: z.string().min(1),
+    task_id: z.string().min(1),
+    source_message_id: z.string().min(1),
+    conversation_id: z.string().min(1),
+    operation_id: z.string().min(1),
+    expected_task_version: positiveVersion,
+    expected_requirement_version: positiveVersion,
+    expected_review_id: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    mode: z.enum(["record", "dispatch", "apply"]),
+    content: z.string().trim().min(1).max(4000),
+    room_id: z.null().optional(),
+    pause_generation: z.null().optional(),
+  }),
+});
+
+export const taskChangeResponseSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ...changeEnvelope,
+    ok: z.literal(true),
+    result: z.object({
+      type: z.literal("task_change"),
+      receipt: z.object({
+        task_id: z.string().min(1),
+        project_id: z.string().nullable(),
+        request_id: z.string().min(1),
+        operation_id: z.string().min(1),
+        task_version: positiveVersion,
+        requirement_version: positiveVersion,
+        review_id: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+        pause_generation: positiveVersion.nullable(),
+        state: z.enum(["recorded", "queued", "applied", "cancelled", "superseded"]),
+        can_dispatch: z.boolean(),
+      }),
+    }),
+    error: z.undefined().optional(),
+  }),
+  z.object({ ...changeEnvelope, ok: z.literal(false), error: hostErrorSchema, result: z.undefined().optional() }),
+]);

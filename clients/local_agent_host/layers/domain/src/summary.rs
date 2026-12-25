@@ -14,9 +14,11 @@ pub fn task_display_status(
     run_status: Option<&str>,
     terminal_outcome: Option<&Value>,
 ) -> &'static str {
-    let failure = || terminal_outcome
-        .and_then(|v| v.get("task_acceptance"))
-        .and_then(super::task_presentation::reported_failure);
+    let failure = || {
+        terminal_outcome
+            .and_then(|v| v.get("task_acceptance"))
+            .and_then(super::task_presentation::reported_failure)
+    };
     match task_status {
         "succeeded" => failure().unwrap_or("completed"),
         "blocked" => "blocked",

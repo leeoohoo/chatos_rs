@@ -1,0 +1,17 @@
+{
+  "protocol_version": 54,
+  "command_id": "contract-change-1",
+  "command": {
+    "type": "request_task_change",
+    "owner_user_id": "user-1",
+    "task_id": "task-A",
+    "source_message_id": "message-A",
+    "conversation_id": "conversation-1",
+    "operation_id": "117317f0-56ed-4e12-95fc-a86e50653efd",
+    "expected_task_version": 9,
+    "expected_requirement_version": 2,
+    "expected_review_id": 18,
+    "mode": "record",
+    "content": "Export only names."
+  }
+}

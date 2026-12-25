@@ -243,3 +243,28 @@ test('a conflict keeps the draft and requires an explicit refresh of the target'
   assert.equal(page.data.input,'去掉电话')
   assert.equal(page.data.reviewTaskId,'csv')
 })
+
+test('switching cards preserves each operation and an older receipt cannot clear a new draft', async () => {
+  const calls = []
+  const { page } = pageFixture(async req => {
+    if (req.method === 'POST') { calls.push(req.data.operation_id); throw Error('offline') }
+    assert.match(req.path, /tasks\/csv\/changes\/uuid-1\?/)
+    return {target_id:'csv',operation_id:'uuid-1',state:'queued',requirement_version:'3'}
+  })
+  selectChange(page)
+  await page.submitMessage()
+  page.data.taskPanelTasks[0].id = 'other'
+  page.requestRevision({ currentTarget: { dataset: {taskId: 'other'} } })
+  await page.submitMessage()
+  selectChange(page)
+  await page.submitMessage()
+  assert.deepEqual(calls, ['uuid-1', 'uuid-2', 'uuid-1'])
+  page.toggleRevisionMode()
+  await page.checkChangeReceipt()
+  assert.match(page.data.handoffStatus, /排队/)
+  assert.equal(page.data.input, '去掉电话')
+  page.toggleRevisionMode()
+  page.revisionTarget.expected_requirement_version = '3'
+  await page.checkChangeReceipt()
+  assert.equal(page.data.input, '去掉电话')
+})

@@ -247,6 +247,30 @@ async fn delivery_revision_is_bound_to_the_original_and_replayed_across_commands
     use chatos_local_agent_protocol::{ChangeMode, DeliveryTarget, RequestTaskChangeCommand};
     let db = setup().await;
     finish(&db).await;
+    // Keep a different turn live in the same conversation while A is revised.
+    let first = db.get_run("run-original").await.unwrap().unwrap();
+    db.cancel_run(
+        &idempotency("finish-A"),
+        "run-original",
+        Some(first.version),
+        "fixture",
+        "close-A",
+        3100,
+    )
+    .await
+    .unwrap();
+    let version = db
+        .get_conversation("user-1", "conversation-1")
+        .await
+        .unwrap()
+        .unwrap()
+        .conversation
+        .version;
+    start(&db, &turn("conversation-1", version, "B"), 3200)
+        .await
+        .unwrap();
+    let active = claim(&db, "active-B", 3300).await.unwrap();
+    assert_eq!(active.run.run_id, "run-B");
     let mut target = DeliveryTarget {
         owner_user_id: "user-1".into(),
         conversation_id: Some("conversation-1".into()),
@@ -323,6 +347,10 @@ async fn delivery_revision_is_bound_to_the_original_and_replayed_across_commands
         .await
         .unwrap();
     assert_eq!(queued.state, "queued");
+    assert_eq!(
+        db.get_delivery_target(&target).await.unwrap().state,
+        "queued"
+    );
     let after = db
         .get_conversation_snapshot(
             &chatos_local_agent_protocol::GetConversationSnapshotCommand {
@@ -336,11 +364,16 @@ async fn delivery_revision_is_bound_to_the_original_and_replayed_across_commands
         .unwrap()
         .unwrap();
     assert_eq!(before, after);
+    assert_eq!(db.get_run("run-B").await.unwrap().unwrap(), active.run);
     let run = db
         .start_next_task_run("user-1", "revised", "revision-event", 5000)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        db.get_delivery_target(&target).await.unwrap().state,
+        "applied"
+    );
     assert_eq!(run.input["requirement_version"], 2);
     assert!(run.input["delivery_revisions"][0]
         .as_str()
@@ -370,6 +403,19 @@ async fn delivery_project_index_covers_ten_thousand_ties_and_rejects_changed_cur
         snapshot: None,
         after_task_id: None,
     };
+    let mut samples = Vec::new();
+    for _ in 0..21 {
+        let timer = std::time::Instant::now();
+        let first = db.list_project_deliveries(&q).await.unwrap();
+        samples.push(timer.elapsed());
+        assert_eq!(first.items.len(), 256);
+    }
+    let cold = samples.remove(0);
+    samples.sort();
+    eprintln!(
+        "Host storage page (256 of 10000): initial {cold:?}, warm p50 {:?}, p95 {:?}",
+        samples[9], samples[18]
+    );
     let mut ids = std::collections::HashSet::new();
     let started = std::time::Instant::now();
     let mut pages = 0;
@@ -389,9 +435,125 @@ async fn delivery_project_index_covers_ten_thousand_ties_and_rejects_changed_cur
     }
     eprintln!("10000 deliveries in {pages} pages: {:?}", started.elapsed());
     assert_eq!(ids.len(), 10000);
+    sqlx::raw_sql("INSERT INTO local_task_graphs VALUES ('foreign','user-2','other','foreign',100);
+        INSERT INTO local_tasks(task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,
+            capability_policy_revision,input_json,max_iterations,status,version,created_at_unix_ms,updated_at_unix_ms)
+        SELECT 'foreign-task','foreign',title,profile_key,model_config_ref,model_config_revision,
+            capability_policy_revision,input_json,max_iterations,status,version,created_at_unix_ms,updated_at_unix_ms
+            FROM local_tasks WHERE task_id='t'")
+        .execute(&db.pool).await.unwrap();
+    let unchanged = db.list_project_deliveries(&q).await.unwrap();
+    assert_eq!(Some(unchanged.snapshot), q.snapshot);
+    assert!(unchanged
+        .items
+        .iter()
+        .all(|task| task.task_id != "foreign-task"));
     finish(&db).await;
     assert!(matches!(
         db.list_project_deliveries(&q).await,
         Err(ClientStorageError::Conflict(_))
     ));
+}
+
+#[tokio::test]
+async fn delivery_v1_migration_rolls_back_and_reopens_without_releasing_work() {
+    let seed = PostgresClientStorage::connect_isolated().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("upgrade.pgstore");
+    let schema = chatos_desktop_postgres::schema_name(&path).unwrap();
+    let mut tx = seed.pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA {schema}; SET LOCAL search_path={schema}"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(concat!(include_str!("schema.sql"),include_str!("indexes_and_triggers.sql"),r#"
+        CREATE TABLE local_agent_direct_room_pauses(
+            owner_user_id TEXT NOT NULL, room_id TEXT NOT NULL, PRIMARY KEY(owner_user_id,room_id));
+        INSERT INTO local_agent_direct_room_pauses VALUES ('user-1','room');
+        INSERT INTO local_task_graphs VALUES ('graph','user-1','agent_direct_message','message',100);
+        INSERT INTO local_tasks(task_id,graph_id,title,profile_key,model_config_ref,model_config_revision,
+            capability_policy_revision,input_json,max_iterations,status,version,created_at_unix_ms,updated_at_unix_ms)
+        VALUES ('t','graph','Report','task_execution','model','v','policy',
+            '{"project_id":"p","agent_direct_room_id":"room"}',5,'ready',1,100,100);
+        INSERT INTO local_task_reviews(owner_user_id,project_id,task_id,task_version,approved,note,created_at_unix_ms)
+            VALUES('user-1','p','t',1,false,'old note',101);
+    "#)).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut failed = seed.pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL search_path={schema}"
+    )))
+    .execute(&mut *failed)
+    .await
+    .unwrap();
+    // Fail after all delivery DDL but before the admission view can be installed.
+    sqlx::raw_sql(include_str!("delivery_v2.sql"))
+        .execute(&mut *failed)
+        .await
+        .unwrap();
+    assert!(sqlx::query("SELECT 1/0")
+        .execute(&mut *failed)
+        .await
+        .is_err());
+    failed.rollback().await.unwrap();
+    for _ in 0..2 {
+        let db = PostgresClientStorage::connect_local(&path).await.unwrap();
+        let row:(i64,i64,bool)=sqlx::query_as(
+            "SELECT (SELECT max(version) FROM client_schema),generation,
+                EXISTS(SELECT FROM local_agent_held_tasks WHERE task_id='t')
+                FROM local_agent_direct_room_pauses WHERE owner_user_id='user-1' AND room_id='room'")
+            .fetch_one(&db.pool).await.unwrap();
+        assert_eq!(row, (2, 1, true));
+        assert_eq!(
+            db.list_task_reviews(&query()).await.unwrap().reviews[0].note,
+            "old note"
+        );
+    }
+}
+
+#[tokio::test]
+async fn delivery_phone_and_two_reviewers_compete_for_the_same_version() {
+    use chatos_local_agent_protocol::{ChangeMode, DeliveryTarget, RequestTaskChangeCommand};
+    let db = setup().await;
+    finish(&db).await;
+    let phone = RequestTaskChangeCommand {
+        target: DeliveryTarget {
+            owner_user_id: "user-1".into(),
+            task_id: "t".into(),
+            source_message_id: "message-original".into(),
+            conversation_id: Some("conversation-1".into()),
+            room_id: None,
+            operation_id: Some("phone".into()),
+        },
+        expected_task_version: 2,
+        expected_requirement_version: 1,
+        expected_review_id: 0,
+        pause_generation: None,
+        mode: ChangeMode::Record,
+        content: "names only".into(),
+    };
+    let approve = decision();
+    let (a, b, c) = (
+        idempotency("mac-a"),
+        idempotency("mac-b"),
+        idempotency("phone"),
+    );
+    let (x, y, z) = tokio::join!(
+        db.review_task_delivery(&a, &approve, 4000),
+        db.review_task_delivery(&b, &approve, 4000),
+        db.request_task_change(&phone, &c, 4000)
+    );
+    assert_eq!(
+        usize::from(x.is_ok()) + usize::from(y.is_ok()) + usize::from(z.is_ok()),
+        1
+    );
+    for err in [x.err(), y.err(), z.err()].into_iter().flatten() {
+        assert!(matches!(err, ClientStorageError::Conflict(_)));
+    }
+    assert_eq!(
+        db.list_task_reviews(&query()).await.unwrap().reviews.len(),
+        1
+    );
 }

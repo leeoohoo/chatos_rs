@@ -54,7 +54,10 @@ fn historical_checks_are_displayed_without_requiring_evidence() {
     assert_eq!(result.acceptance.checks[0].evidence, "Missing module");
     assert_eq!(result.acceptance.checks[2].status, "in_progress");
     outcome["task_acceptance"]["acceptance_checks"][0]["evidence"] = json!(" ");
-    assert_eq!(project(Some(&outcome)).acceptance.checks[0].status, "failed");
+    assert_eq!(
+        project(Some(&outcome)).acceptance.checks[0].status,
+        "failed"
+    );
 }
 
 #[test]

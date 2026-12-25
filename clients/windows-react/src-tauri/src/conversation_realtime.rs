@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn shared_page_refreshes_late_turns_but_not_task_progress() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../contracts/local-agent/v53/fixtures/conversation-routing-success.json"
+            "../../../contracts/local-agent/v54/fixtures/conversation-routing-success.json"
         ))
         .unwrap();
         let events: Vec<LocalAgentEventRecord> =

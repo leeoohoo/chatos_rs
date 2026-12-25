@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import changeRequest from "../../contracts/local-agent/v54/fixtures/request-task-change.json";
+import changeSuccess from "../../contracts/local-agent/v54/fixtures/task-change-success.json";
+import changeConflict from "../../contracts/local-agent/v54/fixtures/task-change-conflict.json";
 import healthFailure from "../../contracts/local-agent/v54/fixtures/health-failure.json";
 import healthRequest from "../../contracts/local-agent/v54/fixtures/health-request.json";
 import healthSuccess from "../../contracts/local-agent/v54/fixtures/health-success.json";
 import {
+  projectChangeRequestSchema,
+  taskChangeResponseSchema,
   healthRequestSchema,
   healthResponseSchema,
   LOCAL_AGENT_MAX_FRAME_BYTES,
@@ -10,6 +15,19 @@ import {
 } from "./features/host-lifecycle/domain/hostContract";
 
 describe("Local Agent Host v54 shared fixtures", () => {
+  it("keeps task changes bound to a specific source and operation", () => {
+    const { command } = projectChangeRequestSchema.parse(changeRequest);
+    const success = taskChangeResponseSchema.parse(changeSuccess);
+    expect(success.ok && success.result.receipt.operation_id).toBe(command.operation_id);
+    expect(success.ok && success.result.receipt.task_id).toBe(command.task_id);
+    const conflict = taskChangeResponseSchema.parse(changeConflict);
+    expect(!conflict.ok && conflict.error.code).toBe("conflict");
+    expect(projectChangeRequestSchema.safeParse({ ...changeRequest, protocol_version: 53 }).success).toBe(false);
+    expect(projectChangeRequestSchema.safeParse({
+      ...changeRequest, command: { ...command, expected_task_version: 2 ** 63 },
+    }).success).toBe(false);
+  });
+
   it("parses the canonical health request", () => {
     expect(healthRequestSchema.parse(healthRequest).command.type).toBe("health");
   });

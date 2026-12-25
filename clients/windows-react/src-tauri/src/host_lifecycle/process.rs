@@ -333,7 +333,7 @@ mod tests {
         .await
         .expect("spawn prepared Host");
 
-        health_check(&mut host).await.expect("v53 health handshake");
+        health_check(&mut host).await.expect("v54 health handshake");
         let initial = host.scheduler.clone().expect("initial scheduler snapshot");
         assert_eq!(initial.maximum_concurrent_work_items, 9);
         assert_eq!(initial.target_concurrent_work_items, 5);

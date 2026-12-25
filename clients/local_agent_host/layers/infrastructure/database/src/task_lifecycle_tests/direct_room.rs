@@ -287,6 +287,32 @@ async fn exercise_paused_batch(redirect: bool) {
             .unwrap()
             .contains("preview only"));
         assert_eq!(new.input["requirement_version"], 2);
+        assert_eq!(
+            pause(&reopened, "pause-again", Some(true)).await,
+            (true, false)
+        );
+        let generation = reopened
+            .get_delivery_target(&DeliveryTarget {
+                operation_id: None,
+                ..q.target.clone()
+            })
+            .await
+            .unwrap()
+            .pause_generation;
+        assert_ne!(generation, before.pause_generation);
+        assert!(reopened
+            .claim_next_run(
+                &command("held-again"),
+                "user-1",
+                "worker",
+                "again",
+                430,
+                9000,
+                "again"
+            )
+            .await
+            .unwrap()
+            .is_none());
         return;
     }
     pause(&reopened, "resume-after", Some(false)).await;

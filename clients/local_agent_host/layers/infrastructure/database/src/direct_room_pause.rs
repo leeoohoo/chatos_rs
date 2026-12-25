@@ -51,7 +51,12 @@ impl DirectRoomPauseStore for PostgresClientStorage {
                 return Ok(replay);
             }
             let query = if paused {
-                sqlx::query("INSERT INTO local_agent_direct_room_pauses(owner_user_id, room_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+                // A new pause after a partial resume must close all previous
+                // exceptions and invalidate edits prepared against that generation.
+                sqlx::query("DELETE FROM local_direct_releases WHERE owner_user_id=$1 AND room_id=$2")
+                    .bind(owner).bind(room).execute(&mut *connection).await.db()?;
+                sqlx::query("INSERT INTO local_agent_direct_room_pauses(owner_user_id, room_id) VALUES ($1, $2)
+                    ON CONFLICT(owner_user_id,room_id) DO UPDATE SET generation=DEFAULT")
             } else {
                 sqlx::query("DELETE FROM local_agent_direct_room_pauses WHERE owner_user_id = $1 AND room_id = $2")
             };

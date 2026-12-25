@@ -149,10 +149,7 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
             }
             if matches!(
                 name.as_str(),
-                "todo_get_context"
-                    | "todo_progress_append"
-                    | "todo_complete"
-                    | "todo_block"
+                "todo_get_context" | "todo_progress_append" | "todo_complete" | "todo_block"
             ) {
                 let is_team_executor = input
                     .get("agent_execution_context")

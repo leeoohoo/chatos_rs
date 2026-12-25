@@ -55,8 +55,9 @@ async fn snapshot(c: &mut PgConnection, q: &DeliveryTarget) -> Result<DeliverySn
             COALESCE((SELECT max(id) FROM local_task_reviews WHERE task_id=t.task_id),0) AS head,
             1+(SELECT count(*) FROM local_task_reviews WHERE task_id=t.task_id AND NOT approved) AS requirement,
             (SELECT state FROM local_task_changes WHERE task_id=t.task_id
-             ORDER BY requirement_version DESC, created_at_unix_ms DESC LIMIT 1) AS state,
-            NOT EXISTS(SELECT FROM local_task_dependencies WHERE prerequisite_task_id=t.task_id)
+             ORDER BY requirement_version DESC, (state='superseded'),  created_at_unix_ms DESC LIMIT 1) AS state,
+            (t.active_run_id IS NOT NULL OR t.status IN ('ready','pending','succeeded','failed'))
+            AND NOT EXISTS(SELECT FROM local_task_dependencies WHERE prerequisite_task_id=t.task_id)
             AND NOT EXISTS(SELECT FROM local_task_external_dependencies WHERE prerequisite_task_id=t.task_id)
             AND NOT EXISTS(SELECT FROM local_task_followup_reviews WHERE task_id=t.task_id AND state='held')
             AND NOT EXISTS(SELECT FROM local_agent_runs r
@@ -126,80 +127,145 @@ pub(super) async fn request_task_change(
     q.validate().map_err(Error::InvalidState)?;
     let mut c = db.acquire_write().await.db()?;
     Db::begin_write(&mut c).await.db()?;
-    let result=async {
-        let t=&q.target;
-        let op=t.operation_id.as_deref().ok_or_else(||Error::InvalidState("operation_id".into()))?;
-        let before=snapshot(&mut c,t).await?;
-        let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(q)?));
-        // This identity outlives the IPC response cache and a desktop restart.
-        if let Some((old,data))=sqlx::query_as::<_,(String,String)>(
+    let result = apply_change(&mut c, q, cmd, now).await;
+    Db::finish_write(&mut c, result).await
+}
+
+async fn apply_change(
+    c: &mut PgConnection,
+    q: &RequestTaskChangeCommand,
+    cmd: &IdempotentCommand,
+    now: i64,
+) -> Result<DeliverySnapshot, Error> {
+    let t = &q.target;
+    let op = t
+        .operation_id
+        .as_deref()
+        .ok_or_else(|| Error::InvalidState("operation_id".into()))?;
+    let before = snapshot(c, t).await?;
+    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(q)?));
+    // This identity outlives the IPC response cache and a desktop restart.
+    if let Some((old,data))=sqlx::query_as::<_,(String,String)>(
             "SELECT fingerprint,receipt FROM local_task_changes WHERE owner_user_id=$1 AND operation_id=$2")
             .bind(&t.owner_user_id).bind(op).fetch_optional(&mut *c).await.db()? {
             if old!=fingerprint {return Err(Error::Conflict("operation_mismatch".into()))}
             return Ok(serde_json::from_str(&data)?);
         }
-        if let Some(old)=Db::replay(&mut c,cmd).await.db()?{return Ok(old)}
-        if before.task_version!=q.expected_task_version || before.review_id!=q.expected_review_id
-            || before.requirement_version!=q.expected_requirement_version || q.pause_generation!=before.pause_generation
-            || before.state=="cancelled" {return Err(Error::Conflict("version_conflict".into()))}
-        if q.mode!=ChangeMode::Record && !before.can_dispatch {return Err(Error::Conflict("uncertain_effect".into()))}
-        if q.mode==ChangeMode::Apply && before.state!="recorded" {return Err(Error::Conflict("no pending revision".into()))}
-        let review:Option<i64>=if matches!(q.mode,ChangeMode::Apply|ChangeMode::Cancel){None}else{
-            Some(sqlx::query_scalar(
+    if let Some(old) = Db::replay(c, cmd).await.db()? {
+        return Ok(old);
+    }
+    if before.task_version != q.expected_task_version
+        || before.review_id != q.expected_review_id
+        || before.requirement_version != q.expected_requirement_version
+        || q.pause_generation != before.pause_generation
+        || before.state == "cancelled"
+    {
+        return Err(Error::Conflict("version_conflict".into()));
+    }
+    if q.mode != ChangeMode::Record && !before.can_dispatch {
+        return Err(Error::Conflict("uncertain_effect".into()));
+    }
+    if q.mode == ChangeMode::Apply && before.state != "recorded" {
+        return Err(Error::Conflict("no pending revision".into()));
+    }
+    let review: Option<i64> = if matches!(q.mode, ChangeMode::Apply | ChangeMode::Cancel) {
+        None
+    } else {
+        Some(sqlx::query_scalar(
                 "INSERT INTO local_task_reviews(owner_user_id,project_id,task_id,task_version,approved,note,created_at_unix_ms)
                  VALUES($1,$2,$3,$4,false,$5,$6) RETURNING id")
                 .bind(&t.owner_user_id).bind(before.project_id.as_deref().unwrap_or("")).bind(&t.task_id)
                 .bind(before.task_version).bind(q.content.trim()).bind(now).fetch_one(&mut *c).await.db()?)
-        };
-        let phase=match q.mode{
-            ChangeMode::Record=>{
-                sqlx::query("INSERT INTO local_task_change_holds(task_id,reason,room_id) VALUES($1,'revision',$2)
+    };
+    let phase = match q.mode {
+        ChangeMode::Record => {
+            sqlx::query("INSERT INTO local_task_change_holds(task_id,reason,room_id) VALUES($1,'revision',$2)
                   ON CONFLICT(task_id) DO UPDATE SET reason='revision'")
                     .bind(&t.task_id).bind(&t.room_id).execute(&mut *c).await.db()?;
-                "recorded"
-            }
-            mode=>{
-                // Nested lifecycle operations share this transaction. Only the outer command owns a receipt.
-                let inner=IdempotentCommand{persist_receipt:false,..cmd.clone()};
-                let event=format!("revision-{}", &fingerprint[..32]);
-                if mode==ChangeMode::Cancel{
-                    super::task_commands::cancel_task(&mut c,&inner,&t.owner_user_id,&t.task_id,
-                         Some(before.task_version as u64),"user_cancelled",&[],&event,now).await?;
-                }else{
-                    let started:bool=sqlx::query_scalar("SELECT active_run_id IS NOT NULL OR status IN ('succeeded','failed') FROM local_tasks WHERE task_id=$1")
+            "recorded"
+        }
+        mode => {
+            // Nested lifecycle operations share this transaction. Only the outer command owns a receipt.
+            let inner = IdempotentCommand {
+                persist_receipt: false,
+                ..cmd.clone()
+            };
+            let event = format!("revision-{}", &fingerprint[..32]);
+            if mode == ChangeMode::Cancel {
+                super::task_commands::cancel_task(
+                    c,
+                    &inner,
+                    &t.owner_user_id,
+                    &t.task_id,
+                    Some(before.task_version as u64),
+                    "user_cancelled",
+                    &[],
+                    &event,
+                    now,
+                )
+                .await?;
+            } else {
+                let started:bool=sqlx::query_scalar("SELECT active_run_id IS NOT NULL OR status IN ('succeeded','failed') FROM local_tasks WHERE task_id=$1")
                        .bind(&t.task_id).fetch_one(&mut *c).await.db()?;
-                    if started{
-                        super::task_commands::restart_task(&mut c,&inner,&t.owner_user_id,&t.task_id,
-                            before.task_version as u64,"requirements_changed",&event,now).await?;
-                    }
+                if started {
+                    super::task_commands::restart_task(
+                        c,
+                        &inner,
+                        &t.owner_user_id,
+                        &t.task_id,
+                        before.task_version as u64,
+                        "requirements_changed",
+                        &event,
+                        now,
+                    )
+                    .await?;
                 }
-                sqlx::query("DELETE FROM local_task_change_holds WHERE task_id=$1")
-                    .bind(&t.task_id).execute(&mut *c).await.db()?;
-                if mode==ChangeMode::Cancel{"cancelled"}else{"queued"}
             }
-        };
-        sqlx::query("UPDATE local_task_changes SET state='superseded' WHERE task_id=$1 AND state IN ('recorded','queued')")
-            .bind(&t.task_id).execute(&mut *c).await.db()?;
-        if let (Some(room),Some(generation))=(&t.room_id,q.pause_generation) {
-            if phase=="queued" {
-                sqlx::query("INSERT INTO local_direct_releases(owner_user_id,room_id,generation,task_id)
-                    VALUES($1,$2,$3,$4) ON CONFLICT(task_id) DO NOTHING")
-                    .bind(&t.owner_user_id).bind(room).bind(generation).bind(&t.task_id)
-                    .execute(&mut *c).await.db()?;
+            sqlx::query("DELETE FROM local_task_change_holds WHERE task_id=$1")
+                .bind(&t.task_id)
+                .execute(&mut *c)
+                .await
+                .db()?;
+            if mode == ChangeMode::Cancel {
+                "cancelled"
+            } else {
+                "queued"
             }
         }
-        let mut receipt=snapshot(&mut c,t).await?;
-        receipt.operation_id=Some(op.into());
-        receipt.state=phase.into();
-        sqlx::query("INSERT INTO local_task_changes(owner_user_id,operation_id,task_id,review_id,fingerprint,
+    };
+    // Applying a recorded request advances the original phone receipt, too.
+    let prior_state = if q.mode == ChangeMode::Apply {
+        "queued"
+    } else {
+        "superseded"
+    };
+    sqlx::query("UPDATE local_task_changes SET state=$2 WHERE task_id=$1 AND state IN ('recorded','queued')")
+            .bind(&t.task_id).bind(prior_state).execute(&mut *c).await.db()?;
+    if let (Some(room), Some(generation)) = (&t.room_id, q.pause_generation) {
+        if phase == "queued" {
+            sqlx::query(
+                "INSERT INTO local_direct_releases(owner_user_id,room_id,generation,task_id)
+                    VALUES($1,$2,$3,$4) ON CONFLICT(task_id) DO NOTHING",
+            )
+            .bind(&t.owner_user_id)
+            .bind(room)
+            .bind(generation)
+            .bind(&t.task_id)
+            .execute(&mut *c)
+            .await
+            .db()?;
+        }
+    }
+    let mut receipt = snapshot(c, t).await?;
+    receipt.operation_id = Some(op.into());
+    receipt.state = phase.into();
+    sqlx::query("INSERT INTO local_task_changes(owner_user_id,operation_id,task_id,review_id,fingerprint,
             requirement_version,state,receipt,created_at_unix_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(&t.owner_user_id).bind(op).bind(&t.task_id).bind(review).bind(fingerprint)
             .bind(receipt.requirement_version).bind(phase).bind(serde_json::to_string(&receipt)?).bind(now)
             .execute(&mut *c).await.db()?;
-        Db::record_receipt(&mut c,cmd,&receipt,now).await.db()?;
-        Ok(receipt)
-    }.await;
-    Db::finish_write(&mut c, result).await
+    Db::record_receipt(c, cmd, &receipt, now).await.db()?;
+    Ok(receipt)
 }
 
 /// Bind revisions only when the new Run is actually created. The canonical

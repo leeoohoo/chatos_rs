@@ -364,9 +364,16 @@ impl LocalAgentRuntime {
                 })
             }
             HostCommand::DirectRoomPause(command) => {
-                let (paused, draining) = self.store.direct_room_pause(
-                    &idempotency, &command.owner_user_id, &command.room_id, command.paused, self.now()?,
-                ).await?;
+                let (paused, draining) = self
+                    .store
+                    .direct_room_pause(
+                        &idempotency,
+                        &command.owner_user_id,
+                        &command.room_id,
+                        command.paused,
+                        self.now()?,
+                    )
+                    .await?;
                 Ok(HostResult::DirectRoomPause { paused, draining })
             }
             HostCommand::ListRuns(command) => {

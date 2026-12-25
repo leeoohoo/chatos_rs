@@ -1,0 +1,20 @@
+{
+  "protocol_version": 54,
+  "command_id": "contract-change-1",
+  "ok": true,
+  "result": {
+    "type": "task_change",
+    "receipt": {
+      "task_id": "task-A",
+      "project_id": "project-1",
+      "request_id": "request-A",
+      "task_version": 9,
+      "requirement_version": 3,
+      "review_id": 19,
+      "pause_generation": null,
+      "state": "recorded",
+      "operation_id": "117317f0-56ed-4e12-95fc-a86e50653efd",
+      "can_dispatch": true
+    }
+  }
+}

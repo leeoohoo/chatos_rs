@@ -424,7 +424,7 @@ mod tests {
     fn fresher_review_evidence_replaces_the_graph_decision_only_in_details() {
         use chatos_local_agent_protocol::LocalMessageTaskGraph;
         let envelope: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/local-agent/v53/fixtures/message-task-graph-success.json"
+            "../../../../contracts/local-agent/v54/fixtures/message-task-graph-success.json"
         ))
         .unwrap();
         let mut graph: LocalMessageTaskGraph =

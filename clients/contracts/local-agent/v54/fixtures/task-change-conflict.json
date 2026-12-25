@@ -1,0 +1,10 @@
+{
+  "protocol_version": 54,
+  "command_id": "contract-change-1",
+  "ok": false,
+  "error": {
+    "code": "conflict",
+    "message": "version_conflict",
+    "retryable": false
+  }
+}

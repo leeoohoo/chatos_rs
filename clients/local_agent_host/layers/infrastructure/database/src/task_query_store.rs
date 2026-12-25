@@ -402,8 +402,8 @@ pub(super) async fn project_deliveries(
         .await
         .db()?;
     let snapshot: i64 =
-        sqlx::query_scalar("SELECT generation FROM local_delivery_generations WHERE project_id=$1")
-            .bind(&query.project_id)
+        sqlx::query_scalar("SELECT generation FROM local_delivery_generations WHERE project_id=$1 AND owner_user_id=$2")
+            .bind(&query.project_id).bind(&query.owner_user_id)
             .fetch_optional(&mut *tx)
             .await
             .db()?
@@ -420,7 +420,7 @@ pub(super) async fn project_deliveries(
           o.source_entity_type AS delivery_source,o.source_message_id AS delivery_message,
           g.source_entity_id AS delivery_turn,o.request_id AS delivery_request,
           (SELECT state FROM local_task_changes h WHERE h.task_id=t.task_id
-           ORDER BY requirement_version DESC,created_at_unix_ms DESC LIMIT 1) AS delivery_change
+           ORDER BY requirement_version DESC, (state='superseded'), created_at_unix_ms DESC LIMIT 1) AS delivery_change
          FROM local_tasks t JOIN local_task_graphs g ON g.graph_id=t.graph_id
          JOIN local_delivery_origins o ON o.task_id=t.task_id
          LEFT JOIN local_task_followup_reviews f ON f.task_id=t.task_id
