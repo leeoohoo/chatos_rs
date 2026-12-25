@@ -358,14 +358,19 @@ pub(super) async fn send_companion_conversation_message(
         &state,
         &user,
         device_id,
-        "companion_conversation_send_request",
+        if body.review_task_id.is_some() {
+            "companion_legacy_receipt_request"
+        } else {
+            "companion_conversation_send_request"
+        },
         relay_path.as_str(),
         "POST",
         json!({
             "conversation_id": conversation_id,
             "content": content,
             "client_message_id": body.client_message_id,
-            "review_task_id": optional_identifier(body.review_task_id, "review_task_id")?,
+            "guidance": false,
+            "review_task_id": body.review_task_id.map(|id| required_path_value(id, "review_task_id")).transpose()?,
             "turn_id": turn_id,
         }),
     )
@@ -387,14 +392,19 @@ pub(super) async fn guide_companion_conversation(
         &state,
         &user,
         device_id,
-        "companion_conversation_guidance_request",
+        if body.review_task_id.is_some() {
+            "companion_legacy_receipt_request"
+        } else {
+            "companion_conversation_guidance_request"
+        },
         relay_path.as_str(),
         "POST",
         json!({
             "conversation_id": conversation_id,
             "content": content,
             "client_message_id": body.client_message_id,
-            "review_task_id": optional_identifier(body.review_task_id, "review_task_id")?,
+            "guidance": true,
+            "review_task_id": body.review_task_id.map(|id| required_path_value(id, "review_task_id")).transpose()?,
             "turn_id": turn_id,
         }),
     )

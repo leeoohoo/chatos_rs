@@ -59,24 +59,17 @@ test('guidance conflict keeps draft and never silently starts a new turn', async
   assert.match(posts[0].path, /guidance$/)
 })
 
-test('retries use the same target, and double taps do not duplicate submissions', async () => {
+test('a legacy task card cannot send a revision into an unrelated active turn', async () => {
   const posts = []
-  const { page } = pageFixture(async req => {
-    posts.push(req)
-    if (posts.length === 1) throw Error('offline')
-    return { accepted: true, message_id: 'receipt' }
-  })
+  const { page } = pageFixture(async req => posts.push(req))
   page.setData({ taskPanelTasks: [{id: 'csv', title: 'CSV', can_request_revision: true}] })
   page.requestRevision({ currentTarget: { dataset: {taskId: 'csv'} } })
   await page.submitMessage()
-  await Promise.all([page.submitMessage(), page.submitMessage()])
-  assert.equal(posts.length, 2)
-  assert.equal(posts[0].data.review_task_id, 'csv')
-  assert.equal(posts[0].data.turn_id, 'turn-a')
-  assert.equal(posts[0].data.client_message_id, posts[1].data.client_message_id)
-  assert.match(posts[1].data.content, /CSV.*\n去掉电话/)
-  assert.equal(page.data.messages[0].id, 'receipt')
-  assert.equal(page.pendingHandoff, undefined)
+  page.setData({ activeTurnId: '' })
+  await page.submitMessage()
+  assert.equal(posts.length, 0)
+  assert.equal(page.data.input, '去掉电话')
+  assert.match(page.data.actionError, /升级/)
 })
 
 test('history resolves a lost response without retry or deleting a different draft', async () => {

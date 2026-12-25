@@ -94,18 +94,19 @@ extension NativeLocalConnectorService {
             content: request.content
         )
         command.companionMessageID = request.clientMessageID
-        let revision: ProjectDelivery?
+        // Legacy requests can only recover a receipt. Never let a target
+        // fall through to sendGuidance or sendNewTurn, even with an old Relay.
         if let target = request.reviewTaskID {
-            guard request.clientMessageID != nil, let tasks = companionMessageTaskService else {
-                throw NativeCompanionRelayError.invalidClientMessageID
-            }
             command.companionReviewTaskID = target
-            let item = try await tasks.deliveryTarget(
-                owner: ownerUserID, conversation: request.conversationID, taskID: target
-            )
-            revision = item
-        } else {
-            revision = nil
+            guard !target.isEmpty, request.clientMessageID != nil, state.user?.id == ownerUserID,
+                  let existing = try await requireCompanionConversationClient().snapshot(
+                    owner: ownerUserID, conversation: request.conversationID, messageID: command.localMessageID
+                  ).message, state.user?.id == ownerUserID,
+                  Self.matchesCompanionRetry(existing, command: command, guidance: guidance)
+            else { throw NativeCompanionRelayError.legacyRevision }
+            return .object(["accepted": .bool(true), "conversation_id": .string(request.conversationID),
+                            "turn_id": .string(command.turnID), "user_message_id": .string(existing.messageID),
+                            "message_id": .string(existing.messageID)])
         }
         guard state.user?.id == ownerUserID else { throw NativeCompanionRelayError.invalidContext }
         let acknowledgment: ConversationCommandAck
@@ -124,12 +125,6 @@ extension NativeLocalConnectorService {
                   Self.matchesCompanionRetry(existing, command: command, guidance: guidance)
             else { throw error }
             acknowledgment = .init(accepted: true, turnID: command.turnID, userMessageID: existing.messageID)
-        }
-        if let item = revision, acknowledgment.accepted {
-            NotificationCenter.default.post(
-                name: ProjectDelivery.revisionReceived, object: nil,
-                userInfo: ["owner": ownerUserID, "project": item.project, "item": item.id]
-            )
         }
         var response: [String: NativeJSONValue] = [
             "accepted": .bool(acknowledgment.accepted),

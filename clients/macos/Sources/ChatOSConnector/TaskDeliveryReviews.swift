@@ -125,11 +125,10 @@ extension NativeLocalAgentMessageTaskGraphService {
         guard try requireOwner() == item.owner, item.id.hasPrefix("task:"),
               let version = Int64(item.version), item.execution != .cancelled,
               !approve || item.canApprove else { throw AgentGroupChatError.conflict }
-        let current = try await currentDeliveryTask(item)
-        let checks = current.lastRun?.acceptanceReport?.checks ?? current.acceptanceProgress
-        guard generation == ownerGeneration,
-              !approve || !checks.contains(where: { $0.status == .blocked || $0.status == .failed })
-        else { throw AgentGroupChatError.conflict }
+        // The Host checks the terminal outcome inside the same transaction as
+        // the version and review head. Historical tool checks are evidence only.
+        _ = try await currentDeliveryTask(item)
+        guard generation == ownerGeneration else { throw AgentGroupChatError.conflict }
         let command = Command(
             owner_user_id: item.owner, project_id: item.project, task_id: String(item.id.dropFirst(5)),
             expected_version: version, expected_review_id: item.reviewHead, approved: approve,

@@ -564,8 +564,11 @@ Page({
   async submitMessage() {
     const input = this.data.input.trim()
     if (!input || this.data.submitting || this.data.disconnected || this.data.loading || this.data.error) return
-    const { reviewTaskId, reviewTaskTitle } = this.data
-    const content = reviewTaskId ? `变更「${reviewTaskTitle}」的要求，请重新核验受影响的成果。\n${input}` : input
+    if (this.data.reviewTaskId) {
+      this.setData({ actionError: '当前版本不支持指定任务变更，请升级或在桌面处理。草稿已保留。' })
+      return
+    }
+    const content = input
     if (content.length > 20_000) {
       this.setData({ actionError: '单条消息最多 20,000 个字符' })
       return
@@ -616,13 +619,13 @@ Page({
     try {
       if (intent.guidance) {
         const response = await conversationService.guidance(
-          this.deviceId, this.conversationId, intent.turnId, content, intent.clientMessageId, reviewTaskId || undefined,
+          this.deviceId, this.conversationId, intent.turnId, content, intent.clientMessageId,
         )
         if (!response.accepted) throw new Error('电脑未接受追加指令')
         this.adoptOptimisticMessageId(optimistic.id, response.message_id)
       } else {
         const response = await conversationService.send(
-          this.deviceId, this.conversationId, content, intent.turnId, intent.clientMessageId, reviewTaskId || undefined,
+          this.deviceId, this.conversationId, content, intent.turnId, intent.clientMessageId,
         )
         if (!response.accepted) throw new Error('电脑未接受消息')
         this.adoptOptimisticMessageId(optimistic.id, response.user_message_id)
@@ -631,7 +634,7 @@ Page({
       this.runtimeEpoch++
       this.clearPending(intent)
       this.setData({ reviewTaskId: '', reviewTaskTitle: '' })
-      this.setData({ handoffStatus: reviewTaskId ? '变更已送达，请在桌面交付中心核对。' : intent.guidance ? '电脑已收到追加指令' : '电脑已收到消息', disconnected: false })
+      this.setData({ handoffStatus: intent.guidance ? '电脑已收到追加指令' : '电脑已收到消息', disconnected: false })
       if (this.deviceId) companionListCache.invalidateResources(this.deviceId)
       this.schedulePostSendReconciliation()
     } catch (error) {

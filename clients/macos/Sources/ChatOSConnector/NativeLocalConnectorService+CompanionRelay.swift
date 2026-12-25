@@ -14,6 +14,7 @@ extension NativeLocalConnectorService {
              "companion_conversation_send_request",
              "companion_conversation_guidance_request",
              "companion_conversation_stop_request",
+             "companion_legacy_receipt_request",
              "companion_message_tasks_request",
              "companion_ask_user_prompts_request",
              "companion_ask_user_submit_request",
@@ -166,6 +167,12 @@ extension NativeLocalConnectorService {
                 turnID: payload.turnID
             )
             body = .object(["success": .bool(true)])
+        case "companion_legacy_receipt_request":
+            let payload = try request.body.decode(CompanionConversationTurnRequest.self)
+            guard payload.reviewTaskID != nil, let guidance = payload.guidance else {
+                throw NativeCompanionRelayError.legacyRevision
+            }
+            body = try await sendCompanionConversationTurn(payload, ownerUserID: ownerUserID, guidance: guidance)
         case "companion_message_tasks_request":
             let payload = try request.body.decode(CompanionMessageTasksRequest.self)
             body = try await companionMessageTasks(payload, ownerUserID: ownerUserID)
@@ -375,6 +382,7 @@ extension NativeLocalConnectorService {
         case "companion_conversation_send_request": "companion_conversation_send_response"
         case "companion_conversation_guidance_request": "companion_conversation_guidance_response"
         case "companion_conversation_stop_request": "companion_conversation_stop_response"
+        case "companion_legacy_receipt_request": "companion_legacy_receipt_response"
         case "companion_message_tasks_request": "companion_message_tasks_response"
         case "companion_ask_user_prompts_request": "companion_ask_user_prompts_response"
         case "companion_ask_user_submit_request": "companion_ask_user_submit_response"
@@ -422,12 +430,14 @@ struct CompanionConversationHistoryRequest: Decodable {
 
 struct CompanionConversationTurnRequest: Decodable {
     var clientMessageID: UUID?
+    var guidance: Bool?
     var reviewTaskID: String?
     var conversationID: String
     var turnID: String
     var content: String
 
     enum CodingKeys: String, CodingKey {
+        case guidance
         case reviewTaskID = "review_task_id"
         case clientMessageID = "client_message_id"
         case conversationID = "conversation_id"
@@ -532,11 +542,13 @@ enum NativeCompanionRelayError: LocalizedError {
     case agentConversationReadOnly
     case localAgentRuntimeUnavailable
     case conversationResourceNotFound
+    case legacyRevision
     case unsupportedRequest
 
     var status: Int {
         switch self {
         case .runtimeUnavailable, .agentRuntimeUnavailable, .localAgentRuntimeUnavailable: 503
+        case .legacyRevision: 409
         case .invalidContext: 401
         case .approvalNotFound, .agentResourceNotFound, .conversationResourceNotFound: 404
         case .agentConversationReadOnly: 403
@@ -548,6 +560,7 @@ enum NativeCompanionRelayError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .legacyRevision: "旧版定向变更未提交，请升级或在桌面处理。"
         case .invalidContext: "本机 Companion 上下文无效。"
         case .runtimeUnavailable: "桌面客户端会话目录尚未就绪。"
         case .missingResourceID: "resource_id 不能为空。"

@@ -59,21 +59,21 @@ export const conversationService = {
     })
   },
 
-  send(deviceId: string, id: string, content: string, turnId: string, clientMessageId: string, reviewTaskId?: string): Promise<SendMessageResponse> {
+  send(deviceId: string, id: string, content: string, turnId: string, clientMessageId: string): Promise<SendMessageResponse> {
     return apiRequest({
       surface: 'local',
       path: `${base(deviceId)}/conversations/${encodeURIComponent(id)}/messages`,
       method: 'POST',
-      data: { content, turn_id: turnId, client_message_id: clientMessageId, ...(reviewTaskId ? { review_task_id: reviewTaskId } : {}) },
+      data: { content, turn_id: turnId, client_message_id: clientMessageId },
     })
   },
 
-  guidance(deviceId: string, id: string, turnId: string, content: string, clientMessageId: string, reviewTaskId?: string): Promise<GuidanceResponse> {
+  guidance(deviceId: string, id: string, turnId: string, content: string, clientMessageId: string): Promise<GuidanceResponse> {
     return apiRequest({
       surface: 'local',
       path: `${base(deviceId)}/conversations/${encodeURIComponent(id)}/guidance`,
       method: 'POST',
-      data: { turn_id: turnId, content, client_message_id: clientMessageId, ...(reviewTaskId ? { review_task_id: reviewTaskId } : {}) },
+      data: { turn_id: turnId, content, client_message_id: clientMessageId },
     })
   },
 

@@ -237,7 +237,10 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         )
         let scope = try await resolver.resolve(ownerUserID: owner, runID: runID)
         XCTAssertEqual(scope.directFileScope, computerFiles ? .computer : .workspace)
-        XCTAssertTrue(scope.executionRootURL.path.hasPrefix(data.resolvingSymlinksInPath().path + "/ConversationWorkspaces/"))
+        let workspaceDirectory = data.appendingPathComponent("ConversationWorkspaces")
+        let workspaceParts = (NativePluginSandboxProfile.canonicalPath(workspaceDirectory.path) as NSString).pathComponents
+        let actual = (NativePluginSandboxProfile.canonicalPath(scope.executionRootURL.path) as NSString).pathComponents
+        XCTAssertTrue(actual.count > workspaceParts.count && actual.starts(with: workspaceParts))
         let cwd = computerFiles ? volume : scope.executionRootURL
         let directory = cwd.appendingPathComponent("test folder \(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
