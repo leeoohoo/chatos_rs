@@ -60,18 +60,10 @@ enum NativeGitProcess {
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["LC_ALL"] = "C"
 
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         let stdoutBuffer = NativeBoundedProcessOutput(maximumBytes: maximumOutputBytes)
         let stderrBuffer = NativeBoundedProcessOutput(maximumBytes: 1 * 1_024 * 1_024)
-        NativeProcessPipeReader.install(
-            on: stdoutPipe.fileHandleForReading,
-            onData: stdoutBuffer.append
-        )
-        NativeProcessPipeReader.install(
-            on: stderrPipe.fileHandleForReading,
-            onData: stderrBuffer.append
-        )
+        let stdoutPipe = try NativeProcessOutputPipe(onData: stdoutBuffer.append)
+        let stderrPipe = try NativeProcessOutputPipe(onData: stderrBuffer.append)
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
             throw NativeGitError.commandFailed(
@@ -91,17 +83,15 @@ enum NativeGitProcess {
                     envp,
                     directory.path,
                     nullInput,
-                    stdoutPipe.fileHandleForWriting.fileDescriptor,
-                    stderrPipe.fileHandleForWriting.fileDescriptor,
+                    stdoutPipe.writer.fileDescriptor,
+                    stderrPipe.writer.fileDescriptor,
                     &processID
                 )
             }
         }
-        stdoutPipe.fileHandleForWriting.closeFile()
-        stderrPipe.fileHandleForWriting.closeFile()
+        stdoutPipe.writer.closeFile()
+        stderrPipe.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             throw NativeGitError.commandFailed(
                 arguments: arguments,
                 message: "无法启动 Git：\(String(cString: strerror(spawnResult)))"
@@ -124,16 +114,10 @@ enum NativeGitProcess {
         // A completed command must not leave any of them detached from ChatOS.
         _ = chatos_signal_process_group(processID, SIGKILL)
         guard let exitCode else {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
-            try? stdoutPipe.fileHandleForReading.close()
-            try? stderrPipe.fileHandleForReading.close()
             throw NativeGitError.commandTimedOut
         }
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.readabilityHandler = nil
-        stdoutBuffer.append(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-        stderrBuffer.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+        stdoutPipe.finish()
+        stderrPipe.finish()
         let stdout = stdoutBuffer.snapshot
         let stderr = stderrBuffer.snapshot
         if controller.isCancelled { throw CancellationError() }

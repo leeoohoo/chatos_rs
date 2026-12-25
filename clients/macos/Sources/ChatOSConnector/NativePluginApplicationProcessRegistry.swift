@@ -109,13 +109,9 @@ final class NativePluginApplicationProcessRegistry: @unchecked Sendable {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
         ps.arguments = ["-axo", "pid=,ppid=,pgid=,command="]
-        let output = Pipe()
         let capture = NativeBoundedProcessOutput(maximumBytes: 4 * 1_024 * 1_024)
-        NativeProcessPipeReader.install(
-            on: output.fileHandleForReading,
-            onData: capture.append
-        )
-        ps.standardOutput = output
+        guard let output = try? NativeProcessOutputPipe(onData: capture.append) else { return }
+        ps.standardOutput = output.pipe
         ps.standardError = FileHandle.nullDevice
         do {
             let exitSignal = NativeProcessExitSignal.install(on: ps)
@@ -129,8 +125,7 @@ final class NativePluginApplicationProcessRegistry: @unchecked Sendable {
                 _ = Darwin.kill(ps.processIdentifier, SIGKILL)
                 exitCode = exitSignal.wait(timeout: 1)
             }
-            output.fileHandleForReading.readabilityHandler = nil
-            capture.append(output.fileHandleForReading.readDataToEndOfFile())
+            output.finish()
             let captured = capture.snapshot
             guard exitCode == 0, !captured.discarded else { return }
             let prefix = pluginInstallationRootURL.path + "/"

@@ -521,8 +521,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         controller: NativeOpenSSHProcessController
     ) throws -> CapturedProcessResult {
         try controller.throwIfCancelled()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
+        let deadline = ProcessInfo.processInfo.systemUptime + max(timeout, 0)
         let stdout = NativeBoundedProcessOutput(maximumBytes: maximumCapturedBytes)
         let stderr = NativeBoundedProcessOutput(maximumBytes: maximumCapturedBytes)
         let inputPipe: Pipe?
@@ -530,6 +529,12 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         let standardInput: Int32
         if input != nil {
             let pipe = Pipe()
+            let fd = pipe.fileHandleForWriting.fileDescriptor
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0,
+                  fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
+                throw NativeOpenSSHError.launchFailed("无法配置 SSH 标准输入")
+            }
             inputPipe = pipe
             nullInput = -1
             standardInput = pipe.fileHandleForReading.fileDescriptor
@@ -542,14 +547,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             standardInput = nullInput
         }
         defer { if nullInput >= 0 { _ = Darwin.close(nullInput) } }
-        NativeProcessPipeReader.install(
-            on: stdoutPipe.fileHandleForReading,
-            onData: stdout.append
-        )
-        NativeProcessPipeReader.install(
-            on: stderrPipe.fileHandleForReading,
-            onData: stderr.append
-        )
+        let stdoutPipe = try NativeProcessOutputPipe(onData: stdout.append)
+        let stderrPipe = try NativeProcessOutputPipe(onData: stderr.append)
         let processArguments = [executable] + arguments
         var processID: pid_t = 0
         let spawnResult = withCStringArray(processArguments) { argv in
@@ -560,38 +559,42 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     envp,
                     nil,
                     standardInput,
-                    stdoutPipe.fileHandleForWriting.fileDescriptor,
-                    stderrPipe.fileHandleForWriting.fileDescriptor,
+                    stdoutPipe.writer.fileDescriptor,
+                    stderrPipe.writer.fileDescriptor,
                     &processID
                 )
             }
         }
         inputPipe?.fileHandleForReading.closeFile()
-        stdoutPipe.fileHandleForWriting.closeFile()
-        stderrPipe.fileHandleForWriting.closeFile()
+        stdoutPipe.writer.closeFile()
+        stderrPipe.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             throw NativeOpenSSHError.launchFailed(String(cString: strerror(spawnResult)))
         }
         let registration = controller.register(processID)
         defer { controller.clear(processID, registration: registration) }
         let exitSignal = NativeProcessExitSignal.reap(processID: processID)
+        var inputComplete = true
         if let input, let inputPipe {
             do {
-                try inputPipe.fileHandleForWriting.write(contentsOf: input)
+                inputComplete = try writeInput(
+                    input, to: inputPipe.fileHandleForWriting.fileDescriptor,
+                    deadline: deadline, controller: controller
+                )
             } catch {
                 _ = chatos_signal_process_group(processID, SIGKILL)
                 try? inputPipe.fileHandleForWriting.close()
                 _ = exitSignal.wait(timeout: 2)
                 throw NativeOpenSSHError.remoteFailure(error.localizedDescription)
             }
-            try? inputPipe.fileHandleForWriting.close()
+            if inputComplete { try? inputPipe.fileHandleForWriting.close() }
         }
-        var exitCode = exitSignal.wait(timeout: timeout)
+        let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        var exitCode = inputComplete ? exitSignal.wait(timeout: remaining) : nil
         let timedOut = exitCode == nil
         if timedOut {
             _ = chatos_signal_process_group(processID, SIGTERM)
+            try? inputPipe?.fileHandleForWriting.close()
             exitCode = exitSignal.wait(timeout: 0.75)
             if exitCode == nil {
                 _ = chatos_signal_process_group(processID, SIGKILL)
@@ -599,16 +602,10 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             }
         }
         guard let exitCode else {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
-            try? stdoutPipe.fileHandleForReading.close()
-            try? stderrPipe.fileHandleForReading.close()
             throw NativeOpenSSHError.launchFailed("SSH 子进程无法在超时后终止")
         }
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.readabilityHandler = nil
-        stdout.append(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-        stderr.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+        stdoutPipe.finish()
+        stderrPipe.finish()
         let stdoutSnapshot = stdout.snapshot
         let stderrSnapshot = stderr.snapshot
         return .init(
@@ -618,6 +615,37 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             timedOut: timedOut,
             outputDiscarded: stdoutSnapshot.discarded || stderrSnapshot.discarded
         )
+    }
+
+    // A stalled SSH upload can fill stdin before the caller ever reaches waitpid.
+    // Share one budget with process exit and keep cancellation responsive.
+    private static func writeInput(
+        _ data: Data, to fd: Int32, deadline: TimeInterval, controller: NativeOpenSSHProcessController
+    ) throws -> Bool {
+        try data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return true }
+            var offset = 0
+            while offset < bytes.count {
+                try controller.throwIfCancelled()
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { return false }
+                let n = Darwin.write(fd, base.advanced(by: offset), bytes.count - offset)
+                if n > 0 {
+                    offset += n
+                    continue
+                }
+                if n < 0, errno == EINTR { continue }
+                guard n < 0, errno == EAGAIN else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                var pollFD = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let milliseconds = Int32(min(100, ceil(remaining * 1_000)))
+                if Darwin.poll(&pollFD, 1, milliseconds) < 0, errno != EINTR {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            return true
+        }
     }
 
     private static func withCStringArray<Result>(

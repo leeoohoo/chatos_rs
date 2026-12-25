@@ -32,22 +32,12 @@ enum NativeTerminalExecutor {
             processArguments = [executable, command] + args
         }
 
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         let stdout = LockedDataBuffer()
         let stderr = LockedDataBuffer()
-        NativeProcessPipeReader.install(
-            on: stdoutPipe.fileHandleForReading,
-            onData: stdout.append
-        )
-        NativeProcessPipeReader.install(
-            on: stderrPipe.fileHandleForReading,
-            onData: stderr.append
-        )
+        let stdoutPipe = try NativeProcessOutputPipe(onData: stdout.append)
+        let stderrPipe = try NativeProcessOutputPipe(onData: stderr.append)
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             let stdoutSnapshot = stdout.snapshot
             let stderrSnapshot = stderr.snapshot
             return .init(
@@ -75,17 +65,15 @@ enum NativeTerminalExecutor {
                     envp,
                     requestedURL.path,
                     nullInput,
-                    stdoutPipe.fileHandleForWriting.fileDescriptor,
-                    stderrPipe.fileHandleForWriting.fileDescriptor,
+                    stdoutPipe.writer.fileDescriptor,
+                    stderrPipe.writer.fileDescriptor,
                     &processID
                 )
             }
         }
-        stdoutPipe.fileHandleForWriting.closeFile()
-        stderrPipe.fileHandleForWriting.closeFile()
+        stdoutPipe.writer.closeFile()
+        stderrPipe.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             let stdoutSnapshot = stdout.snapshot
             let stderrSnapshot = stderr.snapshot
             return .init(
@@ -124,10 +112,8 @@ enum NativeTerminalExecutor {
         // The group leader may exit while a shell child remains alive.
         _ = chatos_signal_process_group(spawnedProcessID, SIGKILL)
 
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.readabilityHandler = nil
-        stdout.append(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-        stderr.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+        stdoutPipe.finish()
+        stderrPipe.finish()
         try Task.checkCancellation()
         let stdoutSnapshot = stdout.snapshot
         let stderrSnapshot = stderr.snapshot

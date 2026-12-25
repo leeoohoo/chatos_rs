@@ -120,22 +120,12 @@ extension NativePluginInstaller {
         controller: NativeNPMProcessController
     ) throws -> Data {
         try controller.throwIfCancelled()
-        let stdout = Pipe()
-        let stderr = Pipe()
         let stdoutCapture = NativeBoundedProcessOutput(maximumBytes: 2 * 1_024 * 1_024)
         let stderrCapture = NativeBoundedProcessOutput(maximumBytes: stderrLimit)
-        NativeProcessPipeReader.install(
-            on: stdout.fileHandleForReading,
-            onData: stdoutCapture.append
-        )
-        NativeProcessPipeReader.install(
-            on: stderr.fileHandleForReading,
-            onData: stderrCapture.append
-        )
+        let stdout = try NativeProcessOutputPipe(onData: stdoutCapture.append)
+        let stderr = try NativeProcessOutputPipe(onData: stderrCapture.append)
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
-            stdout.fileHandleForReading.readabilityHandler = nil
-            stderr.fileHandleForReading.readabilityHandler = nil
             throw NativeConnectorError.pluginInstallation("无法打开\(failureLabel)标准输入")
         }
         defer { close(nullInput) }
@@ -152,17 +142,15 @@ extension NativePluginInstaller {
                     envp,
                     currentDirectoryURL?.path,
                     nullInput,
-                    stdout.fileHandleForWriting.fileDescriptor,
-                    stderr.fileHandleForWriting.fileDescriptor,
+                    stdout.writer.fileDescriptor,
+                    stderr.writer.fileDescriptor,
                     &processID
                 )
             }
         }
-        stdout.fileHandleForWriting.closeFile()
-        stderr.fileHandleForWriting.closeFile()
+        stdout.writer.closeFile()
+        stderr.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            stdout.fileHandleForReading.readabilityHandler = nil
-            stderr.fileHandleForReading.readabilityHandler = nil
             throw NativeConnectorError.pluginInstallation(
                 "无法启动\(failureLabel)：\(String(cString: strerror(spawnResult)))"
             )
@@ -185,17 +173,11 @@ extension NativePluginInstaller {
         // has ended, close its complete process group before draining the final pipe bytes.
         _ = chatos_signal_process_group(processID, SIGKILL)
         guard let exitCode else {
-            stdout.fileHandleForReading.readabilityHandler = nil
-            stderr.fileHandleForReading.readabilityHandler = nil
-            try? stdout.fileHandleForReading.close()
-            try? stderr.fileHandleForReading.close()
             throw NativeConnectorError.pluginInstallation("\(failureLabel)进程无法在终止后退出")
         }
 
-        stdout.fileHandleForReading.readabilityHandler = nil
-        stderr.fileHandleForReading.readabilityHandler = nil
-        stdoutCapture.append(stdout.fileHandleForReading.readDataToEndOfFile())
-        stderrCapture.append(stderr.fileHandleForReading.readDataToEndOfFile())
+        stdout.finish()
+        stderr.finish()
         let output = stdoutCapture.snapshot
         let errorOutput = stderrCapture.snapshot
         guard !output.discarded, !errorOutput.discarded else {

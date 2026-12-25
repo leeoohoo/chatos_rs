@@ -192,18 +192,10 @@ enum NativePluginPermissionInspector {
               values.isExecutable == true else {
             throw NativeConnectorError.pluginInstallation("Plugin 权限检测入口不可用")
         }
-        let output = Pipe()
-        let errors = Pipe()
         let outputCapture = NativeBoundedProcessOutput(maximumBytes: 1_024 * 1_024)
         let errorCapture = NativeBoundedProcessOutput(maximumBytes: 64 * 1_024)
-        NativeProcessPipeReader.install(
-            on: output.fileHandleForReading,
-            onData: outputCapture.append
-        )
-        NativeProcessPipeReader.install(
-            on: errors.fileHandleForReading,
-            onData: errorCapture.append
-        )
+        let output = try NativeProcessOutputPipe(onData: outputCapture.append)
+        let errors = try NativeProcessOutputPipe(onData: errorCapture.append)
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
             throw NativeConnectorError.pluginInstallation("Plugin 权限检测无法打开标准输入")
@@ -246,17 +238,15 @@ enum NativePluginPermissionInspector {
                     envp,
                     installationPath,
                     nullInput,
-                    output.fileHandleForWriting.fileDescriptor,
-                    errors.fileHandleForWriting.fileDescriptor,
+                    output.writer.fileDescriptor,
+                    errors.writer.fileDescriptor,
                     &processID
                 )
             }
         }
-        output.fileHandleForWriting.closeFile()
-        errors.fileHandleForWriting.closeFile()
+        output.writer.closeFile()
+        errors.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            output.fileHandleForReading.readabilityHandler = nil
-            errors.fileHandleForReading.readabilityHandler = nil
             throw NativeConnectorError.pluginInstallation(
                 "Plugin 权限检测启动失败：\(String(cString: strerror(spawnResult)))"
             )
@@ -279,16 +269,10 @@ enum NativePluginPermissionInspector {
         // This is harmless when its process group no longer exists.
         _ = chatos_signal_process_group(processID, SIGKILL)
         guard let exitCode else {
-            output.fileHandleForReading.readabilityHandler = nil
-            errors.fileHandleForReading.readabilityHandler = nil
-            try? output.fileHandleForReading.close()
-            try? errors.fileHandleForReading.close()
             throw NativeConnectorError.pluginInstallation("Plugin 权限检测进程无法终止")
         }
-        output.fileHandleForReading.readabilityHandler = nil
-        errors.fileHandleForReading.readabilityHandler = nil
-        outputCapture.append(output.fileHandleForReading.readDataToEndOfFile())
-        errorCapture.append(errors.fileHandleForReading.readDataToEndOfFile())
+        output.finish()
+        errors.finish()
         let outputSnapshot = outputCapture.snapshot
         let errorSnapshot = errorCapture.snapshot
         if controller.isCancelled { throw CancellationError() }

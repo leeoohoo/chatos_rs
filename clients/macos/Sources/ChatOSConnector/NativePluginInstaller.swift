@@ -338,18 +338,10 @@ struct NativePluginInstaller: Sendable {
         timeout: TimeInterval = 5 * 60,
         maximumOutputBytes: Int = 8 * 1_024 * 1_024
     ) throws -> String {
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
         let outputCapture = NativeBoundedProcessOutput(maximumBytes: maximumOutputBytes)
         let errorCapture = NativeBoundedProcessOutput(maximumBytes: 1 * 1_024 * 1_024)
-        NativeProcessPipeReader.install(
-            on: outputPipe.fileHandleForReading,
-            onData: outputCapture.append
-        )
-        NativeProcessPipeReader.install(
-            on: errorPipe.fileHandleForReading,
-            onData: errorCapture.append
-        )
+        let outputPipe = try NativeProcessOutputPipe(onData: outputCapture.append)
+        let errorPipe = try NativeProcessOutputPipe(onData: errorCapture.append)
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
             throw NativeConnectorError.pluginInstallation("无法打开 tar 标准输入")
@@ -367,17 +359,15 @@ struct NativePluginInstaller: Sendable {
                     envp,
                     nil,
                     nullInput,
-                    outputPipe.fileHandleForWriting.fileDescriptor,
-                    errorPipe.fileHandleForWriting.fileDescriptor,
+                    outputPipe.writer.fileDescriptor,
+                    errorPipe.writer.fileDescriptor,
                     &processID
                 )
             }
         }
-        outputPipe.fileHandleForWriting.closeFile()
-        errorPipe.fileHandleForWriting.closeFile()
+        outputPipe.writer.closeFile()
+        errorPipe.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            errorPipe.fileHandleForReading.readabilityHandler = nil
             throw NativeConnectorError.pluginInstallation(
                 "无法启动 tar：\(String(cString: strerror(spawnResult)))"
             )
@@ -395,16 +385,10 @@ struct NativePluginInstaller: Sendable {
         }
         _ = chatos_signal_process_group(processID, SIGKILL)
         guard let exitCode else {
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            errorPipe.fileHandleForReading.readabilityHandler = nil
-            try? outputPipe.fileHandleForReading.close()
-            try? errorPipe.fileHandleForReading.close()
             throw NativeConnectorError.pluginInstallation("tar 进程无法终止")
         }
-        outputPipe.fileHandleForReading.readabilityHandler = nil
-        errorPipe.fileHandleForReading.readabilityHandler = nil
-        outputCapture.append(outputPipe.fileHandleForReading.readDataToEndOfFile())
-        errorCapture.append(errorPipe.fileHandleForReading.readDataToEndOfFile())
+        outputPipe.finish()
+        errorPipe.finish()
         let output = outputCapture.snapshot
         let error = errorCapture.snapshot
         if timedOut {

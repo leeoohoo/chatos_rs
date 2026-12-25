@@ -438,19 +438,15 @@ private enum NativeRipgrepSearch {
         limiter.arguments = ["-n", String(maximumResults * 4 + 100)]
 
         let bridge = Pipe()
-        let output = Pipe()
         rg.standardInput = FileHandle.nullDevice
         rg.standardOutput = bridge
         rg.standardError = FileHandle.nullDevice
         limiter.standardInput = bridge
-        limiter.standardOutput = output
         limiter.standardError = FileHandle.nullDevice
 
         let capture = NativeBoundedProcessOutput(maximumBytes: 8 * 1_024 * 1_024)
-        NativeProcessPipeReader.install(
-            on: output.fileHandleForReading,
-            onData: capture.append
-        )
+        let output = try NativeProcessOutputPipe(onData: capture.append)
+        limiter.standardOutput = output.pipe
         let limiterExit = NativeProcessExitSignal.install(on: limiter)
         let rgExit = NativeProcessExitSignal.install(on: rg)
         do {
@@ -461,7 +457,6 @@ private enum NativeRipgrepSearch {
                 _ = Darwin.kill(limiter.processIdentifier, SIGKILL)
                 _ = limiterExit.wait(timeout: 2)
             }
-            output.fileHandleForReading.readabilityHandler = nil
             throw error
         }
         var limiterExitCode = limiterExit.wait(timeout: 60)
@@ -487,12 +482,9 @@ private enum NativeRipgrepSearch {
             }
         }
         guard limiterExitCode != nil, rgExitCode != nil else {
-            output.fileHandleForReading.readabilityHandler = nil
-            try? output.fileHandleForReading.close()
             throw NativeMCPCodeReadError.searchFailed("搜索进程无法终止")
         }
-        output.fileHandleForReading.readabilityHandler = nil
-        capture.append(output.fileHandleForReading.readDataToEndOfFile())
+        output.finish()
         let snapshot = capture.snapshot
         if timedOut {
             throw NativeMCPCodeReadError.searchTimedOut

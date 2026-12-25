@@ -32,7 +32,7 @@ struct NativeSSHConnectionTester: NativeRemoteConnectionTesting {
             var id: UUID
             var draft: RemoteConnectionDraft
             var process: Process
-            var stdout: Pipe
+            var stdout: NativeProcessOutputPipe
             var stdoutCapture: NativeBoundedProcessOutput
             var stderrHandle: FileHandle
             var stderrURL: URL
@@ -138,14 +138,10 @@ struct NativeSSHConnectionTester: NativeRemoteConnectionTesting {
             )
 
             let process = Process()
-            let stdout = Pipe()
             let stdoutCapture = NativeBoundedProcessOutput(
                 maximumBytes: NativeSSHConnectionTester.stdoutByteLimit
             )
-            NativeProcessPipeReader.install(
-                on: stdout.fileHandleForReading,
-                onData: stdoutCapture.append
-            )
+            let stdout = try NativeProcessOutputPipe(onData: stdoutCapture.append)
             guard FileManager.default.createFile(
                 atPath: stderrURL.path,
                 contents: nil,
@@ -170,7 +166,7 @@ struct NativeSSHConnectionTester: NativeRemoteConnectionTesting {
                 "printf '__CHATOS_REMOTE_OK__ '; hostname",
             ]
             process.standardInput = FileHandle.nullDevice
-            process.standardOutput = stdout
+            process.standardOutput = stdout.pipe
             process.standardError = stderrHandle
             var environment = ProcessInfo.processInfo.environment
             environment["SSH_ASKPASS"] = askpassURL.path
@@ -297,14 +293,7 @@ struct NativeSSHConnectionTester: NativeRemoteConnectionTesting {
                 throw NativeRemoteConnectionError("SSH 连接超时，请检查主机地址、端口和网络。")
             }
 
-            // stdout is continuously drained while SSH is running so a noisy or
-            // misconfigured remote shell cannot fill the pipe and turn a valid
-            // connection into an apparent timeout. Once the process has exited,
-            // at most one pipe-sized tail can remain.
-            session.stdout.fileHandleForReading.readabilityHandler = nil
-            session.stdoutCapture.append(
-                session.stdout.fileHandleForReading.readDataToEndOfFile()
-            )
+            session.stdout.finish()
             let output = String(decoding: session.stdoutCapture.snapshot.data, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let errorOutput = Self.readText(from: session.stderrURL)
@@ -371,7 +360,7 @@ struct NativeSSHConnectionTester: NativeRemoteConnectionTesting {
             }
             session.process.terminationHandler = nil
             try? session.stderrHandle.close()
-            try? session.stdout.fileHandleForReading.close()
+            session.stdout.finish()
             try? FileManager.default.removeItem(at: session.temporaryDirectory)
         }
 

@@ -513,12 +513,13 @@ public actor NativeLocalAgentPlatformToolWorker {
       returning: LocalAgentToolOutcome?.self
     ) { group in
       group.addTask {
-        .outcome(
-          await Self.execute(
-            executor: executor,
-            ownerUserID: ownerUserID,
-            claim: claim
-          ))
+        let execute: @Sendable () async -> LocalAgentToolOutcome = {
+          await Self.execute(executor: executor, ownerUserID: ownerUserID, claim: claim)
+        }
+        guard let deadline = NativeRemoteCommandDeadline.forInvocation(claim.invocation) else {
+          return .outcome(await execute())
+        }
+        return .outcome(await deadline.run(execute))
       }
       group.addTask {
         let clock = ContinuousClock()
@@ -600,7 +601,8 @@ public actor NativeLocalAgentPlatformToolWorker {
       // A known nonzero exit is a command result, never an ambiguous side effect.
       // Return the original streams and exit code so the model can interpret them.
       if case let .object(values) = output, values["success"] == .bool(false),
-         ["execute_command", "process_wait", "process_poll"].contains(claim.invocation.toolName) {
+         ["execute_command", "process_wait", "process_poll", NativeRemoteCommandDeadline.toolName]
+          .contains(claim.invocation.toolName) {
         let error = values["timed_out"] == .bool(true) ? "command_timed_out" : "command_exited_nonzero"
         return .failed(error: error, detail: output)
       }

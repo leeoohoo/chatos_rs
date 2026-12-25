@@ -150,16 +150,23 @@ struct NativeMCPRemoteConnectionController: Sendable {
         ])
     }
 
+    static func commandTimeoutSeconds(_ value: NativeJSONValue?) -> Int {
+        guard case let .number(requested)? = value, requested.isFinite else { return 20 }
+        return Int(min(max(requested, 1), 120))
+    }
+
     private func runCommand(_ arguments: [String: NativeJSONValue]) async throws -> NativeJSONValue {
         let id = try requiredString(arguments, "connection_id")
         let command = try requiredString(arguments, "command")
         if Self.isDangerous(command), arguments.bool("allow_dangerous") != true {
             throw NativeMCPRemoteConnectionError.dangerousCommand
         }
+        let draft = try await provider.resolvedDraft(id: id)
+        try Task.checkCancellation()
         let result = try await ssh.runCommand(
-            draft: provider.resolvedDraft(id: id),
+            draft: draft,
             command: command,
-            timeoutSeconds: clamp(arguments.integer("timeout_seconds") ?? 20, 1, 120),
+            timeoutSeconds: Self.commandTimeoutSeconds(arguments["timeout_seconds"]),
             maximumOutputCharacters: clamp(arguments.integer("max_output_chars") ?? 20_000, 1, 20_000)
         )
         return .object([

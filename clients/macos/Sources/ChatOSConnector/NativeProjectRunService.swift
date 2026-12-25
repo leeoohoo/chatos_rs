@@ -203,15 +203,10 @@ public actor NativeProjectRunService: ProjectRunServicing {
                 throw NativeProjectRunError.processLaunchFailed("找不到选中的 \(kind) 程序：\(selected)")
             }
         }
-        let outputPipe = Pipe()
         let logBuffer = NativeProjectLogBuffer(initialText: "$ \(target.command)\n")
-        NativeProcessPipeReader.install(
-            on: outputPipe.fileHandleForReading,
-            onData: logBuffer.append
-        )
+        let outputPipe = try NativeProcessOutputPipe(onData: logBuffer.append)
         let nullInput = open("/dev/null", O_RDONLY)
         guard nullInput >= 0 else {
-            outputPipe.fileHandleForReading.readabilityHandler = nil
             throw NativeProjectRunError.processLaunchFailed("无法打开项目运行标准输入")
         }
         defer { close(nullInput) }
@@ -234,15 +229,14 @@ public actor NativeProjectRunService: ProjectRunServicing {
                     envp,
                     target.cwd,
                     nullInput,
-                    outputPipe.fileHandleForWriting.fileDescriptor,
-                    outputPipe.fileHandleForWriting.fileDescriptor,
+                    outputPipe.writer.fileDescriptor,
+                    outputPipe.writer.fileDescriptor,
                     &processID
                 )
             }
         }
-        outputPipe.fileHandleForWriting.closeFile()
+        outputPipe.writer.closeFile()
         guard spawnResult == 0, processID > 0 else {
-            outputPipe.fileHandleForReading.readabilityHandler = nil
             throw NativeProjectRunError.processLaunchFailed(
                 String(cString: strerror(spawnResult))
             )
@@ -281,10 +275,7 @@ public actor NativeProjectRunService: ProjectRunServicing {
             // Close the complete owned group before tail-draining so one orphan cannot block the
             // project-run actor or another project's lifecycle.
             _ = chatos_signal_process_group(instance.processID, SIGKILL)
-            instance.outputPipe.fileHandleForReading.readabilityHandler = nil
-            let remainingOutput = instance.outputPipe.fileHandleForReading.readDataToEndOfFile()
-            if !remainingOutput.isEmpty { instance.logBuffer.append(remainingOutput) }
-            try? instance.outputPipe.fileHandleForReading.close()
+            instance.outputPipe.finish()
             Task {
                 await self?.processTerminated(
                     id: instance.id,
@@ -514,7 +505,7 @@ private final class NativeProjectProcess: @unchecked Sendable {
     let hasProcessIdentity: Bool
     let processStartSeconds: UInt64
     let processStartMicroseconds: UInt64
-    let outputPipe: Pipe
+    let outputPipe: NativeProcessOutputPipe
     let logBuffer: NativeProjectLogBuffer
     let startedAt: Date
     let isJava: Bool
@@ -534,7 +525,7 @@ private final class NativeProjectProcess: @unchecked Sendable {
         hasProcessIdentity: Bool,
         processStartSeconds: UInt64,
         processStartMicroseconds: UInt64,
-        outputPipe: Pipe,
+        outputPipe: NativeProcessOutputPipe,
         logBuffer: NativeProjectLogBuffer,
         isJava: Bool,
         javaHome: String?
