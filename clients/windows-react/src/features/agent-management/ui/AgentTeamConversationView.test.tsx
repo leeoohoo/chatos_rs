@@ -71,3 +71,24 @@ it("keeps an invalidated chip visible instead of dropping its recipient", async 
   expect(screen.getByRole("alert")).toHaveTextContent("移除后重选");
   expect(queueTeamMessage).not.toHaveBeenCalled();
 });
+
+it("preserves the first visible row when new messages also increase the transcript height", async () => {
+  const message = (id: string) => ({
+    id, content: id, senderKind: "human", senderId: "owner", createdAtUnixMs: Number(id),
+    attachments: [], mentionedAgentIds: [],
+  });
+  const snapshot = (ids: string[], hasOlder: boolean) => ({
+    teamId: "room", messages: ids.map(message), deliveries: [], hasOlder,
+  });
+  const load = vi.fn().mockResolvedValueOnce(snapshot(["2"], true)).mockResolvedValueOnce(snapshot(["1"], false));
+  setup(load);
+  const button = await screen.findByText(/加载更早消息/);
+  const transcript = button.parentElement!;
+  const row = transcript.lastElementChild!;
+  Object.defineProperty(transcript, "scrollHeight", { get: () => load.mock.calls.length === 1 ? 300 : 500 });
+  vi.spyOn(row, "getBoundingClientRect").mockImplementation(() =>
+    new DOMRect(0, load.mock.calls.length === 1 ? 30 : 100, 80, 20));
+  transcript.scrollTop = 10;
+  fireEvent.click(button);
+  await waitFor(() => expect(transcript.scrollTop).toBe(80));
+});

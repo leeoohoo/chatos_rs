@@ -7,7 +7,7 @@ interface AgentTeamConversationState {
   teamId: string | null;
   snapshot: AgentTeamConversationSnapshot | null;
   isLoading: boolean;
-  isLoadingOlder: boolean;
+  olderRequestId: number;
   isSending: boolean;
   isCycling: boolean;
   error: string | null;
@@ -31,7 +31,7 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
   teamId: null,
   snapshot: null,
   isLoading: false,
-  isLoadingOlder: false,
+  olderRequestId: 0,
   isSending: false,
   isCycling: false,
   error: null,
@@ -52,7 +52,7 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
         teamId,
         snapshot: null,
         isLoading: false,
-        isLoadingOlder: false,
+        olderRequestId: 0,
         isSending: false,
         isCycling: false,
         error: null,
@@ -98,27 +98,25 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
     const current = get();
     const firstMessageId = current.snapshot?.messages[0]?.id;
     if (!current.ownerUserId || !current.teamId || !firstMessageId
-      || !current.snapshot?.hasOlder || current.isLoadingOlder || current.isCycling
-      || current.isSending || !supportsConversation(port)) return false;
+      || !current.snapshot?.hasOlder || current.olderRequestId !== 0 || !supportsConversation(port)) return false;
     const ownerUserId = current.ownerUserId;
     const teamId = current.teamId;
     const requestId = current.sequence + 1;
-    set({ sequence: requestId, requestId, isLoadingOlder: true, error: null });
+    set({ sequence: requestId, olderRequestId: requestId, error: null });
     try {
       const older = await port.loadTeamConversation(ownerUserId, teamId, firstMessageId, 50);
       const state = get();
-      if (state.ownerUserId !== ownerUserId || state.teamId !== teamId || state.requestId !== requestId) return false;
-      if (older.teamId !== teamId) throw new Error("Agent 群聊消息身份不一致，请刷新后重试。");
+      if (state.ownerUserId !== ownerUserId || state.teamId !== teamId || state.olderRequestId !== requestId) return false;
+      if (!state.snapshot || older.teamId !== teamId) throw new Error("Agent 群聊消息身份不一致，请刷新后重试。");
       set({
-        snapshot: mergeConversationSnapshots(state.snapshot, older, older.hasOlder),
-        isLoadingOlder: false,
-        requestId: 0,
+        snapshot: mergeConversationSnapshots(older, state.snapshot, older.hasOlder ?? false),
+        olderRequestId: 0,
       });
       return true;
     } catch (failure) {
       const state = get();
-      if (state.ownerUserId !== ownerUserId || state.teamId !== teamId || state.requestId !== requestId) return false;
-      set({ isLoadingOlder: false, error: errorMessage(failure), requestId: 0 });
+      if (state.ownerUserId !== ownerUserId || state.teamId !== teamId || state.olderRequestId !== requestId) return false;
+      set({ olderRequestId: 0, error: errorMessage(failure) });
       return false;
     }
   },
@@ -171,7 +169,7 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
       teamId: null,
       snapshot: null,
       isLoading: false,
-      isLoadingOlder: false,
+      olderRequestId: 0,
       isSending: false,
       isCycling: false,
       error: null,

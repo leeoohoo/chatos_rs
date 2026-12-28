@@ -161,3 +161,73 @@ function deferred<T>() {
   const promise = new Promise<T>((accept) => { resolve = accept; });
   return { promise, resolve };
 }
+
+describe.each(["send", "refresh"] as const)("pagination during %s", (action) => {
+  beforeEach(() => useAgentTeamConversationStore.getState().reset());
+
+  it.each(["page first", "page last", "reject", "switch"])("handles %s", async (order) => {
+    const page = deferred<AgentTeamConversationSnapshot>();
+    const latest = deferred<AgentTeamConversationSnapshot>();
+    const recent = snapshot({ messages: [message("2")], hasOlder: true });
+    const older = snapshot({ messages: [message("1"), message("2")], hasOlder: false });
+    const updated = snapshot({ messages: [{ ...message("2"), content: "updated" }, message("3")], hasOlder: true });
+    const load = vi.fn().mockResolvedValueOnce(recent).mockImplementationOnce(async () => {
+      await page.promise;
+      if (order === "reject") throw new Error("page failure");
+      return older;
+    }).mockResolvedValueOnce(latest.promise).mockResolvedValue(older);
+    const port = stubPort({
+      loadTeamConversation: load,
+      queueTeamMessage: vi.fn().mockResolvedValue({ teamId: TEAM_ID }),
+    });
+    const store = useAgentTeamConversationStore.getState;
+    await store().activate(port, "owner", TEAM_ID);
+    const pending = store().loadOlder(port);
+    expect(await store().loadOlder(port)).toBe(false);
+    const next = action === "send" ? store().send(port, "hi", []) : store().refresh(port);
+    if (order === "page first") {
+      page.resolve(older);
+      expect(await pending).toBe(true);
+    }
+    latest.resolve(updated);
+    await next;
+    if (order === "switch") {
+      await store().activate(stubPort({
+        loadTeamConversation: vi.fn().mockResolvedValue(snapshot({ teamId: "other" })),
+      }), "owner", "other");
+    }
+    page.resolve(older);
+    const loaded = await pending;
+    expect(store().olderRequestId).toBe(0);
+    if (order === "switch") {
+      expect(loaded).toBe(false);
+      expect(store().snapshot?.messages).toEqual([]);
+      return;
+    }
+    if (order === "reject") {
+      expect(loaded).toBe(false);
+      expect(store().error).toBe("page failure");
+      expect(await store().loadOlder(port)).toBe(true);
+    }
+    expect(store().snapshot?.messages.map((m) => m.id)).toEqual(["1", "2", "3"]);
+    expect(store().snapshot?.messages[1]?.content).toBe("updated");
+    expect(store().snapshot?.hasOlder).toBe(false);
+  });
+});
+
+it("ignores a late page even when the same room is reopened", async () => {
+  const store = useAgentTeamConversationStore.getState;
+  store().reset();
+  const page = deferred<AgentTeamConversationSnapshot>();
+  const recent = snapshot({ messages: [message("3")], hasOlder: true });
+  const port = stubPort({ loadTeamConversation: vi.fn().mockResolvedValueOnce(recent)
+    .mockResolvedValueOnce(page.promise).mockResolvedValueOnce(recent) });
+  await store().activate(port, "owner", TEAM_ID);
+  const old = store().loadOlder(port);
+  store().reset();
+  await store().activate(port, "owner", TEAM_ID);
+  page.resolve(snapshot({ messages: [message("1")], hasOlder: false }));
+  expect(await old).toBe(false);
+  expect(store().snapshot).toEqual(recent);
+  store().reset();
+});

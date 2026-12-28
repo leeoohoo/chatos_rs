@@ -41,7 +41,7 @@ export function AgentTeamConversationView({
 }) {
   const snapshot = useAgentTeamConversationStore((state) => state.snapshot);
   const isLoading = useAgentTeamConversationStore((state) => state.isLoading);
-  const isLoadingOlder = useAgentTeamConversationStore((state) => state.isLoadingOlder);
+  const isLoadingOlder = useAgentTeamConversationStore((state) => state.olderRequestId !== 0);
   const isSending = useAgentTeamConversationStore((state) => state.isSending);
   const isCycling = useAgentTeamConversationStore((state) => state.isCycling);
   const error = useAgentTeamConversationStore((state) => state.error);
@@ -254,13 +254,19 @@ export function AgentTeamConversationView({
             disabled={isLoadingOlder}
             onClick={() => {
               const transcript = transcriptRef.current;
-              const beforeHeight = transcript?.scrollHeight ?? 0;
-              const beforeTop = transcript?.scrollTop ?? 0;
+              if (!transcript) return;
+              const top = transcript.getBoundingClientRect().top;
+              const anchor = Array.from(transcript.children).find((child) =>
+                child.tagName !== "BUTTON" && child.getBoundingClientRect().bottom > top);
+              const offset = () => anchor?.getBoundingClientRect().top ?? 0;
+              const before = offset();
+              followsLatestRef.current = false;
               void loadOlder(port).then((loaded) => {
-                if (!loaded) return;
+                if (!loaded || !anchor) return;
                 window.requestAnimationFrame(() => {
-                  const current = transcriptRef.current;
-                  if (current) current.scrollTop = beforeTop + current.scrollHeight - beforeHeight;
+                  if (!followsLatestRef.current && transcript.contains(anchor)) {
+                    transcript.scrollTop += offset() - before;
+                  }
                 });
               });
             }}
