@@ -3,6 +3,13 @@ pub const CONFIGURATION_CENTER_PLUGIN_MANAGEMENT_BASE_URL_CONFIG_KEY: &str =
 pub const USER_PREFERENCE_CONFIG_KEYS: &[&str] =
     &["shared.ui.locale", "shared.ai.internal_context_locale"];
 pub const RETIRED_CONFIG_KEYS: &[&str] = &[
+    "local_agent.task_execution.review_checkpoint.read_only_iterations",
+    "local_agent.task_execution.review_checkpoint.missing_read_failures",
+    "local_agent.task_execution.review_checkpoint.repeat_interval_iterations",
+    "local_agent.task_execution.prompt_cache.enabled",
+    "local_agent.task_execution.prompt_cache.retention_enabled",
+    "plugin_management.local_connector.check_ttl_seconds",
+    "plugin_management.local_connector.max_tool_snapshot_bytes",
     "configuration_center.downstream.memory_engine_base_url",
     "local_connector.relay.plugin_hook_request_timeout_ms",
     "local_connector.runtime.internal_mtls_port",

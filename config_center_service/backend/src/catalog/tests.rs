@@ -89,44 +89,26 @@ fn catalog_exposes_native_agent_runtime_policy() {
 }
 
 #[test]
-fn catalog_exposes_local_task_execution_policy_without_a_retired_service_domain() {
+fn catalog_exposes_only_the_local_task_iteration_limit() {
     let definitions = builtin_definitions();
-    for (key, expected_default) in [
-        (
-            LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY,
-            json!(DEFAULT_LOCAL_TASK_EXECUTION_MAX_ITERATIONS),
-        ),
-        (
-            LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS_CONFIG_KEY,
-            json!(DEFAULT_LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS),
-        ),
-        (
-            LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES_CONFIG_KEY,
-            json!(DEFAULT_LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES),
-        ),
-        (
-            LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL_CONFIG_KEY,
-            json!(DEFAULT_LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL),
-        ),
-        (
-            LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED_CONFIG_KEY,
-            json!(DEFAULT_LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED),
-        ),
-        (
-            LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED_CONFIG_KEY,
-            json!(DEFAULT_LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED),
-        ),
-    ] {
-        let definition = definitions
-            .iter()
-            .find(|definition| definition.key == key)
-            .unwrap_or_else(|| panic!("missing task execution definition {key}"));
-        assert_eq!(definition.scope, "shared");
-        assert_eq!(definition.service_name, None);
-        assert_eq!(definition.default_value, expected_default);
-        assert_eq!(definition.reload_mode, "next_run");
-        assert!(definition.env_aliases.is_empty());
-    }
+    let local_tasks = definitions
+        .iter()
+        .filter(|definition| definition.key.starts_with("local_agent.task_execution."))
+        .collect::<Vec<_>>();
+    assert_eq!(local_tasks.len(), 1);
+    let definition = local_tasks[0];
+    assert_eq!(
+        definition.key,
+        LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY
+    );
+    assert_eq!(definition.scope, "shared");
+    assert_eq!(definition.service_name, None);
+    assert_eq!(
+        definition.default_value,
+        json!(DEFAULT_LOCAL_TASK_EXECUTION_MAX_ITERATIONS)
+    );
+    assert_eq!(definition.reload_mode, "next_run");
+    assert!(definition.env_aliases.is_empty());
 }
 
 #[test]
@@ -177,16 +159,6 @@ fn catalog_exposes_plugin_management_runtime_routes_via_env_projection() {
             PLUGIN_MANAGEMENT_CORS_ORIGINS_CONFIG_KEY,
             "PLUGIN_MANAGEMENT_CORS_ORIGINS",
             "string",
-        ),
-        (
-            PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_CHECK_TTL_SECONDS_CONFIG_KEY,
-            "PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_CHECK_TTL_SECONDS",
-            "integer",
-        ),
-        (
-            PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_MAX_TOOL_SNAPSHOT_BYTES_CONFIG_KEY,
-            "PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_MAX_TOOL_SNAPSHOT_BYTES",
-            "bytes",
         ),
         (
             PLUGIN_MANAGEMENT_CATALOG_SYNC_ENABLED_CONFIG_KEY,

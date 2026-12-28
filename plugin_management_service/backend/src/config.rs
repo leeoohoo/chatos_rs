@@ -18,8 +18,6 @@ pub struct AppConfig {
     pub user_service_request_timeout: Duration,
     pub cors_origins: Vec<String>,
     pub internal_api_secrets: HashMap<String, String>,
-    pub local_connector_check_ttl: Duration,
-    pub local_connector_max_tool_snapshot_bytes: usize,
     pub plugin_catalog_sync_enabled: bool,
     pub plugin_catalog_sync_interval: Duration,
     pub plugin_catalog_max_delivery_attempts: u32,
@@ -64,13 +62,6 @@ impl AppConfig {
             user_service_request_timeout: Duration::from_millis(user_service_request_timeout_ms),
             cors_origins: cors_origins.clone(),
             internal_api_secrets: caller_internal_api_secrets()?,
-            local_connector_check_ttl: Duration::from_secs(
-                required_u64("PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_CHECK_TTL_SECONDS")?.clamp(15, 600),
-            ),
-            local_connector_max_tool_snapshot_bytes: required_usize(
-                "PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_MAX_TOOL_SNAPSHOT_BYTES",
-            )?
-            .clamp(16 * 1024, 4 * 1024 * 1024),
             plugin_catalog_sync_enabled: required_bool("PLUGIN_MANAGEMENT_CATALOG_SYNC_ENABLED")?,
             plugin_catalog_sync_interval: Duration::from_secs(
                 required_u64("PLUGIN_MANAGEMENT_CATALOG_SYNC_INTERVAL_SECONDS")?

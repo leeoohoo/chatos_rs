@@ -176,6 +176,9 @@ impl AppState {
         message: &str,
         mut changed_keys: Vec<String>,
     ) -> Result<ConfigReleaseRecord, String> {
+        // A rollback can target a release written by an older instance after startup.
+        values.retain(|key, _| !is_retired_config_key(key));
+        changed_keys.retain(|key| !is_retired_config_key(key));
         if let Some(active_release) = self.store.get_active_release(environment).await? {
             preserve_user_service_secret_rotation(
                 &active_release.values,

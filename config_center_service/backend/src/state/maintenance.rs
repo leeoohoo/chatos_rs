@@ -247,6 +247,10 @@ impl AppState {
             let previous_len = draft.changes.len();
             draft.changes.retain(|key, _| !is_retired_config_key(key));
             if draft.changes.len() != previous_len {
+                if draft.changes.is_empty() {
+                    self.store.delete_draft(&draft.environment).await?;
+                    continue;
+                }
                 draft.validation_status = "pending".to_string();
                 draft.validation_errors.clear();
                 draft.updated_at = Utc::now().to_rfc3339();

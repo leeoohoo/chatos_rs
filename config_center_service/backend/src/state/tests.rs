@@ -12,6 +12,13 @@ mod user_service_password_worker;
 #[test]
 fn retired_configuration_keys_are_removed_without_matching_active_policy() {
     for key in [
+        "local_agent.task_execution.review_checkpoint.read_only_iterations",
+        "local_agent.task_execution.review_checkpoint.missing_read_failures",
+        "local_agent.task_execution.review_checkpoint.repeat_interval_iterations",
+        "local_agent.task_execution.prompt_cache.enabled",
+        "local_agent.task_execution.prompt_cache.retention_enabled",
+        "plugin_management.local_connector.check_ttl_seconds",
+        "plugin_management.local_connector.max_tool_snapshot_bytes",
         "local_connector.relay.plugin_hook_request_timeout_ms",
         "local_connector.runtime.internal_mtls_port",
         "local_connector.security.chatos_internal_api_secret",
@@ -59,7 +66,9 @@ fn retired_configuration_keys_are_removed_without_matching_active_policy() {
         assert!(is_retired_config_key(key), "retired key survived: {key}");
     }
     for key in [
-        "shared.local_task_execution.max_iterations",
+        LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY,
+        "local_agent.task_execution.prompt_cache.custom",
+        "plugin_management.local_connector.custom",
         "developer.task_runner_notes",
         USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET_CONFIG_KEY,
         PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET_CONFIG_KEY,
@@ -103,10 +112,7 @@ use crate::catalog::{
     PLUGIN_MANAGEMENT_CATALOG_SYNC_INTERVAL_SECONDS_CONFIG_KEY,
     PLUGIN_MANAGEMENT_CATALOG_SYNC_LOCK_TIMEOUT_SECONDS_CONFIG_KEY,
     PLUGIN_MANAGEMENT_CORS_ORIGINS_CONFIG_KEY, PLUGIN_MANAGEMENT_DATABASE_URL_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_HOST_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_CHECK_TTL_SECONDS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_MAX_TOOL_SNAPSHOT_BYTES_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_PORT_CONFIG_KEY,
+    PLUGIN_MANAGEMENT_HOST_CONFIG_KEY, PLUGIN_MANAGEMENT_PORT_CONFIG_KEY,
     PLUGIN_MANAGEMENT_PRESSURE_QUEUE_CRITICAL_MESSAGES_CONFIG_KEY,
     PLUGIN_MANAGEMENT_PRESSURE_QUEUE_ELEVATED_MESSAGES_CONFIG_KEY,
     PLUGIN_MANAGEMENT_PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY,
@@ -130,14 +136,7 @@ use crate::catalog::{
     USER_SERVICE_SMTP_USERNAME_CONFIG_KEY, USER_SERVICE_USER_ACCESS_TTL_SECONDS_CONFIG_KEY,
     USER_SERVICE_USER_AUDIENCE_CONFIG_KEY,
 };
-use chatos_agent::{
-    LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY,
-    LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED_CONFIG_KEY,
-    LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED_CONFIG_KEY,
-    LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES_CONFIG_KEY,
-    LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS_CONFIG_KEY,
-    LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL_CONFIG_KEY,
-};
+use chatos_agent::LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY;
 
 #[test]
 fn plugin_management_internal_urls_are_forced_to_https_without_inserting_draft_keys() {
@@ -208,19 +207,7 @@ fn local_connector_runtime_backfill_adds_all_service_defaults() {
     assert!(
         changed_keys.contains(&LOCAL_CONNECTOR_PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY.to_string())
     );
-    for key in [
-        LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY,
-        LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS_CONFIG_KEY,
-        LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES_CONFIG_KEY,
-        LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL_CONFIG_KEY,
-        LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED_CONFIG_KEY,
-        LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED_CONFIG_KEY,
-    ] {
-        assert!(
-            changed_keys.contains(&key.to_string()),
-            "missing task execution config key {key}"
-        );
-    }
+    assert!(changed_keys.contains(&LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY.to_string()));
 }
 
 #[test]

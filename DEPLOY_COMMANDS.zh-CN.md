@@ -1,5 +1,11 @@
 # Docker 部署命令速查
 
+## 3.1.0.5 配置清理的升级顺序
+
+首次升级前备份 `configuration_center` 数据库。先更新 `plugin-management-backend` 和 `local-connector-service-backend`，确认插件目录和设备运行配置可正常读取，再更新 `configuration-center-backend` 和 `admin-console-frontend`。旧版插件服务启动时要求提供连接器检查结果的缓存有效期和工具快照大小上限，旧版连接器启动及返回运行配置时要求提供三项任务复核阈值和两项提示词缓存开关。
+
+新版配置中心启动时会清理这 7 个键及其历史快照和草稿中的对应值，保留任务迭代上限和其他修改。回滚配置版本不会恢复这些键。如需回退服务二进制，先恢复兼容的配置中心和配置数据，再回退依赖它的两个服务。
+
 ## 只发布 Memory 同步服务
 
 在已配置生产 SSH 权限的开发机上进入仓库，确认 `3.0.9.25` 已提交并推送。先执行 `./scripts/deploy-online.sh status`，确认没有其他发布在运行。备份生产库 `memory_engine` 后执行以下命令。

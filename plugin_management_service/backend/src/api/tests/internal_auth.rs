@@ -515,8 +515,6 @@ async fn test_state_with_secret(internal_api_secret: Option<&str>) -> AppState {
             user_service_request_timeout: Duration::from_secs(1),
             cors_origins: vec!["http://127.0.0.1:39261".to_string()],
             internal_api_secrets,
-            local_connector_check_ttl: Duration::from_secs(60),
-            local_connector_max_tool_snapshot_bytes: 512 * 1024,
             plugin_catalog_sync_enabled: false,
             plugin_catalog_sync_interval: Duration::from_secs(15 * 60),
             plugin_catalog_max_delivery_attempts: 5,

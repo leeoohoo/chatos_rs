@@ -100,14 +100,6 @@ fn plugin_management_snapshot_exposes_runtime_environment_aliases() {
             json!("http://127.0.0.1:39261,http://localhost:39261"),
         ),
         (
-            PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_CHECK_TTL_SECONDS_CONFIG_KEY.to_string(),
-            json!(60),
-        ),
-        (
-            PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_MAX_TOOL_SNAPSHOT_BYTES_CONFIG_KEY.to_string(),
-            json!(512 * 1024),
-        ),
-        (
             PLUGIN_MANAGEMENT_CATALOG_SYNC_ENABLED_CONFIG_KEY.to_string(),
             json!(true),
         ),

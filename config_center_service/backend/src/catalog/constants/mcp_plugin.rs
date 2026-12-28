@@ -13,10 +13,6 @@ pub const PLUGIN_MANAGEMENT_INTERNAL_MTLS_PORT_CONFIG_KEY: &str =
 pub const PLUGIN_MANAGEMENT_DATABASE_URL_CONFIG_KEY: &str =
     "plugin_management.runtime.database_url";
 pub const PLUGIN_MANAGEMENT_CORS_ORIGINS_CONFIG_KEY: &str = "plugin_management.http.cors_origins";
-pub const PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_CHECK_TTL_SECONDS_CONFIG_KEY: &str =
-    "plugin_management.local_connector.check_ttl_seconds";
-pub const PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_MAX_TOOL_SNAPSHOT_BYTES_CONFIG_KEY: &str =
-    "plugin_management.local_connector.max_tool_snapshot_bytes";
 pub const PLUGIN_MANAGEMENT_CATALOG_SYNC_ENABLED_CONFIG_KEY: &str =
     "plugin_management.catalog.sync_enabled";
 pub const PLUGIN_MANAGEMENT_CATALOG_SYNC_INTERVAL_SECONDS_CONFIG_KEY: &str =

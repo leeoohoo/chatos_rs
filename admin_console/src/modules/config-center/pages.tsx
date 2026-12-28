@@ -61,8 +61,19 @@ function configCategoryLabel(category: string) {
   return rest.length > 0 ? rest.join(' / ') : category;
 }
 
-function retiredMemoryKey(key: string) {
-  return key.startsWith('memory_engine.') || key === 'configuration_center.downstream.memory_engine_base_url';
+const retiredConfigKeys = new Set([
+  'configuration_center.downstream.memory_engine_base_url',
+  'local_agent.task_execution.review_checkpoint.read_only_iterations',
+  'local_agent.task_execution.review_checkpoint.missing_read_failures',
+  'local_agent.task_execution.review_checkpoint.repeat_interval_iterations',
+  'local_agent.task_execution.prompt_cache.enabled',
+  'local_agent.task_execution.prompt_cache.retention_enabled',
+  'plugin_management.local_connector.check_ttl_seconds',
+  'plugin_management.local_connector.max_tool_snapshot_bytes',
+]);
+
+function retiredConfigKey(key: string) {
+  return key.startsWith('memory_engine.') || retiredConfigKeys.has(key);
 }
 
 export function ConfigEditor({ environment }: { environment: string }) {
@@ -98,7 +109,7 @@ export function ConfigEditor({ environment }: { environment: string }) {
 
   useEffect(() => {
     setChanges(Object.fromEntries(Object.entries(draft.data?.draft?.changes || {})
-      .filter(([key]) => !retiredMemoryKey(key))));
+      .filter(([key]) => !retiredConfigKey(key))));
     setJsonDrafts({});
   }, [environment, draft.data?.draft?.id, draft.data?.draft?.updated_at]);
 
@@ -168,7 +179,7 @@ export function ConfigEditor({ environment }: { environment: string }) {
 
   // Support rolling upgrades while an older server can still return the retired catalog.
   const definitions = useMemo(() => (catalog.data || []).filter((definition) =>
-    definition.service_name !== 'memory-engine' && !retiredMemoryKey(definition.key)
+    definition.service_name !== 'memory-engine' && !retiredConfigKey(definition.key)
   ), [catalog.data]);
   const areas = useMemo(() => {
     const next = new Map<string, ConfigDefinition[]>();

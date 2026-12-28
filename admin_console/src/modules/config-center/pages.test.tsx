@@ -74,6 +74,41 @@ describe('configuration JSON editing and service navigation', () => {
     await waitFor(() => expect(api.saveDraft).toHaveBeenCalledWith('production', {}));
   });
 
+  it('drops unused plugin and task settings from old catalogs and drafts, preserving adjacent keys', async () => {
+    const retired = [
+      'plugin_management.local_connector.check_ttl_seconds',
+      'plugin_management.local_connector.max_tool_snapshot_bytes',
+      'local_agent.task_execution.review_checkpoint.read_only_iterations',
+      'local_agent.task_execution.review_checkpoint.missing_read_failures',
+      'local_agent.task_execution.review_checkpoint.repeat_interval_iterations',
+      'local_agent.task_execution.prompt_cache.enabled',
+      'local_agent.task_execution.prompt_cache.retention_enabled',
+    ];
+    const retained = {
+      'local_agent.task_execution.max_iterations': 680,
+      'plugin_management.local_connector.custom': 12,
+    };
+    vi.mocked(api.catalog).mockResolvedValue([...retired, ...Object.keys(retained)].map((key) => ({
+      ...definition, id: key, key, display_name: key, value_type: 'integer', default_value: 1,
+      service_name: key.startsWith('plugin_management.') ? 'plugin-management-service' : null,
+    })));
+    vi.mocked(api.draft).mockResolvedValue({
+      environment: 'production', active_revision: 15, draft: {
+        id: 'old', environment: 'production', base_revision: 15, validation_status: 'pending',
+        validation_errors: [], updated_by: 'test', created_at: 'now', updated_at: 'now',
+        changes: { ...Object.fromEntries(retired.map((key) => [key, 1])), ...retained },
+      },
+    });
+    vi.mocked(api.saveDraft).mockResolvedValue({} as never);
+    mount('/config/definitions?area=platform-shared');
+    await screen.findByText('草稿变更 2 项');
+    expect(screen.getByText(/当前共 2 项/)).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /平台与共享\s*1/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: /插件管理\s*1/ }));
+    fireEvent.click(screen.getByRole('button', { name: /保\s*存\s*草\s*稿/ }));
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledWith('production', retained));
+  });
+
   it('blocks saving and publishing invalid JSON, then saves corrected JSON as an object', async () => {
     vi.mocked(api.saveDraft).mockResolvedValue({} as never);
     mount();

@@ -16,32 +16,12 @@ pub const DEFAULT_AGENT_RUN_TIMEOUT_SECONDS: usize = 7_200;
 pub const DEFAULT_AGENT_MAX_NO_PROGRESS_ROUNDS: usize = 8;
 pub const LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY: &str =
     "local_agent.task_execution.max_iterations";
-pub const LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS_CONFIG_KEY: &str =
-    "local_agent.task_execution.review_checkpoint.read_only_iterations";
-pub const LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES_CONFIG_KEY: &str =
-    "local_agent.task_execution.review_checkpoint.missing_read_failures";
-pub const LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL_CONFIG_KEY: &str =
-    "local_agent.task_execution.review_checkpoint.repeat_interval_iterations";
-pub const LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED_CONFIG_KEY: &str =
-    "local_agent.task_execution.prompt_cache.enabled";
-pub const LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED_CONFIG_KEY: &str =
-    "local_agent.task_execution.prompt_cache.retention_enabled";
 pub const DEFAULT_LOCAL_TASK_EXECUTION_MAX_ITERATIONS: usize = 600;
-pub const DEFAULT_LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS: usize = 8;
-pub const DEFAULT_LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES: usize = 2;
-pub const DEFAULT_LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL: usize = 8;
-pub const DEFAULT_LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED: bool = true;
-pub const DEFAULT_LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED: bool = true;
 
 #[cfg_attr(feature = "managed-config", derive(Serialize, Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalTaskExecutionSettings {
     pub max_iterations: usize,
-    pub review_read_only_iterations: usize,
-    pub review_missing_read_failures: usize,
-    pub review_repeat_interval_iterations: usize,
-    pub prompt_cache_enabled: bool,
-    pub prompt_cache_retention_enabled: bool,
 }
 
 #[cfg_attr(feature = "managed-config", derive(Serialize, Deserialize))]
@@ -149,63 +129,16 @@ pub fn resolve_native_agent_runtime_settings(
 pub fn require_local_task_execution_settings(
     snapshot: &chatos_config_sdk::ConfigSnapshot,
 ) -> Result<LocalTaskExecutionSettings, String> {
-    Ok(LocalTaskExecutionSettings {
-        max_iterations: require_snapshot_usize(
-            snapshot,
-            LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY,
-            2,
-        )?,
-        review_read_only_iterations: require_snapshot_usize(
-            snapshot,
-            LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS_CONFIG_KEY,
-            1,
-        )?,
-        review_missing_read_failures: require_snapshot_usize(
-            snapshot,
-            LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES_CONFIG_KEY,
-            1,
-        )?,
-        review_repeat_interval_iterations: require_snapshot_usize(
-            snapshot,
-            LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL_CONFIG_KEY,
-            1,
-        )?,
-        prompt_cache_enabled: require_snapshot_bool(
-            snapshot,
-            LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED_CONFIG_KEY,
-        )?,
-        prompt_cache_retention_enabled: require_snapshot_bool(
-            snapshot,
-            LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED_CONFIG_KEY,
-        )?,
-    })
-}
-
-#[cfg(feature = "managed-config")]
-fn require_snapshot_usize(
-    snapshot: &chatos_config_sdk::ConfigSnapshot,
-    key: &str,
-    minimum: usize,
-) -> Result<usize, String> {
-    let value = snapshot
+    let key = LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY;
+    let max_iterations = snapshot
         .usize(key)
         .ok_or_else(|| format!("missing or invalid managed configuration key {key}"))?;
-    if value < minimum {
+    if max_iterations < 2 {
         return Err(format!(
-            "managed configuration key {key} must be at least {minimum}, got {value}"
+            "managed configuration key {key} must be at least 2, got {max_iterations}"
         ));
     }
-    Ok(value)
-}
-
-#[cfg(feature = "managed-config")]
-fn require_snapshot_bool(
-    snapshot: &chatos_config_sdk::ConfigSnapshot,
-    key: &str,
-) -> Result<bool, String> {
-    snapshot
-        .bool(key)
-        .ok_or_else(|| format!("missing or invalid managed configuration key {key}"))
+    Ok(LocalTaskExecutionSettings { max_iterations })
 }
 
 #[cfg(feature = "managed-config")]
@@ -297,32 +230,10 @@ mod tests {
             service_name: "local-connector-service".to_string(),
             revision: 7,
             checksum: "checksum-7".to_string(),
-            values: BTreeMap::from([
-                (
-                    LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY.to_string(),
-                    json!(650),
-                ),
-                (
-                    LOCAL_TASK_EXECUTION_REVIEW_READ_ONLY_ITERATIONS_CONFIG_KEY.to_string(),
-                    json!(12),
-                ),
-                (
-                    LOCAL_TASK_EXECUTION_REVIEW_MISSING_READ_FAILURES_CONFIG_KEY.to_string(),
-                    json!(3),
-                ),
-                (
-                    LOCAL_TASK_EXECUTION_REVIEW_REPEAT_INTERVAL_CONFIG_KEY.to_string(),
-                    json!(9),
-                ),
-                (
-                    LOCAL_TASK_EXECUTION_PROMPT_CACHE_ENABLED_CONFIG_KEY.to_string(),
-                    json!(false),
-                ),
-                (
-                    LOCAL_TASK_EXECUTION_PROMPT_CACHE_RETENTION_ENABLED_CONFIG_KEY.to_string(),
-                    json!(false),
-                ),
-            ]),
+            values: BTreeMap::from([(
+                LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY.to_string(),
+                json!(650),
+            )]),
             env: BTreeMap::new(),
             generated_at: "now".to_string(),
             stale: false,
@@ -332,11 +243,10 @@ mod tests {
         let settings = require_local_task_execution_settings(&snapshot).expect("strict settings");
 
         assert_eq!(settings.max_iterations, 650);
-        assert_eq!(settings.review_read_only_iterations, 12);
-        assert_eq!(settings.review_missing_read_failures, 3);
-        assert!(!settings.prompt_cache_enabled);
-        assert!(!settings.prompt_cache_retention_enabled);
-        assert_eq!(settings.review_repeat_interval_iterations, 9);
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            json!({"max_iterations": 650})
+        );
     }
 
     #[test]
