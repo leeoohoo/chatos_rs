@@ -24,9 +24,28 @@ bash deploy-linux.sh
 - API 网关：`http://服务器地址:9080`
 - 官网前端：`http://服务器地址:39251`
 - Harness：`http://服务器地址:3000`
-- Grafana：`http://服务器地址:3001`
 
-查看状态和日志：
+## 按需启用监控
+
+默认启动时不会拉起 Grafana、Prometheus、Alertmanager、Tempo 和 cAdvisor。需要监控时，在项目根目录运行以下命令，仅启动这五个服务。
+
+```bash
+docker compose -f docker/compose.yml -f docker/compose.platform.yml --env-file docker/bootstrap.conf \
+  --profile monitoring up -d cadvisor prometheus alertmanager tempo grafana
+```
+
+Grafana 默认只监听服务器本机的 3001 端口，实际端口由 `GRAFANA_PORT` 决定。查看完后可用以下命令移除监控容器并保留数据卷。
+
+```bash
+docker compose -f docker/compose.yml -f docker/compose.platform.yml --env-file docker/bootstrap.conf \
+  --profile monitoring rm --stop --force grafana prometheus alertmanager tempo cadvisor
+```
+
+本地开发时可运行 `COMPOSE_PROFILES=monitoring ./scripts/local-dev-stack.sh up`。
+
+## 服务管理
+
+运行以下命令可查看状态和日志。
 
 ```bash
 docker/deploy.sh ps

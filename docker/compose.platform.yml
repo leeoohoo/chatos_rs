@@ -32,6 +32,7 @@ services:
       - cloud
 
   cadvisor:
+    profiles: [monitoring]
     image: ${CADVISOR_IMAGE:-gcr.io/cadvisor/cadvisor:v0.49.1}
     restart: unless-stopped
     privileged: true
@@ -64,6 +65,7 @@ services:
       - cloud
 
   prometheus:
+    profiles: [monitoring]
     image: ${PROMETHEUS_IMAGE:-prom/prometheus:v2.54.1}
     restart: unless-stopped
     command:
@@ -91,6 +93,7 @@ services:
       - cloud
 
   alertmanager:
+    profiles: [monitoring]
     image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.27.0}
     restart: unless-stopped
     command:
@@ -113,6 +116,7 @@ services:
       - cloud
 
   tempo:
+    profiles: [monitoring]
     image: ${TEMPO_IMAGE:-grafana/tempo:2.6.1}
     restart: unless-stopped
     command:
@@ -135,6 +139,7 @@ services:
       - cloud
 
   grafana:
+    profiles: [monitoring]
     image: ${GRAFANA_IMAGE:-grafana/grafana:11.2.0}
     restart: unless-stopped
     environment:

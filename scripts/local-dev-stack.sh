@@ -29,7 +29,11 @@ fi
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-chatos-rs}"
 export CHATOS_LOCAL_DEV_APISIX_CONFIG_PATH="${CHATOS_LOCAL_DEV_APISIX_CONFIG_PATH:-$STATE_DIR/apisix.yaml}"
 
-INFRA_SERVICES=(consul postgres minio valkey cadvisor prometheus alertmanager tempo grafana harness apisix-gateway)
+INFRA_SERVICES=(consul postgres minio valkey harness apisix-gateway)
+# Explicit Compose service targets bypass profile filtering.
+case ",${COMPOSE_PROFILES:-}," in
+  *,monitoring,*|*,\*,*) INFRA_SERVICES+=(cadvisor prometheus alertmanager tempo grafana) ;;
+esac
 DOCKER_APP_SERVICES=(
   configuration-center-backend
   user-service-backend

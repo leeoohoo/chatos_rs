@@ -37,6 +37,15 @@ class ContainerNetworkBoundaryTests(unittest.TestCase):
                 self.assertNotIn("\n    ports:", service_block(compose, service_name))
         self.assertNotIn("CHATOS_PUBLIC_BIND_HOST", compose)
 
+    def test_monitoring_is_opt_in_without_disabling_the_gateway_or_valkey(self) -> None:
+        platform = (ROOT / "docker/compose.platform.yml").read_text()
+        for name in ("grafana", "prometheus", "alertmanager", "tempo", "cadvisor"):
+            with self.subTest(service=name):
+                self.assertIn("    profiles: [monitoring]", service_block(platform, name))
+        for name in ("valkey", "apisix-gateway"):
+            with self.subTest(service=name):
+                self.assertNotIn("profiles:", service_block(platform, name))
+
     def test_gateway_is_published_only_on_loopback_by_default(self) -> None:
         platform = (ROOT / "docker/compose.platform.yml").read_text()
         gateway = service_block(platform, "apisix-gateway")
