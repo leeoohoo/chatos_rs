@@ -69,6 +69,12 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
         "memory_engine.postgres.pool.max_connections",
         "memory_engine.security.runtime_context_assertion_keys",
         "configuration_center.downstream.memory_engine_base_url",
+        "project_service.cloud_import.max_files",
+        "project_service.security.sync_secret",
+        "local_connector.security.project_service_internal_api_secret",
+        "plugin_management.downstream.project_service_internal_api_secret",
+        "plugin_management.runtime.mongodb_database",
+        "user_service.security.project_service_internal_secret",
         task_cache,
         "local_agent.task_execution.prompt_cache.retention_enabled",
         "local_agent.task_execution.review_checkpoint.read_only_iterations",
@@ -94,7 +100,10 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
         } else {
             Some("configuration-center".into())
         };
-        store.upsert_definition(&old).await.unwrap();
+        // Older releases retained project keys even after their definitions were removed.
+        if !key.contains("project_service") && key != "plugin_management.runtime.mongodb_database" {
+            store.upsert_definition(&old).await.unwrap();
+        }
         release.values.insert(key.into(), json!("obsolete"));
         release.changed_keys.push(key.into());
         changes.insert(key.into(), json!("obsolete"));

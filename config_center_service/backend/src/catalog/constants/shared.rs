@@ -129,14 +129,20 @@ pub const RETIRED_CONFIG_KEYS: &[&str] = &[
     "sandbox_manager.security.require_signed_internal_requests",
     "sandbox_manager.security.system_client_max_lease_ttl_seconds",
     "user_service.downstream.memory_engine_base_url",
+    "local_connector.security.project_service_internal_api_secret",
+    "plugin_management.downstream.project_service_internal_api_secret",
+    "plugin_management.runtime.mongodb_database",
+    "user_service.security.project_service_internal_secret",
 ];
 pub const RETIRED_CONFIG_KEY_PREFIXES: &[&str] = &[
+    "project_service.",
     "task_runner.",
     "chatos.",
     "mcp_management.",
     "memory_engine.",
 ];
 pub const RETIRED_CONFIG_SERVICES: &[&str] = &[
+    "project-service",
     "task-runner",
     "chatos-backend",
     "mcp-management-service",
