@@ -38,25 +38,24 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, String> {
-        let host = require_config_center_text("PLUGIN_MANAGEMENT_SERVICE_HOST")?
+        let host = required_text("PLUGIN_MANAGEMENT_SERVICE_HOST")?
             .parse::<IpAddr>()
             .map_err(|err| {
                 format!("PLUGIN_MANAGEMENT_SERVICE_HOST must be a valid IP address: {err}")
             })?;
         let port = required_u16("PLUGIN_MANAGEMENT_SERVICE_PORT")?;
-        let user_service_request_timeout_ms =
-            required_u64("PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_REQUEST_TIMEOUT_MS")?.max(300);
+        let user_service_request_timeout_ms = 5_000;
         let cors_origins = require_csv("PLUGIN_MANAGEMENT_CORS_ORIGINS")?;
         let plugin_artifact_public_base_url =
-            require_config_center_text("PLUGIN_MANAGEMENT_ARTIFACT_PUBLIC_BASE_URL")?
+            required_text("PLUGIN_MANAGEMENT_ARTIFACT_PUBLIC_BASE_URL")?
                 .trim_end_matches('/')
                 .to_string();
         validate_artifact_public_base_url(plugin_artifact_public_base_url.as_str())?;
         let config = Self {
             host,
             port,
-            database_url: require_config_center_secret("PLUGIN_MANAGEMENT_SERVICE_DATABASE_URL")?,
-            user_service_base_url: require_config_center_secret(
+            database_url: required_text("PLUGIN_MANAGEMENT_SERVICE_DATABASE_URL")?,
+            user_service_base_url: required_text(
                 "PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_BASE_URL",
             )?,
             user_service_request_timeout: Duration::from_millis(user_service_request_timeout_ms),
@@ -67,61 +66,28 @@ impl AppConfig {
                 required_u64("PLUGIN_MANAGEMENT_CATALOG_SYNC_INTERVAL_SECONDS")?
                     .clamp(60, 24 * 60 * 60),
             ),
-            plugin_catalog_max_delivery_attempts: u32::try_from(
-                required_u64("PLUGIN_MANAGEMENT_CATALOG_MAX_DELIVERY_ATTEMPTS")?.clamp(1, 100),
-            )
-            .map_err(|_| {
-                "PLUGIN_MANAGEMENT_CATALOG_MAX_DELIVERY_ATTEMPTS is too large".to_string()
-            })?,
-            plugin_catalog_retry_delay: Duration::from_millis(
-                required_u64("PLUGIN_MANAGEMENT_CATALOG_RETRY_DELAY_MS")?
-                    .clamp(100, 24 * 60 * 60 * 1_000),
-            ),
-            plugin_catalog_consumer_concurrency: required_usize(
-                "PLUGIN_MANAGEMENT_CATALOG_CONSUMER_CONCURRENCY",
-            )?
-            .clamp(1, 64),
-            plugin_catalog_outbox_reconcile_interval: Duration::from_millis(
-                required_u64("PLUGIN_MANAGEMENT_CATALOG_OUTBOX_RECONCILE_MS")?
-                    .clamp(1_000, 24 * 60 * 60 * 1_000),
-            ),
-            plugin_catalog_outbox_batch_size: i64::try_from(
-                required_u64("PLUGIN_MANAGEMENT_CATALOG_OUTBOX_BATCH_SIZE")?.clamp(1, 10_000),
-            )
-            .map_err(|_| "PLUGIN_MANAGEMENT_CATALOG_OUTBOX_BATCH_SIZE is too large".to_string())?,
-            plugin_catalog_sync_lock_timeout: Duration::from_secs(
-                required_u64("PLUGIN_MANAGEMENT_CATALOG_SYNC_LOCK_TIMEOUT_SECONDS")?
-                    .clamp(30, 60 * 60),
-            ),
-            plugin_catalog_request_timeout: Duration::from_millis(
-                required_u64("PLUGIN_MANAGEMENT_CATALOG_REQUEST_TIMEOUT_MS")?
-                    .clamp(1_000, 5 * 60 * 1_000),
-            ),
+            plugin_catalog_max_delivery_attempts: 5,
+            plugin_catalog_retry_delay: Duration::from_secs(30),
+            plugin_catalog_consumer_concurrency: 2,
+            plugin_catalog_outbox_reconcile_interval: Duration::from_secs(60),
+            plugin_catalog_outbox_batch_size: 100,
+            plugin_catalog_sync_lock_timeout: Duration::from_secs(3_600),
+            plugin_catalog_request_timeout: Duration::from_secs(30),
             plugin_catalog_max_bytes: required_usize("PLUGIN_MANAGEMENT_CATALOG_MAX_BYTES")?
                 .clamp(256 * 1024, 12 * 1024 * 1024),
-            plugin_artifact_storage_dir: PathBuf::from(require_config_center_text(
+            plugin_artifact_storage_dir: PathBuf::from(required_text(
                 "PLUGIN_MANAGEMENT_ARTIFACT_STORAGE_DIR",
             )?),
             plugin_artifact_public_base_url,
             plugin_artifact_max_bytes: required_usize("PLUGIN_MANAGEMENT_ARTIFACT_MAX_BYTES")?
                 .clamp(1024 * 1024, 256 * 1024 * 1024),
-            super_admin_username: require_config_center_text(
-                "PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_USERNAME",
-            )?,
-            super_admin_password: require_config_center_secret(
-                "PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_PASSWORD",
-            )?,
+            super_admin_username: required_text("PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_USERNAME")?,
+            super_admin_password: required_text("PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_PASSWORD")?,
             seed_system_resources: required_bool(
                 "PLUGIN_MANAGEMENT_SERVICE_SEED_SYSTEM_RESOURCES",
             )?,
         };
 
-        if config.plugin_catalog_sync_lock_timeout <= config.plugin_catalog_request_timeout {
-            return Err(
-                "PLUGIN_MANAGEMENT_CATALOG_SYNC_LOCK_TIMEOUT_SECONDS must exceed PLUGIN_MANAGEMENT_CATALOG_REQUEST_TIMEOUT_MS"
-                    .to_string(),
-                );
-        }
         validate_production_secret(
             "PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_PASSWORD",
             Some(config.super_admin_password.as_str()),
@@ -185,7 +151,7 @@ fn caller_internal_api_secrets() -> Result<HashMap<String, String>, String> {
     ]
     .into_iter()
     .map(|(caller_service, env_key)| {
-        require_config_center_secret(env_key).map(|secret| (caller_service.to_string(), secret))
+        required_text(env_key).map(|secret| (caller_service.to_string(), secret))
     })
     .collect()
 }
@@ -194,16 +160,12 @@ pub fn load_plugin_management_dotenv() {
     chatos_service_runtime::load_service_dotenv(Path::new(env!("CARGO_MANIFEST_DIR")));
 }
 
-fn require_config_center_secret(key: &str) -> Result<String, String> {
-    normalized_env(key).ok_or_else(|| format!("{key} is required from configuration center"))
-}
-
-fn require_config_center_text(key: &str) -> Result<String, String> {
-    normalized_env(key).ok_or_else(|| format!("{key} is required from configuration center"))
+fn required_text(key: &str) -> Result<String, String> {
+    normalized_env(key).ok_or_else(|| format!("{key} is required"))
 }
 
 fn require_csv(key: &str) -> Result<Vec<String>, String> {
-    let values = require_config_center_text(key)?
+    let values = required_text(key)?
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -216,28 +178,28 @@ fn require_csv(key: &str) -> Result<Vec<String>, String> {
 }
 
 fn required_u16(key: &str) -> Result<u16, String> {
-    let value = require_config_center_text(key)?;
+    let value = required_text(key)?;
     value
         .parse::<u16>()
         .map_err(|err| format!("{key} must be a valid port: {err}"))
 }
 
 fn required_u64(key: &str) -> Result<u64, String> {
-    let value = require_config_center_secret(key)?;
+    let value = required_text(key)?;
     value
         .parse::<u64>()
         .map_err(|err| format!("{key} must be a valid integer: {err}"))
 }
 
 fn required_usize(key: &str) -> Result<usize, String> {
-    let value = require_config_center_secret(key)?;
+    let value = required_text(key)?;
     value
         .parse::<usize>()
         .map_err(|err| format!("{key} must be a valid integer: {err}"))
 }
 
 fn required_bool(key: &str) -> Result<bool, String> {
-    let value = require_config_center_secret(key)?;
+    let value = required_text(key)?;
     parse_bool_text(value.as_str()).ok_or_else(|| format!("invalid {key}: expected true/false"))
 }
 

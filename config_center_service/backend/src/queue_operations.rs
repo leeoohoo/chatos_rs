@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::models::{AuditEventRecord, CurrentUser};
@@ -67,7 +65,6 @@ pub async fn replay(
         ("plugin-management", "catalog_sync") => {
             replay_plugin_management(
                 state,
-                &release.values,
                 authorization,
                 operation_id.as_str(),
                 item_id,
@@ -106,14 +103,4 @@ pub async fn replay(
         })
         .await?;
     Ok(replay)
-}
-
-pub(crate) fn required_text(values: &BTreeMap<String, Value>, key: &str) -> Result<String, String> {
-    values
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| format!("active configuration value {key} is required"))
 }

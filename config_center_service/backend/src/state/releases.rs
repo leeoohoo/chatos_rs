@@ -26,7 +26,9 @@ impl AppState {
         changes: BTreeMap<String, Value>,
         user: &CurrentUser,
     ) -> Result<ConfigDraftRecord, String> {
-        if changes.keys().any(|key| is_retired_config_key(key)) {
+        if changes.keys().any(|key| {
+            is_retired_config_key(key) || USER_PREFERENCE_CONFIG_KEYS.contains(&key.as_str())
+        }) {
             return Err("Cannot save retired configuration keys".to_string());
         }
         let active = self.store.get_active(environment).await?;
@@ -179,13 +181,6 @@ impl AppState {
         // A rollback can target a release written by an older instance after startup.
         values.retain(|key, _| !is_retired_config_key(key));
         changed_keys.retain(|key| !is_retired_config_key(key));
-        if let Some(active_release) = self.store.get_active_release(environment).await? {
-            preserve_user_service_secret_rotation(
-                &active_release.values,
-                &mut values,
-                &mut changed_keys,
-            );
-        }
         let definitions = self.store.list_definitions().await?;
         let active = self.store.get_active(environment).await?;
         let revision = self.store.next_release_revision(environment).await?;
@@ -314,75 +309,20 @@ impl AppState {
                 .unwrap_or(&definition.default_value);
             validate_definition(definition, value, &mut errors);
         }
-        let controller_interval_ms = values
-            .get(PLATFORM_PRESSURE_CONTROLLER_INTERVAL_MS_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let signal_ttl_seconds = values
-            .get(PLATFORM_PRESSURE_SIGNAL_TTL_SECONDS_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if let (Some(interval_ms), Some(ttl_seconds)) = (controller_interval_ms, signal_ttl_seconds)
-        {
-            if ttl_seconds.saturating_mul(1_000) <= interval_ms {
-                errors.push(
-                    "platform.pressure.controller.signal_ttl_seconds must exceed platform.pressure.controller.interval_ms"
-                        .to_string(),
-                );
+        validate_model_capability_config(values, &mut errors);
+        if let (Some(lease), Some(presence)) = (
+            values
+                .get(crate::catalog::LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS_CONFIG_KEY)
+                .and_then(Value::as_i64),
+            values
+                .get(crate::catalog::LOCAL_CONNECTOR_DEVICE_PRESENCE_TTL_SECONDS_CONFIG_KEY)
+                .and_then(Value::as_i64),
+        ) {
+            if presence < lease {
+                errors.push("Device presence TTL must cover the active session lease".into());
             }
         }
-        validate_postgres_pool_budget(values, &mut errors);
-        validate_model_capability_config(values, &mut errors);
-        validate_mtls_url(
-            values,
-            SHARED_PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL_CONFIG_KEY,
-            "Plugin Management",
-            &mut errors,
-        );
-        let user_service_public_port = values
-            .get(USER_SERVICE_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let user_service_internal_mtls_port = values
-            .get(USER_SERVICE_INTERNAL_MTLS_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if user_service_public_port.is_some()
-            && user_service_public_port == user_service_internal_mtls_port
-        {
-            errors.push(
-                "user_service.runtime.internal_mtls_port must differ from user_service.runtime.port"
-                    .to_string(),
-            );
-        }
-        let plugin_management_public_port = values
-            .get(PLUGIN_MANAGEMENT_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        let plugin_management_internal_mtls_port = values
-            .get(PLUGIN_MANAGEMENT_INTERNAL_MTLS_PORT_CONFIG_KEY)
-            .and_then(Value::as_i64);
-        if plugin_management_public_port.is_some()
-            && plugin_management_public_port == plugin_management_internal_mtls_port
-        {
-            errors.push(
-                "plugin_management.runtime.internal_mtls_port must differ from plugin_management.runtime.port"
-                    .to_string(),
-            );
-        }
         Ok(errors)
-    }
-}
-
-fn validate_mtls_url(
-    values: &BTreeMap<String, Value>,
-    key: &str,
-    service_name: &str,
-    errors: &mut Vec<String>,
-) {
-    let is_https = values
-        .get(key)
-        .and_then(Value::as_str)
-        .is_some_and(|value| value.trim().starts_with("https://"));
-    if !is_https {
-        errors.push(format!(
-            "{key} must use https:// because {service_name} internal APIs require mTLS"
-        ));
     }
 }
 
@@ -426,95 +366,6 @@ fn validate_model_capability_config(values: &BTreeMap<String, Value>, errors: &m
     }
 }
 
-fn validate_postgres_pool_budget(values: &BTreeMap<String, Value>, errors: &mut Vec<String>) {
-    // One sync process uses PostgresConfig::new directly, outside the managed pools.
-    let mut pool_budget = i64::from(chatos_postgres::PostgresConfig::DEFAULT_MAX_CONNECTIONS);
-    for namespace in [
-        "configuration_center",
-        "user_service",
-        "plugin_management",
-        "local_connector",
-    ] {
-        let max_key = format!("{namespace}.postgres.pool.max_connections");
-        let min_key = format!("{namespace}.postgres.pool.min_connections");
-        let replicas_key = format!("{namespace}.postgres.process_replicas");
-        let max = values.get(max_key.as_str()).and_then(Value::as_i64);
-        let min = values.get(min_key.as_str()).and_then(Value::as_i64);
-        let replicas = values.get(replicas_key.as_str()).and_then(Value::as_i64);
-        if let (Some(min), Some(max)) = (min, max) {
-            if min > max {
-                errors.push(format!("{min_key} must be less than or equal to {max_key}"));
-            }
-        }
-        if let (Some(max), Some(replicas)) = (max, replicas) {
-            pool_budget = pool_budget.saturating_add(max.saturating_mul(replicas));
-        }
-    }
-    let server_max = values
-        .get("platform.postgres.server_max_connections")
-        .and_then(Value::as_i64);
-    let reserved = values
-        .get("platform.postgres.reserved_connections")
-        .and_then(Value::as_i64);
-    if let (Some(server_max), Some(reserved)) = (server_max, reserved) {
-        let required = pool_budget.saturating_add(reserved);
-        if required > server_max {
-            errors.push(format!(
-                "PostgreSQL connection budget requires {required} connections ({pool_budget} service pool + {reserved} reserved), exceeding platform.postgres.server_max_connections={server_max}"
-            ));
-        }
-    }
-}
-
-pub(super) fn preserve_user_service_secret_rotation(
-    current: &BTreeMap<String, Value>,
-    next: &mut BTreeMap<String, Value>,
-    changed_keys: &mut Vec<String>,
-) {
-    let Some(current_primary) = current
-        .get(USER_SERVICE_SECRET_KEY_CONFIG_KEY)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    let Some(next_primary) = next
-        .get(USER_SERVICE_SECRET_KEY_CONFIG_KEY)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    if current_primary == next_primary {
-        return;
-    }
-
-    let mut previous = next
-        .get(USER_SERVICE_PREVIOUS_SECRET_KEYS_CONFIG_KEY)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .split([',', ';', '\n'])
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .collect::<Vec<_>>();
-    if !previous.iter().any(|value| value == current_primary) {
-        previous.push(current_primary.to_string());
-        next.insert(
-            USER_SERVICE_PREVIOUS_SECRET_KEYS_CONFIG_KEY.to_string(),
-            Value::String(previous.join(",")),
-        );
-        if !changed_keys
-            .iter()
-            .any(|key| key == USER_SERVICE_PREVIOUS_SECRET_KEYS_CONFIG_KEY)
-        {
-            changed_keys.push(USER_SERVICE_PREVIOUS_SECRET_KEYS_CONFIG_KEY.to_string());
-        }
-    }
-}
-
 pub(super) fn overlay_pressure_state(
     snapshot: &mut ConfigSnapshot,
     pressure: &PlatformPressureStateRecord,
@@ -528,84 +379,6 @@ pub(super) fn overlay_pressure_state(
         "env": snapshot.env,
     }))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod postgres_budget_tests {
-    use super::*;
-
-    fn values_with_pool_defaults() -> BTreeMap<String, Value> {
-        let mut values = BTreeMap::from([
-            (
-                "platform.postgres.server_max_connections".to_string(),
-                json!(200),
-            ),
-            (
-                "platform.postgres.reserved_connections".to_string(),
-                json!(40),
-            ),
-        ]);
-        for (namespace, replicas) in [
-            ("configuration_center", 1),
-            ("user_service", 1),
-            ("plugin_management", 1),
-            ("local_connector", 1),
-        ] {
-            values.insert(
-                format!("{namespace}.postgres.pool.max_connections"),
-                json!(10),
-            );
-            values.insert(
-                format!("{namespace}.postgres.pool.min_connections"),
-                json!(1),
-            );
-            values.insert(
-                format!("{namespace}.postgres.process_replicas"),
-                json!(replicas),
-            );
-        }
-        values
-    }
-
-    #[test]
-    fn default_pool_budget_leaves_operational_reserve() {
-        let mut errors = Vec::new();
-        validate_postgres_pool_budget(&values_with_pool_defaults(), &mut errors);
-        assert!(errors.is_empty());
-    }
-
-    #[test]
-    fn includes_a_single_unmanaged_sync_pool() {
-        let mut values = values_with_pool_defaults();
-        let needed = 4 * 10 + 40 + chatos_postgres::PostgresConfig::DEFAULT_MAX_CONNECTIONS;
-        let key = "platform.postgres.server_max_connections";
-        let mut errors = Vec::new();
-        values.insert(key.into(), json!(needed));
-        validate_postgres_pool_budget(&values, &mut errors);
-        assert!(errors.is_empty());
-        values.insert(key.into(), json!(needed - 1));
-        validate_postgres_pool_budget(&values, &mut errors);
-        assert_eq!(errors.len(), 1);
-    }
-
-    #[test]
-    fn rejects_over_budget_and_invalid_minimum() {
-        let mut values = values_with_pool_defaults();
-        values.insert(
-            "user_service.postgres.pool.max_connections".to_string(),
-            json!(121),
-        );
-        values.insert(
-            "user_service.postgres.pool.min_connections".to_string(),
-            json!(122),
-        );
-        let mut errors = Vec::new();
-        validate_postgres_pool_budget(&values, &mut errors);
-        assert!(errors.iter().any(|error| error.contains("must be less")));
-        assert!(errors
-            .iter()
-            .any(|error| error.contains("connection budget requires")));
-    }
 }
 
 #[cfg(test)]

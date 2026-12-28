@@ -9,7 +9,7 @@ import type { ConfigDefinition } from './types';
 
 vi.mock('./api', () => ({ api: {
   catalog: vi.fn(), effective: vi.fn(), draft: vi.fn(), saveDraft: vi.fn(),
-  validateDraft: vi.fn(), publishDraft: vi.fn(), createCustomDefinition: vi.fn(),
+  validateDraft: vi.fn(), publishDraft: vi.fn(),
 } }));
 
 const published = { 'test-common': {
@@ -46,6 +46,30 @@ describe('configuration JSON editing and service navigation', () => {
     vi.mocked(api.effective).mockResolvedValue({ environment: 'production', revision: 14,
       values: { [definition.key]: published } });
     vi.mocked(api.draft).mockResolvedValue({ environment: 'production', active_revision: 14 });
+  });
+
+  it('only requests policies after the deployment settings have been migrated', async () => {
+    vi.mocked(api.catalog).mockResolvedValue([
+      { ...definition, key: 'user_service.wechat_mini_program.app_id', display_name: '旧版凭证' },
+    ]);
+    mount('/config/definitions');
+    await screen.findByText('请先完成配置中心升级');
+    expect(screen.queryByText('旧版凭证')).toBeNull();
+    expect(api.effective).not.toHaveBeenCalled();
+    expect(api.draft).not.toHaveBeenCalled();
+  });
+
+  it('explains where WeChat credentials live and when a session policy applies', async () => {
+    vi.mocked(api.catalog).mockResolvedValue([{
+      ...definition, key: 'user_service.wechat_mini_program.client_session_ttl_seconds',
+      display_name: '微信小程序会话有效期', category: 'User Service / 微信小程序',
+      service_name: 'user-service', value_type: 'integer', default_value: 604800,
+    }]);
+    mount('/config/definitions');
+    await screen.findByText('微信小程序会话有效期');
+    expect(screen.getByText(/微信 AppID.*由部署文件提供/)).toBeTruthy();
+    expect(screen.getByText('重启服务后生效')).toBeTruthy();
+    expect(screen.queryByText('新增开发参数')).toBeNull();
   });
 
   it('links directly to the published JSON even with a different saved service', async () => {

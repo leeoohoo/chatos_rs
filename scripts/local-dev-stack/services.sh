@@ -104,173 +104,6 @@ ensure_plugin_management_mtls_material() {
   "$ROOT_DIR/scripts/generate-plugin-management-mtls.sh" "$PLUGIN_MANAGEMENT_MTLS_DIR"
 }
 
-ensure_local_dev_managed_runtime_config() {
-  local config_center_base_url="http://127.0.0.1:${CONFIG_CENTER_PORT}"
-  local environment="${CHATOS_ENV:-local}"
-  local catalog_file effective_file draft_file desired_file merge_file validation_file
-  local login_payload login_response token change_count
-
-  LOCAL_DEV_CONFIG_CHANGED=false
-
-  catalog_file="$(mktemp)"
-  effective_file="$(mktemp)"
-  draft_file="$(mktemp)"
-  desired_file="$(mktemp)"
-  merge_file="$(mktemp)"
-  validation_file="$(mktemp)"
-
-  login_payload="$(python3 - <<'PY'
-import json
-import os
-print(json.dumps({
-    "username": os.environ["CHATOS_ADMIN_USERNAME"],
-    "password": os.environ["CHATOS_ADMIN_PASSWORD"],
-}, separators=(",", ":")))
-PY
-  )"
-  if ! login_response="$(
-    curl -fsS \
-      -H "content-type: application/json" \
-      --data "$login_payload" \
-      "${config_center_base_url}/api/auth/login"
-  )"; then
-    echo "[ERROR] configuration center admin login failed during local-dev config synchronization" >&2
-    rm -f "$catalog_file" "$effective_file" "$draft_file" "$desired_file" "$merge_file" "$validation_file"
-    return 1
-  fi
-  token="$(printf '%s' "$login_response" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
-
-  curl -fsS \
-    -H "authorization: Bearer $token" \
-    "${config_center_base_url}/api/config/v1/catalog" \
-    >"$catalog_file"
-  curl -fsS \
-    -H "authorization: Bearer $token" \
-    "${config_center_base_url}/api/config/v1/environments/${environment}/effective" \
-    >"$effective_file"
-
-  python3 - "$catalog_file" "$effective_file" "$desired_file" <<'PY'
-import json
-import os
-import sys
-
-catalog_path, effective_path, desired_path = sys.argv[1:]
-with open(catalog_path, encoding="utf-8") as handle:
-    catalog = json.load(handle)
-with open(effective_path, encoding="utf-8") as handle:
-    effective = json.load(handle).get("values") or {}
-
-def parse_value(raw, value_type):
-    if value_type == "boolean":
-        normalized = raw.strip().lower()
-        if normalized not in {"true", "false"}:
-            raise ValueError(f"invalid boolean value: {raw}")
-        return normalized == "true"
-    if value_type in {"integer", "duration_ms", "bytes"}:
-        return int(raw)
-    if value_type in {"number", "float"}:
-        return float(raw)
-    if value_type in {"array", "object", "json"}:
-        return json.loads(raw)
-    return raw
-
-desired = {}
-for definition in catalog:
-    aliases = definition.get("env_aliases") or []
-    raw = next((os.environ.get(alias) for alias in aliases if os.environ.get(alias)), None)
-    if raw is None:
-        continue
-    desired[definition["key"]] = parse_value(raw, definition.get("value_type") or "string")
-
-valkey_password = os.environ.get("VALKEY_PASSWORD", "change_me_valkey_password")
-valkey_port = os.environ.get("VALKEY_PORT", "6379")
-valkey_url = f"redis://:{valkey_password}@127.0.0.1:{valkey_port}/0"
-desired.update({
-    "user_service.observability.otlp_endpoint": "http://127.0.0.1:4317",
-    "local_connector.coordination.valkey_url": valkey_url,
-    "chatos.observability.otlp_endpoint": "http://127.0.0.1:4317",
-})
-
-legacy_user_service_secret = os.environ.get("USER_SERVICE_JWT_SECRET", "").strip()
-if legacy_user_service_secret:
-    previous_key = "user_service.security.previous_secret_keys"
-    existing = str(effective.get(previous_key) or "")
-    materials = []
-    for item in [*existing.replace(";", ",").split(","), legacy_user_service_secret]:
-        normalized = item.strip()
-        if normalized and normalized not in materials:
-            materials.append(normalized)
-    desired[previous_key] = ",".join(materials)
-
-changes = {key: value for key, value in desired.items() if effective.get(key) != value}
-with open(desired_path, "w", encoding="utf-8") as handle:
-    json.dump(changes, handle, separators=(",", ":"))
-PY
-  change_count="$(wc -c <"$desired_file" | tr -d ' ')"
-  if [[ "$change_count" == "2" ]]; then
-    echo "[INFO] configuration center already matches local-dev runtime settings"
-    rm -f "$catalog_file" "$effective_file" "$draft_file" "$desired_file" "$merge_file" "$validation_file"
-    return 0
-  fi
-
-  curl -fsS \
-    -H "authorization: Bearer $token" \
-    "${config_center_base_url}/api/config/v1/environments/${environment}/draft" \
-    >"$draft_file"
-  python3 - "$draft_file" "$desired_file" >"$merge_file" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    response = json.load(handle)
-with open(sys.argv[2], encoding="utf-8") as handle:
-    desired = json.load(handle)
-changes = {}
-draft = response.get("draft")
-if isinstance(draft, dict) and isinstance(draft.get("changes"), dict):
-    changes.update(draft["changes"])
-changes.update(desired)
-print(json.dumps({"changes": changes}, separators=(",", ":")))
-PY
-  curl -fsS \
-    -X PUT \
-    -H "authorization: Bearer $token" \
-    -H "content-type: application/json" \
-    --data-binary "@$merge_file" \
-    "${config_center_base_url}/api/config/v1/environments/${environment}/draft" \
-    >/dev/null
-  curl -fsS \
-    -X POST \
-    -H "authorization: Bearer $token" \
-    -H "content-type: application/json" \
-    --data '{}' \
-    "${config_center_base_url}/api/config/v1/environments/${environment}/draft/validate" \
-    >"$validation_file"
-  if ! python3 - "$validation_file" <<'PY'
-import json
-import sys
-with open(sys.argv[1], encoding="utf-8") as handle:
-    result = json.load(handle)
-if not result.get("valid"):
-    print("; ".join(result.get("errors") or ["configuration validation failed"]), file=sys.stderr)
-    raise SystemExit(1)
-PY
-  then
-    rm -f "$catalog_file" "$effective_file" "$draft_file" "$desired_file" "$merge_file" "$validation_file"
-    return 1
-  fi
-  curl -fsS \
-    -X POST \
-    -H "authorization: Bearer $token" \
-    -H "content-type: application/json" \
-    --data '{"message":"Synchronize local-dev host runtime configuration"}' \
-    "${config_center_base_url}/api/config/v1/environments/${environment}/draft/publish" \
-    >/dev/null
-  LOCAL_DEV_CONFIG_CHANGED=true
-  rm -f "$catalog_file" "$effective_file" "$draft_file" "$desired_file" "$merge_file" "$validation_file"
-  echo "[INFO] published local-dev host runtime settings to configuration center"
-}
-
 issue_config_center_token() {
   local caller="$1"
   local scope="$2"
@@ -337,16 +170,11 @@ wait_for_config_center_mtls() {
   return 1
 }
 
-ensure_local_connector_control_plane_config() {
-  local config_center_internal_base_url="$CONFIG_CENTER_BASE_URL"
-  local config_center_public_base_url="http://127.0.0.1:${CONFIG_CENTER_PORT}"
-  local environment="${CHATOS_ENV:-local}"
+ensure_local_connector_relay_keys() {
   local key_dir="$STATE_DIR/local-connector"
   local key_path="$key_dir/relay-signing-key.pk8"
   local key_id="${CHATOS_LOCAL_DEV_RELAY_SIGNING_KEY_ID:-relay-key-local-dev}"
-  local public_key snapshot_file draft_file merge_file token desired_json snapshot_auth_token
-  local login_payload login_response
-
+  local public_key
   mkdir -p "$key_dir"
   if [[ ! -f "$key_path" ]]; then
     echo "[INFO] generating local connector relay signing key"
@@ -361,110 +189,12 @@ ensure_local_connector_control_plane_config() {
     return 1
   fi
 
-  desired_json="$(
-    python3 - "$key_path" "$key_id" "$public_key" <<'PY'
-import json
-import sys
-
-key_path, key_id, public_key = sys.argv[1:]
-print(json.dumps({
-    "local_connector.security.relay_signing.key_path": key_path,
-    "local_connector.security.relay_signing.key_id": key_id,
-    "local_connector.remote_control.require_signed_messages": True,
-    "local_connector.remote_control.signature_max_skew_seconds": 300,
-    "local_connector.remote_control.trusted_relay_public_keys": {
-        key_id: public_key,
-    },
-}, separators=(",", ":")))
-PY
+  export LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH="$key_path"
+  export LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID="$key_id"
+  LOCAL_CONNECTOR_TRUSTED_RELAY_PUBLIC_KEYS="$(
+    python3 -c 'import json, sys; print(json.dumps({sys.argv[1]: sys.argv[2]}))' "$key_id" "$public_key"
   )"
-
-  snapshot_file="$(mktemp)"
-  snapshot_auth_token="$(issue_config_center_token local-connector-service config.snapshot.read)"
-  if curl -fsS \
-    --cacert "$CONFIG_CENTER_MTLS_CA_CERT_PATH" \
-    --cert "$(config_center_client_identity_path local-connector-service)" \
-    -H "x-config-center-caller: local-connector-service" \
-    -H "x-config-center-internal-token: $snapshot_auth_token" \
-    "${config_center_internal_base_url}/internal/config/v1/snapshots/local-connector-service?environment=${environment}" \
-    >"$snapshot_file"; then
-    if python3 - "$snapshot_file" "$desired_json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    snapshot = json.load(handle)
-desired = json.loads(sys.argv[2])
-values = snapshot.get("values") or {}
-matches = all(values.get(key) == value for key, value in desired.items())
-raise SystemExit(0 if matches else 1)
-PY
-    then
-      echo "[INFO] local connector managed config already matches local-dev relay settings"
-      rm -f "$snapshot_file"
-      return 0
-    fi
-  fi
-  rm -f "$snapshot_file"
-
-  login_payload="$(python3 - <<'PY'
-import json
-import os
-print(json.dumps({
-    "username": os.environ["CHATOS_ADMIN_USERNAME"],
-    "password": os.environ["CHATOS_ADMIN_PASSWORD"],
-}, separators=(",", ":")))
-PY
-  )"
-  if ! login_response="$(
-    curl -fsS \
-      -H "content-type: application/json" \
-      --data "$login_payload" \
-      "${config_center_public_base_url}/api/auth/login"
-  )"; then
-    echo "[ERROR] configuration center admin login failed during Local Connector relay trust bootstrap" >&2
-    return 1
-  fi
-  if ! token="$(printf '%s' "$login_response" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"; then
-    echo "[ERROR] configuration center admin login returned an invalid response during Local Connector relay trust bootstrap" >&2
-    return 1
-  fi
-
-  draft_file="$(mktemp)"
-  merge_file="$(mktemp)"
-  curl -fsS \
-    -H "authorization: Bearer $token" \
-    "${config_center_public_base_url}/api/config/v1/environments/${environment}/draft" \
-    >"$draft_file"
-  python3 - "$draft_file" "$desired_json" >"$merge_file" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    response = json.load(handle)
-changes = {}
-draft = response.get("draft")
-if isinstance(draft, dict) and isinstance(draft.get("changes"), dict):
-    changes.update(draft["changes"])
-changes.update(json.loads(sys.argv[2]))
-print(json.dumps({"changes": changes}, separators=(",", ":")))
-PY
-  curl -fsS \
-    -X PUT \
-    -H "authorization: Bearer $token" \
-    -H "content-type: application/json" \
-    --data-binary "@$merge_file" \
-    "${config_center_public_base_url}/api/config/v1/environments/${environment}/draft" \
-    >/dev/null
-  curl -fsS \
-    -X POST \
-    -H "authorization: Bearer $token" \
-    -H "content-type: application/json" \
-    --data '{"message":"Local dev bootstrap Local Connector relay trust"}' \
-    "${config_center_public_base_url}/api/config/v1/environments/${environment}/draft/publish" \
-    >/dev/null
-  rm -f "$draft_file" "$merge_file"
-  echo "[INFO] published local connector managed relay trust settings to configuration center"
+  export LOCAL_CONNECTOR_TRUSTED_RELAY_PUBLIC_KEYS
 }
 
 ensure_frontend_dependencies() {
@@ -536,18 +266,11 @@ start_all() {
   for item in "${BACKEND_SERVICES[@]}"; do
     IFS='|' read -r name service_name package health_path port bin env_overrides <<<"$item"
     if [[ "$name" == "local-connector-service-backend" ]]; then
-      ensure_local_connector_control_plane_config
+      ensure_local_connector_relay_keys
     fi
     start_backend "$name" "$service_name" "$package" "$health_path" "$port" "$bin" "$env_overrides"
     if [[ "$name" == "configuration-center-backend" ]]; then
       wait_for_config_center_mtls
-    fi
-    if [[ "$name" == "user-service-backend" ]]; then
-      ensure_local_dev_managed_runtime_config
-      if [[ "$LOCAL_DEV_CONFIG_CHANGED" == "true" ]]; then
-        echo "[INFO] restarting user-service-backend after managed configuration publication"
-        start_backend "$name" "$service_name" "$package" "$health_path" "$port" "$bin" "$env_overrides"
-      fi
     fi
   done
   for item in "${FRONTEND_SERVICES[@]}"; do

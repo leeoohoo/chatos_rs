@@ -16,7 +16,7 @@ fn load_secret_material() -> Result<String, String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| "USER_SERVICE_SECRET_KEY is required from configuration center".to_string())
+        .ok_or_else(|| "USER_SERVICE_SECRET_KEY is required".to_string())
 }
 
 fn derive_secret_key(secret_material: &str) -> [u8; 32] {

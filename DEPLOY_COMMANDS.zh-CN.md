@@ -1,10 +1,49 @@
 # Docker 部署命令速查
 
-## 3.1.0.5 配置清理的升级顺序
+## 3.1.0.5 配置归属与首次升级
 
-首次升级前备份 `configuration_center` 数据库。先更新 `plugin-management-backend` 和 `local-connector-service-backend`，确认插件目录和设备运行配置可正常读取，再更新 `configuration-center-backend` 和 `admin-console-frontend`。旧版插件服务启动时要求提供连接器检查结果的缓存有效期和工具快照大小上限，旧版连接器启动及返回运行配置时要求提供三项任务复核阈值和两项提示词缓存开关。
+配置中心内置 34 项业务策略。用户服务管理登录、注册、令牌、微信和 Harness 开通策略。插件管理控制自动同步和包大小。本地连接器管理设备接入、远控与会话策略。平台与共享管理模型预算和 Agent 执行限制。已有自定义值保留，不能通过自定义参数写入服务环境变量。
 
-新版配置中心启动时会清理这 7 个键及其历史快照和草稿中的对应值，保留任务迭代上限和其他修改。回滚配置版本不会恢复这些键。如需回退服务二进制，先恢复兼容的配置中心和配置数据，再回退依赖它的两个服务。
+`crates/chatos_service_runtime/src/config_sources.tsv` 记录了原有 164 项的归属。`deployment` 表示部署文件与 Compose 管理的参数，`internal` 表示程序维护的技术值，`policy` 表示配置中心管理的策略。表中只列键和映射，不保存任何实际值。不要把整张表复制进部署文件。
+
+### 首次从旧版迁移
+
+1. 暂停配置发布，处理包含移管项的草稿。备份 `configuration_center` 数据库、现用 `docker/bootstrap.conf`、证书、连接器签名密钥与旧版镜像。备份和转存文件含凭证，只能保存在服务器的受保护目录中。不可提交、粘贴到聊天或打印完整 Compose 配置。
+2. 在生产机上用目标提交的代码执行下列检查。第一条迁移命令仅通过 PostgreSQL 只读会话核对数据，第二条创建仅属主可读写的新文件，不覆盖已有文件。脚本拒绝多活环境、冲突的共享凭证、未处理的移管草稿和非默认技术值。遇到这些情况先核实差异，分环境制定迁移计划，不手填版本标识绕过检查。
+
+```bash
+umask 077
+root=/opt/chatos-deploy
+old="$root/current/docker/bootstrap.conf"
+next="$root/bootstrap.$(git rev-parse HEAD).conf"
+python3 scripts/migrate-config-sources.py --bootstrap "$old"
+python3 scripts/migrate-config-sources.py --bootstrap "$old" --output "$next"
+```
+
+3. 校对新文件。旧发布版中显式调整过的部署值优先，例如连接器公网地址和插件跨域来源。中心空值沿用原部署文件，例如微信三项凭证。默认值交由新部署模板或程序提供。核对数据库、Valkey、SMTP、JWT、用户加密密钥、旧密钥列表、服务间共享密钥及签名文件的挂载路径。若 `LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET` 过去使用示例值，须按环境补齐有效密钥并与校验方保持一致。确认 `LOCAL_CONNECTOR_TRUSTED_RELAY_PUBLIC_KEYS` 是与私钥匹配的 JSON 公钥表。微信服务端凭证必须同时提供或全部留空。微信小程序码版本沿用配置中心的已发布值。未配置 OTLP 地址时不导出追踪数据。
+4. 在服务器验证部署文件。`POSTGRES_SERVER_MAX_CONNECTIONS` 必须覆盖四项服务各自的连接池上限乘以副本数、独立同步服务的 10 个连接及预留容量。部署脚本还会校验生产凭证和证书。
+
+```bash
+CHATOS_DOCKER_BOOTSTRAP_FILE="$next" bash docker/deploy.sh validate-postgres-budget
+docker compose -f docker/compose.yml -f docker/compose.platform.yml --env-file "$next" config --quiet
+```
+
+5. 在开发机上用同一提交分两次发布。第一阶段只升级三个读取策略的后端。部署脚本仅在首次迁移时选用对应提交的 root 属主、权限 0600 的新文件。旧配置中心可继续下发旧快照，新后端只接受业务策略映射。确认登录、微信会话、插件同步、连接器签名和设备接入正常后再执行第二阶段。期间不发布新的配置版本。
+
+```bash
+export CHATOS_DEPLOY_BRANCH=3.1.0.5
+./scripts/deploy-online.sh service user-service-backend plugin-management-backend local-connector-service-backend
+./scripts/deploy-online.sh status
+# 第一阶段健康检查和功能验证通过后单独执行
+./scripts/deploy-online.sh service configuration-center-backend admin-console-frontend
+./scripts/deploy-online.sh status
+```
+
+6. 核对内置项数量、原登录限制、微信版本、模型预算和服务快照。新中心在清理前核对 `CONFIG_CENTER_MIGRATED_RELEASE_IDS` 与活跃版本。若版本已变化，先从原部署备份和最新版本重新导出并核对，重新部署三个后端。清理后重启不再需要该标识。妥善归档转存文件，避免重复使用。之后只通过部署文件调整连接与凭证，按界面标注发布策略。轮换 `USER_SERVICE_SECRET_KEY` 时把原密钥加入 `USER_SERVICE_PREVIOUS_SECRET_KEYS`，按逗号分隔，直至完成存量数据重加密并验证解密。
+
+中心升级会重建历史快照，并移除移管项和先前废弃的 7 个键。业务策略回滚不会恢复这些值。若要回退旧二进制，应停止新中心写入，恢复升级前的配置库和部署文件，恢复旧中心并确认快照正常后，再回退依赖服务。仅切回旧镜像无法恢复已清理的数据。
+
+新建环境直接使用 `docker/bootstrap.conf.example`，替换示例凭证并准备签名文件和公钥表，无须执行旧库转存。`python3 scripts/tests/test_code_quality_config_sources.py` 使用模拟数据离线验证迁移和 Compose 接线，不启动容器。
 
 ## 只发布 Memory 同步服务
 

@@ -6,8 +6,7 @@ use super::support::*;
 
 use super::*;
 
-#[path = "tests/user_service_password_worker.rs"]
-mod user_service_password_worker;
+use chatos_agent::LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY;
 
 #[test]
 fn retired_configuration_keys_are_removed_without_matching_active_policy() {
@@ -23,6 +22,8 @@ fn retired_configuration_keys_are_removed_without_matching_active_policy() {
         "local_connector.runtime.internal_mtls_port",
         "local_connector.security.chatos_internal_api_secret",
         "local_connector.security.require_signed_internal_requests",
+        "user_service.downstream.memory_engine_internal_api_secret",
+        "plugin_management.downstream.memory_engine_internal_api_secret",
         "memory_engine.worker.enabled",
         "memory_engine.postgres.pool.max_connections",
         "memory_engine.security.runtime_context_assertion_keys",
@@ -70,355 +71,63 @@ fn retired_configuration_keys_are_removed_without_matching_active_policy() {
         "local_agent.task_execution.prompt_cache.custom",
         "plugin_management.local_connector.custom",
         "developer.task_runner_notes",
-        USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET_CONFIG_KEY,
-        PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET_CONFIG_KEY,
     ] {
         assert!(!is_retired_config_key(key), "active key was retired: {key}");
     }
 }
-use crate::catalog::{
-    LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS_CONFIG_KEY,
-    LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS_CONFIG_KEY,
-    LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_ID_CONFIG_KEY,
-    LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_PATH_CONFIG_KEY,
-    LOCAL_CONNECTOR_DATABASE_URL_CONFIG_KEY,
-    LOCAL_CONNECTOR_DEVICE_CONNECT_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY,
-    LOCAL_CONNECTOR_DEVICE_PRESENCE_TTL_SECONDS_CONFIG_KEY, LOCAL_CONNECTOR_HOST_CONFIG_KEY,
-    LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_BUNDLE_TTL_SECONDS_CONFIG_KEY,
-    LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_ID_CONFIG_KEY,
-    LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_PATH_CONFIG_KEY,
-    LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_TOML_PATH_CONFIG_KEY, LOCAL_CONNECTOR_PORT_CONFIG_KEY,
-    LOCAL_CONNECTOR_PRESSURE_PENDING_RELAY_CRITICAL_CONFIG_KEY,
-    LOCAL_CONNECTOR_PRESSURE_PENDING_RELAY_ELEVATED_CONFIG_KEY,
-    LOCAL_CONNECTOR_PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY,
-    LOCAL_CONNECTOR_PUBLIC_BASE_URL_CONFIG_KEY,
-    LOCAL_CONNECTOR_RELAY_CORRELATION_GRACE_SECONDS_CONFIG_KEY,
-    LOCAL_CONNECTOR_RELAY_REQUEST_TIMEOUT_MS_CONFIG_KEY,
-    LOCAL_CONNECTOR_REQUIRE_DEVICE_CONNECT_SIGNATURE_CONFIG_KEY,
-    LOCAL_CONNECTOR_USER_SERVICE_BASE_URL_CONFIG_KEY,
-    LOCAL_CONNECTOR_USER_SERVICE_REQUEST_TIMEOUT_MS_CONFIG_KEY,
-    LOCAL_CONNECTOR_VALKEY_KEY_PREFIX_CONFIG_KEY, LOCAL_CONNECTOR_VALKEY_RECONNECT_MS_CONFIG_KEY,
-    LOCAL_CONNECTOR_VALKEY_URL_CONFIG_KEY, PLUGIN_MANAGEMENT_ARTIFACT_MAX_BYTES_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_ARTIFACT_PUBLIC_BASE_URL_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_ARTIFACT_STORAGE_DIR_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_CONSUMER_CONCURRENCY_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_MAX_BYTES_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_MAX_DELIVERY_ATTEMPTS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_OUTBOX_BATCH_SIZE_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_OUTBOX_RECONCILE_MS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_REQUEST_TIMEOUT_MS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_RETRY_DELAY_MS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_SYNC_ENABLED_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_SYNC_INTERVAL_SECONDS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CATALOG_SYNC_LOCK_TIMEOUT_SECONDS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_CORS_ORIGINS_CONFIG_KEY, PLUGIN_MANAGEMENT_DATABASE_URL_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_HOST_CONFIG_KEY, PLUGIN_MANAGEMENT_PORT_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_PRESSURE_QUEUE_CRITICAL_MESSAGES_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_PRESSURE_QUEUE_ELEVATED_MESSAGES_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_BASE_URL_CONFIG_KEY,
-    PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_REQUEST_TIMEOUT_MS_CONFIG_KEY,
-    USER_SERVICE_DOWNSTREAM_REQUEST_TIMEOUT_MS_CONFIG_KEY, USER_SERVICE_EMAIL_FROM_CONFIG_KEY,
-    USER_SERVICE_EMAIL_FROM_NAME_CONFIG_KEY, USER_SERVICE_HARNESS_BASE_URL_CONFIG_KEY,
-    USER_SERVICE_HARNESS_PROJECT_PAT_PREFIX_CONFIG_KEY,
-    USER_SERVICE_HARNESS_PROVISIONING_ENABLED_CONFIG_KEY,
-    USER_SERVICE_HARNESS_REQUEST_TIMEOUT_MS_CONFIG_KEY,
-    USER_SERVICE_HARNESS_SPACE_PREFIX_CONFIG_KEY,
-    USER_SERVICE_HARNESS_SYNTHETIC_EMAIL_DOMAIN_CONFIG_KEY, USER_SERVICE_JWT_ISSUER_CONFIG_KEY,
-    USER_SERVICE_LOGIN_FAILURE_WINDOW_SECONDS_CONFIG_KEY,
-    USER_SERVICE_LOGIN_LOCKOUT_SECONDS_CONFIG_KEY,
-    USER_SERVICE_LOGIN_MAX_FAILED_ATTEMPTS_CONFIG_KEY,
-    USER_SERVICE_REGISTER_CODE_HOURLY_LIMIT_CONFIG_KEY,
-    USER_SERVICE_REGISTER_CODE_MAX_ATTEMPTS_CONFIG_KEY,
-    USER_SERVICE_REGISTER_CODE_RESEND_SECONDS_CONFIG_KEY,
-    USER_SERVICE_REGISTER_CODE_TTL_SECONDS_CONFIG_KEY, USER_SERVICE_SMTP_HOST_CONFIG_KEY,
-    USER_SERVICE_SMTP_PASSWORD_CONFIG_KEY, USER_SERVICE_SMTP_PORT_CONFIG_KEY,
-    USER_SERVICE_SMTP_USERNAME_CONFIG_KEY, USER_SERVICE_USER_ACCESS_TTL_SECONDS_CONFIG_KEY,
-    USER_SERVICE_USER_AUDIENCE_CONFIG_KEY,
-};
-use chatos_agent::LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY;
 
 #[test]
-fn plugin_management_internal_urls_are_forced_to_https_without_inserting_draft_keys() {
-    let definitions = builtin_definitions();
-    let cases = [(
-        SHARED_PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL_CONFIG_KEY,
-        plugin_management_service_runtime_default_values(&definitions),
-        ensure_plugin_management_runtime_values
-            as fn(&mut BTreeMap<String, Value>, &BTreeMap<String, Value>) -> Vec<String>,
-    )];
-
-    for (key, defaults, ensure_values) in cases {
-        let mut values = BTreeMap::from([(
-            key.to_string(),
-            json!("http://plugin-management-backend:39260"),
-        )]);
-        let changed_keys = ensure_values(&mut values, &defaults);
-        assert!(changed_keys.contains(&key.to_string()));
-        assert_eq!(values.get(key), defaults.get(key));
-
-        let mut draft = BTreeMap::new();
-        let fallback = defaults.get(key).expect("Plugin Management HTTPS default");
-        assert!(!migrate_https_url_draft(&mut draft, key, fallback));
-        assert!(!draft.contains_key(key));
-    }
-}
-
-#[test]
-fn local_connector_runtime_backfill_adds_all_service_defaults() {
-    let definitions = builtin_definitions();
-    let defaults = local_connector_service_runtime_default_values(&definitions);
-    let mut values = BTreeMap::new();
-
-    let changed_keys = ensure_local_connector_runtime_values(&mut values, &defaults);
-
-    assert!(!changed_keys.is_empty());
-    for key in defaults.keys() {
-        assert!(
-            values.contains_key(key),
-            "missing Local Connector config key {key}"
-        );
-    }
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_HOST_CONFIG_KEY.to_string()));
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_PORT_CONFIG_KEY.to_string()));
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_DATABASE_URL_CONFIG_KEY.to_string()));
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_USER_SERVICE_BASE_URL_CONFIG_KEY.to_string()));
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_PUBLIC_BASE_URL_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_REQUIRE_DEVICE_CONNECT_SIGNATURE_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_TOML_PATH_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_PATH_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_ID_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_PATH_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_ID_CONFIG_KEY.to_string()));
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_RELAY_REQUEST_TIMEOUT_MS_CONFIG_KEY.to_string()));
-    assert!(changed_keys.contains(&LOCAL_CONNECTOR_VALKEY_URL_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_PRESSURE_PENDING_RELAY_ELEVATED_CONFIG_KEY.to_string()));
-    assert!(changed_keys
-        .contains(&LOCAL_CONNECTOR_PRESSURE_PENDING_RELAY_CRITICAL_CONFIG_KEY.to_string()));
-    assert!(
-        changed_keys.contains(&LOCAL_CONNECTOR_PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY.to_string())
-    );
-    assert!(changed_keys.contains(&LOCAL_TASK_EXECUTION_MAX_ITERATIONS_CONFIG_KEY.to_string()));
-}
-
-#[test]
-fn local_connector_snapshot_exposes_runtime_environment_aliases() {
-    let definitions = builtin_definitions();
+fn mixed_revision_only_projects_the_target_services_policies() {
+    let mut definitions = builtin_definitions();
+    let mut custom = definitions[0].clone();
+    custom.key = "developer.test".into();
+    custom.scope = "shared".into();
+    custom.env_aliases = vec!["USER_SERVICE_JWT_SECRET".into()];
+    definitions.push(custom);
     let values = BTreeMap::from([
         (
-            LOCAL_CONNECTOR_HOST_CONFIG_KEY.to_string(),
-            json!("127.0.0.1"),
-        ),
-        (LOCAL_CONNECTOR_PORT_CONFIG_KEY.to_string(), json!(39230)),
-        (
-            LOCAL_CONNECTOR_DATABASE_URL_CONFIG_KEY.to_string(),
-            json!(
-                "postgresql://local_connector_app:change_me@127.0.0.1:5433/local_connector_service"
-            ),
+            "user_service.wechat_mini_program.env_version".into(),
+            json!("trial"),
         ),
         (
-            LOCAL_CONNECTOR_USER_SERVICE_BASE_URL_CONFIG_KEY.to_string(),
-            json!("http://127.0.0.1:39190"),
+            "user_service.wechat_mini_program.app_id".into(),
+            json!("unpublished"),
         ),
+        ("user_service.security.jwt_secret".into(), json!("legacy")),
         (
-            LOCAL_CONNECTOR_USER_SERVICE_REQUEST_TIMEOUT_MS_CONFIG_KEY.to_string(),
-            json!(5_000),
+            "local_connector.device_connect.active_session_lease_ttl_seconds".into(),
+            json!(123),
         ),
-        (
-            LOCAL_CONNECTOR_PUBLIC_BASE_URL_CONFIG_KEY.to_string(),
-            json!("https://connector.example.com"),
-        ),
-        (
-            LOCAL_CONNECTOR_REQUIRE_DEVICE_CONNECT_SIGNATURE_CONFIG_KEY.to_string(),
-            json!(true),
-        ),
-        (
-            LOCAL_CONNECTOR_RELAY_REQUEST_TIMEOUT_MS_CONFIG_KEY.to_string(),
-            json!(30_000),
-        ),
-        (
-            LOCAL_CONNECTOR_DEVICE_CONNECT_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY.to_string(),
-            json!(300),
-        ),
-        (
-            LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS_CONFIG_KEY.to_string(),
-            json!(90),
-        ),
-        (
-            LOCAL_CONNECTOR_VALKEY_URL_CONFIG_KEY.to_string(),
-            json!("redis://:change_me_valkey_password@127.0.0.1:6379/0"),
-        ),
-        (
-            LOCAL_CONNECTOR_VALKEY_KEY_PREFIX_CONFIG_KEY.to_string(),
-            json!("chatos:local-connector"),
-        ),
-        (
-            LOCAL_CONNECTOR_DEVICE_PRESENCE_TTL_SECONDS_CONFIG_KEY.to_string(),
-            json!(120),
-        ),
-        (
-            LOCAL_CONNECTOR_VALKEY_RECONNECT_MS_CONFIG_KEY.to_string(),
-            json!(2_000),
-        ),
-        (
-            LOCAL_CONNECTOR_RELAY_CORRELATION_GRACE_SECONDS_CONFIG_KEY.to_string(),
-            json!(30),
-        ),
-        (
-            LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_BUNDLE_TTL_SECONDS_CONFIG_KEY.to_string(),
-            json!(24 * 60 * 60),
-        ),
-        (
-            LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_TOML_PATH_CONFIG_KEY.to_string(),
-            json!("/etc/chatos/managed-requirements.toml"),
-        ),
-        (
-            LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_PATH_CONFIG_KEY.to_string(),
-            json!("/etc/chatos/managed-requirements-signing-key.pem"),
-        ),
-        (
-            LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_ID_CONFIG_KEY.to_string(),
-            json!("managed-req-key-1"),
-        ),
-        (
-            LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS_CONFIG_KEY.to_string(),
-            json!(300),
-        ),
-        (
-            LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_PATH_CONFIG_KEY.to_string(),
-            json!("/etc/chatos/controlled-network-signing-key.pk8"),
-        ),
-        (
-            LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_ID_CONFIG_KEY.to_string(),
-            json!("controlled-network-key-1"),
-        ),
+        ("developer.test".into(), json!("private")),
     ]);
-
-    let snapshot = build_snapshot("local", "local-connector-service", 1, &definitions, &values)
-        .expect("Local Connector runtime snapshot");
-
+    let user = build_snapshot("local", "user-service", 3, &definitions, &values).unwrap();
     assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_SERVICE_HOST"),
-        Some(&"127.0.0.1".to_string())
+        user.env["USER_SERVICE_WECHAT_MINI_PROGRAM_ENV_VERSION"],
+        "trial"
     );
+    assert!(!user
+        .env
+        .contains_key("LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS"));
+    let local =
+        build_snapshot("local", "local-connector-service", 3, &definitions, &values).unwrap();
     assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_SERVICE_PORT"),
-        Some(&"39230".to_string())
+        local.env["LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS"],
+        "123"
     );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_DATABASE_URL"),
-        Some(
-            &"postgresql://local_connector_app:change_me@127.0.0.1:5433/local_connector_service"
-                .to_string()
-        )
-    );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_USER_SERVICE_BASE_URL"),
-        Some(&"http://127.0.0.1:39190".to_string())
-    );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_PUBLIC_BASE_URL"),
-        Some(&"https://connector.example.com".to_string())
-    );
-    assert_eq!(
-        snapshot
+    assert!(!local
+        .env
+        .contains_key("USER_SERVICE_WECHAT_MINI_PROGRAM_ENV_VERSION"));
+    for snapshot in [user, local] {
+        assert!(snapshot
+            .values
+            .keys()
+            .all(|k| !MOVED_KEYS.contains(k.as_str())));
+        assert!(snapshot
             .env
-            .get("LOCAL_CONNECTOR_REQUIRE_DEVICE_CONNECT_SIGNATURE"),
-        Some(&"true".to_string())
-    );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_RELAY_REQUEST_TIMEOUT_MS"),
-        Some(&"30000".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_DEVICE_SIGNATURE_MAX_SKEW_SECONDS"),
-        Some(&"300".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS"),
-        Some(&"90".to_string())
-    );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_VALKEY_URL"),
-        Some(&"redis://:change_me_valkey_password@127.0.0.1:6379/0".to_string())
-    );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_VALKEY_KEY_PREFIX"),
-        Some(&"chatos:local-connector".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_DEVICE_PRESENCE_TTL_SECONDS"),
-        Some(&"120".to_string())
-    );
-    assert_eq!(
-        snapshot.env.get("LOCAL_CONNECTOR_VALKEY_RECONNECT_MS"),
-        Some(&"2000".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_RELAY_CORRELATION_GRACE_SECONDS"),
-        Some(&"30".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_BUNDLE_TTL_SECONDS"),
-        Some(&(24 * 60 * 60).to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_TOML_PATH"),
-        Some(&"/etc/chatos/managed-requirements.toml".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_PATH"),
-        Some(&"/etc/chatos/managed-requirements-signing-key.pem".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_SIGNING_KEY_ID"),
-        Some(&"managed-req-key-1".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS"),
-        Some(&"300".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_PATH"),
-        Some(&"/etc/chatos/controlled-network-signing-key.pk8".to_string())
-    );
-    assert_eq!(
-        snapshot
-            .env
-            .get("LOCAL_CONNECTOR_CONTROLLED_NETWORK_SIGNING_KEY_ID"),
-        Some(&"controlled-network-key-1".to_string())
-    );
+            .keys()
+            .all(|k| chatos_service_runtime::config_sources::policy_env(k)));
+        assert_eq!(snapshot.values["developer.test"], "private");
+    }
 }
 
 mod memory_and_pressure;
-mod plugins;
-mod user_service;

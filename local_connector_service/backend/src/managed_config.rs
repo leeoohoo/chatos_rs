@@ -8,16 +8,11 @@ use chatos_agent::RemoteControlTrustConfigBundle;
 use chatos_config_sdk::ConfigSnapshot;
 use serde_json::Value;
 
-pub(crate) const LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH_CONFIG_KEY: &str =
-    "local_connector.security.relay_signing.key_path";
-pub(crate) const LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID_CONFIG_KEY: &str =
-    "local_connector.security.relay_signing.key_id";
 pub(crate) const LOCAL_CONNECTOR_REMOTE_CONTROL_REQUIRE_SIGNED_CONFIG_KEY: &str =
     "local_connector.remote_control.require_signed_messages";
 pub(crate) const LOCAL_CONNECTOR_REMOTE_CONTROL_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY: &str =
     "local_connector.remote_control.signature_max_skew_seconds";
-pub(crate) const LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY: &str =
-    "local_connector.remote_control.trusted_relay_public_keys";
+const TRUSTED_KEYS_ENV: &str = "LOCAL_CONNECTOR_TRUSTED_RELAY_PUBLIC_KEYS";
 pub(crate) const LOCAL_CONNECTOR_RELAY_MAX_PENDING_REQUESTS_PER_DEVICE_CONFIG_KEY: &str =
     "local_connector.relay.max_pending_requests_per_device";
 
@@ -40,35 +35,30 @@ impl Default for RelayRuntimeLimits {
     }
 }
 
-pub(crate) fn resolve_platform_relay_signing_config(
-    snapshot: &ConfigSnapshot,
-) -> Result<PlatformRelaySigningConfig, String> {
-    let key_path = snapshot
-        .string(LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH_CONFIG_KEY)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "{LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH_CONFIG_KEY} must be provided by config center"
-            )
-        })?;
-    let key_id = snapshot
-        .string(LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID_CONFIG_KEY)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "{LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID_CONFIG_KEY} must be provided by config center"
-            )
-        })?;
+pub(crate) fn resolve_platform_relay_signing_config() -> Result<PlatformRelaySigningConfig, String>
+{
     Ok(PlatformRelaySigningConfig {
-        key_path: PathBuf::from(key_path),
-        key_id,
+        key_path: chatos_service_runtime::env_text("LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH")
+            .ok_or("LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH is required")?
+            .into(),
+        key_id: chatos_service_runtime::env_text("LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID")
+            .ok_or("LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID is required")?,
     })
 }
 
 pub(crate) fn resolve_remote_control_trust_bundle(
     snapshot: &ConfigSnapshot,
+) -> Result<RemoteControlTrustConfigBundle, String> {
+    let keys = chatos_service_runtime::env_text(TRUSTED_KEYS_ENV)
+        .ok_or_else(|| format!("{TRUSTED_KEYS_ENV} is required"))?;
+    let trust = serde_json::from_str(&keys)
+        .map_err(|_| format!("{TRUSTED_KEYS_ENV} must be a JSON object"))?;
+    remote_control_policy(snapshot, &trust)
+}
+
+fn remote_control_policy(
+    snapshot: &ConfigSnapshot,
+    deployment_keys: &Value,
 ) -> Result<RemoteControlTrustConfigBundle, String> {
     let require_signed_messages = snapshot
         .bool(LOCAL_CONNECTOR_REMOTE_CONTROL_REQUIRE_SIGNED_CONFIG_KEY)
@@ -83,17 +73,10 @@ pub(crate) fn resolve_remote_control_trust_bundle(
         30,
         3600,
     )?;
-    let trusted_relay_public_keys = snapshot
-        .value(LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY)
-        .ok_or_else(|| {
-            format!(
-                "{LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY} must be provided by config center"
-            )
-        })
-        .and_then(parse_trusted_relay_public_keys)?;
+    let trusted_relay_public_keys = parse_trusted_relay_public_keys(deployment_keys)?;
     if require_signed_messages && trusted_relay_public_keys.is_empty() {
         return Err(format!(
-            "{LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY} must contain at least one trusted key when signed remote control is enabled"
+            "{TRUSTED_KEYS_ENV} must contain at least one trusted key when signed remote control is enabled"
         ));
     }
     Ok(RemoteControlTrustConfigBundle {
@@ -148,29 +131,21 @@ fn required_u64_in_range(
 }
 
 fn parse_trusted_relay_public_keys(value: &Value) -> Result<BTreeMap<String, String>, String> {
-    let object = value.as_object().ok_or_else(|| {
-        format!(
-            "{LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY} must be a JSON object"
-        )
-    })?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{TRUSTED_KEYS_ENV} must be a JSON object"))?;
     let mut keys = BTreeMap::new();
     for (key_id, public_key) in object {
-        let public_key = public_key.as_str().ok_or_else(|| {
-            format!(
-                "{LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY}.{key_id} must be a string"
-            )
-        })?;
+        let public_key = public_key
+            .as_str()
+            .ok_or_else(|| format!("{TRUSTED_KEYS_ENV}.{key_id} must be a string"))?;
         let key_id = key_id.trim();
         let public_key = public_key.trim();
         if key_id.is_empty() {
-            return Err(format!(
-                "{LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY} contains an empty key id"
-            ));
+            return Err(format!("{TRUSTED_KEYS_ENV} contains an empty key id"));
         }
         if public_key.is_empty() {
-            return Err(format!(
-                "{LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY}.{key_id} must not be empty"
-            ));
+            return Err(format!("{TRUSTED_KEYS_ENV}.{key_id} must not be empty"));
         }
         keys.insert(key_id.to_string(), public_key.to_string());
     }
@@ -201,24 +176,29 @@ mod tests {
     }
 
     #[test]
-    fn resolves_remote_control_trust_bundle_from_config_snapshot() {
-        let trust = resolve_remote_control_trust_bundle(&snapshot(BTreeMap::from([
-            (
-                LOCAL_CONNECTOR_REMOTE_CONTROL_REQUIRE_SIGNED_CONFIG_KEY.to_string(),
-                json!(true),
-            ),
-            (
-                LOCAL_CONNECTOR_REMOTE_CONTROL_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY.to_string(),
-                json!(120),
-            ),
-            (
-                LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY.to_string(),
-                json!({"relay-key-1": "ed25519:test"}),
-            ),
-        ])))
+    fn combines_managed_policy_with_deployed_trust_only() {
+        let trust = remote_control_policy(
+            &snapshot(BTreeMap::from([
+                (
+                    LOCAL_CONNECTOR_REMOTE_CONTROL_REQUIRE_SIGNED_CONFIG_KEY.to_string(),
+                    json!(true),
+                ),
+                (
+                    LOCAL_CONNECTOR_REMOTE_CONTROL_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY
+                        .to_string(),
+                    json!(120),
+                ),
+                (
+                    "local_connector.remote_control.trusted_relay_public_keys".into(),
+                    json!({"untrusted-legacy": "ignored"}),
+                ),
+            ])),
+            &json!({"relay-key-1": "ed25519:test"}),
+        )
         .expect("trust bundle");
 
         assert!(trust.require_signed_messages);
+        assert_eq!(trust.trusted_relay_public_keys.len(), 1);
         assert_eq!(trust.signature_max_skew_seconds, 120);
         assert_eq!(
             trust.trusted_relay_public_keys.get("relay-key-1"),
@@ -247,20 +227,24 @@ mod tests {
             .expect_err("out-of-range pending limit must fail");
         assert!(error.contains("must be between 1 and 100000"));
 
-        let error = resolve_remote_control_trust_bundle(&snapshot(BTreeMap::from([
-            (
-                LOCAL_CONNECTOR_REMOTE_CONTROL_REQUIRE_SIGNED_CONFIG_KEY.to_string(),
-                json!(true),
-            ),
-            (
-                LOCAL_CONNECTOR_REMOTE_CONTROL_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY.to_string(),
-                json!(10),
-            ),
-            (
-                LOCAL_CONNECTOR_REMOTE_CONTROL_TRUSTED_RELAY_PUBLIC_KEYS_CONFIG_KEY.to_string(),
-                json!({"relay-key-1": "ed25519:test"}),
-            ),
-        ])))
+        let error = remote_control_policy(
+            &snapshot(BTreeMap::from([
+                (
+                    LOCAL_CONNECTOR_REMOTE_CONTROL_REQUIRE_SIGNED_CONFIG_KEY.to_string(),
+                    json!(true),
+                ),
+                (
+                    LOCAL_CONNECTOR_REMOTE_CONTROL_SIGNATURE_MAX_SKEW_SECONDS_CONFIG_KEY
+                        .to_string(),
+                    json!(10),
+                ),
+                (
+                    "local_connector.remote_control.trusted_relay_public_keys".into(),
+                    json!({"untrusted-legacy": "ignored"}),
+                ),
+            ])),
+            &json!({"relay-key-1": "ed25519:test"}),
+        )
         .expect_err("out-of-range signature skew must fail");
         assert!(error.contains("must be between 30 and 3600"));
     }

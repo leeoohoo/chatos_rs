@@ -50,13 +50,22 @@ impl PostgresConfig {
         env_prefix: &str,
     ) -> Result<Self, PostgresError> {
         let mut config = Self::new(database_url)?.with_application_name(application_name)?;
-        config.max_connections = env_u32(env_prefix, "POOL_MAX_CONNECTIONS")?;
-        config.min_connections = env_u32(env_prefix, "POOL_MIN_CONNECTIONS")?;
-        config.acquire_timeout = env_duration(env_prefix, "POOL_ACQUIRE_TIMEOUT_MS")?;
-        config.idle_timeout = env_duration(env_prefix, "POOL_IDLE_TIMEOUT_MS")?;
-        config.max_lifetime = env_duration(env_prefix, "POOL_MAX_LIFETIME_MS")?;
-        config.statement_timeout = env_duration(env_prefix, "STATEMENT_TIMEOUT_MS")?;
-        config.lock_timeout = env_duration(env_prefix, "LOCK_TIMEOUT_MS")?;
+        config.max_connections =
+            env_u32(env_prefix, "POOL_MAX_CONNECTIONS", config.max_connections)?;
+        config.min_connections =
+            env_u32(env_prefix, "POOL_MIN_CONNECTIONS", config.min_connections)?;
+        config.acquire_timeout = env_duration(
+            env_prefix,
+            "POOL_ACQUIRE_TIMEOUT_MS",
+            config.acquire_timeout,
+        )?;
+        config.idle_timeout =
+            env_duration(env_prefix, "POOL_IDLE_TIMEOUT_MS", config.idle_timeout)?;
+        config.max_lifetime =
+            env_duration(env_prefix, "POOL_MAX_LIFETIME_MS", config.max_lifetime)?;
+        config.statement_timeout =
+            env_duration(env_prefix, "STATEMENT_TIMEOUT_MS", config.statement_timeout)?;
+        config.lock_timeout = env_duration(env_prefix, "LOCK_TIMEOUT_MS", config.lock_timeout)?;
         config.validate()?;
         Ok(config)
     }
@@ -109,17 +118,22 @@ impl PostgresConfig {
     }
 }
 
-fn env_u32(prefix: &str, suffix: &str) -> Result<u32, PostgresError> {
+fn env_u32(prefix: &str, suffix: &str, default: u32) -> Result<u32, PostgresError> {
     let key = env_key(prefix, suffix);
-    let value = required_env(&key)?;
+    let Some(value) = optional_env(&key) else {
+        return Ok(default);
+    };
     value.parse::<u32>().map_err(|error| {
         PostgresError::Configuration(format!("{key} must be an unsigned integer: {error}"))
     })
 }
 
-fn env_duration(prefix: &str, suffix: &str) -> Result<Duration, PostgresError> {
+fn env_duration(prefix: &str, suffix: &str, default: Duration) -> Result<Duration, PostgresError> {
     let key = env_key(prefix, suffix);
-    let millis = required_env(&key)?.parse::<u64>().map_err(|error| {
+    let Some(value) = optional_env(&key) else {
+        return Ok(default);
+    };
+    let millis = value.parse::<u64>().map_err(|error| {
         PostgresError::Configuration(format!("{key} must be milliseconds: {error}"))
     })?;
     Ok(Duration::from_millis(millis))
@@ -129,14 +143,11 @@ fn env_key(prefix: &str, suffix: &str) -> String {
     format!("{}_POSTGRES_{suffix}", prefix.trim().to_ascii_uppercase())
 }
 
-fn required_env(key: &str) -> Result<String, PostgresError> {
+fn optional_env(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            PostgresError::Configuration(format!("{key} is required from Configuration Center"))
-        })
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 #[cfg(test)]

@@ -41,4 +41,5 @@ rustup-init.exe
 
 docker/data
 docker/bootstrap.conf
+**/bootstrap.*.conf
 docker/secrets/

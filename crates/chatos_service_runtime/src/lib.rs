@@ -2,6 +2,7 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 mod config;
+pub mod config_sources;
 mod consul;
 mod dotenv;
 mod env_config;

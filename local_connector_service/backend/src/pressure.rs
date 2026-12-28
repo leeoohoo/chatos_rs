@@ -11,11 +11,6 @@ pub use chatos_config_sdk::PlatformPressureLevel;
 use crate::models::LocalConnectorRelayStats;
 use crate::state::AppState;
 
-const PRESSURE_PENDING_RELAY_ELEVATED_CONFIG_KEY: &str =
-    "local_connector.pressure.pending_relay_elevated_requests";
-const PRESSURE_PENDING_RELAY_CRITICAL_CONFIG_KEY: &str =
-    "local_connector.pressure.pending_relay_critical_requests";
-const PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY: &str = "local_connector.pressure.report_interval_ms";
 const PLATFORM_PRESSURE_LEVEL_CONFIG_KEY: &str = "platform.pressure.level";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,22 +24,11 @@ pub struct LocalConnectorPressurePolicy {
 impl LocalConnectorPressurePolicy {
     pub fn from_snapshot(snapshot: &ConfigSnapshot) -> Result<Self, String> {
         let level = snapshot.required_pressure_level(PLATFORM_PRESSURE_LEVEL_CONFIG_KEY)?;
-        let pending_relay_elevated =
-            snapshot.required_usize(PRESSURE_PENDING_RELAY_ELEVATED_CONFIG_KEY, 1, 10_000_000)?;
-        let pending_relay_critical =
-            snapshot.required_usize(PRESSURE_PENDING_RELAY_CRITICAL_CONFIG_KEY, 2, 100_000_000)?;
-        if pending_relay_elevated >= pending_relay_critical {
-            return Err(format!(
-                "{PRESSURE_PENDING_RELAY_ELEVATED_CONFIG_KEY} must be less than {PRESSURE_PENDING_RELAY_CRITICAL_CONFIG_KEY}"
-            ));
-        }
-        let report_interval_ms =
-            snapshot.required_u64(PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY, 1_000, 300_000)?;
         Ok(Self {
             level,
-            pending_relay_elevated,
-            pending_relay_critical,
-            report_interval: Duration::from_millis(report_interval_ms),
+            pending_relay_elevated: 1_000,
+            pending_relay_critical: 5_000,
+            report_interval: Duration::from_secs(5),
         })
     }
 }
@@ -137,30 +121,16 @@ mod tests {
 
     use super::*;
 
-    fn snapshot(elevated: u64, critical: u64, interval_ms: u64) -> ConfigSnapshot {
+    fn snapshot() -> ConfigSnapshot {
         ConfigSnapshot {
             environment: "test".to_string(),
             service_name: "local-connector-service".to_string(),
             revision: 1,
             checksum: "checksum".to_string(),
-            values: BTreeMap::from([
-                (
-                    PLATFORM_PRESSURE_LEVEL_CONFIG_KEY.to_string(),
-                    json!("normal"),
-                ),
-                (
-                    PRESSURE_PENDING_RELAY_ELEVATED_CONFIG_KEY.to_string(),
-                    json!(elevated),
-                ),
-                (
-                    PRESSURE_PENDING_RELAY_CRITICAL_CONFIG_KEY.to_string(),
-                    json!(critical),
-                ),
-                (
-                    PRESSURE_REPORT_INTERVAL_MS_CONFIG_KEY.to_string(),
-                    json!(interval_ms),
-                ),
-            ]),
+            values: BTreeMap::from([(
+                PLATFORM_PRESSURE_LEVEL_CONFIG_KEY.to_string(),
+                json!("normal"),
+            )]),
             env: BTreeMap::new(),
             generated_at: "now".to_string(),
             stale: false,
@@ -179,7 +149,7 @@ mod tests {
 
     #[test]
     fn pending_relay_thresholds_map_to_elevated_and_critical() {
-        let policy = LocalConnectorPressurePolicy::from_snapshot(&snapshot(1_000, 5_000, 5_000))
+        let policy = LocalConnectorPressurePolicy::from_snapshot(&snapshot())
             .expect("valid pressure policy");
         assert_eq!(
             pressure_signal_from_relay_stats(&stats(999), &policy).level,
@@ -196,21 +166,23 @@ mod tests {
     }
 
     #[test]
-    fn invalid_configuration_center_values_are_rejected() {
-        assert!(
-            LocalConnectorPressurePolicy::from_snapshot(&snapshot(5_000, 1_000, 5_000)).is_err()
+    fn obsolete_report_interval_does_not_override_internal_policy() {
+        let mut old = snapshot();
+        old.values.insert(
+            "local_connector.pressure.report_interval_ms".to_string(),
+            json!(0),
         );
-        assert!(LocalConnectorPressurePolicy::from_snapshot(&snapshot(0, 5_000, 5_000)).is_err());
-        assert!(LocalConnectorPressurePolicy::from_snapshot(&snapshot(1_000, 5_000, 999)).is_err());
+        let policy = LocalConnectorPressurePolicy::from_snapshot(&old).expect("pressure policy");
+        assert_eq!(policy.report_interval, Duration::from_secs(5));
     }
 
     #[test]
     fn platform_pressure_level_is_required_and_strict() {
-        let mut missing = snapshot(1_000, 5_000, 5_000);
+        let mut missing = snapshot();
         missing.values.remove(PLATFORM_PRESSURE_LEVEL_CONFIG_KEY);
         assert!(LocalConnectorPressurePolicy::from_snapshot(&missing).is_err());
 
-        let mut invalid = snapshot(1_000, 5_000, 5_000);
+        let mut invalid = snapshot();
         invalid.values.insert(
             PLATFORM_PRESSURE_LEVEL_CONFIG_KEY.to_string(),
             json!("overloaded"),

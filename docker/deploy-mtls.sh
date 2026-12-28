@@ -112,6 +112,7 @@ ensure_user_service_mtls_material() {
 }
 
 validate_runtime_material() {
+  validate_postgres_budget
   validate_production_secrets
   ensure_config_center_mtls_material
   ensure_user_service_mtls_material

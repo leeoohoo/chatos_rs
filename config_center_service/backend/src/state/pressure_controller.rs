@@ -12,58 +12,20 @@ use super::*;
 
 #[derive(Debug, Clone)]
 struct PressureControllerPolicy {
-    enabled: bool,
-    configured_level: PlatformPressureLevel,
     interval: Duration,
     signal_ttl: Duration,
     escalation_stable: Duration,
     recovery_stable: Duration,
 }
 
-impl PressureControllerPolicy {
-    fn from_values(values: &BTreeMap<String, Value>) -> Result<Self, String> {
-        let enabled = required_bool(values, PLATFORM_PRESSURE_CONTROLLER_ENABLED_CONFIG_KEY)?;
-        let configured_level = required_string(values, PLATFORM_PRESSURE_LEVEL_CONFIG_KEY)
-            .and_then(PlatformPressureLevel::parse)?;
-        let interval_ms = required_u64(
-            values,
-            PLATFORM_PRESSURE_CONTROLLER_INTERVAL_MS_CONFIG_KEY,
-            1_000,
-            60_000,
-        )?;
-        let signal_ttl_seconds = required_u64(
-            values,
-            PLATFORM_PRESSURE_SIGNAL_TTL_SECONDS_CONFIG_KEY,
-            5,
-            600,
-        )?;
-        let escalation_stable_seconds = required_u64(
-            values,
-            PLATFORM_PRESSURE_ESCALATION_STABLE_SECONDS_CONFIG_KEY,
-            0,
-            300,
-        )?;
-        let recovery_stable_seconds = required_u64(
-            values,
-            PLATFORM_PRESSURE_RECOVERY_STABLE_SECONDS_CONFIG_KEY,
-            5,
-            3_600,
-        )?;
-        let interval = Duration::from_millis(interval_ms);
-        let signal_ttl = Duration::from_secs(signal_ttl_seconds);
-        if signal_ttl <= interval {
-            return Err(format!(
-                "{PLATFORM_PRESSURE_SIGNAL_TTL_SECONDS_CONFIG_KEY} must exceed {PLATFORM_PRESSURE_CONTROLLER_INTERVAL_MS_CONFIG_KEY}"
-            ));
+impl Default for PressureControllerPolicy {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(5),
+            signal_ttl: Duration::from_secs(30),
+            escalation_stable: Duration::from_secs(5),
+            recovery_stable: Duration::from_secs(60),
         }
-        Ok(Self {
-            enabled,
-            configured_level,
-            interval,
-            signal_ttl,
-            escalation_stable: Duration::from_secs(escalation_stable_seconds),
-            recovery_stable: Duration::from_secs(recovery_stable_seconds),
-        })
     }
 }
 
@@ -109,8 +71,7 @@ impl TransitionTracker {
 
 pub async fn start(state: AppState) -> Result<(), String> {
     let environment = state.config.default_environment.clone();
-    let effective = state.effective(environment.as_str()).await?;
-    let policy = PressureControllerPolicy::from_values(&effective.values)?;
+    let policy = PressureControllerPolicy::default();
     if state
         .store
         .get_pressure_state(environment.as_str())
@@ -122,7 +83,7 @@ pub async fn start(state: AppState) -> Result<(), String> {
             .upsert_pressure_state(&PlatformPressureStateRecord {
                 id: environment.clone(),
                 environment: environment.clone(),
-                level: policy.configured_level,
+                level: PlatformPressureLevel::Normal,
                 contributors: Vec::new(),
                 reason: "configuration_release".to_string(),
                 updated_at: Utc::now().to_rfc3339(),
@@ -140,8 +101,7 @@ pub async fn start(state: AppState) -> Result<(), String> {
 }
 
 pub async fn status(state: &AppState, environment: &str) -> Result<Value, String> {
-    let effective = state.effective(environment).await?;
-    let policy = PressureControllerPolicy::from_values(&effective.values)?;
+    let policy = PressureControllerPolicy::default();
     let current = state
         .store
         .get_pressure_state(environment)
@@ -177,7 +137,7 @@ pub async fn status(state: &AppState, environment: &str) -> Result<Value, String
         "contributors": current.contributors,
         "updated_at": current.updated_at,
         "controller": {
-            "enabled": policy.enabled,
+            "enabled": true,
             "interval_ms": policy.interval.as_millis(),
             "signal_ttl_seconds": policy.signal_ttl.as_secs(),
             "escalation_stable_seconds": policy.escalation_stable.as_secs(),
@@ -190,27 +150,11 @@ pub async fn status(state: &AppState, environment: &str) -> Result<Value, String
 async fn run(
     state: AppState,
     environment: String,
-    mut policy: PressureControllerPolicy,
+    policy: PressureControllerPolicy,
     tracker: Arc<Mutex<TransitionTracker>>,
 ) {
     loop {
         tokio::time::sleep(policy.interval).await;
-        match state.effective(environment.as_str()).await {
-            Ok(effective) => match PressureControllerPolicy::from_values(&effective.values) {
-                Ok(next) => policy = next,
-                Err(error) => tracing::warn!(
-                    environment = environment.as_str(),
-                    error = error.as_str(),
-                    "Configuration Center rejected invalid pressure controller policy; keeping previous valid policy"
-                ),
-            },
-            Err(error) => tracing::warn!(
-                environment = environment.as_str(),
-                error = error.as_str(),
-                "Configuration Center could not refresh pressure controller policy"
-            ),
-        }
-
         if let Err(error) = reconcile(&state, environment.as_str(), &policy, &tracker).await {
             tracing::warn!(
                 environment = environment.as_str(),
@@ -233,30 +177,16 @@ async fn reconcile(
         .await?
         .ok_or_else(|| "authoritative platform pressure state is missing".to_string())?;
     let now = Utc::now();
-    let (candidate, contributors, reason) = if policy.enabled {
-        aggregate_candidate(
-            state.store.list_instances().await?.as_slice(),
-            environment,
-            now,
-            policy.signal_ttl,
-        )
-    } else {
-        (
-            policy.configured_level,
-            Vec::new(),
-            "pressure_controller_disabled".to_string(),
-        )
-    };
-
-    let should_transition = if policy.enabled {
-        tracker
-            .lock()
-            .await
-            .ready(current.level, candidate, now, policy)
-    } else {
-        tracker.lock().await.reset();
-        current.level != candidate
-    };
+    let (candidate, contributors, reason) = aggregate_candidate(
+        state.store.list_instances().await?.as_slice(),
+        environment,
+        now,
+        policy.signal_ttl,
+    );
+    let should_transition = tracker
+        .lock()
+        .await
+        .ready(current.level, candidate, now, policy);
     if !should_transition {
         return Ok(());
     }
@@ -352,53 +282,12 @@ fn aggregate_candidate(
     (level, contributors, reason)
 }
 
-fn required_bool(values: &BTreeMap<String, Value>, key: &str) -> Result<bool, String> {
-    values
-        .get(key)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| format!("{key} is required as a boolean from configuration center"))
-}
-
-fn required_string<'a>(values: &'a BTreeMap<String, Value>, key: &str) -> Result<&'a str, String> {
-    values
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{key} is required as a string from configuration center"))
-}
-
-fn required_u64(
-    values: &BTreeMap<String, Value>,
-    key: &str,
-    min: u64,
-    max: u64,
-) -> Result<u64, String> {
-    let value = values
-        .get(key)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("{key} is required as an integer from configuration center"))?;
-    if !(min..=max).contains(&value) {
-        return Err(format!("{key} must be between {min} and {max}"));
-    }
-    Ok(value)
-}
-
 #[cfg(test)]
 mod tests {
     use chatos_config_sdk::ServicePressureSignal;
     use chrono::TimeDelta;
 
     use super::*;
-
-    fn policy() -> PressureControllerPolicy {
-        PressureControllerPolicy {
-            enabled: true,
-            configured_level: PlatformPressureLevel::Normal,
-            interval: Duration::from_secs(5),
-            signal_ttl: Duration::from_secs(30),
-            escalation_stable: Duration::from_secs(5),
-            recovery_stable: Duration::from_secs(60),
-        }
-    }
 
     fn instance(
         service: &str,
@@ -455,7 +344,7 @@ mod tests {
     #[test]
     fn transition_tracker_applies_fast_escalation_and_slow_recovery_windows() {
         let now = Utc::now();
-        let policy = policy();
+        let policy = PressureControllerPolicy::default();
         let mut tracker = TransitionTracker::default();
         assert!(!tracker.ready(
             PlatformPressureLevel::Normal,

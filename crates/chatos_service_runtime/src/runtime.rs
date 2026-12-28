@@ -369,12 +369,8 @@ pub async fn apply_config_center_env(service_name: &str) -> Result<usize, String
     Ok(applied)
 }
 
-fn is_user_preference_env_key(key: &str) -> bool {
-    matches!(key, "UI_LOCALE" | "INTERNAL_CONTEXT_LOCALE")
-}
-
 fn apply_managed_env_var(key: &str, value: &str) -> usize {
-    if is_user_preference_env_key(key) {
+    if !crate::config_sources::policy_env(key) {
         return 0;
     }
     if env::var(key).ok().as_deref() == Some(value) {

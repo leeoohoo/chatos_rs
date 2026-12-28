@@ -94,13 +94,7 @@ impl Drop for TelemetryGuard {
 fn init_tracing(config: &AppConfig) -> Result<TelemetryGuard, String> {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("user_service_backend=info,tower_http=info"));
-    let trace_exporter = opentelemetry_otlp::SpanExporter::builder()
-        .with_tonic()
-        .with_endpoint(config.otlp_endpoint.clone())
-        .with_timeout(config.otlp_export_timeout)
-        .build()
-        .map_err(|err| format!("build User Service OTLP trace exporter failed: {err}"))?;
-    let tracer_provider = SdkTracerProvider::builder()
+    let mut provider = SdkTracerProvider::builder()
         .with_resource(
             Resource::builder()
                 .with_service_name("user-service")
@@ -108,9 +102,17 @@ fn init_tracing(config: &AppConfig) -> Result<TelemetryGuard, String> {
         )
         .with_sampler(Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(
             config.otlp_trace_sample_ratio,
-        ))))
-        .with_batch_exporter(trace_exporter)
-        .build();
+        ))));
+    if let Some(endpoint) = &config.otlp_endpoint {
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_tonic()
+            .with_endpoint(endpoint.clone())
+            .with_timeout(config.otlp_export_timeout)
+            .build()
+            .map_err(|err| format!("build User Service OTLP trace exporter failed: {err}"))?;
+        provider = provider.with_batch_exporter(exporter);
+    }
+    let tracer_provider = provider.build();
     let tracer = tracer_provider.tracer("user-service");
     let telemetry_layer = tracing_opentelemetry::layer().with_tracer(tracer);
     global::set_text_map_propagator(TraceContextPropagator::new());

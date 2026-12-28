@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-//! Supply a fresh loopback PostgreSQL database and the Configuration Center
-//! PostgreSQL pool settings from docker/compose.yml. Consul stays disabled.
+//! Supply a fresh loopback PostgreSQL database. Consul stays disabled.
 use config_center_service_backend::{
     models::{ConfigDraftRecord, CurrentUser},
     store::MIGRATOR,
@@ -48,7 +47,6 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
     chatos_postgres::run_migrations(&pool, &MIGRATOR)
         .await
         .unwrap();
-    pool.close().await;
     let state = AppState::new(config.clone()).await.unwrap();
     let store = &state.store;
     let mut release = store.get_active_release("test").await.unwrap().unwrap();
@@ -101,17 +99,28 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
         release.changed_keys.push(key.into());
         changes.insert(key.into(), json!("obsolete"));
     }
-    let login = "user_service.security.jwt_secret";
-    let plugin = "plugin_management.runtime.host";
+    let login = "user_service.login.lockout_seconds";
+    let plugin = "plugin_management.catalog.sync_interval_seconds";
+    let moved = [
+        "user_service.security.jwt_secret",
+        "user_service.wechat_mini_program.app_id",
+        "plugin_management.catalog.retry_delay_ms",
+    ];
+    for key in moved {
+        let mut old = definitions[0].clone();
+        old.key = key.into();
+        old.id = key.into();
+        store.upsert_definition(&old).await.unwrap();
+        release
+            .values
+            .insert(key.into(), json!("synthetic-legacy-value"));
+        release.changed_keys.push(key.into());
+    }
     release.values.insert(task_limit.into(), json!(740));
-    release
-        .values
-        .insert(login.into(), json!("test-only-login-secret"));
-    release
-        .values
-        .insert(plugin.into(), json!("test-plugin-host"));
+    release.values.insert(login.into(), json!(410));
+    release.values.insert(plugin.into(), json!(780));
     store.save_release(&release).await.unwrap();
-    changes.insert(plugin.into(), json!("unpublished-edit"));
+    changes.insert(plugin.into(), json!(630));
     changes.insert(task_limit.into(), json!(850));
     store
         .save_draft(&ConfigDraftRecord {
@@ -161,6 +170,51 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
     store.save_snapshot(&snapshot).await.unwrap();
     snapshot.service_name = "memory-engine".into();
     store.insert_snapshot(&snapshot).await.unwrap();
+    let export = sqlx::query_scalar::<_, serde_json::Value>(include_str!(
+        "../../../scripts/config-source-export.sql"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(export["active"][0]["release_id"], release.id);
+    assert_eq!(
+        export["active"][0]["values"][moved[0]],
+        "synthetic-legacy-value"
+    );
+    assert!(export["defaults"].get(login).is_some());
+    assert!(export["pending"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(plugin)));
+    pool.close().await;
+    std::env::remove_var("CONFIG_CENTER_MIGRATED_RELEASE_IDS");
+    assert!(AppState::new(config.clone())
+        .await
+        .err()
+        .unwrap()
+        .contains("require export"));
+    assert_eq!(
+        store
+            .get_active_release("test")
+            .await
+            .unwrap()
+            .unwrap()
+            .values,
+        release.values
+    );
+    assert!(store.list_definitions().await.unwrap().len() > definitions.len());
+    std::env::set_var("CONFIG_CENTER_MIGRATED_RELEASE_IDS", &release.id);
+    let draft = store.get_draft("test").await.unwrap().unwrap();
+    let mut pending = draft.clone();
+    pending.changes.insert(moved[0].into(), json!("pending"));
+    store.save_draft(&pending).await.unwrap();
+    assert!(AppState::new(config.clone())
+        .await
+        .err()
+        .unwrap()
+        .contains("draft"));
+    store.save_draft(&draft).await.unwrap();
+    let retired = [retired.as_slice(), moved.as_slice()].concat();
     drop(state);
 
     let user = CurrentUser {
@@ -176,18 +230,16 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
             store.list_definitions().await.unwrap().len(),
             definitions.len()
         );
+        std::env::remove_var("CONFIG_CENTER_MIGRATED_RELEASE_IDS");
         let active = state.effective("test").await.unwrap();
-        assert_eq!(active.values[login], "test-only-login-secret");
-        assert_eq!(active.values[plugin], "test-plugin-host");
+        assert_eq!(active.values[login], 410);
+        assert_eq!(active.values[plugin], 780);
         assert_eq!(active.values[task_limit], 740);
         assert!(store.get_draft("staging").await.unwrap().is_none());
         let draft = store.get_draft("test").await.unwrap().unwrap();
         assert_eq!(
             draft.changes,
-            BTreeMap::from([
-                (plugin.into(), json!("unpublished-edit")),
-                (task_limit.into(), json!(850)),
-            ])
+            BTreeMap::from([(plugin.into(), json!(630)), (task_limit.into(), json!(850)),])
         );
         assert_eq!(draft.validation_status, "pending");
         assert!(retired.iter().all(|key| !active.values.contains_key(*key)));
@@ -202,7 +254,7 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
                 .iter()
                 .all(|key| !snapshot.values.contains_key(*key)));
         }
-        for key in retired {
+        for &key in &retired {
             assert!(state
                 .save_draft("test", BTreeMap::from([(key.into(), json!(true))]), &user)
                 .await
@@ -219,6 +271,37 @@ async fn retires_obsolete_settings_without_changing_active_policy() {
 
     // Simulate an older writer that persists a stale revision during a rolling upgrade.
     let state = AppState::new(config).await.unwrap();
+    for (key, aliases) in [
+        (moved[0], vec![]),
+        ("developer.password", vec!["USER_SERVICE_JWT_SECRET"]),
+    ] {
+        let request=serde_json::from_value(json!({
+            "key": key, "display_name": "test", "scope": "shared", "value_type":"string",
+            "default_value":"test", "reload_mode":"restart_required", "env_aliases":aliases, "environment":"test"
+        })).unwrap();
+        assert!(state
+            .create_custom_definition(request, &user)
+            .await
+            .is_err());
+    }
+    state
+        .save_draft(
+            "test",
+            BTreeMap::from([
+                (
+                    "local_connector.device_connect.active_session_lease_ttl_seconds".into(),
+                    json!(300),
+                ),
+                (
+                    "local_connector.coordination.device_presence_ttl_seconds".into(),
+                    json!(120),
+                ),
+            ]),
+            &user,
+        )
+        .await
+        .unwrap();
+    assert!(!state.validate_draft("test").await.unwrap().valid);
     release.id = "older-writer".into();
     release.revision += 1;
     state.store.insert_release(&release).await.unwrap();

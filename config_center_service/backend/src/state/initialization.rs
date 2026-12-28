@@ -16,6 +16,10 @@ impl AppState {
             .map_err(|err| format!("connect configuration center PostgreSQL failed: {err}"))?;
         let store = AppStore::new(pool);
         store.initialize().await?;
+        verify_migration(&store).await?;
+        store
+            .delete_definitions(&MOVED_KEYS.iter().copied().collect::<Vec<_>>())
+            .await?;
         store
             .delete_definitions(USER_PREFERENCE_CONFIG_KEYS)
             .await?;
@@ -34,7 +38,7 @@ impl AppState {
         }
         let http = build_http_client(HttpClientTimeouts::new(config.user_service_request_timeout))
             .map_err(|err| format!("build configuration center HTTP client failed: {err}"))?;
-        let mut state = Self {
+        let state = Self {
             http,
             config,
             store,
@@ -42,68 +46,8 @@ impl AppState {
         state
             .ensure_initial_release(state.config.default_environment.as_str())
             .await?;
-        state.purge_user_preferences_from_config_center().await?;
-        state.purge_retired_config_keys().await?;
-        state.migrate_local_connector_runtime_config().await?;
-        state.migrate_platform_pressure_config().await?;
-        state.migrate_internal_request_security_config().await?;
-        state.migrate_plugin_management_runtime_config().await?;
-        state.migrate_user_service_runtime_config().await?;
-        state.migrate_user_service_smtp_config().await?;
-        state.migrate_postgres_pool_config().await?;
-        state.activate_managed_postgres_pool().await?;
+        state.reconcile_catalog().await?;
         Ok(state)
-    }
-
-    async fn activate_managed_postgres_pool(&mut self) -> Result<(), String> {
-        let effective = self
-            .effective(self.config.default_environment.as_str())
-            .await?;
-        let values = &effective.values;
-        let required_u32 = |key: &str| {
-            values
-                .get(key)
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| format!("{key} must be a valid unsigned integer"))
-        };
-        let required_duration = |key: &str| {
-            values
-                .get(key)
-                .and_then(serde_json::Value::as_u64)
-                .map(std::time::Duration::from_millis)
-                .ok_or_else(|| format!("{key} must be a valid duration in milliseconds"))
-        };
-        let mut config = chatos_postgres::PostgresConfig::new(self.config.database_url.clone())
-            .and_then(|config| config.with_application_name("configuration-center"))
-            .map_err(|error| error.to_string())?;
-        config.max_connections =
-            required_u32("configuration_center.postgres.pool.max_connections")?;
-        config.min_connections =
-            required_u32("configuration_center.postgres.pool.min_connections")?;
-        config.acquire_timeout =
-            required_duration("configuration_center.postgres.pool.acquire_timeout_ms")?;
-        config.idle_timeout =
-            required_duration("configuration_center.postgres.pool.idle_timeout_ms")?;
-        config.max_lifetime =
-            required_duration("configuration_center.postgres.pool.max_lifetime_ms")?;
-        config.statement_timeout =
-            required_duration("configuration_center.postgres.statement_timeout_ms")?;
-        config.lock_timeout = required_duration("configuration_center.postgres.lock_timeout_ms")?;
-        config.validate().map_err(|error| error.to_string())?;
-
-        let pool = chatos_postgres::connect(&config).await.map_err(|error| {
-            format!("activate managed Configuration Center pool failed: {error}")
-        })?;
-        let store = AppStore::new(pool);
-        store.initialize().await?;
-        self.store = store;
-        tracing::info!(
-            max_connections = config.max_connections,
-            min_connections = config.min_connections,
-            "activated managed Configuration Center PostgreSQL pool"
-        );
-        Ok(())
     }
 
     pub(crate) fn http_client(&self) -> &reqwest::Client {
@@ -114,9 +58,7 @@ impl AppState {
         if self.store.get_active(environment).await?.is_some() {
             return Ok(());
         }
-        let mut values = self.default_values().await?;
-        let bootstrap_override = explicit_non_production_user_admin_bootstrap_override()?;
-        apply_user_admin_bootstrap_override(&mut values, bootstrap_override.as_ref());
+        let values = self.default_values().await?;
         self.publish_values(
             environment,
             values,
@@ -147,10 +89,11 @@ impl AppState {
                     .to_string(),
             );
         }
-        if !key.starts_with("developer.") && !key.contains('.') {
-            return Err(
-                "Custom key must use a namespaced key such as developer.feature.name".to_string(),
-            );
+        if !key.starts_with("developer.") || key == "developer." {
+            return Err("Custom settings must use the developer. namespace".into());
+        }
+        if !input.env_aliases.is_empty() {
+            return Err("Custom configuration cannot set service environment variables".into());
         }
         if is_retired_config_key(&key)
             || input
@@ -210,17 +153,7 @@ impl AppState {
             sensitivity: "public".to_string(),
             reload_mode: input.reload_mode,
             criticality: "normal".to_string(),
-            env_aliases: input
-                .env_aliases
-                .into_iter()
-                .map(|value| value.trim().to_string())
-                .filter(|value| {
-                    !value.is_empty()
-                        && value.bytes().all(|byte| {
-                            byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
-                        })
-                })
-                .collect(),
+            env_aliases: Vec::new(),
             owner_team: "platform".to_string(),
             ui_order: 10_000,
             deprecated: false,
@@ -253,4 +186,42 @@ impl AppState {
         .await?;
         Ok(definition)
     }
+}
+
+// A removed deployment value may be the only copy of a live credential. Verify the
+// handoff before mutating definitions, drafts, snapshots or the active release.
+async fn verify_migration(store: &AppStore) -> Result<(), String> {
+    for draft in store.list_drafts().await? {
+        if draft
+            .changes
+            .keys()
+            .any(|key| MOVED_KEYS.contains(key.as_str()))
+        {
+            return Err(format!(
+                "Resolve the pending deployment settings in the {} draft before upgrading",
+                draft.environment
+            ));
+        }
+    }
+    let migrated = std::env::var("CONFIG_CENTER_MIGRATED_RELEASE_IDS").unwrap_or_default();
+    for active in store.list_active_releases().await? {
+        if migrated.split(',').any(|id| id.trim() == active.release_id) {
+            continue;
+        }
+        let release = store
+            .get_release(&active.release_id)
+            .await?
+            .ok_or_else(|| "Missing active configuration release".to_string())?;
+        if release
+            .values
+            .iter()
+            .any(|(key, value)| !value.is_null() && MOVED_KEYS.contains(key.as_str()))
+        {
+            return Err(format!(
+                "Deployment settings for {} revision {} require export via scripts/migrate-config-sources.py before upgrading",
+                active.environment, active.revision
+            ));
+        }
+    }
+    Ok(())
 }

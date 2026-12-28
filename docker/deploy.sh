@@ -170,6 +170,38 @@ is_production_environment() {
   esac
 }
 
+budget_number() {
+  local value
+  value="$(env_value "$1" "$2")"
+  if [[ ! "$value" =~ ^(0|[1-9][0-9]{0,6})$ ]]; then
+    echo "[ERROR] invalid PostgreSQL budget parameter: $1" >&2
+    return 2
+  fi
+  printf '%s' "$value"
+}
+
+validate_postgres_budget() {
+  # The independent Memory sync process uses one default pool.
+  local required=10 server reserved prefix minimum maximum replicas
+  server="$(budget_number POSTGRES_SERVER_MAX_CONNECTIONS 200)"
+  reserved="$(budget_number POSTGRES_RESERVED_CONNECTIONS 40)"
+  for prefix in CONFIG_CENTER USER_SERVICE PLUGIN_MANAGEMENT LOCAL_CONNECTOR; do
+    minimum="$(budget_number "${prefix}_POSTGRES_POOL_MIN_CONNECTIONS" 1)"
+    maximum="$(budget_number "${prefix}_POSTGRES_POOL_MAX_CONNECTIONS" 10)"
+    replicas="$(budget_number "${prefix}_POSTGRES_PROCESS_REPLICAS" 1)"
+    if (( minimum > maximum || maximum == 0 || replicas == 0 )); then
+      echo "[ERROR] invalid PostgreSQL pool or replica count for $prefix" >&2
+      return 2
+    fi
+    required=$((required + maximum * replicas))
+  done
+  required=$((required + reserved))
+  if (( required > server )); then
+    echo "[ERROR] PostgreSQL needs $required connections including reserved capacity, limit is $server" >&2
+    return 2
+  fi
+}
+
 validate_production_secrets() {
   local failures=0
   if ! is_production_environment; then
@@ -199,6 +231,12 @@ validate_production_secrets() {
       failures=1
     fi
   done <<'EOF'
+USER_SERVICE_SECRET_KEY|change_me_user_service_encryption_key
+USER_SERVICE_JWT_SECRET|change_me_user_service_secret
+LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET|change_me_local_connector_memory_assertion_secret
+PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_SERVICE_INTERNAL_API_SECRET|change_me_plugin_management_local_connector_secret
+PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET|change_me_plugin_management_memory_engine_secret
+USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET|change_me_user_service_memory_engine_secret
 POSTGRES_ADMIN_PASSWORD|change_me_postgres_admin_password
 POSTGRES_APP_PASSWORD|change_me_postgres_app_password
 POSTGRES_MIGRATION_PASSWORD|change_me_postgres_migration_password
@@ -418,6 +456,11 @@ prepare_postgres() {
 }
 if [[ "$ACTION" == "build-services" ]]; then
   print_build_services
+  exit 0
+fi
+
+if [[ "$ACTION" == "validate-postgres-budget" ]]; then
+  validate_postgres_budget
   exit 0
 fi
 

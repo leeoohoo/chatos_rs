@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   App as AntdApp,
   Button,
   Card,
   Col,
   Empty,
-  Form,
   Input,
-  Modal,
   Row,
-  Select,
   Space,
   Spin,
   Tabs,
@@ -17,7 +15,6 @@ import {
   Typography,
 } from 'antd';
 import {
-  PlusOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -28,6 +25,13 @@ import type {
   ConfigDefinition,
   ConfigValue,
 } from './types';
+
+const reloadLabels: Record<string, string> = {
+  hot_reload: '自动生效',
+  next_request: '下次请求生效',
+  next_run: '下次运行生效',
+  restart_required: '重启服务后生效',
+};
 
 const CONFIG_AREA_META: Record<string, { label: string; order: number }> = {
   'user-service': { label: '用户服务', order: 70 },
@@ -80,33 +84,28 @@ export function ConfigEditor({ environment }: { environment: string }) {
   const { message, modal } = AntdApp.useApp();
   const queryClient = useQueryClient();
   const catalog = useQuery({ queryKey: ['config-center', 'catalog'], queryFn: api.catalog });
+  const legacyCatalog = catalog.data?.some(({ key, sensitivity }) =>
+    sensitivity === 'secret' || key === 'user_service.wechat_mini_program.app_id'
+    || key === 'configuration_center.postgres.pool.max_connections');
+  const canReadPolicies = catalog.isSuccess && !legacyCatalog;
   const effective = useQuery({
+    enabled: canReadPolicies,
     queryKey: ['config-center', 'effective', environment],
     queryFn: () => api.effective(environment),
   });
   const draft = useQuery({
+    enabled: canReadPolicies,
     queryKey: ['config-center', 'draft', environment],
     queryFn: () => api.draft(environment),
   });
   const [changes, setChanges] = useState<Record<string, ConfigValue>>({});
   const [jsonDrafts, setJsonDrafts] = useState<Record<string, string>>({});
   const [publishMessage, setPublishMessage] = useState('');
-  const [customOpen, setCustomOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const activeArea = searchParams.get('area')
     || localStorage.getItem('chatos.configuration-center.config-area') || 'user-service';
   const configSearch = searchParams.get('search') || '';
   const hasInvalidJson = Object.values(jsonDrafts).some((text) => Boolean(parseJsonConfigInput(text).error));
-  const [customForm] = Form.useForm<{
-    key: string;
-    display_name: string;
-    service_name: string;
-    value_type: string;
-    default_value: string;
-    reload_mode: string;
-    env_alias: string;
-  }>();
-
   useEffect(() => {
     setChanges(Object.fromEntries(Object.entries(draft.data?.draft?.changes || {})
       .filter(([key]) => !retiredConfigKey(key))));
@@ -138,45 +137,6 @@ export function ConfigEditor({ environment }: { environment: string }) {
     },
     onError: (error: Error) => message.error(error.message),
   });
-  const createCustom = useMutation({
-    mutationFn: async (values: {
-      key: string;
-      display_name: string;
-      service_name: string;
-      value_type: string;
-      default_value: string;
-      reload_mode: string;
-      env_alias: string;
-    }) => {
-      const defaultValue: ConfigValue = values.value_type === 'boolean'
-        ? values.default_value.trim().toLowerCase() === 'true'
-        : ['integer', 'duration_ms', 'bytes'].includes(values.value_type)
-          ? Number(values.default_value)
-          : values.value_type === 'json'
-            ? JSON.parse(values.default_value) as ConfigValue
-            : values.default_value;
-      return api.createCustomDefinition({
-        environment,
-        key: values.key,
-        display_name: values.display_name,
-        category: 'Developer',
-        scope: 'service',
-        service_name: values.service_name,
-        value_type: values.value_type,
-        default_value: defaultValue,
-        reload_mode: values.reload_mode,
-        env_aliases: values.env_alias.trim() ? [values.env_alias.trim()] : [],
-      });
-    },
-    onSuccess: async () => {
-      message.success('开发参数已加入草稿');
-      setCustomOpen(false);
-      customForm.resetFields();
-      await queryClient.invalidateQueries();
-    },
-    onError: (error: Error) => message.error(error.message),
-  });
-
   // Support rolling upgrades while an older server can still return the retired catalog.
   const definitions = useMemo(() => (catalog.data || []).filter((definition) =>
     definition.service_name !== 'memory-engine' && !retiredConfigKey(definition.key)
@@ -223,6 +183,13 @@ export function ConfigEditor({ environment }: { environment: string }) {
     return [...next.entries()];
   }, [visibleDefinitions]);
 
+  if (legacyCatalog) {
+    return <Alert type="warning" showIcon message="请先完成配置中心升级"
+      description="旧目录仍包含部署参数。完成转存并升级配置中心后，再编辑业务策略。" />;
+  }
+  if (catalog.isError || effective.isError || draft.isError) {
+    return <Alert type="error" showIcon message="读取业务策略失败，请刷新后重试" />;
+  }
   if (catalog.isLoading || effective.isLoading || draft.isLoading) {
     return <div className="centered"><Spin size="large" /></div>;
   }
@@ -280,13 +247,10 @@ export function ConfigEditor({ environment }: { environment: string }) {
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
       <Card>
         <Space wrap>
-          <Tag color="blue">Revision {effective.data?.revision || 0}</Tag>
+          <Tag color="blue">版本 {effective.data?.revision || 0}</Tag>
           <Typography.Text>草稿变更 {Object.keys(changes).length} 项</Typography.Text>
           <Button icon={<SaveOutlined />} onClick={() => save.mutate()} loading={save.isPending} disabled={hasInvalidJson}>
             保存草稿
-          </Button>
-          <Button icon={<PlusOutlined />} onClick={() => setCustomOpen(true)}>
-            新增开发参数
           </Button>
           <Button
             type="primary"
@@ -301,9 +265,9 @@ export function ConfigEditor({ environment }: { environment: string }) {
       <Card className="config-navigation-card">
         <div className="config-navigation-header">
           <div>
-            <Typography.Title level={5} style={{ margin: 0 }}>配置分类</Typography.Title>
+            <Typography.Title level={5} style={{ margin: 0 }}>业务策略</Typography.Title>
             <Typography.Text type="secondary">
-              按服务域查看配置，当前共 {definitions.length} 项
+              当前共 {definitions.length} 项。密钥、连接地址和端口由部署文件管理。
             </Typography.Text>
           </div>
           <Input.Search
@@ -347,13 +311,18 @@ export function ConfigEditor({ environment }: { environment: string }) {
             </Space>
           )}
         >
+          {items.some(({ key }) => key.startsWith('user_service.wechat_mini_program.')) && (
+            <Typography.Paragraph type="secondary">
+              微信 AppID、AppSecret 和身份哈希密钥由部署文件提供。
+            </Typography.Paragraph>
+          )}
           <Row gutter={[24, 20]}>
             {items.map((definition) => (
               <Col xs={24} xl={12} key={definition.key}>
                 <div className="config-field">
                   <Space size={6} wrap>
                     <Typography.Text strong>{definition.display_name}</Typography.Text>
-                    <Tag>{definition.reload_mode}</Tag>
+                    <Tag>{reloadLabels[definition.reload_mode] || definition.reload_mode}</Tag>
                     {Object.prototype.hasOwnProperty.call(changes, definition.key) && <Tag color="gold">已修改</Tag>}
                   </Space>
                   <Typography.Paragraph type="secondary" className="field-description">
@@ -380,60 +349,6 @@ export function ConfigEditor({ environment }: { environment: string }) {
           <Empty description={configSearch ? '当前分类没有匹配的配置' : '当前分类暂无配置'} />
         </Card>
       )}
-      <Modal
-        open={customOpen}
-        title="新增开发参数"
-        okText="加入草稿"
-        confirmLoading={createCustom.isPending}
-        onCancel={() => setCustomOpen(false)}
-        onOk={() => customForm.submit()}
-      >
-        <Form
-          form={customForm}
-          layout="vertical"
-          initialValues={{
-            service_name: 'user-service',
-            value_type: 'string',
-            reload_mode: 'next_request',
-          }}
-          onFinish={(values) => createCustom.mutate(values)}
-        >
-          <Form.Item name="key" label="Key" rules={[{ required: true }]}>
-            <Input placeholder="developer.feature.example" />
-          </Form.Item>
-          <Form.Item name="display_name" label="名称" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="service_name" label="目标服务" rules={[{ required: true }]}>
-            <Select
-              options={[
-                'user-service',
-                'plugin-management-service',
-                'local-connector-service',
-                'official-website',
-              ].map((value) => ({ value, label: value }))}
-            />
-          </Form.Item>
-          <Form.Item name="value_type" label="类型" rules={[{ required: true }]}>
-            <Select
-              options={['string', 'integer', 'boolean', 'duration_ms', 'bytes', 'json']
-                .map((value) => ({ value, label: value }))}
-            />
-          </Form.Item>
-          <Form.Item name="default_value" label="默认值" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="reload_mode" label="生效方式" rules={[{ required: true }]}>
-            <Select
-              options={['hot_reload', 'next_request', 'next_run', 'restart_required']
-                .map((value) => ({ value, label: value }))}
-            />
-          </Form.Item>
-          <Form.Item name="env_alias" label="环境变量映射">
-            <Input placeholder="DEVELOPER_FEATURE_EXAMPLE" />
-          </Form.Item>
-        </Form>
-      </Modal>
     </Space>
   );
 }

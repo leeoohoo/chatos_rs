@@ -204,7 +204,24 @@ fi
 mkdir -p "$release_dir"
 git -C "$source_repo" archive "$release_commit" | tar -x -C "$release_dir"
 printf '%s\n' "$release_commit" > "$release_dir/RELEASE_COMMIT"
-cp -p "$previous_release/docker/bootstrap.conf" "$release_dir/docker/bootstrap.conf"
+bootstrap_source="$previous_release/docker/bootstrap.conf"
+# A protected export is opt-in and only eligible for its exact first release.
+migration_file="$deploy_root/bootstrap.$release_commit.conf"
+if [[ -f "$migration_file" ]] && ! grep -q '^CONFIG_CENTER_MIGRATED_RELEASE_IDS=.' "$bootstrap_source"; then
+  if [[ -L "$migration_file" || "$(stat -c '%u:%a' "$migration_file")" != "0:600" ]] \
+    || ! grep -Eq '^CONFIG_CENTER_MIGRATED_RELEASE_IDS=[a-zA-Z0-9_-]+$' "$migration_file"; then
+    echo "[ERROR] invalid configuration migration file or permissions" >&2
+    exit 1
+  fi
+  if (( deploy_all )) || ! service_is_selected user-service-backend \
+    || ! service_is_selected plugin-management-backend || ! service_is_selected local-connector-service-backend \
+    || service_is_selected configuration-center-backend; then
+    echo "[ERROR] first deploy the three policy consumers together, then Configuration Center" >&2
+    exit 1
+  fi
+  bootstrap_source="$migration_file"
+fi
+install -m 0600 "$bootstrap_source" "$release_dir/docker/bootstrap.conf"
 cp -a "$previous_release/docker/secrets" "$release_dir/docker/secrets"
 retired_sandbox_mtls="$release_dir/docker/secrets/sandbox-manager-mtls"
 if [[ -e "$retired_sandbox_mtls" ]]; then

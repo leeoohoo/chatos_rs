@@ -62,8 +62,7 @@ impl AppState {
             .map_err(|error| {
                 format!("load fresh Local Connector control-plane config snapshot failed: {error}")
             })?;
-        let relay_signing_config =
-            resolve_platform_relay_signing_config(&local_connector_snapshot)?;
+        let relay_signing_config = resolve_platform_relay_signing_config()?;
         let remote_control_trust = resolve_remote_control_trust_bundle(&local_connector_snapshot)?;
         let relay_runtime_limits = resolve_relay_runtime_limits(&local_connector_snapshot)?;
         let platform_relay_signer = PlatformRelaySigner::load(&relay_signing_config)?;
@@ -110,7 +109,7 @@ impl AppState {
             require_signed_messages = remote_control_trust.require_signed_messages,
             trusted_key_count = remote_control_trust.trusted_relay_public_keys.len(),
             signature_max_skew_seconds = remote_control_trust.signature_max_skew_seconds,
-            "local connector remote-control trust config is loaded from configuration center"
+            "local connector remote-control policy validated against deployed trust"
         );
         tracing::info!(
             max_pending_requests_per_device = relay_runtime_limits.max_pending_requests_per_device,
@@ -326,7 +325,7 @@ fn apply_local_connector_runtime_snapshot(
     relay: &ConnectorRelay,
     snapshot: &chatos_config_sdk::ConfigSnapshot,
 ) -> Result<(), String> {
-    let relay_signing_config = resolve_platform_relay_signing_config(snapshot)?;
+    let relay_signing_config = resolve_platform_relay_signing_config()?;
     let remote_control_trust = resolve_remote_control_trust_bundle(snapshot)?;
     let relay_runtime_limits = resolve_relay_runtime_limits(snapshot)?;
     let platform_relay_signer = PlatformRelaySigner::load(&relay_signing_config)?;

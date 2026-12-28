@@ -43,34 +43,28 @@ impl AppConfig {
                 format!("LOCAL_CONNECTOR_SERVICE_HOST must be a valid ip address: {err}")
             })?;
         let port = required_u16("LOCAL_CONNECTOR_SERVICE_PORT")?;
-        let timeout_ms = required_u64("LOCAL_CONNECTOR_USER_SERVICE_REQUEST_TIMEOUT_MS")?.max(300);
-        let relay_timeout_ms = required_u64("LOCAL_CONNECTOR_RELAY_REQUEST_TIMEOUT_MS")?.max(1_000);
+        let timeout_ms = 5_000;
+        let relay_timeout_ms = 30_000;
         let signature_skew_seconds =
             required_u64("LOCAL_CONNECTOR_DEVICE_SIGNATURE_MAX_SKEW_SECONDS")?.clamp(30, 3600);
         let active_session_lease_ttl_seconds =
             required_u64("LOCAL_CONNECTOR_ACTIVE_SESSION_LEASE_TTL_SECONDS")?.clamp(30, 600);
         let device_presence_ttl_seconds =
             required_u64("LOCAL_CONNECTOR_DEVICE_PRESENCE_TTL_SECONDS")?.clamp(30, 600);
-        let valkey_reconnect_ms =
-            required_u64("LOCAL_CONNECTOR_VALKEY_RECONNECT_MS")?.clamp(100, 60_000);
-        let relay_correlation_grace_seconds =
-            required_u64("LOCAL_CONNECTOR_RELAY_CORRELATION_GRACE_SECONDS")?.clamp(5, 600);
+        let valkey_reconnect_ms = 2_000;
+        let relay_correlation_grace_seconds = 30;
         let managed_requirements_bundle_ttl_seconds =
             required_u64("LOCAL_CONNECTOR_MANAGED_REQUIREMENTS_BUNDLE_TTL_SECONDS")?
                 .clamp(300, 7 * 24 * 60 * 60);
-        let controlled_network_policy_ttl_seconds = optional_text(
-            "LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS",
-        )
-        .map(|value| {
-            value.parse::<u64>().map_err(|err| {
-                format!(
-                    "LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS must be a valid integer: {err}"
-                )
-            })
-        })
-        .transpose()?
-        .unwrap_or(300)
-        .clamp(30, 24 * 60 * 60);
+        let controlled_network_policy_ttl_seconds =
+            required_u64("LOCAL_CONNECTOR_CONTROLLED_NETWORK_POLICY_TTL_SECONDS")?
+                .clamp(30, 24 * 60 * 60);
+        let assertion_secret = required_text("LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET")?;
+        chatos_service_runtime::validate_production_secret(
+            "LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET",
+            Some(&assertion_secret),
+            &["change_me_local_connector_memory_assertion_secret"],
+        )?;
         let config = Self {
             host,
             port,
@@ -115,7 +109,7 @@ impl AppConfig {
             ),
             runtime_context_assertion_issuer:
                 memory_engine_sdk::RuntimeContextAssertionIssuer::new(
-                    required_text("LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET")?,
+                    assertion_secret,
                     required_text("LOCAL_CONNECTOR_MEMORY_ASSERTION_KEY_ID")?,
                     required_text("LOCAL_CONNECTOR_MEMORY_ASSERTION_ISSUER")?,
                     required_text("LOCAL_CONNECTOR_MEMORY_IDENTITY_REVISION")?,
@@ -145,7 +139,7 @@ pub fn load_local_connector_dotenv() {
 }
 
 fn required_text(key: &str) -> Result<String, String> {
-    normalized_env(key).ok_or_else(|| format!("{key} is required from configuration center"))
+    normalized_env(key).ok_or_else(|| format!("{key} is required"))
 }
 
 fn required_u64(key: &str) -> Result<u64, String> {
@@ -169,7 +163,6 @@ fn optional_text(key: &str) -> Option<String> {
 }
 
 fn required_managed_bool(key: &str) -> Result<bool, String> {
-    let value = normalized_env(key)
-        .ok_or_else(|| format!("{key} is required from configuration center"))?;
+    let value = normalized_env(key).ok_or_else(|| format!("{key} is required"))?;
     parse_bool_text(value.as_str()).ok_or_else(|| format!("invalid {key}: expected true/false"))
 }

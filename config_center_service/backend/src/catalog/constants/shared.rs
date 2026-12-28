@@ -1,5 +1,3 @@
-pub const CONFIGURATION_CENTER_PLUGIN_MANAGEMENT_BASE_URL_CONFIG_KEY: &str =
-    "configuration_center.downstream.plugin_management_base_url";
 pub const USER_PREFERENCE_CONFIG_KEYS: &[&str] =
     &["shared.ui.locale", "shared.ai.internal_context_locale"];
 pub const RETIRED_CONFIG_KEYS: &[&str] = &[
@@ -145,19 +143,3 @@ pub const RETIRED_CONFIG_SERVICES: &[&str] = &[
     "memory-engine",
 ];
 pub const PLATFORM_PRESSURE_LEVEL_CONFIG_KEY: &str = "platform.pressure.level";
-pub const PLATFORM_PRESSURE_CONTROLLER_ENABLED_CONFIG_KEY: &str =
-    "platform.pressure.controller.enabled";
-pub const PLATFORM_PRESSURE_CONTROLLER_INTERVAL_MS_CONFIG_KEY: &str =
-    "platform.pressure.controller.interval_ms";
-pub const PLATFORM_PRESSURE_SIGNAL_TTL_SECONDS_CONFIG_KEY: &str =
-    "platform.pressure.controller.signal_ttl_seconds";
-pub const PLATFORM_PRESSURE_ESCALATION_STABLE_SECONDS_CONFIG_KEY: &str =
-    "platform.pressure.controller.escalation_stable_seconds";
-pub const PLATFORM_PRESSURE_RECOVERY_STABLE_SECONDS_CONFIG_KEY: &str =
-    "platform.pressure.controller.recovery_stable_seconds";
-pub const SHARED_PLUGIN_MANAGEMENT_SERVICE_URL_CONFIG_KEY: &str =
-    "shared.downstream.plugin_management_service_url";
-pub const SHARED_PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL_CONFIG_KEY: &str =
-    "shared.downstream.plugin_management_service_internal_url";
-pub const SHARED_PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS_CONFIG_KEY: &str =
-    "shared.downstream.plugin_management_request_timeout_ms";

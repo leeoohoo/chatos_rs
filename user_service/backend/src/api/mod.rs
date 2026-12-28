@@ -472,7 +472,7 @@ mod tests {
         AppConfig {
             host: "127.0.0.1".parse().expect("test host"),
             port: 39190,
-            otlp_endpoint: "http://127.0.0.1:4317".to_string(),
+            otlp_endpoint: None,
             otlp_trace_sample_ratio: 1.0,
             otlp_export_timeout: std::time::Duration::from_secs(1),
             database_url: "postgresql://postgres:postgres@127.0.0.1:1/user_router_tests"

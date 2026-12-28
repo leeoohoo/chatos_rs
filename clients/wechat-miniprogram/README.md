@@ -7,7 +7,7 @@
 1. 在微信开发者工具中导入本目录。
 2. 在本机创建 `project.private.config.json`，填入正式或测试小程序 AppID；该文件不会提交。仓库内的 `project.config.json` 固定使用微信游客 AppID，避免把真实 AppID 提交到公开仓库。
 3. 在微信公众平台把 `https://app.jgoool.com` 加入 request 合法域名。当前客户端使用 HTTPS 轮询，不使用 WebSocket；以后引入 `wx.connectSocket` 时再配置 socket 合法域名。
-4. 体验版联调时将 User Service 的 `USER_SERVICE_WECHAT_MINI_PROGRAM_ENV_VERSION` 设为 `trial`；生产发布使用默认值 `release`。
+4. 在配置中心的用户服务中设置「微信小程序码版本」。体验版联调选 `trial`，生产使用 `release`。发布后重启用户服务。AppID、AppSecret 和身份哈希密钥只在部署文件中配置。
 5. 执行 `npm install && npm run check` 做 TypeScript 校验。
 
 开发版和体验版的绑定页会显示测试通道，供本地联调和微信审核使用。该入口要求专用 ChatOS 测试账号和密码，后端仍只签发绑定当前设备公钥的受限 Companion 会话。User Service 默认关闭该接口；使用时必须显式设置 `USER_SERVICE_WECHAT_MINI_PROGRAM_DEVELOPMENT_LOGIN_ENABLED=true`，正式版页面不会显示该入口。

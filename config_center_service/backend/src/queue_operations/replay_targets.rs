@@ -1,7 +1,6 @@
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::*;
-use crate::catalog::CONFIGURATION_CENTER_PLUGIN_MANAGEMENT_BASE_URL_CONFIG_KEY;
 
 #[derive(Debug, Deserialize)]
 struct PluginManagementReplayResponse {
@@ -14,7 +13,6 @@ struct PluginManagementReplayResponse {
 
 pub(super) async fn replay_plugin_management(
     state: &AppState,
-    values: &BTreeMap<String, Value>,
     authorization: &str,
     operation_id: &str,
     marketplace_id: &str,
@@ -24,10 +22,8 @@ pub(super) async fn replay_plugin_management(
     let version = version.filter(|value| *value > 0).ok_or_else(|| {
         "positive dead-letter version is required for Plugin Catalog replay".to_string()
     })?;
-    let base_url = required_text(
-        values,
-        CONFIGURATION_CENTER_PLUGIN_MANAGEMENT_BASE_URL_CONFIG_KEY,
-    )?;
+    let base_url = chatos_service_runtime::env_text("CONFIG_CENTER_PLUGIN_MANAGEMENT_BASE_URL")
+        .unwrap_or_else(|| "http://127.0.0.1:39260/api".into());
     let response = state
         .http_client()
         .post(format!(

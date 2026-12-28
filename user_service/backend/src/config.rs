@@ -13,7 +13,7 @@ use chatos_service_runtime::{
 pub struct AppConfig {
     pub host: IpAddr,
     pub port: u16,
-    pub otlp_endpoint: String,
+    pub otlp_endpoint: Option<String>,
     pub otlp_trace_sample_ratio: f64,
     pub otlp_export_timeout: Duration,
     pub database_url: String,
@@ -64,41 +64,27 @@ impl AppConfig {
     pub fn from_env() -> Result<Self, String> {
         let database_url = read_env("USER_SERVICE_DATABASE_URL")
             .ok_or_else(|| "USER_SERVICE_DATABASE_URL is required".to_string())?;
-        let otlp_endpoint = require_config_center_text("USER_SERVICE_OTEL_EXPORTER_OTLP_ENDPOINT")?;
-        require_http_endpoint(
-            "USER_SERVICE_OTEL_EXPORTER_OTLP_ENDPOINT",
-            otlp_endpoint.as_str(),
-        )?;
-        let otlp_trace_sample_ratio =
-            require_config_center_f64("USER_SERVICE_OTEL_TRACE_SAMPLE_RATIO")?;
-        if !(0.0..=1.0).contains(&otlp_trace_sample_ratio) {
-            return Err("USER_SERVICE_OTEL_TRACE_SAMPLE_RATIO must be between 0 and 1".to_string());
+        let otlp_endpoint = optional_text("USER_SERVICE_OTEL_EXPORTER_OTLP_ENDPOINT");
+        if let Some(endpoint) = otlp_endpoint.as_deref() {
+            require_http_endpoint("USER_SERVICE_OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)?;
         }
-        let otlp_export_timeout_ms =
-            require_config_center_u64("USER_SERVICE_OTEL_EXPORT_TIMEOUT_MS")?;
-        if otlp_export_timeout_ms == 0 {
-            return Err(
-                "USER_SERVICE_OTEL_EXPORT_TIMEOUT_MS must be greater than zero".to_string(),
-            );
-        }
-
+        let otlp_trace_sample_ratio = 0.1;
+        let otlp_export_timeout_ms = 5_000;
         let config = Self {
             host: read_env("USER_SERVICE_HOST")
                 .unwrap_or_else(|| "127.0.0.1".to_string())
                 .parse()
                 .map_err(|err| format!("invalid USER_SERVICE_HOST: {err}"))?,
-            port: require_config_center_u16("USER_SERVICE_PORT")?,
+            port: required_u16("USER_SERVICE_PORT")?,
             otlp_endpoint,
             otlp_trace_sample_ratio,
             otlp_export_timeout: Duration::from_millis(otlp_export_timeout_ms),
             database_url,
-            jwt_secret: require_config_center_secret("USER_SERVICE_JWT_SECRET")?,
-            jwt_issuer: require_config_center_text("USER_SERVICE_JWT_ISSUER")?,
-            user_service_audience: require_config_center_text("USER_SERVICE_USER_AUDIENCE")?,
-            user_access_ttl_seconds: require_config_center_i64(
-                "USER_SERVICE_USER_ACCESS_TTL_SECONDS",
-            )?,
-            password_worker_concurrency: optional_config_center_usize(
+            jwt_secret: required_text("USER_SERVICE_JWT_SECRET")?,
+            jwt_issuer: required_text("USER_SERVICE_JWT_ISSUER")?,
+            user_service_audience: required_text("USER_SERVICE_USER_AUDIENCE")?,
+            user_access_ttl_seconds: required_i64("USER_SERVICE_USER_ACCESS_TTL_SECONDS")?,
+            password_worker_concurrency: optional_usize(
                 "USER_SERVICE_PASSWORD_WORKER_CONCURRENCY",
             )?
             .map(|value| {
@@ -107,113 +93,90 @@ impl AppConfig {
                 })
             })
             .transpose()?,
-            super_admin_username: require_config_center_text("USER_SERVICE_SUPER_ADMIN_USERNAME")?,
-            super_admin_password: require_config_center_secret(
-                "USER_SERVICE_SUPER_ADMIN_PASSWORD",
-            )?,
-            super_admin_display_name: require_config_center_text(
-                "USER_SERVICE_SUPER_ADMIN_DISPLAY_NAME",
-            )?,
-            allow_empty_database_admin_creation: require_config_center_bool(
+            super_admin_username: required_text("USER_SERVICE_SUPER_ADMIN_USERNAME")?,
+            super_admin_password: required_text("USER_SERVICE_SUPER_ADMIN_PASSWORD")?,
+            super_admin_display_name: required_text("USER_SERVICE_SUPER_ADMIN_DISPLAY_NAME")?,
+            allow_empty_database_admin_creation: required_bool(
                 "USER_SERVICE_ALLOW_EMPTY_DATABASE_ADMIN_CREATION",
             )?,
-            memory_engine_internal_api_secret: Some(require_config_center_secret(
+            memory_engine_internal_api_secret: Some(required_text(
                 "USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET",
             )?),
-            downstream_request_timeout_ms: require_config_center_i64(
-                "USER_SERVICE_DOWNSTREAM_REQUEST_TIMEOUT_MS",
-            )?
-            .max(300),
-            harness_provisioning_enabled: require_config_center_bool(
+            downstream_request_timeout_ms: 5_000,
+            harness_provisioning_enabled: required_bool(
                 "USER_SERVICE_HARNESS_PROVISIONING_ENABLED",
             )?,
-            harness_base_url: optional_config_center_text("USER_SERVICE_HARNESS_BASE_URL"),
-            harness_synthetic_email_domain: require_config_center_text(
+            harness_base_url: optional_text("USER_SERVICE_HARNESS_BASE_URL"),
+            harness_synthetic_email_domain: required_text(
                 "USER_SERVICE_HARNESS_SYNTHETIC_EMAIL_DOMAIN",
             )?,
-            harness_space_prefix: require_config_center_text("USER_SERVICE_HARNESS_SPACE_PREFIX")?,
-            harness_request_timeout_ms: require_config_center_i64(
-                "USER_SERVICE_HARNESS_REQUEST_TIMEOUT_MS",
-            )?
-            .max(300),
-            harness_project_pat_prefix: require_config_center_text(
-                "USER_SERVICE_HARNESS_PROJECT_PAT_PREFIX",
-            )?,
-            smtp_host: optional_config_center_text("USER_SERVICE_SMTP_HOST"),
-            smtp_port: require_config_center_u16("USER_SERVICE_SMTP_PORT")?,
-            smtp_username: optional_config_center_text("USER_SERVICE_SMTP_USERNAME"),
-            smtp_password: optional_config_center_text("USER_SERVICE_SMTP_PASSWORD"),
-            email_from: optional_config_center_text("USER_SERVICE_EMAIL_FROM"),
-            email_from_name: require_config_center_text("USER_SERVICE_EMAIL_FROM_NAME")?,
-            registration_code_ttl_seconds: require_config_center_i64(
-                "USER_SERVICE_REGISTER_CODE_TTL_SECONDS",
-            )?,
-            registration_code_resend_seconds: require_config_center_i64(
+            harness_space_prefix: required_text("USER_SERVICE_HARNESS_SPACE_PREFIX")?,
+            harness_request_timeout_ms: 5_000,
+            harness_project_pat_prefix: required_text("USER_SERVICE_HARNESS_PROJECT_PAT_PREFIX")?,
+            smtp_host: optional_text("USER_SERVICE_SMTP_HOST"),
+            smtp_port: required_u16("USER_SERVICE_SMTP_PORT")?,
+            smtp_username: optional_text("USER_SERVICE_SMTP_USERNAME"),
+            smtp_password: optional_text("USER_SERVICE_SMTP_PASSWORD"),
+            email_from: optional_text("USER_SERVICE_EMAIL_FROM"),
+            email_from_name: required_text("USER_SERVICE_EMAIL_FROM_NAME")?,
+            registration_code_ttl_seconds: required_i64("USER_SERVICE_REGISTER_CODE_TTL_SECONDS")?,
+            registration_code_resend_seconds: required_i64(
                 "USER_SERVICE_REGISTER_CODE_RESEND_SECONDS",
             )?,
-            registration_code_hourly_limit: require_config_center_i64(
+            registration_code_hourly_limit: required_i64(
                 "USER_SERVICE_REGISTER_CODE_HOURLY_LIMIT",
             )?,
-            registration_code_max_attempts: require_config_center_i64(
+            registration_code_max_attempts: required_i64(
                 "USER_SERVICE_REGISTER_CODE_MAX_ATTEMPTS",
             )?,
-            login_max_failed_attempts: require_config_center_i64(
-                "USER_SERVICE_LOGIN_MAX_FAILED_ATTEMPTS",
-            )?,
-            login_failure_window_seconds: require_config_center_i64(
+            login_max_failed_attempts: required_i64("USER_SERVICE_LOGIN_MAX_FAILED_ATTEMPTS")?,
+            login_failure_window_seconds: required_i64(
                 "USER_SERVICE_LOGIN_FAILURE_WINDOW_SECONDS",
             )?,
-            login_lockout_seconds: require_config_center_i64("USER_SERVICE_LOGIN_LOCKOUT_SECONDS")?,
-            wechat_mini_program_app_id: optional_config_center_text(
-                "USER_SERVICE_WECHAT_MINI_PROGRAM_APP_ID",
-            ),
-            wechat_mini_program_app_secret: optional_config_center_text(
+            login_lockout_seconds: required_i64("USER_SERVICE_LOGIN_LOCKOUT_SECONDS")?,
+            wechat_mini_program_app_id: optional_text("USER_SERVICE_WECHAT_MINI_PROGRAM_APP_ID"),
+            wechat_mini_program_app_secret: optional_text(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_APP_SECRET",
             ),
-            wechat_mini_program_identity_hash_secret: optional_config_center_text(
+            wechat_mini_program_identity_hash_secret: optional_text(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_IDENTITY_HASH_SECRET",
             ),
-            wechat_mini_program_api_base_url: optional_config_center_text(
+            wechat_mini_program_api_base_url: required_text(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_API_BASE_URL",
-            )
-            .unwrap_or_else(|| "https://api.weixin.qq.com".to_string()),
-            wechat_mini_program_env_version: optional_config_center_text(
+            )?,
+            wechat_mini_program_env_version: required_text(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_ENV_VERSION",
-            )
-            .unwrap_or_else(|| "release".to_string())
+            )?
             .to_ascii_lowercase(),
-            wechat_mini_program_development_login_enabled: optional_config_center_bool(
+            wechat_mini_program_development_login_enabled: optional_bool(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_DEVELOPMENT_LOGIN_ENABLED",
             )?
             .unwrap_or(false),
-            wechat_mini_program_request_timeout_ms: optional_config_center_i64(
-                "USER_SERVICE_WECHAT_MINI_PROGRAM_REQUEST_TIMEOUT_MS",
-            )?
-            .unwrap_or(5_000)
-            .max(500),
-            wechat_mini_program_bind_ticket_ttl_seconds: optional_config_center_i64(
+            wechat_mini_program_request_timeout_ms: 5_000,
+            wechat_mini_program_bind_ticket_ttl_seconds: required_i64(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_BIND_TICKET_TTL_SECONDS",
             )?
-            .unwrap_or(120)
             .clamp(60, 300),
-            wechat_mini_program_client_session_ttl_seconds: optional_config_center_i64(
+            wechat_mini_program_client_session_ttl_seconds: required_i64(
                 "USER_SERVICE_WECHAT_MINI_PROGRAM_CLIENT_SESSION_TTL_SECONDS",
             )?
-            .unwrap_or(604_800)
             .clamp(900, 2_592_000),
-            retention_interval: Duration::from_secs(
-                require_config_center_u64("USER_SERVICE_RETENTION_INTERVAL_SECONDS")?
-                    .clamp(10, 24 * 60 * 60),
-            ),
-            retention_batch_size: usize::try_from(
-                require_config_center_u64("USER_SERVICE_RETENTION_BATCH_SIZE")?.clamp(1, 10_000),
-            )
-            .map_err(|_| "USER_SERVICE_RETENTION_BATCH_SIZE is too large".to_string())?,
+            retention_interval: Duration::from_secs(60),
+            retention_batch_size: 500,
         };
 
         validate_login_throttle_config(&config)?;
         validate_wechat_mini_program_config(&config)?;
 
+        validate_production_secret(
+            "USER_SERVICE_SECRET_KEY",
+            Some(&required_text("USER_SERVICE_SECRET_KEY")?),
+            &[
+                "change_me_user_service_secret_key",
+                "change_me_user_service_encryption_key",
+                "chatos_local_dev_user_service_encryption_key",
+            ],
+        )?;
         validate_production_secret(
             "USER_SERVICE_JWT_SECRET",
             Some(config.jwt_secret.as_str()),
@@ -311,54 +274,32 @@ pub fn load_user_service_dotenv() {
     chatos_service_runtime::load_service_dotenv(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
 }
 
-fn require_config_center_secret(key: &str) -> Result<String, String> {
-    read_env(key).ok_or_else(|| format!("{key} is required from configuration center"))
+fn required_text(key: &str) -> Result<String, String> {
+    read_env(key).ok_or_else(|| format!("{key} is required"))
 }
 
-fn require_config_center_text(key: &str) -> Result<String, String> {
-    read_env(key).ok_or_else(|| format!("{key} is required from configuration center"))
-}
-
-fn optional_config_center_text(key: &str) -> Option<String> {
+fn optional_text(key: &str) -> Option<String> {
     read_env(key)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
 
-fn require_config_center_i64(key: &str) -> Result<i64, String> {
-    require_config_center_text(key)?
+fn required_i64(key: &str) -> Result<i64, String> {
+    required_text(key)?
         .parse()
         .map_err(|err| format!("invalid {key}: {err}"))
 }
 
-fn optional_config_center_i64(key: &str) -> Result<Option<i64>, String> {
-    optional_config_center_text(key)
+fn required_u16(key: &str) -> Result<u16, String> {
+    required_text(key)?
+        .parse()
+        .map_err(|err| format!("invalid {key}: {err}"))
+}
+
+fn optional_usize(key: &str) -> Result<Option<usize>, String> {
+    optional_text(key)
         .map(|value| value.parse().map_err(|err| format!("invalid {key}: {err}")))
         .transpose()
-}
-
-fn require_config_center_u16(key: &str) -> Result<u16, String> {
-    require_config_center_text(key)?
-        .parse()
-        .map_err(|err| format!("invalid {key}: {err}"))
-}
-
-fn require_config_center_u64(key: &str) -> Result<u64, String> {
-    require_config_center_text(key)?
-        .parse()
-        .map_err(|err| format!("invalid {key}: {err}"))
-}
-
-fn optional_config_center_usize(key: &str) -> Result<Option<usize>, String> {
-    optional_config_center_text(key)
-        .map(|value| value.parse().map_err(|err| format!("invalid {key}: {err}")))
-        .transpose()
-}
-
-fn require_config_center_f64(key: &str) -> Result<f64, String> {
-    require_config_center_text(key)?
-        .parse()
-        .map_err(|err| format!("invalid {key}: {err}"))
 }
 
 fn require_http_endpoint(key: &str, value: &str) -> Result<(), String> {
@@ -369,12 +310,12 @@ fn require_http_endpoint(key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn require_config_center_bool(key: &str) -> Result<bool, String> {
-    parse_bool(key, require_config_center_text(key)?.as_str())
+fn required_bool(key: &str) -> Result<bool, String> {
+    parse_bool(key, required_text(key)?.as_str())
 }
 
-fn optional_config_center_bool(key: &str) -> Result<Option<bool>, String> {
-    optional_config_center_text(key)
+fn optional_bool(key: &str) -> Result<Option<bool>, String> {
+    optional_text(key)
         .map(|value| parse_bool(key, value.as_str()))
         .transpose()
 }

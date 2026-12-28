@@ -4,12 +4,36 @@
 
 load_env_file() {
   local file="$1"
-  if [[ -f "$file" ]]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "$file"
-    set +a
-  fi
+  [[ -f "$file" ]] || return 0
+  # Read Compose dotenv literals without executing credentials as shell code.
+  local assignments entry
+  assignments="$(python3 - "$file" <<'PY'
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+source = Path(sys.argv[1]).resolve()
+spec = {"services": {"env": {"image": "scratch", "env_file": [str(source)]}}}
+result = subprocess.run(
+    ["docker", "compose", "--env-file", "/dev/null", "-p", "chatos-env", "-f", "-",
+     "config", "--format", "json"],
+    input=json.dumps(spec), text=True, capture_output=True,
+)
+if result.returncode:
+    sys.exit("Cannot read local Compose environment file")
+for key, value in json.loads(result.stdout)["services"]["env"]["environment"].items():
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", key) or not isinstance(value, str):
+        sys.exit("Invalid local environment entry")
+    if any(c in value for c in ("\n", "\r", "\0")):
+        sys.exit("Local environment entries must be single-line")
+    print(key + "=" + value.replace("$$", "$"))
+PY
+  )" || return 1
+  while IFS= read -r entry; do
+    [[ -z "$entry" ]] || export "$entry"
+  done <<< "$assignments"
 }
 
 env_value() {

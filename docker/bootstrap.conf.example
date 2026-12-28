@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Required Notice: Copyright (c) 2025 AI Chat Team
 
-# Copy this file to docker/bootstrap.conf. This file is intentionally limited
-# to values Docker and Configuration Center need before runtime configuration
-# can be loaded. Publish all business configuration through Configuration Center.
+# Copy to docker/bootstrap.conf (0600). Keep infrastructure and credentials here.
+# Login, registration, WeChat session policy and Agent limits live in Configuration Center.
+# Existing installations must first run scripts/migrate-config-sources.py.
 
 # Deployment mode and images
 CHATOS_ENV=local
@@ -25,8 +25,38 @@ EXPECTED_MIGRATED_USER_COUNT=
 EXPECTED_MIGRATED_WECHAT_IDENTITY_COUNT=
 VALKEY_PASSWORD=change_me_valkey_password
 
-# Cross-service model runtime lookup. ChatOS Cloud Agent workers use this
-# caller-specific secret together with mTLS; never reuse a user access token.
+# Optional budget overrides: <service>_POSTGRES_POOL_MAX_CONNECTIONS (10),
+# <service>_POSTGRES_POOL_MIN_CONNECTIONS (1), <service>_POSTGRES_PROCESS_REPLICAS (1).
+POSTGRES_RESERVED_CONNECTIONS=40
+
+# Replace all development credentials before use. Keep previous encryption keys
+# until existing ciphertext has been re-encrypted with USER_SERVICE_SECRET_KEY.
+USER_SERVICE_JWT_SECRET=change_me_user_service_secret
+USER_SERVICE_SECRET_KEY=change_me_user_service_encryption_key
+USER_SERVICE_PREVIOUS_SECRET_KEYS=
+USER_SERVICE_MEMORY_ENGINE_INTERNAL_API_SECRET=change_me_user_service_memory_engine_secret
+PLUGIN_MANAGEMENT_MEMORY_ENGINE_INTERNAL_API_SECRET=change_me_plugin_management_memory_engine_secret
+PLUGIN_MANAGEMENT_LOCAL_CONNECTOR_SERVICE_INTERNAL_API_SECRET=change_me_plugin_management_local_connector_secret
+LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET=change_me_local_connector_memory_assertion_secret
+
+# Preserve the private key in the local-connector-data volume and supply
+# its public key as a JSON object keyed by LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID.
+LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH=/data/local_connector/relay-signing-key.pk8
+LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID=relay-key-1
+# LOCAL_CONNECTOR_TRUSTED_RELAY_PUBLIC_KEYS='{"relay-key-1":"<public-key>"}'
+LOCAL_CONNECTOR_PUBLIC_BASE_URL=http://localhost:39230
+
+# Optional, only when running an OTLP collector.
+# USER_SERVICE_OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317
+
+# SMTP and WeChat credentials are optional if the integration is disabled.
+USER_SERVICE_SMTP_HOST=
+USER_SERVICE_SMTP_USERNAME=
+USER_SERVICE_SMTP_PASSWORD=
+USER_SERVICE_EMAIL_FROM=
+USER_SERVICE_WECHAT_MINI_PROGRAM_APP_ID=
+USER_SERVICE_WECHAT_MINI_PROGRAM_APP_SECRET=
+USER_SERVICE_WECHAT_MINI_PROGRAM_IDENTITY_HASH_SECRET=
 
 # Keep the password-based Mini Program simulator entry disabled in normal
 # deployments. Enable it only for a controlled developer-tool test window.
@@ -54,7 +84,7 @@ HARNESS_ADMIN_PASSWORD=admin123456
 HARNESS_PUBLIC_BASE_URL=http://localhost:3000
 HARNESS_GIT_BASE_URL=http://localhost:3000/git
 HARNESS_SSH_PUBLIC_HOST=localhost
-HARNESS_BASE_URL=http://harness:3000
+USER_SERVICE_HARNESS_BASE_URL=http://harness:3000
 
 # Host bindings and commonly overridden ports
 CHATOS_INFRA_BIND_HOST=127.0.0.1

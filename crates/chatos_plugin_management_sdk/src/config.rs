@@ -16,25 +16,20 @@ pub struct PluginManagementClientConfig {
 impl PluginManagementClientConfig {
     pub async fn from_env(caller_service: impl Into<String>) -> Result<Self, String> {
         let caller_service = caller_service.into();
-        let managed_public_base_url = required_managed_env("PLUGIN_MANAGEMENT_SERVICE_URL")?;
+        let managed_public_base_url = required_deployment_env("PLUGIN_MANAGEMENT_SERVICE_URL")?;
         let public_base_url = chatos_service_runtime::resolve_service_base_url(
             "plugin-management-service",
             managed_public_base_url.as_str(),
         )
         .await;
-        let internal_base_url = normalize_base_url(required_managed_env(
+        let internal_base_url = normalize_base_url(required_deployment_env(
             "PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL",
         )?);
         require_https_base_url(
             "PLUGIN_MANAGEMENT_SERVICE_INTERNAL_URL",
             internal_base_url.as_str(),
         )?;
-        let timeout_ms = required_managed_env("PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS")?
-            .parse::<u64>()
-            .map_err(|error| {
-                format!("PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS must be an integer: {error}")
-            })?
-            .max(300);
+        let timeout_ms = 5_000;
         let secret_env_key = caller_secret_env_key(caller_service.as_str()).ok_or_else(|| {
             format!("plugin management caller service is not configured: {caller_service}")
         })?;
@@ -48,7 +43,7 @@ impl PluginManagementClientConfig {
             public_base_url: normalize_base_url(public_base_url),
             internal_base_url,
             request_timeout,
-            internal_api_secret: Some(required_managed_env(secret_env_key)?),
+            internal_api_secret: Some(required_deployment_env(secret_env_key)?),
             caller_service,
             internal_http,
         })
@@ -82,8 +77,8 @@ fn normalized_env(key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn required_managed_env(key: &str) -> Result<String, String> {
-    normalized_env(key).ok_or_else(|| format!("{key} is required from configuration center"))
+fn required_deployment_env(key: &str) -> Result<String, String> {
+    normalized_env(key).ok_or_else(|| format!("{key} is required"))
 }
 
 fn normalize_base_url(value: String) -> String {
