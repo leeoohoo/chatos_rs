@@ -72,6 +72,115 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         XCTAssertFalse(AgentDirectActivityStrip(tasks: [tasks[0]], action: .pause, available: true).running)
     }
 
+    func testRunningChatUsesOneButtonAndReturnNeverPauses() {
+        let state = AgentChatComposerState()
+        var pauses = 0
+        var sends = 0
+        let composer = AgentChatComposerView(
+            state: state, isSending: false, onPause: { pauses += 1 }, placeholder: "",
+            mentionCandidates: [], onMentionSelected: { _ in }, onSend: { sends += 1 },
+            leadingControl: { EmptyView() }
+        )
+        XCTAssertTrue(composer.showsPause)
+        state.draftMessage = " \n"
+        composer.submit()
+        XCTAssertEqual(pauses, 0)
+        XCTAssertEqual(sends, 0)
+        composer.pauseFromButton()
+        XCTAssertEqual(pauses, 1)
+
+        state.draftMessage = "补充一句"
+        XCTAssertFalse(composer.showsPause)
+        composer.pauseFromButton()
+        XCTAssertEqual(pauses, 1, "A stale pause click must not interrupt a newly typed message")
+        composer.submit()
+        XCTAssertEqual(sends, 1)
+        state.draftMessage = ""
+        state.attachments = [.init(name: "note.txt", mimeType: "text/plain", kind: .file,
+                                   origin: .file, data: Data([65]))]
+        XCTAssertFalse(composer.showsPause)
+        composer.submit()
+        XCTAssertEqual(sends, 2)
+        state.attachments.removeAll()
+        XCTAssertTrue(composer.showsPause)
+        var paused = composer
+        paused.isRevising = true
+        XCTAssertFalse(paused.showsPause)
+        var idle = composer
+        idle.onPause = nil
+        XCTAssertFalse(idle.showsPause)
+    }
+
+    func testSubmitNeverResumesOriginalWorkAndRevisionsRequireValidText() {
+        let state = AgentChatComposerState()
+        var sent = 0
+        var revised = 0
+        func composer(revising: Bool, disabled: Bool = false) -> AgentChatComposerView<EmptyView> {
+            AgentChatComposerView(
+                state: state, isSending: false, sendDisabled: disabled, isRevising: revising,
+                placeholder: "", mentionCandidates: [], onMentionSelected: { _ in },
+                onSend: { if revising { revised += 1 } else { sent += 1 } },
+                leadingControl: { EmptyView() }
+            )
+        }
+        let message = composer(revising: false)
+        let change = composer(revising: true)
+        message.submit()
+        state.draftMessage = " \n"
+        change.submit()
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(revised, 0)
+        state.draftMessage = "只预览，先别写文件"
+        composer(revising: true, disabled: true).submit()
+        composer(revising: false, disabled: true).submit()
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(revised, 0)
+        change.submit()
+        XCTAssertEqual(revised, 1)
+        state.attachments = [.init(name: "note.txt", mimeType: "text/plain", kind: .file,
+                                   origin: .file, data: Data([65]))]
+        change.submit()
+        state.draftMessage = ""
+        change.submit()
+        message.submit()
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(revised, 1)
+        state.attachments.removeAll()
+        state.draftMessage = String(repeating: "a", count: 4000)
+        XCTAssertTrue(change.canSend)
+        state.draftMessage += "\u{0301}"
+        change.submit()
+        XCTAssertEqual(revised, 1)
+        XCTAssertFalse(change.canSend)
+        XCTAssertNotNil(state.revisionWarning(.simplifiedChinese))
+    }
+
+    func testOnlyConfirmedPausedTasksCanBeSelectedAndSelectionCannotMoveOnRefresh() {
+        let work = DirectRoomWork(isPaused: true, hasDelivery: true, hasTask: true)
+        let tasks = [activity("a", "paused"), activity("b", "paused"),
+                     activity("c", "model_running"), activity("d", "paused", task: "unavailable")]
+        let options = PausedWorkTarget.choices(work: work, tasks: tasks, available: true)
+        XCTAssertEqual(options, [.task(tasks[0].id), .task(tasks[1].id)])
+        XCTAssertTrue(PausedWorkTarget.choices(work: work, tasks: tasks, available: false).isEmpty)
+        XCTAssertTrue(PausedWorkTarget.choices(work: work, tasks: [], available: true).isEmpty)
+        var selection = PausedWorkSelection()
+        selection.update(options, taskCount: tasks.count)
+        XCTAssertNil(selection.target)
+        selection.target = options[1]
+        selection.update(options.reversed(), taskCount: 2)
+        XCTAssertEqual(selection.target, options[1])
+        selection.update([options[0]], taskCount: 1)
+        XCTAssertNil(selection.target)
+        selection.update([], taskCount: 0)
+        selection.update([options[0]], taskCount: 1)
+        XCTAssertNil(selection.target)
+        let delivery = DirectRoomWork(isPaused: true, hasDelivery: true, hasTask: false)
+        XCTAssertEqual(PausedWorkTarget.choices(work: delivery, tasks: [], available: true), [.instruction])
+        let strip = AgentDirectActivityStrip(tasks: [], action: .pause, available: true, hasTask: false)
+        XCTAssertTrue(strip.running)
+        XCTAssertEqual(NSHostingView(rootView: strip.frame(width: 320)).fittingSize.height, 34, accuracy: 1)
+    }
+
     func testHistoricalReportKeepsFullTextAndEarlierAttempts() throws {
         let final = "完整报告\n\n\(stamp) 原始记录\n" + String(repeating: "完整", count: 800)
         let receipts = [row(1, "progress-1", "**\(title) · 进度**\n\n\(stamp) 对比了不同宽度"),

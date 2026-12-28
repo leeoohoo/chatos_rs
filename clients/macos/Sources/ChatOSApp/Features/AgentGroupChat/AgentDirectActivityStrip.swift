@@ -11,7 +11,11 @@ struct AgentDirectActivityStrip: View {
     let action: AgentComposerAction
     let available: Bool
 
-    var running: Bool { available && action == .pause && tasks.contains(where: \.isExecuting) }
+    var hasTask = true
+    var isSending = false
+    var onControl: (AgentComposerAction) -> Void = { _ in }
+
+    var running: Bool { action == .pause && (!hasTask || (available && tasks.contains(where: \.isExecuting))) }
 
     private var state: String {
         if action == .resume, tasks.contains(where: { $0.runStatus != "paused" }) {
@@ -19,7 +23,8 @@ struct AgentDirectActivityStrip: View {
         }
         if action == .resume { return language.localized("已暂停", english: "Paused") }
         if action == .pausing { return language.localized("等待当前操作结束", english: "Waiting for the current operation") }
-        if !available || action == .retry { return language.localized("状态暂不可用", english: "Status unavailable") }
+        if (hasTask && !available) || action == .retry { return language.localized("状态暂不可用", english: "Status unavailable") }
+        if !hasTask { return language.localized("正在回复", english: "Replying") }
         if running { return language.localized("执行中", english: "Running") }
         if tasks.contains(where: { $0.runStatus == "waiting_user" }) {
             return language.localized("等你回复", english: "Waiting for you")
@@ -37,28 +42,65 @@ struct AgentDirectActivityStrip: View {
     }
 
     var body: some View {
-        Button(action: { showStatus.wrappedValue = true }) {
-            HStack(spacing: 8) {
-                if running { AgentDirectTaskSpinner() }
-                else { Image(systemName: action == .resume ? "pause.circle" : "list.bullet") }
-                Text(state).fontWeight(.medium).fixedSize()
-                if tasks.count > 1 {
-                    Text(language.localized("共 \(tasks.count) 项", english: "\(tasks.count) tasks")).fixedSize()
+        HStack(spacing: 12) {
+            if hasTask {
+                Button { showStatus.wrappedValue = true } label: {
+                    ViewThatFits(in: .horizontal) {
+                        summary(compact: false)
+                        summary(compact: true)
+                    }
                 }
-                if let task = tasks.first(where: \.isExecuting) ?? tasks.first {
-                    Text(verbatim: task.title).lineLimit(1).foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .help(language.localized("查看运行状态", english: "View run status"))
+                .accessibilityIdentifier("agent.direct.status")
+            } else {
+                summary(compact: true)
+            }
+            if action == .resume || action == .retry {
+                if hasTask { Divider().frame(height: 14) }
+                Button { onControl(action) } label: {
+                    Label(controlTitle, systemImage: action.symbol)
                 }
-                Spacer(minLength: 4)
-                Text("运行状态")
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .disabled(isSending)
+                .help(action.help(language))
+                .accessibilityIdentifier("agent.direct.\(action)")
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, 18)
+        .frame(height: 34)
+        .background(Color.accentColor.opacity(0.05))
+    }
+
+    private var controlTitle: String {
+        if action == .resume && tasks.count == 1 && available {
+            return language.localized("按原计划继续", english: "Resume original plan")
+        }
+        return action.title(language)
+    }
+
+    private func summary(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            if running || action == .pausing { AgentDirectTaskSpinner() }
+            else { Image(systemName: action == .resume ? "pause.circle" : "list.bullet") }
+            Text(state).fontWeight(.medium).layoutPriority(2)
+            if tasks.count > 1 {
+                Text(language.localized("共 \(tasks.count) 项", english: "\(tasks.count) tasks")).layoutPriority(1)
+            }
+            if !compact, action != .resume, let task = tasks.first(where: \.isExecuting) ?? tasks.first {
+                Text(verbatim: task.title).foregroundStyle(.secondary).frame(idealWidth: 90)
+            }
+            Spacer(minLength: 4)
+            if hasTask {
+                if !compact { Text("运行状态").fixedSize() }
                 Image(systemName: "chevron.right").font(.caption2)
             }
-            .font(.callout)
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 18)
-            .frame(height: 34)
-            .background(Color.accentColor.opacity(0.05))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .lineLimit(1)
+        .frame(height: 34)
+        .contentShape(Rectangle())
     }
 }

@@ -26,10 +26,30 @@ final class AgentChatComposerState: ObservableObject {
     @Published var attachmentError: String?
     @Published var selectedMentionAgentIDs: Set<String> = []
 
+    var hasText: Bool { !draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasDraft: Bool { hasText || !attachments.isEmpty }
+    var canRevise: Bool { hasText && attachments.isEmpty && !Self.exceedsRevisionLimit(draftMessage) }
+
+    private static func exceedsRevisionLimit(_ text: String) -> Bool {
+        text.utf8.count > 4000 && text.unicodeScalars.count > 4000
+    }
+
+    func revisionWarning(_ language: ChatOSLanguage) -> String? {
+        if !attachments.isEmpty {
+            return language.localized("新要求只能包含文字，请先移除附件。", english: "Remove attachments to submit a text-only change.")
+        }
+        if Self.exceedsRevisionLimit(draftMessage) {
+            return language.localized("新要求不能超过 4000 个字符。", english: "Changes are limited to 4,000 characters.")
+        }
+        return nil
+    }
+
     private static func shouldRefreshPresentation(from oldValue: String, to newValue: String) -> Bool {
         let oldCanSend = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let newCanSend = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if oldCanSend != newCanSend { return true }
+        if oldCanSend != newCanSend || exceedsRevisionLimit(oldValue) != exceedsRevisionLimit(newValue) {
+            return true
+        }
 
         // Mention suggestions are the only draft-dependent UI that must follow
         // every keystroke. Ordinary text remains owned by NSTextView and does
@@ -44,8 +64,8 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     @ObservedObject var state: AgentChatComposerState
     let isSending: Bool
     var sendDisabled = false
-    var action: AgentComposerAction = .send
-    var onControl: () -> Void = {}
+    var isRevising = false
+    var onPause: (() -> Void)? = nil
     let placeholder: String
     let mentionCandidates: [AgentChatMentionCandidate]
     let onMentionSelected: (String) -> Void
@@ -63,6 +83,9 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             controls
             attachmentStrip
             errorView
+            if isRevising, let warning = state.revisionWarning(language) {
+                Label(warning, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+            }
             inputWithMentionSuggestions
         }
         .padding(12)
@@ -112,12 +135,14 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     private var controls: some View {
         HStack(spacing: 8) {
             leadingControl()
-            Button("附件", systemImage: "paperclip") {
-                showsFileImporter = true
+            if !isRevising {
+                Button("附件", systemImage: "paperclip") {
+                    showsFileImporter = true
+                }
+                .labelStyle(.iconOnly)
+                .help("添加图片、文档或其他文件；也可以直接粘贴或拖入")
+                Spacer()
             }
-            .labelStyle(.iconOnly)
-            .help("添加图片、文档或其他文件；也可以直接粘贴或拖入")
-            Spacer()
         }
         .controlSize(.small)
     }
@@ -162,31 +187,69 @@ struct AgentChatComposerView<LeadingControl: View>: View {
         }
     }
 
+    func submit() {
+        guard canSend else { return }
+        onSend()
+    }
+
+    private var canPause: Bool {
+        onPause != nil && !isRevising && !isSending && !sendDisabled
+    }
+
+    var showsPause: Bool { canPause && !state.hasDraft }
+
+    // Return always submits content. Only an explicit button press can pause the room.
+    func pauseFromButton() {
+        guard showsPause else { return }
+        onPause?()
+    }
+
+    private var sendOrPauseButton: some View {
+        let action: AgentComposerAction = showsPause ? .pause : .send
+        return Button {
+            if action == .pause { pauseFromButton() } else { submit() }
+        } label: {
+            Group {
+                if isSending { ProgressView().controlSize(.small) }
+                else { Image(systemName: action.symbol).appFont(.headline) }
+            }
+            .frame(width: 30, height: 30)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.circle)
+        .disabled(action == .send && !canSend)
+        .accessibilityLabel(action.title(language))
+        .accessibilityIdentifier(action == .pause ? "agent.direct.pause" : "agent.composer.send")
+        .help(canPause && action == .send
+            ? language.localized("发送，右键可暂停此私聊", english: "Send. Right-click to pause this chat.")
+            : action.help(language))
+        .contextMenu {
+            if canPause, action == .send, let onPause {
+                Button(AgentComposerAction.pause.help(language), systemImage: "pause.fill") { onPause() }
+            }
+        }
+    }
+
     private var input: some View {
         HStack(alignment: .bottom, spacing: 10) {
             ComposerPasteTextEditor(
                 text: $state.draftMessage,
                 placeholder: placeholder,
-                onSubmit: { if !sendDisabled { onSend() } },
+                onSubmit: submit,
                 onPasteContent: handlePasteContent,
                 onCommand: handleTextCommand
             )
-            Button(action: action == .send ? onSend : onControl) {
-                Group {
-                    if isSending || action == .pausing {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: action.symbol).appFont(.headline)
-                    }
-                }
-                .frame(width: 30, height: 30)
+            if isRevising {
+                Button(language.localized("按新要求继续", english: "Continue with changes"), action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .frame(height: 38)
+                    .fixedSize()
+                    .disabled(!canSend)
+                    .accessibilityIdentifier("agent.direct.revise")
+            } else {
+                sendOrPauseButton
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.circle)
-            .disabled(action == .send ? !canSend : isSending || action == .pausing)
-            .accessibilityLabel(action.title(language))
-            .accessibilityIdentifier(action == .send ? "agent.composer.send" : "agent.direct.pause")
-            .help(action.help(language))
         }
         .padding(.leading, 13)
         .padding(.trailing, 7)
@@ -322,11 +385,8 @@ struct AgentChatComposerView<LeadingControl: View>: View {
         }
     }
 
-    private var canSend: Bool {
-        !sendDisabled && !isSending && (
-            !state.draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || !state.attachments.isEmpty
-        )
+    var canSend: Bool {
+        !sendDisabled && !isSending && (isRevising ? state.canRevise : state.hasDraft)
     }
 
     private func handlePasteContent(_ content: ComposerPasteContent) {

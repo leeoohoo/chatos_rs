@@ -1,14 +1,24 @@
+import AppKit
 import ChatOSAgentRuntime
 @testable import ChatOSApp
 @testable import ChatOSConnector
 import ChatOSCore
 import Combine
 import Foundation
+import SwiftUI
 import XCTest
 
 @MainActor
 final class AgentGroupChatErrorPresentationTests: XCTestCase {
     func testDirectComposerSwitchesBetweenSendPauseAndResumeWithoutSendingDraft() async throws {
+        try await exercisePausedComposer(revise: false)
+    }
+
+    func testPausedComposerReplacesPendingInstructionBeforeReleasingRoom() async throws {
+        try await exercisePausedComposer(revise: true)
+    }
+
+    private func exercisePausedComposer(revise: Bool) async throws {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
             throw XCTSkip("Requires Local Agent Host")
         }
@@ -43,13 +53,15 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
             await chat.load()
             XCTAssertEqual(chat.composerAction, .pause)
             chat.draftMessage = "unsent"
-            let pause = try XCTUnwrap(chat.performComposerControl())
+            let pause = try XCTUnwrap(chat.performComposerControl(.pause))
             XCTAssertFalse(chat.canSubmit)
             XCTAssertEqual(chat.composerAction, .pausing)
             await pause.value
             await chat.waitForPause()
             XCTAssertEqual(chat.composerAction, .resume)
+            XCTAssertNil(chat.performComposerControl(.pause), "A stale pause command must never resume this chat")
             XCTAssertFalse(chat.canSubmit)
+            XCTAssertNil(chat.performComposerControl(.resume), "A draft requires explicit confirmation to resume old plans")
             await chat.sendMessage()
             XCTAssertEqual(chat.draftMessage, "unsent")
             let messages = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
@@ -58,9 +70,20 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
                 try await controller.resumeIdleRoomForSend(ownerUserID: "alice", roomID: room.id)
                 XCTFail("A pending reply cannot be treated as idle")
             } catch is DirectRoomPausedError {}
-            let resume = try XCTUnwrap(chat.performComposerControl())
-            await resume.value
-            XCTAssertEqual(chat.draftMessage, "unsent")
+            XCTAssertNil(chat.changePausedWork(.task("stale"), cancel: false))
+            if revise {
+                chat.draftMessage = "Preview only"
+                try await submitPausedChangeWithReturn(chat)
+                XCTAssertTrue(chat.draftMessage.isEmpty)
+                let original = try await store.delivery(ownerUserID: "alice", deliveryID: XCTUnwrap(first.deliveries.first?.id))
+                XCTAssertEqual(original?.status, .cancelled)
+                let updated = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+                XCTAssertEqual(updated.filter { $0.content == "Preview only" }.map(\.replyToMessageID), [first.message.id])
+            } else {
+                let resume = try XCTUnwrap(chat.performComposerControl(.resume, confirmed: true))
+                await resume.value
+                XCTAssertEqual(chat.draftMessage, "unsent")
+            }
             XCTAssertTrue(chat.canSubmit)
             XCTAssertEqual(chat.executionState, .active)
         } catch {
@@ -68,6 +91,40 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
             throw error
         }
         await host.stop()
+    }
+
+    private func submitPausedChangeWithReturn(_ chat: AgentDirectChatViewModel) async throws {
+        let view = AgentDirectComposer(model: chat, draft: chat.composerState, tasks: [])
+        let root = NSHostingView(rootView: view.frame(width: 390))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: root.fittingSize),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        defer { window.close() }
+        for _ in 0..<3 {
+            root.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        func editor(in node: NSView) -> NSTextView? {
+            if let text = node as? NSTextView { return text }
+            for child in node.subviews {
+                if let text = editor(in: child) { return text }
+            }
+            return nil
+        }
+        let field = try XCTUnwrap(editor(in: root))
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        field.keyDown(with: key)
+        XCTAssertTrue(chat.changingPause)
+        XCTAssertNil(chat.changePausedWork(.instruction, cancel: false))
+        XCTAssertNil(chat.performComposerControl(.resume, confirmed: true))
+        for _ in 0..<250 {
+            if !chat.changingPause { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Timed out waiting for the change to finish")
     }
 
     func testUnchangedDirectChatDoesNotRepublishTimelineAndProfiles() async throws {

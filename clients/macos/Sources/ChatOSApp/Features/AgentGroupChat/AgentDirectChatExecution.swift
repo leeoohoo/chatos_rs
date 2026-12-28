@@ -20,17 +20,16 @@ enum AgentComposerAction: Equatable {
         case .send: language.localized("发送", english: "Send")
         case .pause: language.localized("暂停", english: "Pause")
         case .pausing: language.localized("等待当前操作结束", english: "Waiting for the current operation")
-        case .resume: language.localized("按原计划继续", english: "Resume original plan")
+        case .resume: language.localized("全部按原计划继续", english: "Resume all original plans")
         case .retry: language.localized("刷新状态", english: "Refresh status")
         }
     }
 
     func help(_ language: ChatOSLanguage) -> String {
         switch self {
-        case .pause: language.localized("暂停此私聊和全部后台任务，回车仍可发送消息",
-                                        english: "Pause this chat and its tasks. Return still sends a message.")
-        case .resume: language.localized("继续此私聊和全部后台任务，不发送草稿",
-                                         english: "Resume this chat and its tasks. Keep the draft unsent.")
+        case .pause: language.localized("暂停此私聊和全部后台任务", english: "Pause this chat and all its tasks")
+        case .resume: language.localized("全部按原计划继续，不发送草稿",
+                                         english: "Resume all original plans without sending the draft")
         default: title(language)
         }
     }
@@ -83,27 +82,69 @@ extension AgentDirectChatViewModel {
     }
 
     @discardableResult
-    func performComposerControl() -> Task<Void, Never>? {
-        let action = composerAction
-        guard !changingPause, let pauseService, !isSending else { return nil }
+    func performComposerControl(_ action: AgentComposerAction, confirmed: Bool = false) -> Task<Void, Never>? {
+        // Only honor the action that was actually shown when the user clicked.
+        guard action == composerAction, !changingPause, let pauseService, !isSending else { return nil }
+        if action == .resume && composerState.hasDraft && !confirmed { return nil }
         if action == .retry {
             pauseCheckFailed = false
             executionState = .pausing
             return nil
         }
         guard action == .pause || action == .resume else { return nil }
+        return setPaused(action == .pause, service: pauseService)
+    }
+
+    func pauseRemainingWork() {
+        guard composerAction == .resume, let pauseService, !isSending else { return }
+        _ = setPaused(true, service: pauseService)
+    }
+
+    private func setPaused(_ paused: Bool, service: NativeLocalAgentDirectProjectTasks) -> Task<Void, Never> {
         changingPause = true
         return Task {
             defer { changingPause = false }
             do {
-                try await pauseService.setPaused(action == .pause, ownerUserID: ownerUserID, roomID: conversationID)
+                try await service.setPaused(paused, ownerUserID: ownerUserID, roomID: conversationID)
                 await refreshRoomWork()
                 executionState = roomWork?.isPaused == true ? .pausing : .active
-                if action == .resume { resumeAfterPause() }
+                if !paused && executionState == .active && !pauseCheckFailed { resumeAfterPause() }
             } catch {
                 await refreshRoomWork()
                 if roomWork?.isPaused == true { executionState = .pausing }
                 errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    @discardableResult
+    func changePausedWork(_ target: PausedWorkTarget, cancel: Bool) -> Task<Void, Never>? {
+        guard composerAction == .resume, executionState == .paused, let work = roomWork, work.isPaused,
+              let pauseService, !isSending, ProjectDelivery.changesEnabled, cancel || composerState.canRevise
+        else { return nil }
+        let graphID: String?
+        switch target {
+        case .instruction:
+            guard !work.hasTask, work.hasDelivery else { return nil }
+            graphID = nil
+        case .task(let id):
+            guard work.hasTask else { return nil }
+            graphID = id
+        }
+        let text = cancel ? nil : draftMessage
+        changingPause = true
+        return Task {
+            defer { changingPause = false }
+            do {
+                try await pauseService.changePausedWork(ownerUserID: ownerUserID, roomID: conversationID,
+                                                        graphID: graphID, text: text)
+                if let text, draftMessage == text { draftMessage = "" }
+                await refreshRoomWork()
+                executionState = roomWork?.isPaused == true ? .pausing : .active
+                if executionState == .active && !pauseCheckFailed { resumeAfterPause() }
+            } catch {
+                errorMessage = error.localizedDescription
+                executionState = .pausing
             }
         }
     }

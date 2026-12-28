@@ -3,8 +3,6 @@ import ChatOSCore
 import SwiftUI
 struct AgentDirectChatView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.chatLanguage) private var language
-    @Environment(\.directTaskStatusAvailable) private var taskStatusAvailable
     @StateObject private var viewModel: AgentDirectChatViewModel
     @State private var showingVoice = false
     @State private var reviewingMemory = false
@@ -66,18 +64,8 @@ struct AgentDirectChatView: View {
             }
             if viewModel.isHumanDirect {
                 Divider()
-                if viewModel.roomWork?.hasTask == true {
-                    AgentDirectActivityStrip(tasks: directTasks.filter { !$0.isTerminal },
-                        action: viewModel.composerAction, available: taskStatusAvailable)
-                }
-                if viewModel.composerAction == .resume {
-                    PausedWorkActions(model: viewModel, draft: viewModel.composerState,
-                                      tasks: directTasks.filter { !$0.isTerminal })
-                } else if viewModel.composerAction == .pause {
-                    Button(language.localized("暂停此私聊", english: "Pause this chat"), systemImage: "pause.fill") { viewModel.performComposerControl() }
-                        .buttonStyle(.borderless).padding(.top, 6)
-                }
-                composer
+                AgentDirectComposer(model: viewModel, draft: viewModel.composerState,
+                                    tasks: directTasks.filter { !$0.isTerminal })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -147,7 +135,7 @@ struct AgentDirectChatView: View {
                 Button("记忆", systemImage: "tray.full") { reviewingMemory = true }
                     .accessibilityLabel("查看和管理 Agent 记忆")
             }
-            if viewModel.isRunningAgents, viewModel.roomWork?.hasTask != true {
+            if viewModel.isRunningAgents, viewModel.composerAction == .send, viewModel.roomWork?.hasTask != true {
                 ProgressView().controlSize(.small)
             }
         }
@@ -387,27 +375,5 @@ struct AgentDirectChatView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var projectPicker: some View {
-        let computerReadWrite = viewModel.conversation?.defaultAgentID
-            .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) == true
-        return AgentMessageProjectPicker(viewModel: viewModel, computerReadWrite: computerReadWrite)
-    }
-
-    private var composer: some View {
-        AgentChatComposerView(
-            state: viewModel.composerState,
-            isSending: viewModel.isSending,
-            sendDisabled: !viewModel.canSubmit,
-            action: [.pause, .resume].contains(viewModel.composerAction) ? .send : viewModel.composerAction,
-            onControl: { viewModel.performComposerControl() },
-            placeholder: "输入消息，或粘贴图片、文档和长文本…",
-            mentionCandidates: [],
-            onMentionSelected: { _ in },
-            onSend: { Task { await viewModel.sendMessage() } },
-            leadingControl: { projectPicker }
-        )
-        .padding(14)
     }
 }
