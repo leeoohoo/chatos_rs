@@ -6,6 +6,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +36,18 @@ class RouteTests(unittest.TestCase):
     def run_command(self, *args, **settings):
         return subprocess.run(args, cwd=ROOT, env={**self.env, **settings}, check=True,
                               text=True, capture_output=True).stdout
+
+    def test_host_specific_routes_also_reject_internal_paths(self):
+        # The host router is consulted first, even with a higher-priority hostless rule.
+        gateway = (ROOT / "docker/apisix/apisix.yaml").read_text()
+        routes = gateway.split("\n  - id: ")
+        guard = next(route for route in routes if route.startswith("block-host-internal-paths\n"))
+        self.assertIn("    uris:\n      - /internal\n      - /internal/*", guard)
+        self.assertIn("fault-injection: *reject_not_found", guard)
+        host = re.compile(r"^      - ([a-z0-9.*-]+\.[a-z]+)$", re.MULTILINE)
+        public_hosts = set(host.findall("\n".join(route for route in routes if route != guard)))
+        self.assertIn("admin.jgoool.com", public_hosts)
+        self.assertEqual(set(host.findall(guard)), public_hosts)
 
     def test_invalid_local_port_does_not_overwrite_previous_routes(self):
         target = self.directory / "apisix.yaml"

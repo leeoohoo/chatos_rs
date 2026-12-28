@@ -25,6 +25,28 @@ routes:
       request-id: *request_id
       fault-injection: *reject_not_found
 
+  # APISIX searches the host-specific tree before hostless routes. Mirror the
+  # internal-path rule on every host with a catch-all, including redirects.
+  - id: block-host-internal-paths
+    priority: 1000
+    hosts:
+      - admin.jgoool.com
+      - config.jgoool.com
+      - user.jgoool.com
+      - memory.jgoool.com
+      - plugin.jgoool.com
+      - jgoool.com
+      - www.jgoool.com
+      - official.jgoool.com
+      - connector.jgoool.com
+      - local-connector.jgoool.com
+    uris:
+      - /internal
+      - /internal/*
+    plugins:
+      request-id: *request_id
+      fault-injection: *reject_not_found
+
   # The unified admin console is the only browser frontend for internal
   # management. Service APIs retain independent upstreams and explicit path
   # prefixes so backend boundaries remain unchanged. The blocker is attached
