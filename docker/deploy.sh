@@ -66,6 +66,18 @@ compose() {
   compose_with_files "$COMPOSE_FILE" "$COMPOSE_PLATFORM_FILE" -- "$@"
 }
 
+prepare_service_routes() {
+  local paths entry
+  paths="$(compose config --format json | python3 "$ROOT_DIR/scripts/render-service-routes.py" \
+    --output-dir "${CHATOS_ROUTES_DIR:-$ROOT_DIR/.chatos/routes}")" || return 1
+  while IFS= read -r entry; do
+    case "$entry" in
+      CHATOS_APISIX_CONFIG_PATH=*|CHATOS_PROMETHEUS_CONFIG_PATH=*) export "$entry" ;;
+      *) return 1 ;;
+    esac
+  done <<< "$paths"
+}
+
 compose_build() {
   compose_with_files "$COMPOSE_FILE" "$COMPOSE_PLATFORM_FILE" "$COMPOSE_BUILD_FILE" -- "$@"
 }
@@ -441,6 +453,13 @@ fi
 source "$ROOT_DIR/scripts/compose-env.sh"
 bootstrap_entries="$(compose_env_entries "$ENV_FILE")"
 
+if [[ "$ACTION" == "render-routes" ]]; then
+  prepare_service_routes
+  printf 'CHATOS_APISIX_CONFIG_PATH=%s\nCHATOS_PROMETHEUS_CONFIG_PATH=%s\n' \
+    "$CHATOS_APISIX_CONFIG_PATH" "$CHATOS_PROMETHEUS_CONFIG_PATH"
+  exit 0
+fi
+
 if [[ "$ACTION" == "validate-postgres-budget" ]]; then
   validate_postgres_budget
   exit 0
@@ -458,6 +477,9 @@ cd "$ROOT_DIR"
 case "$ACTION" in
   up|start|restart|fast|quick|up-fast|up-quick|restart-fast|restart-quick|dev|local|build-up|restart-dev|restart-local|rebuild|postgres-prepare|verify-user-import)
     validate_runtime_material
+    if [[ "$ACTION" != postgres-prepare && "$ACTION" != verify-user-import ]]; then
+      prepare_service_routes
+    fi
     ensure_cloud_network
     ;;
 esac
@@ -541,7 +563,7 @@ case "$ACTION" in
     print_build_services
     ;;
   *)
-    echo "Usage: $0 [up|fast|restart|restart-fast|dev|restart-dev|rebuild|build|postgres-prepare|verify-user-import|down|reset|logs|ps|pull|clean-images|clean-build-cache|services|build-services|validate-runtime-material] [service...]" >&2
+    echo "Usage: $0 [up|fast|restart|restart-fast|dev|restart-dev|rebuild|build|postgres-prepare|verify-user-import|down|reset|logs|ps|pull|clean-images|clean-build-cache|services|build-services|render-routes|validate-runtime-material] [service...]" >&2
     echo "  up/restart pull prebuilt images by default." >&2
     echo "  fast/restart-fast reuse existing images and skip pull/build." >&2
     echo "  dev/restart-dev build local images; rebuild builds only the given build-service names." >&2

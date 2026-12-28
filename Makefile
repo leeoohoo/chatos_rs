@@ -111,6 +111,7 @@ docker-ps:
 	@docker/deploy.sh ps
 
 docker-config:
+	@CHATOS_DOCKER_BOOTSTRAP_FILE="$(DOCKER_BOOTSTRAP_FILE)" bash docker/deploy.sh render-routes >/dev/null
 	@docker compose --env-file $(DOCKER_BOOTSTRAP_FILE) -f docker/compose.yml -f docker/compose.platform.yml config >/dev/null
 	@docker compose --env-file $(DOCKER_BOOTSTRAP_FILE) -f docker/compose.yml -f docker/compose.platform.yml -f docker/compose.build.yml config >/dev/null
 

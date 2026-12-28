@@ -44,7 +44,8 @@ LOCAL_CONNECTOR_MEMORY_ASSERTION_SECRET=change_me_local_connector_memory_asserti
 LOCAL_CONNECTOR_RELAY_SIGNING_KEY_PATH=/data/local_connector/relay-signing-key.pk8
 LOCAL_CONNECTOR_RELAY_SIGNING_KEY_ID=relay-key-1
 # LOCAL_CONNECTOR_TRUSTED_RELAY_PUBLIC_KEYS='{"relay-key-1":"<public-key>"}'
-LOCAL_CONNECTOR_PUBLIC_BASE_URL=http://localhost:39230
+# Leave blank to follow LOCAL_CONNECTOR_SERVICE_PORT on localhost.
+LOCAL_CONNECTOR_PUBLIC_BASE_URL=
 
 # Optional, only when running an OTLP collector.
 # USER_SERVICE_OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4317

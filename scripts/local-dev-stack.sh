@@ -45,20 +45,6 @@ DOCKER_APP_SERVICES=(
   official-website-frontend
 )
 
-BACKEND_SERVICES=(
-  "configuration-center-backend|configuration-center|config_center_service/backend/Cargo.toml|/health|39270|config_center_service_backend|-"
-  "user-service-backend|user-service|user_service/backend/Cargo.toml|/api/health|39190|user_service_backend|-"
-  "memory-engine-backend|memory-engine|memory_engine/backend/Cargo.toml|/health|7081|memory_engine|-"
-  "plugin-management-backend|plugin-management-service|plugin_management_service/backend/Cargo.toml|/api/health|39260|plugin_management_service_backend|-"
-  "local-connector-service-backend|local-connector-service|local_connector_service/backend/Cargo.toml|/api/health|39230|local_connector_service_backend|-"
-  "official-website-backend|official-website|official_website_service/backend/Cargo.toml|/health|39250|official_website_service_backend|-"
-)
-
-FRONTEND_SERVICES=(
-  "admin-console-frontend|admin_console|39200"
-  "official-website-frontend|official_website_service/frontend|39251"
-)
-
 # shellcheck source=local-dev-stack/support.sh
 source "$SCRIPT_DIR/local-dev-stack/support.sh"
 # shellcheck source=local-dev-stack/environment.sh
@@ -78,20 +64,23 @@ case "$ACTION" in
     stop_all
     ;;
   status|ps)
+    load_local_environment
     status_all
     ;;
   logs)
     shift || true
     logs_for "${1:-}"
     ;;
+  render-routes)
+    load_local_environment
+    prepare_local_dev_apisix_config
+    ;;
   postgres-migrate)
-    load_env_file "$ENV_FILE"
-    load_env_file "${CHATOS_LOCAL_DEV_OBJECT_STORAGE_ENV_FILE:-$STATE_DIR/object-storage.env}"
-    export_local_env
+    load_local_environment
     "$ROOT_DIR/scripts/postgres-migrate-all.sh"
     ;;
   *)
-    echo "Usage: $0 [up|restart|down|status|logs <service-name>|postgres-migrate]" >&2
+    echo "Usage: $0 [up|restart|down|status|logs <service-name>|render-routes|postgres-migrate]" >&2
     exit 2
     ;;
 esac

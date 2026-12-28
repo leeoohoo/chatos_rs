@@ -18,6 +18,36 @@ resolve_local_dev_host_address() {
   printf '%s\n' "host.docker.internal"
 }
 
+load_local_environment() {
+  load_env_file "$ENV_FILE"
+  load_env_file "${CHATOS_LOCAL_DEV_OBJECT_STORAGE_ENV_FILE:-$STATE_DIR/object-storage.env}"
+  export_local_env
+  local port
+  for port in "$CONFIG_CENTER_PORT" "$USER_SERVICE_PORT" "$PLUGIN_MANAGEMENT_SERVICE_PORT" \
+    "$LOCAL_CONNECTOR_SERVICE_PORT" "$OFFICIAL_WEBSITE_PORT" "$MEMORY_ENGINE_PORT" \
+    "$USER_SERVICE_INTERNAL_MTLS_PORT" "$PLUGIN_MANAGEMENT_INTERNAL_MTLS_PORT" \
+    "$CONFIG_CENTER_INTERNAL_MTLS_PORT" "$MEMORY_ENGINE_INTERNAL_MTLS_PORT"; do
+    if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+      echo "[ERROR] invalid local service port" >&2
+      return 1
+    fi
+  done
+  # Use the same ports for registration, health checks, routing, status and cleanup.
+  BACKEND_SERVICES=(
+    "configuration-center-backend|configuration-center|config_center_service/backend/Cargo.toml|/health|${CONFIG_CENTER_PORT}|config_center_service_backend|-"
+    "user-service-backend|user-service|user_service/backend/Cargo.toml|/api/health|${USER_SERVICE_PORT}|user_service_backend|-"
+    "memory-engine-backend|memory-engine|memory_engine/backend/Cargo.toml|/health|${MEMORY_ENGINE_PORT}|memory_engine|-"
+    "plugin-management-backend|plugin-management-service|plugin_management_service/backend/Cargo.toml|/api/health|${PLUGIN_MANAGEMENT_SERVICE_PORT}|plugin_management_service_backend|-"
+    "local-connector-service-backend|local-connector-service|local_connector_service/backend/Cargo.toml|/api/health|${LOCAL_CONNECTOR_SERVICE_PORT}|local_connector_service_backend|-"
+    "official-website-backend|official-website|official_website_service/backend/Cargo.toml|/health|${OFFICIAL_WEBSITE_PORT}|official_website_service_backend|-"
+  )
+
+  FRONTEND_SERVICES=(
+    "admin-console-frontend|admin_console|39200"
+    "official-website-frontend|official_website_service/frontend|39251"
+  )
+}
+
 export_local_env() {
   local postgres_host postgres_port postgres_app_password postgres_migration_password host_address
   postgres_host="$(env_value POSTGRES_HOST 127.0.0.1)"
@@ -26,6 +56,11 @@ export_local_env() {
   postgres_migration_password="$(env_value POSTGRES_MIGRATION_PASSWORD chatos_local_migration_password)"
   host_address="$(resolve_local_dev_host_address)"
   export CHATOS_LOCAL_DEV_HOST_ADDRESS="$host_address"
+  if [[ "$host_address" == "host.docker.internal" ]]; then
+    export CHATOS_LOCAL_DEV_HOST_GATEWAY=host-gateway
+  else
+    export CHATOS_LOCAL_DEV_HOST_GATEWAY="$host_address"
+  fi
   export CHATOS_ENV="${CHATOS_LOCAL_DEV_ENV:-local}"
   export CHATOS_SERVICE_RUNTIME_ENABLED="${CHATOS_LOCAL_DEV_SERVICE_RUNTIME_ENABLED:-true}"
   export CHATOS_SERVICE_DISCOVERY_MODE="${CHATOS_LOCAL_DEV_DISCOVERY_MODE:-consul,static}"
@@ -33,7 +68,21 @@ export_local_env() {
   export CHATOS_SERVICE_ADDRESS="${CHATOS_LOCAL_DEV_SERVICE_ADDRESS:-127.0.0.1}"
   export CHATOS_SERVICE_CHECK_ADDRESS="${CHATOS_LOCAL_DEV_SERVICE_CHECK_ADDRESS:-$host_address}"
   export CONFIG_CENTER_HOST="${CONFIG_CENTER_HOST:-0.0.0.0}"
-  export CONFIG_CENTER_PORT="${CONFIG_CENTER_PORT:-39270}"
+  export CONFIG_CENTER_PORT="${CONFIG_CENTER_PORT:-${CONFIG_CENTER_BACKEND_PORT:-39270}}"
+  # Bind the website only to the Docker-facing host interface when one is known.
+  local website_host="$host_address"
+  if [[ "$host_address" == "host.docker.internal" ]]; then
+    website_host=127.0.0.1
+    if [[ "$(uname -s)" == Linux ]]; then
+      website_host="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)"
+    fi
+  fi
+  export OFFICIAL_WEBSITE_HOST="${OFFICIAL_WEBSITE_HOST:-${website_host:-127.0.0.1}}"
+  local website_target="$OFFICIAL_WEBSITE_HOST"
+  if [[ "$website_target" == "0.0.0.0" ]]; then website_target=127.0.0.1; fi
+  export OFFICIAL_WEBSITE_PORT="${OFFICIAL_WEBSITE_PORT:-39250}"
+  export CHATOS_WEBSITE_DEV_BACKEND="http://${website_target}:${OFFICIAL_WEBSITE_PORT}"
+  export CHATOS_ADMIN_DEV_GATEWAY="${CHATOS_ADMIN_DEV_GATEWAY:-http://127.0.0.1:${APISIX_GATEWAY_PORT:-9080}}"
   export CONFIG_CENTER_INTERNAL_MTLS_PORT="${CONFIG_CENTER_INTERNAL_MTLS_PORT:-39272}"
   export CONFIG_CENTER_BASE_URL="${CONFIG_CENTER_BASE_URL:-https://127.0.0.1:${CONFIG_CENTER_INTERNAL_MTLS_PORT}}"
   export CONFIG_CENTER_MTLS_DIR="${CONFIG_CENTER_MTLS_DIR:-$STATE_DIR/config-center-mtls}"
@@ -123,18 +172,19 @@ export_local_env() {
   export LOCAL_CONNECTOR_MIGRATION_DATABASE_URL="postgresql://local_connector_migrator:${LOCAL_CONNECTOR_MIGRATOR_PASSWORD:-$postgres_migration_password}@${postgres_host}:${postgres_port}/local_connector_service"
   export MEMORY_ENGINE_MIGRATION_DATABASE_URL="postgresql://memory_engine_migrator:${MEMORY_ENGINE_MIGRATOR_PASSWORD:-$postgres_migration_password}@${postgres_host}:${postgres_port}/memory_engine"
 
-  export MEMORY_ENGINE_USER_SERVICE_BASE_URL="http://127.0.0.1:${USER_SERVICE_PORT}"
-  export MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL="https://127.0.0.1:${USER_SERVICE_INTERNAL_MTLS_PORT}"
-  export CONFIG_CENTER_USER_SERVICE_BASE_URL="http://127.0.0.1:${USER_SERVICE_PORT}"
+  export MEMORY_ENGINE_USER_SERVICE_BASE_URL="${MEMORY_ENGINE_USER_SERVICE_BASE_URL:-http://127.0.0.1:${USER_SERVICE_PORT}}"
+  export MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL="${MEMORY_ENGINE_USER_SERVICE_INTERNAL_BASE_URL:-https://127.0.0.1:${USER_SERVICE_INTERNAL_MTLS_PORT}}"
+  export OFFICIAL_WEBSITE_USER_SERVICE_BASE_URL="${OFFICIAL_WEBSITE_USER_SERVICE_BASE_URL:-http://127.0.0.1:${USER_SERVICE_PORT}}"
+  export CONFIG_CENTER_USER_SERVICE_BASE_URL="${CONFIG_CENTER_USER_SERVICE_BASE_URL:-http://127.0.0.1:${USER_SERVICE_PORT}}"
   export MEMORY_ENGINE_BASE_URL="http://127.0.0.1:${MEMORY_ENGINE_PORT}/api/memory-engine/v1"
   export MEMORY_ENGINE_INTERNAL_BASE_URL="https://127.0.0.1:${MEMORY_ENGINE_INTERNAL_MTLS_PORT}/api/memory-engine/v1"
   export CONFIGURATION_CENTER_MEMORY_ENGINE_BASE_URL="$MEMORY_ENGINE_INTERNAL_BASE_URL"
-  export PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_BASE_URL="http://127.0.0.1:${USER_SERVICE_PORT}"
+  export PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_BASE_URL="${PLUGIN_MANAGEMENT_SERVICE_USER_SERVICE_BASE_URL:-http://127.0.0.1:${USER_SERVICE_PORT}}"
   export PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_USERNAME="$CHATOS_ADMIN_USERNAME"
   export PLUGIN_MANAGEMENT_SERVICE_SUPER_ADMIN_PASSWORD="$CHATOS_ADMIN_PASSWORD"
   export PLUGIN_MANAGEMENT_SERVICE_SEED_SYSTEM_RESOURCES="${PLUGIN_MANAGEMENT_SERVICE_SEED_SYSTEM_RESOURCES:-true}"
-  export LOCAL_CONNECTOR_USER_SERVICE_BASE_URL="http://127.0.0.1:${USER_SERVICE_PORT}"
-  export LOCAL_CONNECTOR_PUBLIC_BASE_URL="http://127.0.0.1:${LOCAL_CONNECTOR_SERVICE_PORT}"
+  export LOCAL_CONNECTOR_USER_SERVICE_BASE_URL="${LOCAL_CONNECTOR_USER_SERVICE_BASE_URL:-http://127.0.0.1:${USER_SERVICE_PORT}}"
+  export LOCAL_CONNECTOR_PUBLIC_BASE_URL="${LOCAL_CONNECTOR_PUBLIC_BASE_URL:-http://127.0.0.1:${LOCAL_CONNECTOR_SERVICE_PORT}}"
   export USER_SERVICE_HARNESS_BASE_URL="${CHATOS_LOCAL_DEV_HARNESS_BASE_URL:-http://127.0.0.1:3000}"
   export CONFIG_CENTER_PLUGIN_MANAGEMENT_BASE_URL="${CONFIG_CENTER_PLUGIN_MANAGEMENT_BASE_URL:-$PLUGIN_MANAGEMENT_SERVICE_URL/api}"
   export LOCAL_CONNECTOR_VALKEY_KEY_PREFIX="${LOCAL_CONNECTOR_VALKEY_KEY_PREFIX:-chatos:local-connector}"
@@ -222,22 +272,23 @@ ensure_dirs() {
 }
 
 prepare_local_dev_apisix_config() {
-  local source_config="$ROOT_DIR/docker/apisix/apisix.yaml"
-  local target_config="$CHATOS_LOCAL_DEV_APISIX_CONFIG_PATH"
-  local host_address="${CHATOS_LOCAL_DEV_HOST_ADDRESS:?CHATOS_LOCAL_DEV_HOST_ADDRESS is required}"
-  if [[ ! -f "$source_config" ]]; then
-    echo "[ERROR] APISIX route config is missing: $source_config" >&2
-    return 1
-  fi
-  mkdir -p "$(dirname "$target_config")"
-  sed \
-    -e "s/\"user-service-backend:39190\"/\"${host_address}:39190\"/g" \
-    -e "s/\"plugin-management-backend:39260\"/\"${host_address}:39260\"/g" \
-    -e "s/\"local-connector-service-backend:39230\"/\"${host_address}:39230\"/g" \
-    -e "s/\"memory-engine-backend:7081\"/\"${host_address}:7081\"/g" \
-    -e "s/\"admin-console-frontend:80\"/\"${host_address}:39200\"/g" \
-    -e "s/\"official-website-frontend:80\"/\"${host_address}:39251\"/g" \
-    "$source_config" >"$target_config"
+  local item name unused port
+  local -a targets=()
+  for item in "${BACKEND_SERVICES[@]}"; do
+    IFS='|' read -r name unused unused unused port unused <<< "$item"
+    targets+=("$name=$port")
+  done
+  for item in "${FRONTEND_SERVICES[@]}"; do
+    IFS='|' read -r name unused port <<< "$item"
+    targets+=("$name=$port")
+  done
+  export CHATOS_LOCAL_DEV_PROMETHEUS_CONFIG_PATH="${CHATOS_LOCAL_DEV_PROMETHEUS_CONFIG_PATH:-$STATE_DIR/prometheus.yml}"
+  local revision
+  revision="$(python3 "$ROOT_DIR/scripts/render-service-routes.py" \
+    --local-host "$CHATOS_LOCAL_DEV_HOST_ADDRESS" \
+    --gateway "$CHATOS_LOCAL_DEV_APISIX_CONFIG_PATH" \
+    --metrics "$CHATOS_LOCAL_DEV_PROMETHEUS_CONFIG_PATH" "${targets[@]}")" || return 1
+  export CHATOS_LOCAL_DEV_ROUTES_REVISION="$revision"
 }
 
 infra_service_host_port() {

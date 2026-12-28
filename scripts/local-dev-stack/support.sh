@@ -119,6 +119,7 @@ import sys
 root = os.path.realpath(sys.argv[1])
 service_bins = {
     "config_center_service_backend",
+    "official_website_service_backend",
     "user_service_backend",
     "memory_engine",
     "plugin_management_service_backend",
@@ -254,6 +255,11 @@ stop_port_if_needed() {
   local pid
   while IFS= read -r pid; do
     if [[ -n "$pid" ]]; then
+      # A configurable backend port may already belong to an unrelated application.
+      if [[ "$name" == *-backend* ]] && ! repo_managed_pids | grep -Fxq "$pid"; then
+        echo "[ERROR] $name port $port is occupied by another process (pid=$pid)" >&2
+        return 1
+      fi
       stop_pid "$pid" "$name on port $port"
     fi
   done < <(pids_for_port "$port")

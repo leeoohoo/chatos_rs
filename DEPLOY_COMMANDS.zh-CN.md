@@ -25,6 +25,7 @@ python3 scripts/migrate-config-sources.py --bootstrap "$old" --output "$next"
 
 ```bash
 CHATOS_DOCKER_BOOTSTRAP_FILE="$next" bash docker/deploy.sh validate-postgres-budget
+CHATOS_DOCKER_BOOTSTRAP_FILE="$next" bash docker/deploy.sh render-routes
 docker compose -f docker/compose.yml -f docker/compose.platform.yml --env-file "$next" config --quiet
 ```
 
@@ -44,6 +45,21 @@ export CHATOS_DEPLOY_BRANCH=3.1.0.5
 中心升级会重建历史快照，并移除移管项和先前废弃的 7 个键。业务策略回滚不会恢复这些值。若要回退旧二进制，应停止新中心写入，恢复升级前的配置库和部署文件，恢复旧中心并确认快照正常后，再回退依赖服务。仅切回旧镜像无法恢复已清理的数据。
 
 新建环境直接使用 `docker/bootstrap.conf.example`，替换示例凭证并准备签名文件和公钥表，无须执行旧库转存。`python3 scripts/tests/test_code_quality_config_sources.py` 使用模拟数据离线验证迁移和 Compose 接线，不启动容器。
+
+## 自定义服务端口
+
+在 `docker/bootstrap.conf` 中设置 `USER_SERVICE_PORT`、`PLUGIN_MANAGEMENT_SERVICE_PORT` 和 `LOCAL_CONNECTOR_SERVICE_PORT`。插件内部 mTLS 端口使用 `PLUGIN_MANAGEMENT_INTERNAL_MTLS_PORT`。显式配置的完整 URL 仍然优先，调整端口时要一起核对这些地址，尤其是已有的 `LOCAL_CONNECTOR_PUBLIC_BASE_URL`。
+
+`make docker-config` 可以先检查配置。`docker/deploy.sh` 启动时会根据有效端口生成 APISIX 和 Prometheus 配置。修改监听端口时要一同更新调用方、网关和已启用的监控服务。只重启单个服务不会重建其他容器。使用 `make local-dev` 时，本地启动脚本按宿主机地址和端口分别生成路由。可用 `bash scripts/local-dev-stack.sh render-routes` 单独检查生成结果。
+
+直接调用 Docker Compose 并指定非默认端口时，先运行下面的预检。第二个环境文件把两个挂载路径传给 Compose。省略它会继续挂载默认路由。端口变化后重新生成，后续启动命令也要传入这两个环境文件。
+
+```bash
+mkdir -p .chatos
+docker/deploy.sh render-routes > .chatos/routes.env
+docker compose -f docker/compose.yml -f docker/compose.platform.yml \
+  --env-file docker/bootstrap.conf --env-file .chatos/routes.env config --quiet
+```
 
 ## 只发布 Memory 同步服务
 

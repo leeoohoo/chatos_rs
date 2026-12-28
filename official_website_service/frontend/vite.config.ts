@@ -10,7 +10,7 @@ export default defineConfig({
     port: 39251,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:39250',
+        target: process.env.CHATOS_WEBSITE_DEV_BACKEND || 'http://127.0.0.1:39250',
         changeOrigin: true,
       },
     },

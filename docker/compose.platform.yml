@@ -75,7 +75,7 @@ services:
     ports:
       - "${CHATOS_INFRA_BIND_HOST:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${CHATOS_PROMETHEUS_CONFIG_PATH:-./prometheus/prometheus.yml}:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     depends_on:
@@ -183,7 +183,7 @@ services:
       - "${CHATOS_INFRA_BIND_HOST:-127.0.0.1}:${APISIX_CONTROL_PORT:-9092}:9092"
     volumes:
       - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
-      - ./apisix/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+      - ${CHATOS_APISIX_CONFIG_PATH:-./apisix/apisix.yaml}:/usr/local/apisix/conf/apisix.yaml:ro
     deploy:
       resources:
         limits:

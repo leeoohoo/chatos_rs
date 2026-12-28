@@ -84,7 +84,9 @@ start_backend() {
   )"
   echo "$spawned_pid" >"$pid_file"
   if [[ -n "$port" && "$port" != "-" && -n "$health_path" && "$health_path" != "-" ]]; then
-    wait_for_http "$name" "http://127.0.0.1:${port}${health_path}" "${CHATOS_LOCAL_DEV_HEALTH_TIMEOUT_SECONDS:-120}"
+    local origin="http://127.0.0.1:${port}"
+    if [[ "$name" == "official-website-backend" ]]; then origin="$CHATOS_WEBSITE_DEV_BACKEND"; fi
+    wait_for_http "$name" "${origin}${health_path}" "${CHATOS_LOCAL_DEV_HEALTH_TIMEOUT_SECONDS:-120}"
   fi
 }
 
@@ -243,9 +245,7 @@ start_all() {
   need_cmd npm
   need_cmd curl
   need_cmd python3
-  load_env_file "$ENV_FILE"
-  load_env_file "${CHATOS_LOCAL_DEV_OBJECT_STORAGE_ENV_FILE:-$STATE_DIR/object-storage.env}"
-  export_local_env
+  load_local_environment
   ensure_dirs
   ensure_config_center_mtls_material
   ensure_user_service_mtls_material
@@ -281,9 +281,7 @@ start_all() {
 }
 
 stop_all() {
-  load_env_file "$ENV_FILE"
-  load_env_file "${CHATOS_LOCAL_DEV_OBJECT_STORAGE_ENV_FILE:-$STATE_DIR/object-storage.env}"
-  export_local_env
+  load_local_environment
   ensure_dirs
   deregister_local_dev_services
   local item name unused port
@@ -299,6 +297,9 @@ stop_all() {
       stop_port_if_needed "$port" "$name"
       if [[ "$name" == "memory-engine-backend" ]]; then
         stop_port_if_needed "$MEMORY_ENGINE_INTERNAL_MTLS_PORT" "$name internal mTLS"
+      fi
+      if [[ "$name" == "plugin-management-backend" ]]; then
+        stop_port_if_needed "$PLUGIN_MANAGEMENT_INTERNAL_MTLS_PORT" "$name internal mTLS"
       fi
       if [[ "$name" == "user-service-backend" ]]; then
         stop_port_if_needed "$USER_SERVICE_INTERNAL_MTLS_PORT" "$name internal mTLS"
@@ -387,7 +388,7 @@ Prometheus:               http://127.0.0.1:${PROMETHEUS_PORT:-9090}
 Alertmanager:             http://127.0.0.1:${ALERTMANAGER_PORT:-9093}
 Grafana:                  http://127.0.0.1:${GRAFANA_PORT:-3001}
 Harness:                  http://localhost:3000
-Local Connector Service:  http://localhost:39230
+Local Connector Service:  http://localhost:${LOCAL_CONNECTOR_SERVICE_PORT}
 
 Status:  $0 status
 Logs:    $0 logs <service-name>
