@@ -138,12 +138,23 @@ async fn plan_publication_creates_a_reviewable_draft_without_a_planning_template
         3_600,
     )
     .await;
+    let mut lookup = inbox::query();
+    lookup.source_conversation_id = Some("project-chat".into());
+    lookup.source_task_id = Some("task-planning".into());
+    lookup.pending_only = true;
+    let page = storage.list_requirement_items(&lookup).await.unwrap();
+    assert_eq!(page.pending_count, 1);
+    let review = &page.items[0];
+    assert_eq!(review.phase, "review");
+    assert_eq!(review.survey_id, direct.source_survey_id);
+    assert_eq!(review.revision, Some(2));
+    assert!(review.can_revise);
     let confirm = ConfirmRequirementPlanCommand {
         owner_user_id: "user-1".into(),
         survey_id: direct.source_survey_id,
         expected_revision: 2,
-        expected_markdown_sha256: None,
-        expected_binding_version: None,
+        expected_markdown_sha256: review.markdown_sha256.clone(),
+        expected_binding_version: review.binding_version,
     };
     storage
         .confirm_requirement_plan(&idempotency("confirm-direct-plan"), &confirm, 3_700)

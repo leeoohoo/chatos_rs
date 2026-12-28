@@ -7,7 +7,7 @@ enum RequirementSurveyMonitoringPolicy {
     private static let refreshEventTypes: Set<String> = [
         "user_input_requested",
         "requirement_survey_waiting",
-        "requirement_survey_resolved",
+        "requirement_survey_resolved", "requirement_survey_projection", "requirement_plan_review_written_back",
         "requirement_survey_removed",
         "requirement_plan_revising", "requirement_plan_dispatch_scheduled", "requirement_plan_saved", "requirement_plan_waiting", "requirement_plan_confirmed",
         "run_cancelled",

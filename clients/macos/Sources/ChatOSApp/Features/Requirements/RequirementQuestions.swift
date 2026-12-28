@@ -1,4 +1,5 @@
 import ChatOSConnector
+import ChatOSCore
 import SwiftUI
 
 struct RequirementQuestions: View {

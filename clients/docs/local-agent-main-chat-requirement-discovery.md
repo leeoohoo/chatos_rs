@@ -1,5 +1,7 @@
 # 项目主聊天与需求调研
 
+> 本文记录早期版本。3.1.0.6 的入口、联系人范围、等待条件与确认后果见[需求与方案](requirements-and-plans.md)。
+
 日期：2026-10-13。shared Host 与 macOS 实现；Windows 按同一契约对齐。本文前段记录初期 Survey 实现与历史验收。**后续新增版本化方案、human 确认与 Task 冻结，当前契约以 [需求方案绑定](local-agent-requirement-plan-binding.md) 为准**；初期“无迁移／只上下文复用”的结论已被新实现替代。原 8 个 Task 工具不变。
 
 ## 现状与变化
