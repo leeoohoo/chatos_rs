@@ -14,6 +14,14 @@ public struct LocalAgentHostRequirementPlan: Codable, Sendable, Equatable {
     public let createdAtUnixMs: Int64
     public let confirmedAtUnixMs: Int64?
 
+    fileprivate func confirms(_ reviewed: Self) -> Bool {
+        confirmedAtUnixMs != nil && planID == reviewed.planID && revision == reviewed.revision
+            && ownerUserID == reviewed.ownerUserID && projectResourceID == reviewed.projectResourceID
+            && sourceSurveyID == reviewed.sourceSurveyID && sourceRunID == reviewed.sourceRunID
+            && sourceConversationID == reviewed.sourceConversationID && createdAtUnixMs == reviewed.createdAtUnixMs
+            && title == reviewed.title && markdown.utf8.elementsEqual(reviewed.markdown.utf8)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case revision, title, markdown
         case planID = "plan_id", ownerUserID = "owner_user_id", projectResourceID = "project_resource_id"
@@ -72,11 +80,7 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
         ))
         guard result.type == "requirement_plan", let confirmed = result.plan else { throw NativeLocalAgentHostError.invalidResponse }
         try await validate(confirmed, ownerUserID: ownerUserID, survey: survey)
-        guard confirmed.planID == plan.planID, confirmed.revision == plan.revision,
-              confirmed.markdown == plan.markdown, confirmed.title == plan.title,
-              confirmed.sourceRunID == plan.sourceRunID, confirmed.sourceConversationID == plan.sourceConversationID,
-              confirmed.createdAtUnixMs == plan.createdAtUnixMs,
-              confirmed.confirmedAtUnixMs != nil else { throw NativeLocalAgentHostError.invalidResponse }
+        guard confirmed.confirms(plan) else { throw NativeLocalAgentHostError.invalidResponse }
         return confirmed
     }
 
@@ -87,9 +91,7 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
             return try await confirm(ownerUserID: ownerUserID, survey: survey, plan: plan, item: item)
         } catch {
             if let current = try? await get(ownerUserID: ownerUserID, survey: survey),
-               current.planID == plan.planID,
-               current.revision == plan.revision,
-               current.confirmedAtUnixMs != nil {
+               current.confirms(plan) {
                 return current
             }
             throw error
