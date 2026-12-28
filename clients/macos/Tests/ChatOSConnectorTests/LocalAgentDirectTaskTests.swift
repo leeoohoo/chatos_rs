@@ -138,7 +138,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: relay, saved: initial)
         _ = try await disclosure.restore()
         let opened = try await disclosure.execute(.init(id: "open", name: "agent_skill_activate",
-            arguments: #"{"skill_ref":"product-skill:chatos-async-task-orchestration","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task"]}"#))
+            arguments: #"{"skill_ref":"product-skill:chatos-direct-tasks","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task"]}"#))
         XCTAssertTrue(opened.toolVisibility?.names.contains(name) == true, opened.content)
         for tool in [LocalAgentDirectProjectTools.getTaskName, LocalAgentDirectProjectTools.retryTaskName] {
             XCTAssertTrue(opened.toolVisibility?.names.contains(tool) == true, opened.content)
@@ -158,7 +158,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         XCTAssertFalse(receipt.isError, receipt.content)
         let repeated = try await tasks.start(context: context, project: nil, call: call)
         XCTAssertEqual(receipt.content, repeated.content)
-        let graphID = try XCTUnwrap(receipt.content.split(separator: "：").last.map(String.init))
+        let graphID = try directTaskReference(receipt.content)
         let client = NativeLocalAgentTaskClient(host: host)
         let graph = try await client.graph(ownerUserID: owner, graphID: graphID)
         let task = try XCTUnwrap(graph.tasks.first)
@@ -171,7 +171,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             id: "to-cancel", name: name, arguments: call.arguments
         ))
         XCTAssertFalse(cancelReceipt.isError, cancelReceipt.content)
-        let cancelID = try XCTUnwrap(cancelReceipt.content.split(separator: "：").last.map(String.init))
+        let cancelID = try directTaskReference(cancelReceipt.content)
         try await tasks.setPaused(true, ownerUserID: owner, roomID: room.id)
         if remote || computerFiles {
             // Provoke both restart windows against the real two stores. The

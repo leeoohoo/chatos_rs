@@ -74,7 +74,9 @@ actor LocalAgentCommunicationToolDisclosure {
     }
 
     func restore(refreshHistory: Bool = false) async throws -> AgentToolVisibility {
-        if let ref = visibility.skillRef {
+        if let savedRef = visibility.skillRef {
+            let ref = currentSkillRef(savedRef)
+            visibility.skillRef = ref
             let call = try activationCall(id: "restore-visibility", ref: ref)
             let answer = try await registry.execute(call)
             if answer.isError {
@@ -205,9 +207,18 @@ actor LocalAgentCommunicationToolDisclosure {
             || name == Broker.searchToolName
     }
 
+    // A resumed private run retains the directory frozen into its original checkpoint.
+    // Resolve the old name only when this registry actually provides private task tools.
+    private func currentSkillRef(_ ref: String) -> String {
+        guard ref == "product-skill:chatos-async-task-orchestration", skills[ref] == nil,
+              let direct = skillsByTool[LocalAgentDirectProjectTools.startTaskName]?.first else { return ref }
+        return direct
+    }
+
     private func open(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let args = try LocalAgentChatToolProvider.arguments(call)
-        let ref = try LocalAgentChatToolProvider.requiredString(args, key: "skill_ref")
+        let requestedRef = try LocalAgentChatToolProvider.requiredString(args, key: "skill_ref")
+        let ref = currentSkillRef(requestedRef)
         var seen = Set<String>()
         let requested = try LocalAgentChatToolProvider.optionalStringArray(args, key: "tool_names")
             .filter { seen.insert($0).inserted }
@@ -215,7 +226,8 @@ actor LocalAgentCommunicationToolDisclosure {
         guard requested.allSatisfy(allowed.contains) else {
             return .failure("只能打开目录中属于该能力的工具。")
         }
-        let outcome = try await registry.execute(call)
+        let activation = ref == requestedRef ? call : try activationCall(id: call.id, ref: ref)
+        let outcome = try await registry.execute(activation)
         if !outcome.isError {
             let opening = requested.isEmpty && allowed.count == 1 ? allowed : requested
             if let denied = opening.first(where: { index.tools[$0]?.unavailableReason != nil }) {

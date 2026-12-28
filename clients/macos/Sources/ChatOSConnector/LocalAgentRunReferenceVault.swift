@@ -82,8 +82,15 @@ actor LocalAgentRunReferenceVault {
         let authority: Value
     }
 
+    struct ProjectFileAuthority: Codable, Sendable {
+        let projectID: String
+        let path: String
+        let sha256: String
+    }
+
     private struct DocumentAuthority: Sendable {
         let localFileURL: URL
+        let sourceRoomID: String?
         let name: String
         let title: String
         let size: Int
@@ -415,7 +422,15 @@ actor LocalAgentRunReferenceVault {
         )
     }
 
-    func createDocument(name: String, title: String, data: Data) throws -> (
+    func projectFileReference(_ file: ProjectFileAuthority) -> String {
+        sealedReference(prefix: "project_file_", kind: "project_file", authority: file)
+    }
+
+    func projectFileAuthority(reference: String) -> ProjectFileAuthority? {
+        openedReference(reference, prefix: "project_file_", kind: "project_file", as: ProjectFileAuthority.self)
+    }
+
+    func createDocument(name: String, title: String, data: Data, sourceRoomID: String? = nil) throws -> (
         reference: String,
         size: Int,
         sha256: String
@@ -448,6 +463,7 @@ actor LocalAgentRunReferenceVault {
         let reference = "document_\(UUID().uuidString.lowercased())"
         documents[reference] = .init(
             localFileURL: localFileURL,
+            sourceRoomID: sourceRoomID,
             name: name,
             title: title,
             size: data.count,
@@ -461,11 +477,13 @@ actor LocalAgentRunReferenceVault {
 
     func reserveDocuments(
         references requestedReferences: [String],
+        targetRoomID: String,
         callID: String
     ) -> DocumentReservationResult {
         var drafts: [ProjectAgentMessageAttachmentDraft] = []
         for (index, reference) in requestedReferences.enumerated() {
             guard let authority = documents[reference],
+                  authority.sourceRoomID == nil || authority.sourceRoomID == targetRoomID,
                   !authority.consumed,
                   authority.reservedByCallID == nil || authority.reservedByCallID == callID else {
                 return .invalid(index: index)

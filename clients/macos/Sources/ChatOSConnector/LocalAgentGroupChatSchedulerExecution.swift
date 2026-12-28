@@ -411,7 +411,7 @@ extension LocalAgentGroupChatScheduler {
         }
 
         let productSkillSession = ProductToolSkillSession()
-        let chatProvider = try await relayMCP.connect(
+        let relay = try await relayMCP.connect(
             context: context,
             progressiveCommunication: checkpoint.toolVisibility != nil,
             todoPluginOptions: context.lane == .manager && !room.isGroupChat
@@ -419,6 +419,13 @@ extension LocalAgentGroupChatScheduler {
                 : [],
             productSkillSession: productSkillSession
         )
+        var extraProviders = try await additionalToolProviders(
+            profile,
+            member,
+            context,
+            productSkillSession
+        )
+        let chatProvider = relay.bindingProjectDocuments(in: &extraProviders)
         if deviceHistory {
             await chatProvider.managerInboxSession.useDeviceHistory()
         }
@@ -431,12 +438,6 @@ extension LocalAgentGroupChatScheduler {
                 readToolName: chatProvider.inboxToolForRun
             )
         }
-        var extraProviders = try await additionalToolProviders(
-            profile,
-            member,
-            context,
-            productSkillSession
-        )
         // Only a Human's scoped direct message can open plugins in the communication lane.
         // Reuse the verified catalog already loaded for this delivery.
         if !room.isGroupChat, checkpoint.toolVisibility != nil, scopedDirectMessage?.senderKind == .human,

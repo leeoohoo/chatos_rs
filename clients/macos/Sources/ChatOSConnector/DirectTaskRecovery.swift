@@ -254,22 +254,15 @@ extension NativeLocalAgentDirectProjectTasks {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...4000).contains(instruction.count) else { return .failure("请提供重试方法或补充信息。") }
             let next = try await retry(request, task: task, instruction: instruction, store: store)
-            return try LocalAgentChatToolProvider.outcome([
-                "task_ref": LocalAgentJSONValue.string(reference), "status": .string(next.status),
-                "version": .number(Double(next.version))
-            ])
+            return try taskReceipt(request, task: next, context: context)
         }
-        var result: [String: LocalAgentJSONValue] = [
-            "task_ref": .string(reference), "status": .string(task.status), "version": .number(Double(task.version)),
-            "retryable": .bool(retryable), "needs_review": .bool(issue.needsReview),
-            "remote_bound": .bool(request.remoteTarget != nil)
-        ]
+        var result = taskFacts(request, task: task, context: context)
+        result["retryable"] = .bool(retryable)
+        result["needs_review"] = .bool(issue.needsReview)
         func include(_ key: String, _ value: String?) {
             guard let value, !value.isEmpty, !VoicePrivacy.sensitive(value) else { return }
             result[key] = .string(String(value.prefix(4000)))
         }
-        include("title", task.title)
-        include("project", request.project?.name)
         include("remote_target", request.remoteLabel)
         if case let .object(options)? = request.input?["tool_options"],
            case let .array(kinds)? = options["enabled_builtin_kinds"] {

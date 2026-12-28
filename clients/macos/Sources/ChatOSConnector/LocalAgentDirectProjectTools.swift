@@ -13,6 +13,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     let productSkills: ProductToolSkillSession
     let groupStore: PostgresAgentGroupChatStore?
     let taskService: NativeLocalAgentDirectProjectTasks?
+    var documentReferences: LocalAgentRunReferenceVault?
 
     public init(
         context: LocalAgentChatRunContext,
@@ -63,7 +64,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         ], options: .sortedKeys)
         var task = AgentToolDefinition(
             name: Self.startTaskName,
-            description: "每次调用都会新建并执行独立任务。已有任务的进度和结果用 \(Self.getTaskName) 查看。" + (selection.isEmpty
+            description: "每次调用都会新建独立任务。按用户要的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 \(Self.getTaskName) 查看。" + (selection.isEmpty
                 ? "执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。"
                 : "多选项目时按项目编号选择唯一目标。读取项目文件用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。"),
             schema: schema, effect: .write,
@@ -108,12 +109,28 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
                 "maximum": .number(Double(context.selectedProjects?.count ?? 1))
             ])
             schema["properties"] = .object(properties)
+            let attachment = name == "read_file_range" && documentReferences != nil
+                ? "读取 Markdown 会附带整份原文件的 project_file_ref，可交给 chat_document_create 做成附件。" : ""
             return .init(
-                name: name, description: description + " project_slot 使用本轮项目编号。省略时，搜索和列表遍历所选项目；读取文件需要唯一项目。",
+                name: name, description: description + attachment + " project_slot 使用本轮项目编号。省略时，搜索和列表遍历所选项目；读取文件需要唯一项目。",
                 schema: try JSONEncoder().encode(NativeJSONValue.object(schema)),
                 providerID: ProductToolProviderID.projectRead, skillBindingID: ProductToolSkillBindingID.projectRead
             )
         }
+    }
+
+    func readProject(
+        _ project: ProjectAgentMessageProject, operation: String, arguments: [String: NativeJSONValue]
+    ) async throws -> NativeJSONValue {
+        guard context.selectedProjects?.contains(project) == true else { throw AgentGroupChatError.permissionDenied }
+        let projectContext = try await projectsService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
+        guard let rootPath = projectContext.projectRoot else { throw NativeConnectorError.workspaceUnavailable }
+        let root = try await connector.conversationFileRoot(
+            ownerUserID: context.ownerUserID, conversationID: context.roomID, projectRootPath: rootPath
+        )
+        return try await NativeCodeReadWorkerBridge.execute(
+            name: operation, arguments: arguments, projectRoot: root, requestCWD: nil, defaultToolRoot: nil
+        )
     }
 
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
@@ -168,14 +185,16 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
                 "project_slot": .number(Double(offset + 1)), "project_name": .string(project.name)
             ]
             do {
-                let projectContext = try await projectsService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
-                guard let rootPath = projectContext.projectRoot else { throw NativeConnectorError.workspaceUnavailable }
-                let root = try await connector.conversationFileRoot(
-                    ownerUserID: context.ownerUserID, conversationID: context.roomID, projectRootPath: rootPath
-                )
-                result["result"] = try await NativeCodeReadWorkerBridge.execute(
-                    name: call.name, arguments: arguments, projectRoot: root, requestCWD: nil, defaultToolRoot: nil
-                )
+                let output = try await readProject(project, operation: call.name, arguments: arguments)
+                result["result"] = output
+                if call.name == "read_file_range", let documentReferences,
+                   case let .object(fields) = output, case let .string(path)? = fields["path"],
+                   ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()),
+                   case let .string(hash)? = fields["sha256"] {
+                    result["project_file_ref"] = .string(await documentReferences.projectFileReference(
+                        .init(projectID: project.id, path: path, sha256: hash)
+                    ))
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

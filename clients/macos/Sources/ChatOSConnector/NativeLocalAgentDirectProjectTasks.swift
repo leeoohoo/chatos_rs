@@ -224,11 +224,13 @@ public actor NativeLocalAgentDirectProjectTasks {
             // Replaying an acknowledged tool call is a read, even if the Host
             // has since pruned the graph. Never create another execution.
             if try await store.directTaskWasPublished(owner: context.ownerUserID, graphID: graphID) {
-                return .init("该任务已提交过。请用 agent_project_get_task 查询最新状态。\n任务编号：\(graphID)")
+                return try LocalAgentChatToolProvider.outcome([
+                    "task_ref": graphID, "instruction": "该任务已提交过。用 agent_project_get_task 核实当前状态。"
+                ])
             }
-            _ = try await ensureGraph(saved)
+            let graph = try await ensureGraph(saved)
             await wakeWorker()
-            return taskReceipt(saved)
+            return try taskReceipt(saved, task: graph.tasks[0], context: context)
         }
 
         let arguments = try LocalAgentChatToolProvider.arguments(call)
@@ -355,9 +357,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         await groupChat.publishChange(.init(
             ownerUserID: context.ownerUserID, roomID: context.roomID, agentID: context.agentID, kind: .roomUpdated
         ))
-        _ = try await ensureGraph(saved)
+        let graph = try await ensureGraph(saved)
         await wakeWorker()
-        return taskReceipt(saved)
+        return try taskReceipt(saved, task: graph.tasks[0], context: context)
     }
 
     public func activity(ownerUserID: String, agentID: String, includeHistory: Bool = true) async throws -> [LocalAgentDirectTaskActivity] {
@@ -374,9 +376,32 @@ public actor NativeLocalAgentDirectProjectTasks {
         return try await activitySummaries(requests, owner: ownerUserID, agent: agentID, pausedRooms: pausedRooms)
     }
 
-    private func taskReceipt(_ request: LocalAgentDirectTaskRequest) -> AgentToolOutcome {
-        let target = request.remoteTarget == nil ? "" : "已绑定用户点名的服务器。"
-        return .init("已提交后台任务（\(request.displayName)）。\(target)执行记录在运行状态，收到结果后请回复用户。\n任务编号：\(request.graphID)")
+    func taskReceipt(
+        _ request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord, context: LocalAgentChatRunContext
+    ) throws -> AgentToolOutcome {
+        try LocalAgentChatToolProvider.outcome(taskFacts(request, task: task, context: context))
+    }
+
+    // Creation, retry and lookup describe the same ownership and status. Ending a
+    // communication cycle does not stop the independently scheduled task.
+    func taskFacts(
+        _ request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord, context: LocalAgentChatRunContext
+    ) -> [String: LocalAgentJSONValue] {
+        var facts: [String: LocalAgentJSONValue] = [
+            "task_ref": .string(request.graphID), "status": .string(task.status),
+            "version": .number(Double(task.version)), "remote_bound": .bool(request.remoteTarget != nil),
+            "same_request": .bool(request.source.triggerMessageID == context.triggerMessageID)
+        ]
+        if !VoicePrivacy.sensitive(task.title) { facts["title"] = .string(task.title) }
+        if case let .string(objective)? = request.input?["objective"], !VoicePrivacy.sensitive(objective) {
+            facts["objective_preview"] = .string(String(objective.prefix(400)))
+        }
+        if let name = request.project?.name, !VoicePrivacy.sensitive(name) { facts["project"] = .string(name) }
+        if ["pending", "ready", "running"].contains(task.status) {
+            facts["result_delivery"] = .string("automatic_wake")
+            facts["instruction"] = .string("后台已接手委托范围内的工作。若剩余步骤依赖这次结果，可用 agent_cycle_complete 结束本轮沟通。任务会继续，结果到达后自动唤醒你核实并交付。")
+        }
+        return facts
     }
 
     /// Revalidate source message, project, agent and graph. Never create work

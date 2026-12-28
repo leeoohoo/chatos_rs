@@ -187,7 +187,7 @@ extension LocalAgentChatToolProvider {
             }
         }
 
-        let resolution = try await resolveDocumentDrafts(arguments: arguments, callID: call.id)
+        let resolution = try await resolveDocumentDrafts(arguments: arguments, targetRoomID: targetRoomID, callID: call.id)
         guard case let .ready(documentReferences, attachmentDrafts) = resolution else {
             if case let .failure(failure) = resolution { return failure }
             fatalError("unreachable document resolution")

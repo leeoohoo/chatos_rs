@@ -52,6 +52,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     let limits: AgentGroupChatRoutingLimits
     let now: @Sendable () -> Int64
     let references: LocalAgentRunReferenceVault
+    var projectFiles: LocalAgentDirectProjectTools?
     let todoPluginOptions: [LocalAgentTodoPluginOption]
     let todoCancellationHandler: @Sendable (String) async -> Void
     let roomChangeHandler: @Sendable (String) async -> Void
@@ -140,6 +141,9 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
                 schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
             ))
             return try await skillBoundDefinitions(definitions.map(groupDefinition))
+        }
+        if projectFiles != nil, let index = definitions.firstIndex(where: { $0.name == Self.createDocumentToolName }) {
+            definitions[index] = try Self.projectDocumentDefinition(definitions[index])
         }
         let executorOnly: Set<String> = [
             Self.todoGetContextToolName,

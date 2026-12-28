@@ -89,6 +89,7 @@ extension LocalAgentChatToolProvider {
 
     func resolveDocumentDrafts(
         arguments: [String: Any],
+        targetRoomID: String,
         callID: String
     ) async throws -> DocumentDraftResolution {
         let documentReferences = try Self.optionalStringArray(arguments, key: "document_refs")
@@ -117,6 +118,7 @@ extension LocalAgentChatToolProvider {
         }
         switch await references.reserveDocuments(
             references: documentReferences,
+            targetRoomID: targetRoomID,
             callID: callID
         ) {
         case let .success(drafts):
@@ -126,7 +128,7 @@ extension LocalAgentChatToolProvider {
             return .failure(Self.structuredFailure(
                 code: "invalid_document_ref",
                 field: "document_refs[\(index)]",
-                message: "文档引用无效、已消费、属于其他 Run，或正在被另一条消息使用；请重新创建文档。",
+                message: "请核对文档引用、当前会话和使用状态。项目原稿只能发送到来源私聊，引用过期时可重新读取原文件。",
                 retryable: true,
                 nextTool: Self.createDocumentToolName
             ))

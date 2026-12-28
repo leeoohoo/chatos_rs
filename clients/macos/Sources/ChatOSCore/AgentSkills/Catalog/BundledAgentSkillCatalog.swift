@@ -146,6 +146,12 @@ public enum BundledAgentSkillCatalog {
             requiresFrontmatter: true
         ),
         .init(
+            name: "chatos-direct-tasks",
+            role: .specialist,
+            relativeDirectory: "chatos-direct-tasks",
+            requiresFrontmatter: true
+        ),
+        .init(
             name: "chatos-async-task-orchestration",
             role: .specialist,
             relativeDirectory: "chatos-async-task-orchestration",

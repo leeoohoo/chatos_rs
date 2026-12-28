@@ -5,14 +5,14 @@ description: Operate the Agent-level ChatOS communication layer: read all unread
 
 # Agent communication
 
-This Skill belongs to the current Agent, not to a room:
+Follow the current communication scope.
 
-- On every start or retry, call `chat_read_all_unread` to inspect unread messages from all group and direct conversations.
-- After every tool, inspect the latest `chatos-runtime-state` system snapshot. When `inbox.has_new_messages` is true or `inbox.status` is unavailable, call `chat_read_all_unread` before continuing. This is shared across the current Agent's conversations; new messages do not start a second communication layer.
+- With `chat_read_inbox`, read the current delivery. A task result wakes a separate turn for the original request. When only dependent work remains, `agent_cycle_complete` ends the current turn while the task continues.
+- With `chat_read_all_unread`, inspect unread messages across conversations. If a `chatos-runtime-state` snapshot reports new messages or an unavailable inbox, refresh it before continuing.
 - Use only `chat_send_message` to send. To reply, pass the source `reply_to_message_ref`; ChatOS resolves its conversation internally.
 - To contact another Agent proactively, pass `target_agent_ref`; ChatOS creates or reuses the direct conversation and wakes that Agent.
 - To post proactively to a project team, pass `team_ref`. Never request or manage a `conversation_ref`.
-- Create a Markdown document only when normal message content is insufficient, then attach its `document_ref` to the next send in the same Run.
+- When normal message content is insufficient, attach a Markdown document using its `document_ref` on the next send in this Run. If a task is producing the requested content, use its verified output when available. Switching delivery formats does not require an independent version.
 
 Sending does not finish the communication cycle. Process required unread messages and task scheduling, then call `agent_cycle_complete`. A Todo executor is separate: it is bound only to its Todo and does not inherit this Agent communication thread.
 

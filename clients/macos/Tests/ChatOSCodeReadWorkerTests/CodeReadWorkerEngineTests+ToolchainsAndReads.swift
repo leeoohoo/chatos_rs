@@ -85,6 +85,20 @@ extension CodeReadWorkerEngineTests {
         XCTAssertEqual(brewOnly.map { $0["version"] }, [.string("25.0.1")])
     }
 
+    func testRangeReadsRespectCRLFAndRawReadsPreserveTheOriginal() throws {
+        let fixture = try CodeReadWorkerFixture()
+        defer { fixture.dispose() }
+        let text = "first\r\nsecond\r\nthird\nlast"
+        try Data(text.utf8).write(to: fixture.root.appendingPathComponent("report.md"))
+        let range = try fixture.execute("read_file_range", [
+            "path": .string("report.md"), "start_line": .number(2), "end_line": .number(2)
+        ]).object
+        let raw = try fixture.execute("read_file_raw", ["path": .string("report.md")]).object
+        XCTAssertEqual(try range.string("content"), "second")
+        XCTAssertEqual(try raw.string("content"), text)
+        XCTAssertEqual(range["sha256"], raw["sha256"])
+    }
+
     func testVersionedTaskReadRequiresTheSameFileAndStillEnforcesProjectScope() throws {
         let fixture = try CodeReadWorkerFixture()
         defer { fixture.dispose() }

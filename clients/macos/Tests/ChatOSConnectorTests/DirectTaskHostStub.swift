@@ -3,6 +3,11 @@ import ChatOSCore
 import Foundation
 import XCTest
 
+func directTaskReference(_ content: String) throws -> String {
+    struct Receipt: Decodable { let task_ref: String }
+    return try JSONDecoder().decode(Receipt.self, from: Data(content.utf8)).task_ref
+}
+
 let directTaskModel = LocalAgentModelConfigSnapshot(
     ownerUserID: "alice", modelConfigRef: "model", modelConfigRevision: "model-rev",
     modelCapabilityRevision: "model-cap", contextWindowTokens: 16_000, outputReserveTokens: 2_000,

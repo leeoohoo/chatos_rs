@@ -419,7 +419,8 @@ struct CodeReadWorkerContext {
     }
 
     func normalizedLines(_ content: String) -> [String] {
-        content.split(separator: "\n", omittingEmptySubsequences: false)
+        // Swift treats CRLF as one Character, distinct from LF.
+        content.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" })
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
     }
 

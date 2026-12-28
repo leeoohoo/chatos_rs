@@ -109,8 +109,8 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.directProjectTask,
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: ["agent_project_start_task", "agent_project_get_task", "agent_project_retry_task"],
-                    routerSkillName: "chatos-async-task-orchestration",
-                    specialistSkillName: "chatos-async-task-orchestration",
+                    routerSkillName: "chatos-direct-tasks",
+                    specialistSkillName: "chatos-direct-tasks",
                     activationPolicy: .onDemand
                 ),
                 .init(
