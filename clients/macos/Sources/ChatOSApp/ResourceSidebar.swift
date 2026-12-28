@@ -186,11 +186,15 @@ struct ResourceSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            RequirementPendingButton()
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            sidebarFooter
+            VStack(spacing: 0) {
+                RequirementPendingButton()
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+                sidebarFooter
+            }
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
         }
         .navigationTitle("ChatOS")
         .toolbar {
@@ -360,8 +364,6 @@ struct ResourceSidebar: View {
         .tint(.primary)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
     }
 
     private var rowVerticalPadding: CGFloat {

@@ -1,10 +1,26 @@
 import ChatOSConnector
 import Foundation
+import SwiftUI
 import Testing
 @testable import ChatOSApp
 
 @Suite("Requirement inbox")
 struct RequirementInboxTests {
+    @Test @MainActor
+    func pendingFooterFitsNarrowSidebarWithoutJumping() {
+        for title in ["待我处理", "Needs me"] {
+            for scale: CGFloat in [1, 18.0 / 14] {
+                let sizes = [0, 1, 99, 1000].map { count in
+                    NSHostingView(rootView: RequirementPendingLabel(
+                        title: title, count: count, isOpen: count > 0
+                    ).environment(\.interfaceFontScale, scale).fixedSize().padding(.horizontal, 8)).fittingSize
+                }
+                #expect(sizes.allSatisfy { $0.width <= 220 && $0.height >= 32 })
+                #expect(Set(sizes.map(\.height)).count == 1)
+            }
+        }
+    }
+
     @Test
     func requirementInboxRevisionComparison() {
         let change = RequirementChange("Scope\nA\nEnd", "Scope\nB\nC\nEnd")

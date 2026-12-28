@@ -85,15 +85,16 @@ private struct RequirementMonitor: ViewModifier {
 struct RequirementPendingButton: View {
     @EnvironmentObject private var model: AppModel
     @State private var result: (String, Int)?
+
     var body: some View {
+        let title = model.localized("待我处理", english: "Needs me")
+        let count = result?.0 == model.localProjectOwnerUserID ? (result?.1 ?? 0) : 0
         Button { model.showRequirements(.pending) } label: {
-            HStack {
-                Label(model.localized("待我处理", english: "Needs me"), systemImage: "tray")
-                if let (owner, count) = result, owner == model.localProjectOwnerUserID, count > 0 {
-                    Text(String(count)).monospacedDigit().foregroundStyle(Color.accentColor)
-                }
-            }
+            RequirementPendingLabel(title: title, count: count, isOpen: model.requirementPanel?.scope == .pending)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(count > 0 ? String(count) : "")
         .help(model.localized("需求与方案", english: "Requirements & plans"))
         .modifier(RequirementMonitor {
             guard let owner = model.localProjectOwnerUserID, let client = model.requirementSurveyClient,
@@ -101,6 +102,40 @@ struct RequirementPendingButton: View {
                   !Task.isCancelled, owner == model.localProjectOwnerUserID else { return }
             result = (owner, page.pending_count)
         })
+    }
+}
+
+struct RequirementPendingLabel: View {
+    let title: String
+    let count: Int
+    let isOpen: Bool
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: count > 0 ? "tray.full" : "tray")
+                .foregroundStyle(count > 0 || isOpen ? Color.accentColor : .secondary)
+                .frame(width: 18)
+            Text(title).lineLimit(1)
+            Spacer(minLength: 4)
+            if count > 0 {
+                Text(count > 99 ? "99+" : String(count))
+                    .appFont(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .frame(minWidth: 19, minHeight: 18)
+                    .background(Color.accentColor, in: Capsule())
+                    .fixedSize()
+            }
+        }
+        .appFont(.callout.weight(.medium))
+        .padding(.horizontal, 8)
+        .frame(minHeight: 32)
+        .background(isOpen ? AppPalette.selection : Color.primary.opacity(isHovering ? 0.06 : 0),
+                    in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
     }
 }
 
