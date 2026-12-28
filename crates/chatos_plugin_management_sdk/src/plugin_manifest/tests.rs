@@ -80,19 +80,20 @@ fn omits_absent_runtime_context_from_canonical_manifest() {
 
 #[test]
 fn preserves_published_manifest_hashes() {
+    // Released files from 009f6232cd. Plugin development must not move this baseline.
     let fixtures = [
         (
-            include_str!("../../../../plugins/computer-use/chatos.plugin.json"),
+            include_str!("fixtures/computer-use-0.9.0.json"),
             "cfec40e2a57005a2cb6f6edb25aba7e6335deaa68d5251304757e4557c17f9fa",
             false,
         ),
         (
-            include_str!("../../../../plugins/computer-use/windows/chatos.plugin.json"),
+            include_str!("fixtures/computer-use-windows-0.9.0.json"),
             "3c8f460cc530080dbe7c700b2507a3f73cd8b22543ef958ef11c6e63a93ebf59",
             false,
         ),
         (
-            include_str!("../../../../plugins/document/chatos.plugin.json"),
+            include_str!("fixtures/document-0.1.14.json"),
             "1bd2ea703843d41c57197dd0cfb24badb11e5d25cf3154ff04990489ee1eba0a",
             true,
         ),
@@ -105,6 +106,29 @@ fn preserves_published_manifest_hashes() {
             normalized_plugin_manifest_sha256(&manifest).expect("manifest hash"),
             expected_hash
         );
+    }
+}
+
+#[test]
+fn current_bundled_manifests_are_valid() {
+    for (raw, name) in [
+        (
+            include_str!("../../../../plugins/computer-use/chatos.plugin.json"),
+            "open-computer-use",
+        ),
+        (
+            include_str!("../../../../plugins/computer-use/windows/chatos.plugin.json"),
+            "open-computer-use-windows",
+        ),
+        (
+            include_str!("../../../../plugins/document/chatos.plugin.json"),
+            "chatos-document-mcp",
+        ),
+    ] {
+        let manifest = parse_plugin_manifest(raw).expect("current plugin manifest");
+        assert_eq!(manifest.name, name);
+        assert!(!manifest.mcp_servers.is_empty());
+        normalized_plugin_manifest_sha256(&manifest).expect("normalize current plugin manifest");
     }
 }
 
