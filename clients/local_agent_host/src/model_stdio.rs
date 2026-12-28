@@ -62,18 +62,29 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
     cfg.thinking_level = conf.thinking;
     cfg.prompt_cache_key = body["prompt_cache_key"].as_str().map(str::to_owned);
     cfg.validate_model_capability()?;
+    let streaming = body["stream"] == true;
     let mut options = AiRuntimeOptions::default();
-    if body["stream"] == true {
+    if streaming {
+        options.callbacks.on_model_transport_phase = Some(Arc::new(|event| {
+            if event["phase"] == "response_headers" {
+                emit(json!({"headers":true}));
+            }
+        }));
+        options.callbacks.on_model_stream_activity = Some(Arc::new(|bytes| {
+            emit(json!({"activity":true,"bytes":bytes}));
+        }));
         options.callbacks.on_chunk = Some(Arc::new(|text| emit(json!({"delta":text}))));
-        options.callbacks.on_thinking = Some(Arc::new(|_| emit(json!({"activity":true}))));
     }
     let request = cfg.to_model_request(
         body["input"].clone(),
         body["tools"].as_array().cloned().unwrap_or_default(),
     );
     let mut step = AiSingleStepRequest::new(request, options);
-    let runtime = AiRuntime::default();
-    let result = tokio::time::timeout(Duration::from_millis(conf.timeout_ms), async {
+    // Swift owns the absolute run deadline. A stream can take longer than
+    // timeout_ms as long as reads and parsed SSE events keep progressing.
+    let timeout = Duration::from_millis(conf.timeout_ms);
+    let runtime = AiRuntime::default().with_request_read_timeout(timeout);
+    let execute = async {
         loop {
             let outcome = runtime.execute_once(step.clone()).await?;
             if let AiSingleStepOutcome::Retry {
@@ -90,23 +101,34 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
                 return Ok::<_, String>(outcome);
             }
         }
-    })
-    .await;
+    };
+    let result = if streaming {
+        execute.await
+    } else {
+        match tokio::time::timeout(timeout, execute).await {
+            Ok(result) => result,
+            Err(_) => return Ok(json!({"error":"timeout"})),
+        }
+    };
     let response = match result {
-        Ok(Ok(
+        Ok(
             AiSingleStepOutcome::Final(response)
             | AiSingleStepOutcome::ToolCommand { response, .. },
-        )) => response,
+        ) => response,
         // Only forward the policy category. Raw provider errors can contain private data.
-        Ok(Ok(AiSingleStepOutcome::Retry { retry_kind, .. })) => {
+        Ok(AiSingleStepOutcome::Retry { ref error, .. })
+            if chatos_ai_runtime::error_policy::is_ai_request_timeout_error(error) =>
+        {
+            return Ok(json!({"error":"timeout"}))
+        }
+        Ok(AiSingleStepOutcome::Retry { retry_kind, .. }) => {
             return Ok(json!({"error":"retryable","retry_kind":retry_kind}))
         }
-        Ok(Ok(AiSingleStepOutcome::Failed { error }))
+        Ok(AiSingleStepOutcome::Failed { error })
             if chatos_ai_runtime::is_context_length_exceeded_error(&error) =>
         {
             return Ok(json!({"error":"context_overflow"}))
         }
-        Err(_) => return Ok(json!({"error":"timeout"})),
         _ => return Ok(json!({"error":"model_request_failed"})),
     };
     let mut output = response.response_output_items;

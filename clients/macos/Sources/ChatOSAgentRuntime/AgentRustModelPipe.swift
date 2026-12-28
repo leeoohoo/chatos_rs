@@ -81,7 +81,8 @@ struct AgentRustModelPipe: Sendable {
                     try writer.write(contentsOf: data)
                 }
             }.value
-            await onEvent(.responseCreated)
+            // Finishing stdin only hands the request to Rust. Wait for the
+            // provider's HTTP headers and count body bytes, not IPC JSON.
             for try await line in output.fileHandleForReading.bytes.lines {
                 try Task.checkCancellation()
                 let data = Data(line.utf8)
@@ -97,8 +98,11 @@ struct AgentRustModelPipe: Sendable {
                     default: throw AgentRuntimeError.responsesFailed(error)
                     }
                 }
+                if object["headers"] as? Bool == true { await onEvent(.responseCreated) }
+                if object["activity"] as? Bool == true {
+                    await onEvent(.activity(bytes: object["bytes"] as? Int ?? 0))
+                }
                 if let delta = object["delta"] as? String { await onEvent(.textDelta(delta)) }
-                if object["activity"] != nil { await onEvent(.activity(bytes: data.count)) }
                 if object["status"] as? String == "completed" { return data }
             }
             try Task.checkCancellation()

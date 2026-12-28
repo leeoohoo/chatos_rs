@@ -383,6 +383,7 @@ async fn transport_errors_preserve_error_kind_and_source_chain() {
 fn finalized_stream_callbacks_emit_final_reasoning_when_no_stream_thinking() {
     let thinkings = Arc::new(Mutex::new(Vec::<String>::new()));
     let callbacks = StreamCallbacks {
+        on_activity: None,
         on_chunk: None,
         on_thinking: Some(Arc::new({
             let thinkings = thinkings.clone();
@@ -409,6 +410,7 @@ fn finalized_stream_callbacks_emit_final_reasoning_when_no_stream_thinking() {
 fn finalized_stream_callbacks_do_not_duplicate_streamed_thinking() {
     let thinkings = Arc::new(Mutex::new(Vec::<String>::new()));
     let callbacks = StreamCallbacks {
+        on_activity: None,
         on_chunk: None,
         on_thinking: Some(Arc::new({
             let thinkings = thinkings.clone();

@@ -635,7 +635,7 @@ private final class AgentInactivityTimeoutRace<Value: Sendable>: @unchecked Send
         timerTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(seconds))
-                self?.timeout(generation: generation)
+                self?.resolve(.failure(AgentRuntimeError.timeout), timer: generation)
             } catch {
                 // Replaced by a later activity timer.
             }
@@ -644,16 +644,11 @@ private final class AgentInactivityTimeoutRace<Value: Sendable>: @unchecked Send
         previous?.cancel()
     }
 
-    private func timeout(generation: Int) {
+    private func resolve(_ result: Result<Value, Error>, timer: Int? = nil) {
         lock.lock()
-        guard !isResolved, generation == timerGeneration else { lock.unlock(); return }
-        lock.unlock()
-        resolve(.failure(AgentRuntimeError.timeout))
-    }
-
-    private func resolve(_ result: Result<Value, Error>) {
-        lock.lock()
-        guard !isResolved else { lock.unlock(); return }
+        // A chunk can renew the timer right as the old deadline fires.
+        // Check the generation and commit the timeout under the same lock.
+        guard !isResolved, timer == nil || timer == timerGeneration else { lock.unlock(); return }
         isResolved = true
         let continuation = continuation
         self.continuation = nil

@@ -9,6 +9,7 @@ import os
 import pathlib
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROFILES = {
@@ -68,6 +69,30 @@ class Provider(BaseHTTPRequestHandler):
         profile = self.path.split("/")[1]
         endpoint = self.path[len(profile)+1:]
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if profile in {"slow-tool", "silent-tool", "silent-headers"}:
+            assert endpoint == "/responses" and body["stream"]
+            if profile == "silent-headers":
+                time.sleep(2)
+                return
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            def send_event(kind, **fields):
+                event = dict(type="response." + kind, **fields)
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
+            item = dict(type="function_call", id="fc", name="work", call_id="call", arguments="")
+            send_event("output_item.added", output_index=0, item=item)
+            if profile == "silent-tool":
+                time.sleep(2)
+                return
+            # Only tool arguments arrive, for longer than the inactivity window.
+            for piece in '{"step":1}':
+                time.sleep(0.16)
+                item["arguments"] += piece
+                send_event("function_call_arguments.delta", output_index=0, item_id="fc", delta=piece)
+            send_event("completed", response=dict(id="resp", status="completed", output=[item]))
+            return
         if profile in {"error-429", "error-503"}:
             status = int(profile[-3:])
             code = "rate_limit_exceeded" if status == 429 else "upstream"

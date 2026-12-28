@@ -4,6 +4,61 @@ import XCTest
 
 final class AgentChatModelClientTests: XCTestCase {
     // scripts/verify_model_providers.py --swift supplies the loopback fixtures.
+    func testNativeWorkerRenewsInactivityWindowWhileOnlyToolArgumentsStream() async throws {
+        let client = try loopbackResponsesClient("slow-tool")
+        let events = StreamEventCollector()
+        let message = try await withAgentInactivityTimeout(seconds: 1) { markActivity in
+            try await client.stream(messages: [.init(role: .user, content: "test")],
+                                    tools: runtimeTestTools, timeout: 1) { event in
+                markActivity()
+                await events.append(event)
+            }
+        }
+        XCTAssertEqual(message.toolCalls, [.init(id: "call", name: "work", arguments: #"{"step":1}"#)])
+        let captured = await events.values
+        XCTAssertEqual(captured.first, .responseCreated)
+        XCTAssertEqual(captured.last, .completed)
+        let sizes = captured.compactMap { event -> Int? in
+            if case let .activity(bytes) = event { return bytes }
+            return nil
+        }
+        XCTAssertGreaterThan(sizes.count, 2)
+        XCTAssertGreaterThan(sizes.reduce(0, +), 1000)
+    }
+
+    func testNativeWorkerTimesOutOnSilenceAndReportsOnlyReceivedHeaders() async throws {
+        for profile in ["silent-headers", "silent-tool"] {
+            let client = try loopbackResponsesClient(profile)
+            let events = StreamEventCollector()
+            do {
+                _ = try await client.stream(messages: [.init(role: .user, content: "test")],
+                                            tools: runtimeTestTools, timeout: 0.5) { await events.append($0) }
+                XCTFail("An unfinished tool must not become executable")
+            } catch AgentRuntimeError.timeout {}
+            let captured = await events.values
+            if profile == "silent-headers" {
+                XCTAssertTrue(captured.isEmpty)
+            } else {
+                XCTAssertEqual(captured.first, .responseCreated)
+                XCTAssertTrue(captured.dropFirst().allSatisfy {
+                    if case .activity = $0 { return true }
+                    return false
+                })
+            }
+        }
+    }
+
+    private func loopbackResponsesClient(_ profile: String) throws -> AgentResponsesModelClient {
+        guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("requires loopback model fixture") }
+        let budget = try AgentModelCapabilitySnapshot(revision: "device-v2-0", contextWindowTokens: 0,
+            outputReserveTokens: 0, protocolOverheadEstimatorID: "responses-json-v1", tokenizerID: nil)
+        return try AgentResponsesModelClient(
+            baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(profile)")),
+            model: "demo", apiKey: "mock-secret", capabilitySnapshot: budget, provider: "auto_responses"
+        )
+    }
+
     func testNativeWorkerResumesSignedToolCallsThroughRust() async throws {
         guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"],
               let portNumber = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use futures::{Stream, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -51,8 +52,26 @@ pub struct AiResponse {
 
 #[derive(Clone, Default)]
 pub struct StreamCallbacks {
+    /// Received body bytes, independent of visible text or reasoning deltas.
+    pub on_activity: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     pub on_chunk: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub on_thinking: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+
+impl StreamCallbacks {
+    pub(super) fn body_stream(
+        &self,
+        response: reqwest::Response,
+    ) -> impl Stream<Item = reqwest::Result<bytes::Bytes>> {
+        let activity = self.on_activity.clone();
+        response.bytes_stream().inspect_ok(move |bytes| {
+            if let Some(callback) = &activity {
+                if !bytes.is_empty() {
+                    callback(bytes.len());
+                }
+            }
+        })
+    }
 }
 
 #[derive(Clone)]

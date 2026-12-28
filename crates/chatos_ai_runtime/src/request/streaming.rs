@@ -38,7 +38,7 @@ pub(super) async fn parse_stream_response(
         .or_else(|| response.headers().get("openai-request-id"))
         .and_then(|value| value.to_str().ok())
         .map(ToOwned::to_owned);
-    let response_stream = response.bytes_stream().map(|chunk| {
+    let response_stream = callbacks.body_stream(response).map(|chunk| {
         chunk.map_err(|error| ResponseBodyReadError {
             timed_out: error.is_timeout(),
             message: super::http::format_reqwest_error(error),

@@ -209,7 +209,7 @@ pub(super) async fn parse(
     let mut error = None;
     let mut first = true;
     let stats = crate::stream::consume_sse_stream_with_end_reason(
-        response.bytes_stream(),
+        callbacks.body_stream(response),
         token,
         timeout,
         |event| {

@@ -192,6 +192,7 @@ fn build_ai_request_options(
     });
     AiRequestOptions {
         callbacks: StreamCallbacks {
+            on_activity: options.callbacks.on_model_stream_activity.clone(),
             on_chunk: stream_output
                 .then(|| options.callbacks.on_chunk.clone())
                 .flatten(),
