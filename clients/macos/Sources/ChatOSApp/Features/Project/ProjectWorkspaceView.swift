@@ -5,6 +5,14 @@ struct ProjectWorkspaceView: View {
     let projectID: String
     @State private var showDeliveries = false
 
+    @ViewBuilder
+    private var projectActions: some View {
+        Button(model.localized("需求与方案", english: "Requirements & plans"), systemImage: "doc.on.doc") {
+            model.showRequirements(.project(projectID))
+        }
+        Button("交付中心", systemImage: "checklist.checked") { showDeliveries = true }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -20,8 +28,11 @@ struct ProjectWorkspaceView: View {
                 .labelsHidden()
                 .frame(maxWidth: 460)
                 Spacer()
-                Button("交付中心", systemImage: "checklist.checked") { showDeliveries = true }
-                    .disabled(model.localProjectOwnerUserID == nil)
+                ViewThatFits(in: .horizontal) {
+                    HStack { projectActions }.fixedSize()
+                    Menu(model.localized("更多", english: "More")) { projectActions }.fixedSize()
+                }
+                .disabled(model.localProjectOwnerUserID == nil)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)

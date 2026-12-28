@@ -3,7 +3,7 @@ import SwiftUI
 
 enum RequirementPlanConfirmationPresentation {
     static let confirmedTitle = "方案已确认"
-    static let confirmedDetail = "系统已固定这个版本。若原请求包含后续执行会自动继续；若用户只要求方案，工作流会在这里结束。无需再回聊天框发送消息。"
+    static let confirmedDetail = "当前版本已固定。请在原对话中查看后续进度。"
     static let returnToConversationTitle = "查看原任务进度"
 }
 
@@ -17,6 +17,7 @@ struct RequirementSurveyFollowUpView: View {
     @State private var followUp: RequirementSurveyFollowUp?
     @State private var loadFailed = false
     @State private var plan: LocalAgentHostRequirementPlan?
+    @State private var summary: RequirementSummary?
     @State private var planFollowUp: RequirementSurveyFollowUp?
     @State private var sourceTeamRoute: LocalAgentRequirementSurveyTeamRoute?
     @State private var confirming = false
@@ -46,8 +47,8 @@ struct RequirementSurveyFollowUpView: View {
                 if plan.confirmedAtUnixMs == nil {
                     VStack(alignment: .leading, spacing: 9) {
                         Text(model.localized(
-                            "请审阅下方方案，确认后将固定此版本。",
-                            english: "Review the proposal below, then confirm to lock this version."
+                            "请审阅下方方案，确认后将固定此版本，原流程可按既有授权继续。",
+                            english: "Confirm to lock this version. The original workflow may resume under existing authorization."
                         ))
                         .appFont(.callout.weight(.medium))
                         Button { Task { await confirm(plan) } } label: {
@@ -58,7 +59,7 @@ struct RequirementSurveyFollowUpView: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(confirming || refreshing)
+                        .disabled(confirming || refreshing || !planGenerationSucceeded)
                         if !planGenerationSucceeded {
                             Text(model.localized("当前版本已保存，规划任务正在收尾。", english: "This version is saved. The planning task is finishing up."))
                                 .foregroundStyle(.secondary)
@@ -103,9 +104,9 @@ struct RequirementSurveyFollowUpView: View {
             } else {
                 statusMessage(followUp)
                 if case let .completed(markdown) = followUp {
-                    Text("这份历史回复尚未保存为方案版本。保存并确认后会恢复原任务继续执行。")
+                    Text("可将历史回复保存为方案，审阅后再决定是否确认。")
                         .foregroundStyle(.secondary)
-                    Button("保存、确认并继续") { Task { await adoptAndConfirm(markdown) } }
+                    Button("保存为待审方案") { Task { await adopt(markdown) } }
                         .disabled(confirming || refreshing)
                     if let confirmationError {
                         Text(confirmationError)
@@ -163,7 +164,10 @@ struct RequirementSurveyFollowUpView: View {
     }
 
     private var planGenerationSucceeded: Bool {
-        switch planFollowUp {
+        if let summary {
+            return summary.phase == "review" && summary.confirmation_effect != "busy"
+        }
+        return switch planFollowUp {
         case .completed, .completedWithoutReply: true
         default: false
         }
@@ -181,6 +185,7 @@ struct RequirementSurveyFollowUpView: View {
                 survey: survey
             )
             let currentPlan = try await client.planClient.get(ownerUserID: survey.ownerUserID, survey: survey)
+            let currentItem = try? await client.inbox(owner: survey.ownerUserID, survey: survey.id, limit: 1).items.first
             var currentPlanFollowUp: RequirementSurveyFollowUp?
             if let currentPlan {
                 currentPlanFollowUp = try await client.planClient.sourceFollowUp(ownerUserID: survey.ownerUserID, plan: currentPlan)
@@ -189,6 +194,7 @@ struct RequirementSurveyFollowUpView: View {
             followUp = result
             sourceTeamRoute = teamRoute
             plan = currentPlan
+            summary = currentItem
             planFollowUp = currentPlanFollowUp
             loadFailed = false
             confirmationError = nil
@@ -204,7 +210,7 @@ struct RequirementSurveyFollowUpView: View {
         confirming = true
         defer { confirming = false }
         do {
-            plan = try await client.planClient.confirmReconciled(ownerUserID: survey.ownerUserID, survey: survey, plan: currentPlan)
+            plan = try await client.planClient.confirmReconciled(ownerUserID: survey.ownerUserID, survey: survey, plan: currentPlan, item: summary)
             confirmationError = nil
         } catch {
             await reconcileConfirmationFailure(currentPlan)
@@ -212,20 +218,21 @@ struct RequirementSurveyFollowUpView: View {
     }
 
     @MainActor
-    private func adoptAndConfirm(_ markdown: String) async {
+    private func adopt(_ markdown: String) async {
         guard !confirming else { return }
         confirming = true
         defer { confirming = false }
         do {
             let saved = try await client.planClient.saveSourceReply(ownerUserID: survey.ownerUserID, survey: survey, markdown: markdown)
             plan = saved
-            plan = try await client.planClient.confirmReconciled(ownerUserID: survey.ownerUserID, survey: survey, plan: saved)
+            planFollowUp = followUp
+            await refresh()
             confirmationError = nil
         } catch {
             if let currentPlan = plan {
                 await reconcileConfirmationFailure(currentPlan)
             } else {
-                confirmationError = "保存或确认尚未完成，请刷新后查看当前方案。"
+                confirmationError = "保存尚未完成，请刷新后查看当前方案。"
             }
         }
         await refresh()

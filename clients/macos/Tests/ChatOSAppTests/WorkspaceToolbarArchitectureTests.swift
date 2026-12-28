@@ -29,11 +29,14 @@ struct WorkspaceToolbarArchitectureTests {
         #expect(!applicationDelegate.contains("installTitlebarActions"))
     }
 
-    @Test("Project messages do not duplicate the sidebar survey destination")
-    func surveysUseSidebarNavigation() throws {
+    @Test("Project requirements and cross-project pending work have separate scopes")
+    func surveysUseScopedNavigation() throws {
         let sidebar = try source("ResourceSidebar.swift")
         let messages = try source("Features/Chat/ProjectMessagesView.swift")
-        #expect(sidebar.contains(".tag(SidebarSelection.requirementSurveys)"))
+        let workspace = try source("Features/Project/ProjectWorkspaceView.swift")
+        #expect(sidebar.contains("RequirementPendingButton()"))
+        #expect(!sidebar.contains(".tag(SidebarSelection.requirementSurveys)"))
+        #expect(workspace.contains("showRequirements(.project(projectID))"))
         #expect(!messages.contains(".requirementSurveys"))
     }
 }

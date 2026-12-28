@@ -68,8 +68,8 @@ struct AssistantReplyView: View {
             agentIcon
             VStack(alignment: .leading, spacing: 5) {
                 replyHeader
-                if let surveyID = reply.planReviewSurveyID {
-                    PlanReviewReply(surveyID: surveyID, text: reply.message.text)
+                if let surveyID = reply.requirementActionID ?? reply.planReviewSurveyID {
+                    PlanReviewReply(surveyID: surveyID, text: reply.message.text, review: reply.planReviewSurveyID != nil)
                 } else {
                     MarkdownDocumentView(
                         markdown: reply.message.text,
@@ -100,16 +100,16 @@ private struct PlanReviewReply: View {
     @EnvironmentObject private var model: AppModel
     let surveyID: String
     let text: String
+    let review: Bool
 
     var body: some View {
-        if let ownerUserID = model.localProjectOwnerUserID {
+        if model.localProjectOwnerUserID != nil {
             VStack(alignment: .leading, spacing: 9) {
                 Text(text).appFont(.callout.weight(.medium))
                 Button {
-                    model.requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
-                    model.selection = .requirementSurveys
+                    model.showRequirements(.survey(surveyID))
                 } label: {
-                    Label(model.localized("查看并确认方案", english: "Review and Confirm Plan"), systemImage: "doc.text.magnifyingglass")
+                    Label(review ? model.localized("审阅方案", english: "Review plan") : model.localized("打开需求与方案", english: "Open requirements"), systemImage: "doc.text.magnifyingglass")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)

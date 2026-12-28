@@ -103,14 +103,14 @@ struct ProjectRequirementSurveysView: View {
             }
         }
         .alert(
-            "从需求调研列表删除？",
+            "从列表移除？",
             isPresented: Binding(
                 get: { surveyToRemove != nil },
                 set: { if !$0 { surveyToRemove = nil } }
             ),
             presenting: surveyToRemove
         ) { survey in
-            Button("删除", role: .destructive) { Task { await onRemove(survey) } }
+            Button("从列表移除", role: .destructive) { Task { await onRemove(survey) } }
             Button("取消", role: .cancel) {}
         } message: { survey in
             Text("「\(survey.title)」将从需求调研列表移除。调研内容、方案和关联任务会保留。")

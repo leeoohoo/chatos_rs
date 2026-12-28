@@ -94,16 +94,6 @@ struct ResourceSidebar: View {
                 )
                 .tag(SidebarSelection.agentGroupChat)
 
-                resourceRow(
-                    title: model.localized("需求调研", english: "Requirement Surveys"),
-                    subtitle: model.localized(
-                        "需求确认、方案与执行计划",
-                        english: "Requirements, solutions, and execution plans"
-                    ),
-                    systemImage: "list.clipboard.fill",
-                    tint: .orange
-                )
-                .tag(SidebarSelection.requirementSurveys)
             }
 
             Section {
@@ -196,6 +186,9 @@ struct ResourceSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            RequirementPendingButton()
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             sidebarFooter
         }

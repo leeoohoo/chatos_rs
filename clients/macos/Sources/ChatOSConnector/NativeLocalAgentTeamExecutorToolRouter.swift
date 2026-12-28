@@ -99,7 +99,7 @@ actor NativeLocalAgentTeamExecutorToolRouter {
         "title": .string(survey.title),
         "status": .string(survey.status.rawValue),
         "version": .number(Double(survey.version)),
-        "entry": .string("当前团队 → 需求调研 → \(survey.title)"),
+        "entry": .string("待我处理 → 需求与方案 → \(survey.title)"),
         "questions": questions,
         "answers": survey.answers.map(LocalAgentJSONValue.object) ?? .null,
         "plan_revision": plan.map { .number(Double($0.revision)) } ?? .null,

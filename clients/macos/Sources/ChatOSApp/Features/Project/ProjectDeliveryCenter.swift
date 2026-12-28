@@ -292,13 +292,22 @@ private struct DeliveryTaskEvidence: View {
     @EnvironmentObject private var model: AppModel
     let item: ProjectDelivery
     @State private var evidence = ""
+    @State private var plan: MessageTaskRequirementPlan?
     var body: some View {
         DisclosureGroup("查看运行报告和核验证据") {
+            if let plan {
+                Text("\(plan.snapshot.title) · v\(plan.snapshot.revision)").fontWeight(.medium)
+                if let id = plan.snapshot.sourceSurveyID {
+                    RequirementTaskButton(taskID: item.id, surveyID: id)
+                }
+                DisclosureGroup("引用的需求方案") { MarkdownDocumentView(markdown: plan.snapshot.markdown) }
+            }
             Text(evidence.isEmpty ? "正在读取…" : evidence).frame(maxWidth: .infinity, alignment: .leading)
                 .task {
                     do {
                         guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
                         let task = try await service.currentDeliveryTask(item)
+                        plan = MessageTaskRequirementPlan.decode(inputPayloadJSON: task.inputPayloadJSON)
                         let checks = task.lastRun?.acceptanceReport?.checks ?? task.acceptanceProgress
                         let lines = checks.map(ProjectDelivery.evidenceLine)
                         let report = ([task.lastRun?.reportContent, task.lastRun?.errorMessage].compactMap { $0 } + lines).joined(separator: "\n")

@@ -4,6 +4,7 @@ import Foundation
 /// current proposal when displaying an older Task or a retry.
 public struct MessageTaskRequirementPlan: Decodable, Sendable, Equatable {
     public struct Snapshot: Decodable, Sendable, Equatable {
+        public let sourceSurveyID: String?
         public let planID: String
         public let revision: UInt64
         public let title: String
@@ -11,6 +12,7 @@ public struct MessageTaskRequirementPlan: Decodable, Sendable, Equatable {
         public let confirmedAtUnixMs: Int64
         private enum CodingKeys: String, CodingKey {
             case revision, title, markdown
+            case sourceSurveyID = "source_survey_id"
             case planID = "plan_id", confirmedAtUnixMs = "confirmed_at_unix_ms"
         }
     }

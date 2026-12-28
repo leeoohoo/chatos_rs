@@ -189,7 +189,7 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
 
         XCTAssertEqual(waiting.route.requirementSurveyID, "survey-1")
         XCTAssertNil(waiting.route.promptID)
-        XCTAssertEqual(waiting.detail, "方案已生成，请查看并确认当前版本后继续。")
+        XCTAssertEqual(waiting.detail, "方案已生成，请审阅当前版本。")
     }
 
     func testTeamExecutorActivityUsesSpecificTitleAndTeamTodoRoute() async throws {

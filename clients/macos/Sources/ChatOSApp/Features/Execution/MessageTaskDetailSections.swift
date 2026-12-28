@@ -18,6 +18,7 @@ struct MessageTaskDetailSections: View {
 
     @ViewBuilder
     private var sections: some View {
+        RequirementTaskButton(taskID: task.id)
         if let blocker = MessageTaskStatusPresentation.writeLockDetail(for: task, localized: {
             model.localized($0, english: $1)
         }) {
@@ -108,6 +109,9 @@ struct MessageTaskDetailSections: View {
                     }
                     Text("这是创建任务时固定的已确认方案，重试仍使用此版本。")
                         .foregroundStyle(.secondary)
+                    if let id = plan.snapshot.sourceSurveyID {
+                        RequirementTaskButton(taskID: task.id, surveyID: id)
+                    }
                     TaskDetailMarkdownText(text: plan.snapshot.markdown, allowsTextSelection: allowsTextSelection)
                 }
             }

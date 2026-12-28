@@ -100,6 +100,11 @@ extension AppModel {
             openGlobalSearchSettings(tab: .approvals)
             return
         }
+        if let surveyID = activity?.route.requirementSurveyID, localProjectOwnerUserID != nil {
+            showRequirements(.survey(surveyID))
+            showMainWindow()
+            return
+        }
         if let roomID = activity?.route.agentTeamRoomID?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !roomID.isEmpty {
@@ -113,14 +118,6 @@ extension AppModel {
             showMainWindow()
             return
         }
-        if let surveyID = activity?.route.requirementSurveyID,
-           let ownerUserID = localProjectOwnerUserID {
-            requestedRequirementSurvey = .init(ownerUserID: ownerUserID, surveyID: surveyID)
-            selection = .requirementSurveys
-            showMainWindow()
-            return
-        }
-
         var targetConversation: ConversationSessionViewModel?
         if let projectID = activity?.route.projectID,
            let project = projects.first(where: { $0.id == projectID }) {

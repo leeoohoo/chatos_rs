@@ -100,7 +100,7 @@ struct ContactConversationView: View {
                     }
                     ConversationTimelineView(
                         conversation: conversation,
-                        title: contactName
+                        title: contactName, showsConversationRequirements: contactID != WorkspaceSystemContact.pluginInstallerID
                     )
                 }
             } else {

@@ -15,6 +15,27 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 244, max: 290)
         } detail: {
             detail
+                .inspector(isPresented: Binding(
+                    get: { model.requirementPanel?.compact == false },
+                    set: { if !$0 && model.requirementPanel?.compact == false { model.requirementPanel = nil } }
+                )) {
+                    if let target = model.requirementPanel,
+                       model.localProjectOwnerUserID == target.owner {
+                        RequirementPanel(target: target) { model.requirementPanel = nil }
+                            .id(target.id)
+                            .inspectorColumnWidth(min: 340, ideal: 440, max: 760)
+                    }
+                }
+                .sheet(isPresented: Binding(
+                    get: { model.requirementPanel?.compact == true },
+                    set: { if !$0 && model.requirementPanel?.compact == true { model.requirementPanel = nil } }
+                )) {
+                    if let target = model.requirementPanel, model.localProjectOwnerUserID == target.owner {
+                        RequirementPanel(target: target) { model.requirementPanel = nil }
+                            .id(target.id).frame(minWidth: 380, idealWidth: 520, minHeight: 420, idealHeight: 600)
+                    }
+                }
+                .onChange(of: model.selection) { _, _ in model.requirementPanel = nil }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if let error = model.localAgentHostError {
                         VStack(alignment: .leading, spacing: 4) {

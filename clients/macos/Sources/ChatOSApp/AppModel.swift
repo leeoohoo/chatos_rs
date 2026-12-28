@@ -11,6 +11,8 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding {
     @Published var selection: SidebarSelection?
+    @Published var requirementPanel: RequirementPanelTarget?
+    let requirementDrafts = RequirementDrafts()
     @Published var requestedRequirementSurvey: RequirementSurveyNavigationTarget?
     @Published var requestedAgentTeamNavigation: AgentTeamNavigationTarget?
     @Published var projectTab: ProjectWorkspaceTab = .messages

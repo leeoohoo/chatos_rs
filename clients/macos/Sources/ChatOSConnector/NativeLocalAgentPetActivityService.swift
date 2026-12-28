@@ -55,24 +55,27 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         )
         let pages = try await (active, terminal)
         let waitingRunIDs = Set(pages.0.runs.filter { $0.status == "waiting_user" }.map(\.runID))
-        let surveys = waitingRunIDs.isEmpty ? [] : try await surveyClient.list(
-            ownerUserID: ownerUserID, includeRemoved: true
-        )
-        var actionableSurveys: [LocalAgentHostRequirementSurvey] = []
-        for survey in surveys
-        where survey.ownerUserID == ownerUserID && waitingRunIDs.contains(survey.sourceRunID) {
-            if survey.status == .open {
-                actionableSurveys.append(survey)
-            } else if let plan = try? await surveyClient.planClient.get(
-                ownerUserID: ownerUserID,
-                survey: survey
-            ), plan.confirmedAtUnixMs == nil {
-                actionableSurveys.append(survey)
+        var surveysByRun: [String: LocalAgentHostRequirementSurvey] = [:]
+        for runID in waitingRunIDs {
+            do {
+                let page = try await surveyClient.inbox(owner: ownerUserID, run: runID, pending: true, limit: 1)
+                if let item = page.items.first {
+                    surveysByRun[runID] = try await surveyClient.get(ownerUserID: ownerUserID, surveyID: item.id)
+                }
+            } catch {
+                // Older hosts have no run-scoped summary command.
+                let legacy = try await surveyClient.list(ownerUserID: ownerUserID, includeRemoved: true)
+                for survey in legacy where waitingRunIDs.contains(survey.sourceRunID) {
+                    if survey.status == .open {
+                        surveysByRun[survey.sourceRunID] = survey
+                    } else if let plan = try? await surveyClient.planClient.get(ownerUserID: ownerUserID, survey: survey),
+                              plan.confirmedAtUnixMs == nil {
+                        surveysByRun[survey.sourceRunID] = survey
+                    }
+                }
+                break
             }
         }
-        let surveysByRun = Dictionary(actionableSurveys.map {
-            ($0.sourceRunID, $0)
-        }, uniquingKeysWith: { first, _ in first })
         let runs = (pages.0.runs + pages.1.runs)
             .filter { run in
                 !Self.isTerminal(run.status)
@@ -252,7 +255,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             detail: survey.map {
                 $0.status == .open
                     ? "请填写需求调研，帮助我理解你的目标和想法。"
-                    : "方案已生成，请查看并确认当前版本后继续。"
+                    : "方案已生成，请审阅当前版本。"
             } ?? modelPhase?.detail ?? detail(run),
             route: .init(
                 projectID: survey?.projectResourceID,

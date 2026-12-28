@@ -9,7 +9,7 @@ enum RequirementSurveyMonitoringPolicy {
         "requirement_survey_waiting",
         "requirement_survey_resolved",
         "requirement_survey_removed",
-        "requirement_plan_saved", "requirement_plan_waiting", "requirement_plan_confirmed",
+        "requirement_plan_revising", "requirement_plan_dispatch_scheduled", "requirement_plan_saved", "requirement_plan_waiting", "requirement_plan_confirmed",
         "run_cancelled",
         "run_succeeded", "run_failed", "run_needs_review", "run_paused",
         "continuation_requested",

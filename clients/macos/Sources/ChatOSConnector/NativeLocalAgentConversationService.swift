@@ -675,7 +675,8 @@ public actor NativeLocalAgentConversationService:
                     ),
                     taskCallback: item.reply.taskCallback,
                     replacementKey: item.replacementKey,
-                    planReviewSurveyID: item.record.planReviewSurveyID
+                    planReviewSurveyID: item.record.planReviewSurveyID,
+                    requirementActionID: item.record.requirementActionID
                 )
             }
             let replies = repliesByTurn == nil ? Self.orderedConversationReplies(mappedReplies) : mappedReplies

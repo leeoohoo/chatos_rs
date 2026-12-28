@@ -56,6 +56,9 @@ extension AppModel {
     }
 
     private func clearAccountResources() {
+        requirementPanel = nil
+        requestedRequirementSurvey = nil
+        requirementDrafts.removeAll()
         globalUtilityCoordinator.resetAccountSearch()
         terminalWorkspace.closeAllTerminals()
         remoteConnectionWorkspaceStore.removeAllWorkspaces()

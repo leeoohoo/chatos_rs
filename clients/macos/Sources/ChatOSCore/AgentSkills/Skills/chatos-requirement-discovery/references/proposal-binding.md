@@ -1,6 +1,6 @@
 # Versioned proposals and execution
 
-The proposal is a durable project baseline, not only a chat reply. Publishing saves an immutable body and provenance under a new revision; it does not start Tasks or confirm anything. The proposal's source Run must finish successfully before the user can confirm it. Ask the user to review the proposal in Requirement Survey and confirm the exact current version.
+Publishing saves an immutable version with its origin. Main Chat pauses for human review of the exact version. A planning Task finishes successfully before review. The user can confirm or request changes from Requirements & plans. Confirmation preserves existing authorization. For a plan-only request, deliver the proposal without starting implementation. A version reference in a draft identifies the intended proposal and supplies no implementation authorization.
 
 When publishing, never supply an internal ID. The program binds the source Survey or direct planning review, current Plan, owner, source Run and project from the active Run. For initial publication use revision 0; for a change use the current revision from `requirement_plan_context` or the publication result. A stale revision is rejected: do not overwrite another change, pretend the rejected draft is saved, or repeat the unchanged call. Explain that the user must review the current proposal in a new chat turn when program-bound context has become stale.
 

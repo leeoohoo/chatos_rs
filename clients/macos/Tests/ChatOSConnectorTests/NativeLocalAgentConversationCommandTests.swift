@@ -19,7 +19,7 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
             "status": .string("open"), "survey_id": .string("internal-id"),
         ])
         XCTAssertTrue(pending.conversationDisplayText.contains("明确 MVP 目标"))
-        XCTAssertTrue(pending.conversationDisplayText.contains("需求调研”填写并提交"))
+        XCTAssertTrue(pending.conversationDisplayText.contains("请在此填写并提交"))
         XCTAssertFalse(pending.conversationDisplayText.contains("internal-id"))
         let resolved = LocalAgentJSONValue.object([
             "type": .string("requirement_survey_status"), "survey_title": .string("明确 MVP 目标"),
@@ -63,6 +63,7 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
         let confirmed = try notice(revision: 2, status: "plan_confirmed")
         XCTAssertEqual(revised.planReviewSurveyID, "survey-1")
         XCTAssertNil(confirmed.planReviewSurveyID)
+        XCTAssertEqual(confirmed.requirementActionID, "survey-1")
         XCTAssertNotEqual(first.replyProjections(sourceUserMessageID: "original").first?.messageID,
                           revised.replyProjections(sourceUserMessageID: "original").first?.messageID)
         XCTAssertEqual(first.replyReplacementKey, revised.replyReplacementKey)
@@ -78,7 +79,7 @@ final class NativeLocalAgentConversationCommandTests: XCTestCase {
             runtimeSettings: NativeLocalAgentConversationRuntimeSettingsService(host: host)
         )
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../contracts/local-agent/v53/fixtures/conversation-presentation-success.json")
+            .appendingPathComponent("../../../contracts/local-agent/v54/fixtures/conversation-presentation-success.json")
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let result = try XCTUnwrap(envelope["result"] as? [String: Any])
         var page = try XCTUnwrap(result["page"] as? [String: Any])

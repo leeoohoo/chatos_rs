@@ -6,6 +6,7 @@ import SwiftUI
 struct ProjectAgentGroupChatView: View {
     @EnvironmentObject var model: AppModel
     @StateObject var viewModel: AgentGroupChatViewModel
+    @Binding private var todoTarget: AgentTeamNavigationTarget?
     @State var showMembers = false
     @State var showsCreateAgent = false
     @State var showsAddExistingAgent = false
@@ -15,6 +16,7 @@ struct ProjectAgentGroupChatView: View {
     @State var memberPage = 0
     @State var memberPageSize = 10
     init(
+        todoTarget: Binding<AgentTeamNavigationTarget?> = .constant(nil),
         projectID: String,
         ownerUserID: String,
         service: NativeAgentGroupChatService,
@@ -22,6 +24,7 @@ struct ProjectAgentGroupChatView: View {
         builderService: LocalAgentBuilderService,
         projectsService: NativeLocalProjectsService
     ) {
+        _todoTarget = todoTarget
         _viewModel = StateObject(
             wrappedValue: AgentGroupChatViewModel(
                 projectID: projectID,
@@ -84,6 +87,13 @@ struct ProjectAgentGroupChatView: View {
                     isRunning: viewModel.isRunningAgents, isStopping: viewModel.isStoppingAgents,
                     onStop: { showsStopAllConfirmation = true }
                 )
+                if let roomID = viewModel.room?.id, !viewModel.teamTodos.isEmpty {
+                    Menu(model.localized("团队任务", english: "Team tasks")) {
+                        ForEach(viewModel.teamTodos) { todo in
+                            Button(todo.title) { todoTarget = .init(roomID: roomID, todoID: todo.id) }
+                        }
+                    }.fixedSize()
+                }
                 Button("群成员（\(viewModel.members.count)）", systemImage: "person.2") { showMembers.toggle() }
                     .padding(.trailing, 14)
                     .popover(isPresented: $showMembers) {
@@ -91,6 +101,24 @@ struct ProjectAgentGroupChatView: View {
                     }
             }.background(AppPalette.surface)
             Divider()
+            if let target = todoTarget, let id = target.todoID, target.roomID == viewModel.room?.id {
+                HStack(alignment: .top) {
+                    if let todo = viewModel.teamTodos.first(where: { $0.id == id && $0.teamRoomID == target.roomID }) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(todo.title).fontWeight(.semibold)
+                            Text(todo.result.isEmpty ? todo.detail : todo.result).lineLimit(4).textSelection(.enabled)
+                        }
+                        Spacer()
+                        Button(model.localized("需求与方案", english: "Requirements & plans")) {
+                            model.showRequirements(.task(id))
+                        }
+                    } else {
+                        Text(model.localized("该任务暂不可用", english: "Task unavailable"))
+                        Spacer()
+                    }
+                    Button { todoTarget = nil } label: { Image(systemName: "xmark") }
+                }.padding().background(AppPalette.inputSurface)
+            }
             transcript.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             composer.fixedSize(horizontal: false, vertical: true)

@@ -77,7 +77,7 @@ public struct LocalAgentRequirementSurveyTeamRoute: Sendable, Equatable {
 }
 
 public struct NativeLocalAgentRequirementSurveyClient: Sendable {
-    private let host: any LocalAgentHostClientServicing
+    let host: any LocalAgentHostClientServicing
 
     public init(host: any LocalAgentHostClientServicing) {
         self.host = host

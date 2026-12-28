@@ -119,7 +119,7 @@ extension LocalAgentJSONValue {
                         version = ""
                     }
                     if values["status"] == .string("plan_waiting") {
-                        return "方案\(version)待你确认：\(title)。请打开需求调研审阅并确认。"
+                        return "方案\(version)待你确认：\(title)。请审阅并确认本版方案。"
                     }
                     return "方案\(version)已确认：\(title)。"
                 }
@@ -129,7 +129,7 @@ extension LocalAgentJSONValue {
                 if values["status"] == .string("cancelled") {
                     return "需求调研已取消：\(title)。本轮不再等待填写。"
                 }
-                return "已发起需求调研：\(title)。请在左侧“需求调研”填写并提交，帮助我了解你的目标和想法；提交后整理需求与后续方案。"
+                return "已发起需求调研：\(title)。请在此填写并提交，帮助我了解你的目标和想法。"
             }
             if case .string("task_graph_terminal")? = values["type"],
                let delivery = values["delivery_text"]?.trimmedString {
@@ -210,6 +210,14 @@ extension LocalAgentConversationMessageRecord {
               content.objectValue?["type"] == .string("requirement_survey_status"),
               case let .number(revision)? = content.objectValue?["plan_revision"] else { return nil }
         return UInt64(exactly: revision)
+    }
+
+    var requirementActionID: String? {
+        guard role == "assistant", metadata.objectValue?["kind"] == .string("requirement_survey_status"),
+              content.objectValue?["type"] == .string("requirement_survey_status"),
+              let status = content.objectValue?["status"]?.trimmedString,
+              ["open", "resolved", "plan_waiting", "plan_confirmed"].contains(status) else { return nil }
+        return metadata.objectValue?["survey_id"]?.trimmedString
     }
 
     var planReviewSurveyID: String? {

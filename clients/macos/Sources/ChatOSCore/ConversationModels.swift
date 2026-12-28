@@ -87,17 +87,20 @@ public struct ConversationAssistantReply: Identifiable, Codable, Sendable, Equat
     public var taskCallback: TaskExecutionCallbackReference?
     public var replacementKey: String?
     public var planReviewSurveyID: String?
+    public var requirementActionID: String?
 
     public init(
         message: ChatMessage,
         taskCallback: TaskExecutionCallbackReference? = nil,
         replacementKey: String? = nil,
-        planReviewSurveyID: String? = nil
+        planReviewSurveyID: String? = nil,
+        requirementActionID: String? = nil
     ) {
         self.message = message
         self.taskCallback = taskCallback
         self.replacementKey = replacementKey
         self.planReviewSurveyID = planReviewSurveyID
+        self.requirementActionID = requirementActionID
     }
 }
 

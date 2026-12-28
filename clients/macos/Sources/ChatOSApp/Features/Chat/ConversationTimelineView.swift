@@ -5,12 +5,17 @@ struct ConversationTimelineView: View {
     let conversation: ConversationSessionViewModel
     let title: String
     var projectRootPath: String? = nil
+    var showsConversationRequirements = false
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(title).appFont(.subheadline.weight(.semibold))
                 Spacer()
+                if showsConversationRequirements {
+                    ConversationRequirementButton(conversation: conversation.sessionID).id(conversation.sessionID)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)

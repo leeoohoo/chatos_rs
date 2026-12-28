@@ -33,7 +33,7 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
         ))
         guard result.type == "requirement_plan" else { throw NativeLocalAgentHostError.invalidResponse }
         if let plan = result.plan {
-            try validate(plan, ownerUserID: ownerUserID, survey: survey)
+            try await validate(plan, ownerUserID: ownerUserID, survey: survey)
             guard revision == nil || revision == plan.revision else { throw NativeLocalAgentHostError.invalidResponse }
         }
         return result.plan
@@ -50,7 +50,7 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
             sourceRunID: survey.sourceRunID, expectedRevision: 0, markdown: markdown
         ))
         guard result.type == "requirement_plan", let plan = result.plan else { throw NativeLocalAgentHostError.invalidResponse }
-        try validate(plan, ownerUserID: ownerUserID, survey: survey)
+        try await validate(plan, ownerUserID: ownerUserID, survey: survey)
         guard plan.revision == 1, plan.sourceRunID == survey.sourceRunID,
               plan.sourceConversationID == survey.sourceConversationID,
               plan.markdown == markdown.trimmingCharacters(in: .whitespacesAndNewlines), plan.confirmedAtUnixMs == nil else {
@@ -60,13 +60,18 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
     }
 
     /// Human-only UI command. No corresponding model tool is advertised.
-    public func confirm(ownerUserID: String, survey: LocalAgentHostRequirementSurvey, plan: LocalAgentHostRequirementPlan) async throws -> LocalAgentHostRequirementPlan {
-        try validate(plan, ownerUserID: ownerUserID, survey: survey)
+    public func confirm(ownerUserID: String, survey: LocalAgentHostRequirementSurvey, plan: LocalAgentHostRequirementPlan, item: RequirementSummary? = nil) async throws -> LocalAgentHostRequirementPlan {
+        try await validate(plan, ownerUserID: ownerUserID, survey: survey)
+        if let item {
+            guard item.id == survey.id, item.matches(plan), item.phase == "review",
+                  item.markdown_sha256 != nil, item.binding_version != nil else { throw NativeLocalAgentHostError.invalidResponse }
+        }
         let result: PlanResult = try await host.request(PlanCommand(
-            type: "confirm_requirement_plan", ownerUserID: ownerUserID, surveyID: survey.id, expectedRevision: plan.revision
+            type: "confirm_requirement_plan", ownerUserID: ownerUserID, surveyID: survey.id, expectedRevision: plan.revision,
+            expectedMarkdownSHA256: item?.markdown_sha256, expectedBindingVersion: item?.binding_version
         ))
         guard result.type == "requirement_plan", let confirmed = result.plan else { throw NativeLocalAgentHostError.invalidResponse }
-        try validate(confirmed, ownerUserID: ownerUserID, survey: survey)
+        try await validate(confirmed, ownerUserID: ownerUserID, survey: survey)
         guard confirmed.planID == plan.planID, confirmed.revision == plan.revision,
               confirmed.markdown == plan.markdown, confirmed.title == plan.title,
               confirmed.sourceRunID == plan.sourceRunID, confirmed.sourceConversationID == plan.sourceConversationID,
@@ -77,9 +82,9 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
 
     /// A write can commit even when its response is lost. Re-read the exact revision before
     /// surfacing failure so the UI never asks the user to confirm an already confirmed plan.
-    public func confirmReconciled(ownerUserID: String, survey: LocalAgentHostRequirementSurvey, plan: LocalAgentHostRequirementPlan) async throws -> LocalAgentHostRequirementPlan {
+    public func confirmReconciled(ownerUserID: String, survey: LocalAgentHostRequirementSurvey, plan: LocalAgentHostRequirementPlan, item: RequirementSummary? = nil) async throws -> LocalAgentHostRequirementPlan {
         do {
-            return try await confirm(ownerUserID: ownerUserID, survey: survey, plan: plan)
+            return try await confirm(ownerUserID: ownerUserID, survey: survey, plan: plan, item: item)
         } catch {
             if let current = try? await get(ownerUserID: ownerUserID, survey: survey),
                current.planID == plan.planID,
@@ -117,12 +122,18 @@ public struct NativeLocalAgentRequirementPlanClient: Sendable {
         return RequirementSurveyFollowUp.project(run)
     }
 
-    private func validate(_ plan: LocalAgentHostRequirementPlan, ownerUserID: String, survey: LocalAgentHostRequirementSurvey) throws {
+    private func validate(_ plan: LocalAgentHostRequirementPlan, ownerUserID: String, survey: LocalAgentHostRequirementSurvey) async throws {
         guard survey.ownerUserID == ownerUserID, plan.ownerUserID == ownerUserID,
-              plan.projectResourceID == survey.projectResourceID, plan.sourceSurveyID == survey.id,
-              plan.planID == "requirement-plan:\(survey.id)", plan.revision > 0,
+              plan.projectResourceID == survey.projectResourceID, plan.revision > 0,
               !plan.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NativeLocalAgentHostError.invalidResponse
+        }
+        if plan.sourceSurveyID != survey.id || plan.planID != "requirement-plan:\(survey.id)" {
+            let page = try await NativeLocalAgentRequirementSurveyClient(host: host)
+                .inbox(owner: ownerUserID, project: survey.projectResourceID, survey: survey.id, limit: 1)
+            guard let item = page.items.first, item.plan_id == plan.planID,
+                  item.evidence_ids.contains(survey.id), item.evidence_ids.contains(plan.sourceSurveyID)
+            else { throw NativeLocalAgentHostError.invalidResponse }
         }
     }
 }
@@ -135,8 +146,11 @@ private struct PlanCommand: Encodable, Sendable {
     var sourceRunID: String? = nil
     var expectedRevision: UInt64? = nil
     var markdown: String? = nil
+    var expectedMarkdownSHA256: String? = nil
+    var expectedBindingVersion: UInt64? = nil
     private enum CodingKeys: String, CodingKey {
         case type, revision, markdown
+        case expectedMarkdownSHA256 = "expected_markdown_sha256", expectedBindingVersion = "expected_binding_version"
         case ownerUserID = "owner_user_id", surveyID = "survey_id", sourceRunID = "source_run_id", expectedRevision = "expected_revision"
     }
 }

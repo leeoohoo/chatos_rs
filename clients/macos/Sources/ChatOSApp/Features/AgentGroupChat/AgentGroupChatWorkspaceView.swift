@@ -21,6 +21,7 @@ private enum AgentGroupChatWorkspaceDestination: Hashable {
 struct AgentGroupChatWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var viewModel: AgentGroupChatWorkspaceViewModel
+    @State private var todoTarget: AgentTeamNavigationTarget?
     @State private var showsCreateTeam = false
     @State private var showCollapsed = false
     @State private var destination: AgentGroupChatWorkspaceDestination = .empty
@@ -425,6 +426,7 @@ struct AgentGroupChatWorkspaceView: View {
             .id(conversation.id)
         } else if let room = selectedRoom {
             ProjectAgentGroupChatView(
+                todoTarget: $todoTarget,
                 projectID: room.projectID,
                 ownerUserID: ownerUserID,
                 service: service,
@@ -492,6 +494,7 @@ struct AgentGroupChatWorkspaceView: View {
 
     private func applyRequestedNavigation() {
         guard let target = model.requestedAgentTeamNavigation else { return }
+        todoTarget = target.todoID == nil ? nil : target
         if let agentID = target.agentID {
             destination = .agent(agentID)
         } else {
