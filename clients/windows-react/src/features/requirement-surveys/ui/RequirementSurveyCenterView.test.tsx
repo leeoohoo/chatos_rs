@@ -165,7 +165,7 @@ describe("RequirementSurveyCenterView", () => {
     await waitFor(() => expect(confirmPlan).toHaveBeenCalledWith(
       "owner-1", "project-1", "survey-1", 1,
     ));
-    expect(await screen.findByText("方案已确认，本次不会自动执行任何任务")).toBeVisible();
+    expect(await screen.findByText("当前版本已固定。请在原对话中查看后续进度。")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "返回原对话，安排下一步" }));
     expect(onOpenConversation).toHaveBeenCalledWith("project-1", "conversation-1");
   });

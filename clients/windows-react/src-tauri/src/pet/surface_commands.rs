@@ -34,3 +34,28 @@ pub(crate) fn hide_pet_overlay(app: &AppHandle) {
         let _ = window.hide();
     }
 }
+
+#[tauri::command]
+pub(crate) async fn open_pet_requirement(
+    app: AppHandle,
+    action: String,
+    store: tauri::State<'_, super::PetPreferencesStore>,
+    authentication: tauri::State<'_, super::AuthenticationManager>,
+) -> Result<(), String> {
+    let route = store
+        .route
+        .lock()
+        .map_err(|_| super::pet_error())?
+        .clone()
+        .filter(|route| route.key == action)
+        .ok_or("通知已更新。")?;
+    authentication
+        .session_generation_for_owner(&route.owner)
+        .await?;
+    let window = app.get_webview_window("main").ok_or("无法找到主窗口。")?;
+    window.show().map_err(|_| super::pet_error())?;
+    window.set_focus().map_err(|_| super::pet_error())?;
+    window
+        .emit("pet-open-requirement", (route.owner, route.survey))
+        .map_err(|_| super::pet_error())
+}

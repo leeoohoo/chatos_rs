@@ -45,6 +45,7 @@ const RECENT_TERMINAL_MILLISECONDS: i64 = 15 * 60 * 1_000;
 pub(crate) struct PetPreferencesStore {
     path: PathBuf,
     lock: Arc<Mutex<()>>,
+    route: Arc<Mutex<Option<RequirementRoute>>>,
 }
 
 #[derive(Clone, Default)]
@@ -108,10 +109,21 @@ pub(crate) struct PetPresentationProjection {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct PetActivityProjection {
+    #[serde(skip)]
+    run_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requirement_action: Option<String>,
     source: &'static str,
     kind: &'static str,
     detail_code: Option<&'static str>,
     updated_at_unix_ms: i64,
+}
+
+#[derive(Clone)]
+struct RequirementRoute {
+    key: String,
+    owner: String,
+    survey: String,
 }
 
 impl Default for PetPreferencesFile {
@@ -147,6 +159,7 @@ impl PetPreferencesStore {
         Self {
             path: app_data_directory.join("pet").join("preferences.json"),
             lock: Arc::new(Mutex::new(())),
+            route: Default::default(),
         }
     }
 
@@ -385,7 +398,7 @@ pub(crate) async fn refresh_pet_presentation(
         publish_presentation(&app, &idle);
         return Ok(idle);
     }
-    let presentation = match fetch_presentation(
+    let mut presentation = match fetch_presentation(
         &manager,
         &owner_user_id,
         &preference_state,
@@ -400,9 +413,38 @@ pub(crate) async fn refresh_pet_presentation(
             return Err(error);
         }
     };
+    let mut route = None;
+    if let Some(activity) = presentation
+        .primary_activity
+        .as_mut()
+        .filter(|item| item.detail_code == Some("waiting_user"))
+    {
+        let query = chatos_local_agent_protocol::ListRequirementItemsCommand {
+            owner_user_id: owner_user_id.clone(),
+            source_run_id: Some(activity.run_id.clone()),
+            pending_only: true,
+            limit: 1,
+            ..Default::default()
+        };
+        if let Ok(HostResult::RequirementItems { page }) = manager
+            .execute(HostCommand::ListRequirementItems(query))
+            .await
+        {
+            if let Some(item) = page.items.first() {
+                let key = uuid::Uuid::new_v4().to_string();
+                activity.requirement_action = Some(key.clone());
+                route = Some(RequirementRoute {
+                    key,
+                    owner: owner_user_id.clone(),
+                    survey: item.survey_id.clone(),
+                });
+            }
+        }
+    }
     authentication
         .require_session_generation(&owner_user_id, generation)
         .await?;
+    *preferences.route.lock().map_err(|_| pet_error())? = route;
     publish_presentation(&app, &presentation);
     Ok(presentation)
 }

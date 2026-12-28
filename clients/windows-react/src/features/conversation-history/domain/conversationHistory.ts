@@ -2,6 +2,7 @@ import type { ConversationHistoryPage } from "../../../contracts/conversationRun
 
 type TimelineMessage = ConversationHistoryPage["messages"][number] & {
   sourceMessageId?: string;
+  requirementId?: string;
   replacementKey?: string;
   expectsTaskGraph?: boolean;
   taskReference?: NonNullable<ConversationHistoryPage["reply_task_references"]>[number];
@@ -55,8 +56,18 @@ export function orderHistory(page: ConversationHistoryPage, isLocalPreview = fal
   });
 }
 
+export function requirementAction(message: Pick<TimelineMessage, "role" | "metadata" | "content">) {
+  const { metadata, content } = message;
+  if (message.role !== "assistant" || !metadata || typeof metadata !== "object"
+    || !("kind" in metadata) || metadata.kind !== "requirement_survey_status"
+    || !("survey_id" in metadata) || typeof metadata.survey_id !== "string"
+    || !content || typeof content !== "object" || !("type" in content) || content.type !== metadata.kind
+    || !("status" in content) || !["open", "resolved", "plan_waiting", "plan_confirmed"].includes(String(content.status))) return;
+  return metadata.survey_id.trim() || undefined;
+}
+
 function visibleMessages(page: ConversationHistoryPage): TimelineMessage[] {
-  if (!page.visible_replies) return page.messages;
+  if (!page.visible_replies) return page.messages.map(message => ({ ...message, requirementId: requirementAction(message) }));
   const records = new Map(page.messages.map((message) => [message.message_id, message]));
   const tasks = new Map(page.reply_task_references?.map((reference) => [reference.display_id, reference]));
   const messages: TimelineMessage[] = page.messages.filter((message) => message.role === "user");
@@ -67,6 +78,7 @@ function visibleMessages(page: ConversationHistoryPage): TimelineMessage[] {
       ...source,
       message_id: reply.display_id,
       sourceMessageId: source.message_id,
+      requirementId: requirementAction(source),
       replacementKey: reply.replacement_key,
       expectsTaskGraph: reply.expects_task_graph,
       taskReference: tasks.get(reply.display_id),

@@ -100,6 +100,10 @@ export const taskInspectorDetailSchema = z.object({
     description: z.string().nullable(),
     objective: z.string().nullable(),
     resultSummary: z.string().nullable(),
+    frozenPlan: z.object({
+      plan_id: z.string().min(1), source_survey_id: z.string().min(1), title: z.string(),
+      revision: z.number().int().positive(), markdown: z.string().min(1), confirmed_at_unix_ms: z.number().int(),
+    }).nullish(),
     processEntries: z.array(runInspectorProcessEntrySchema),
     acceptance: taskAcceptanceSchema.optional(),
     lastRunId: z.string().min(1).nullable(),

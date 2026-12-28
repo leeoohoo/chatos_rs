@@ -1,3 +1,4 @@
+import { useRequirementNavigation } from "../features/requirement-surveys/application/requirementNavigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import type { AuthSession } from "../features/authentication/domain/authentication";
 import type { AskUserPort } from "../features/ask-user/ports/AskUserPort";
@@ -39,6 +40,7 @@ import { useWorkspaceFocus } from "./useWorkspaceFocus";
 import {
   LocalTerminalWorkspace,
   AgentManagementWorkspace,
+  RequirementInbox,
   RequirementSurveyWorkspace,
   MediaStudioWorkspace,
   AccessControlWorkspace,
@@ -314,6 +316,21 @@ export function AppShell({
     setSelection(nextSelection);
     setActiveSurface("workspace");
   };
+  const openRequirementSource = (projectId: string, conversation: string, reference?: string) => {
+    const cached = useProjectConversationStore.getState();
+    const phase = cached.ownerUserId === session.user.id ? cached.phase(projectId) : null;
+    const project = workspaceSnapshot.projects.find(item => item.id === projectId
+      && (item.conversationId ?? (phase?.kind === "available" ? phase.conversationId : null)) === conversation);
+    const contact = workspaceSnapshot.contacts.find(item => item.conversationId === conversation);
+    if (!project && !contact) return false;
+    useRequirementNavigation.setState({ destination: { conversation, reference } });
+    selectWorkspace(project ? { kind: "project", id: project.id } : { kind: "contact", id: contact!.id });
+    return true;
+  };
+  const openRequirementTeam = (roomId: string, todoId: string) => {
+    setAgentTeamNavigationTarget({ roomId, todoId, requestId: ++agentTeamNavigationSequence.current });
+    selectWorkspace({ kind: "agentManagement" });
+  };
   const handleLogout = async () => {
     await globalUtilities.deactivate(session.user.id).catch(() => undefined);
     resetGlobalUtilities();
@@ -322,6 +339,11 @@ export function AppShell({
 
   return (
     <>
+      <Suspense fallback={null}>
+        <RequirementInbox conversation={selectedContact?.conversationId} owner={session.user.id} ready={snapshot.ready} workspace={workspaceSnapshot}
+          legacy={() => selectWorkspace({ kind: "requirementSurveys" })}
+          openConversation={openRequirementSource} openTeam={openRequirementTeam} />
+      </Suspense>
       <aside aria-hidden={settingsOpen} className="sidebar" aria-label={text("mainNavigation")}>
         <div className="brand">
           <span className="brand-mark">C</span>
@@ -423,16 +445,8 @@ export function AppShell({
             hostReady={snapshot.ready}
             ownerUserId={session.user.id}
             projects={workspaceSnapshot.projects}
-            onOpenConversation={(projectId) => selectWorkspace({ kind: "project", id: projectId })}
-            onOpenTeam={(roomId, todoId) => {
-              agentTeamNavigationSequence.current += 1;
-              setAgentTeamNavigationTarget({
-                roomId,
-                todoId,
-                requestId: agentTeamNavigationSequence.current,
-              });
-              selectWorkspace({ kind: "agentManagement" });
-            }}
+            onOpenConversation={openRequirementSource}
+            onOpenTeam={openRequirementTeam}
           />
         ) : selection.kind === "mediaStudio" ? (
           <MediaStudioWorkspace ownerUserId={session.user.id} />

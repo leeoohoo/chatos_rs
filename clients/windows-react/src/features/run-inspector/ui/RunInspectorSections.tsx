@@ -1,3 +1,4 @@
+import { RequirementButton } from "../../requirement-surveys/ui/RequirementButton";
 import type { OpenInspectorPhase } from "../application/runInspectorStore";
 import { SafeMarkdownPreview } from "../../notepad/ui/SafeMarkdownPreview";
 import {
@@ -26,6 +27,11 @@ export function TaskDetailSection({ phase, onStartWithoutTerminal }: {
   const blocker = task.writeLockBlocker;
   return (
     <div className="inspector-section">
+      <RequirementButton scope={{ source_task_id: task.taskId }} />
+      {task.frozenPlan && <InfoCard title={"引用方案 · 第 " + task.frozenPlan.revision + " 版"}>
+        <details><summary>{task.frozenPlan.title}</summary><SafeMarkdownPreview markdown={task.frozenPlan.markdown} /></details>
+        <RequirementButton scope={{ survey_id: task.frozenPlan.source_survey_id }} />
+      </InfoCard>}
       <InfoCard title="任务目标">
         <TextValue value={task.objective ?? task.description} fallback="这个任务没有额外目标说明。" />
       </InfoCard>

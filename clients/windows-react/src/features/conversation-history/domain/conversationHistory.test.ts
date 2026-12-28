@@ -32,7 +32,7 @@ describe("shared Main Chat presentation", () => {
       "legacy::task-A", "legacy::task-B", "review:2", "second",
     ]);
     expect(snapshot.messages.slice(5, 9).map((message) => message.content)).toEqual([
-      "正文", "成功", "检查", "方案第 2 版待你确认：实施方案。请打开需求调研审阅并确认。",
+      "正文", "成功", "检查", "方案第 2 版待你确认：实施方案。请审阅并确认本版方案。",
     ]);
     expect(snapshot.messages[6]?.sourceMessageId).toBe("legacy");
     expect(snapshot.attachments[0]?.message_id).toBe("guidance");

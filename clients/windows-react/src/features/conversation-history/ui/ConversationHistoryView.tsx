@@ -1,3 +1,5 @@
+import { RequirementButton } from "../../requirement-surveys/ui/RequirementButton";
+import { useRequirementNavigation } from "../../requirement-surveys/application/requirementNavigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useAskUserStore } from "../../ask-user/application/askUserStore";
 import {
@@ -102,6 +104,16 @@ export function ConversationHistoryView({
     resetComposer(ownerUserId, conversationId, attachmentPort);
   }, [attachmentPort, conversationId, ownerUserId, resetComposer]);
 
+  const hasRequirements = useRequirementNavigation(s => s.owner === ownerUserId && s.visibleConversation === conversationId);
+  const destination = useRequirementNavigation(s => s.owner === ownerUserId ? s.destination : null);
+  useEffect(() => {
+    if (destination?.conversation !== conversationId) return;
+    const composer = useConversationComposerStore.getState();
+    if (composer.ownerUserId !== ownerUserId || composer.conversationId !== conversationId) return;
+    if (destination.reference) composer.setDraft(composer.draft + (composer.draft ? "\n" : "") + destination.reference);
+    useRequirementNavigation.setState({ destination: null });
+  }, [destination, ownerUserId, conversationId]);
+
   useEffect(() => () => resetInspector(), [ownerUserId, conversationId, resetInspector]);
 
   useEffect(() => {
@@ -181,6 +193,7 @@ export function ConversationHistoryView({
       {title?.trim() ? (
         <header className="conversation-title-bar">
           <h1>{title}</h1>
+          {hasRequirements && <RequirementButton scope={{ source_conversation_id: conversationId }} />}
         </header>
       ) : null}
       {(preview || pending > 0) && (
@@ -231,6 +244,7 @@ export function ConversationHistoryView({
                     conversationId={conversationId}
                     ownerUserId={ownerUserId}
                   />
+                  {message.requirementId && <RequirementButton scope={{ survey_id: message.requirementId }} />}
                   {message.role === "assistant" && message.taskReference ? (
                     <TaskReplyInspector
                       lookup={{ ownerUserId, conversationId: message.taskReference.conversation_id,

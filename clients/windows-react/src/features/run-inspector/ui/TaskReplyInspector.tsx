@@ -1,3 +1,4 @@
+import { RequirementButton } from "../../requirement-surveys/ui/RequirementButton";
 import { useEffect, useId, useRef, useState } from "react";
 import { inspectorKey } from "../application/graphRefresh";
 import { useRunInspectorStore } from "../application/runInspectorStore";
@@ -100,6 +101,7 @@ export function TaskReplyInspector({ lookup, taskId, replyId, revision, port, re
           aria-busy={phase.isLoadingTask} className="task-reply-inspector__panel" id={panelId}
           onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); collapse(); } }}>
           <header>
+            <RequirementButton scope={{ source_task_id: taskId }} />
             <div><strong>{phase.taskDetail?.task.title ?? "任务"}</strong>
               <small>{phase.taskDetail ? statusLabel(phase.taskDetail.task.presentationStatus) : "正在读取…"}</small></div>
             <div className="task-reply-inspector__panel-actions">

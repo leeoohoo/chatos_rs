@@ -47,7 +47,20 @@ pub fn task(
             .as_ref()
             .and_then(|run| run.error_message.as_deref()),
     );
+    let frozen_plan = record
+        .input
+        .pointer("/requirement_plan/snapshot")
+        .and_then(|plan| {
+            serde_json::from_value::<chatos_local_agent_protocol::LocalRequirementPlan>(
+                plan.clone(),
+            )
+            .ok()
+        })
+        .filter(|plan| {
+            plan.owner_user_id == record.owner_user_id && plan.confirmed_at_unix_ms.is_some()
+        });
     let task = TaskInspectorTask {
+        frozen_plan,
         task_id: record.task_id.clone(),
         title: record.title.clone(),
         status: display_status(record),

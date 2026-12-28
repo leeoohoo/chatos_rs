@@ -19,6 +19,10 @@ export class TauriPetPresentationAdapter implements PetPresentationPort {
     await invoke("open_pet_translation");
   }
 
+  async openRequirement(action: string) {
+    await invoke("open_pet_requirement", { action });
+  }
+
   async openQuickChat() {
     await invoke("open_pet_quick_chat");
   }

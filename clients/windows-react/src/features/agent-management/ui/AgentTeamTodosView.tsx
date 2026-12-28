@@ -1,3 +1,4 @@
+import { RequirementButton } from "../../requirement-surveys/ui/RequirementButton";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAgentTeamTodoStore } from "../application/agentTeamTodoStore";
 import type {
@@ -291,6 +292,7 @@ function AgentTeamTodoCard({
       </div>
       {expanded && (
         <div className="agent-team-todo-card__details">
+          <RequirementButton scope={{ source_task_id: todo.id }} />
           {todo.executionContract.scope && <TeamTodoDetailBlock icon="⌖" title="范围"><p>{todo.executionContract.scope}</p></TeamTodoDetailBlock>}
           <TeamTodoStringList icon="◇" title="交付物" values={todo.executionContract.expectedOutputs} />
           <TeamTodoStringList icon="●" title="约束" values={todo.executionContract.constraints} />
@@ -442,7 +444,7 @@ function teamTodoCapability(capability: AgentTeamTodo["executionPlan"]["builtinC
     requirement_survey_write: {
       key: capability,
       name: "需求调研",
-      detail: "在正式需求调研中心创建问卷，并在提交后保存版本化方案。",
+      detail: "创建问卷，仅收集回答或在提交后继续规划。",
       tools: ["requirement_survey_create", "requirement_plan_save"],
     },
   }[capability];

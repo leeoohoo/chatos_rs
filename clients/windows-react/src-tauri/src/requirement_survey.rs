@@ -1,3 +1,5 @@
+#[path = "requirement_inbox.rs"]
+pub(crate) mod inbox;
 #[path = "requirement_survey_projection.rs"]
 mod projection;
 
@@ -96,6 +98,7 @@ pub(crate) struct RequirementSurveyTeamRoute {
 pub(crate) struct RequirementSurveyFollowUpSnapshot {
     survey_id: String,
     survey_version: u64,
+    item: Option<chatos_local_agent_protocol::RequirementItem>,
     follow_up: RequirementSurveyFollowUp,
     plan: Option<RequirementSurveyPlan>,
     plan_follow_up: Option<RequirementSurveyFollowUp>,
@@ -109,6 +112,8 @@ pub(crate) struct RequirementSurveyPlanInput {
     project_id: String,
     survey_id: String,
     expected_revision: u64,
+    expected_markdown_sha256: Option<String>,
+    expected_binding_version: Option<u64>,
 }
 
 #[tauri::command]
@@ -241,8 +246,18 @@ pub(crate) async fn load_requirement_survey_follow_up(
         (RequirementSurveyFollowUp::awaiting_answers(), None)
     };
     let plan = get_plan(&manager, &owner_user_id, &survey_id, None).await?;
+    let item = inbox::summary(&manager, &survey).await.ok();
     let (plan, plan_follow_up) = if let Some(plan) = plan {
-        validate_plan(&survey, &plan)?;
+        if let Some(ref item) = item {
+            inbox::verify(&survey, &plan, item)?;
+            if item.revision != Some(plan.revision)
+                || item.plan_survey_id.as_ref() != Some(&plan.source_survey_id)
+            {
+                return Err("方案已更新，请刷新。".into());
+            }
+        } else {
+            validate_plan(&survey, &plan)?;
+        }
         let run = get_run(&manager, &owner_user_id, &plan.source_run_id).await?;
         validate_plan_run(&plan, &run)?;
         let follow_up = project_follow_up(&run);
@@ -256,6 +271,7 @@ pub(crate) async fn load_requirement_survey_follow_up(
     Ok(RequirementSurveyFollowUpSnapshot {
         survey_id,
         survey_version: survey.version,
+        item,
         follow_up,
         plan,
         plan_follow_up,
@@ -289,15 +305,24 @@ pub(crate) async fn confirm_requirement_survey_plan(
     let current = get_plan(&manager, &input.owner_user_id, &input.survey_id, None)
         .await?
         .ok_or_else(|| "需求方案尚未生成。".to_owned())?;
-    validate_plan(&survey, &current)?;
+    let item = inbox::summary(&manager, &survey).await?;
+    inbox::verify(&survey, &current, &item)?;
+    if item.phase != "review"
+        || item.confirmation_effect.as_deref() == Some("busy")
+        || item.revision != Some(input.expected_revision)
+        || item.binding_version.is_none()
+        || item.binding_version != input.expected_binding_version
+        || item.markdown_sha256.is_none()
+        || item.markdown_sha256 != input.expected_markdown_sha256
+        || item.plan_survey_id.as_ref() != Some(&current.source_survey_id)
+    {
+        return Err("方案状态已变化，请重新审阅。".into());
+    }
     if current.revision != input.expected_revision || current.confirmed_at_unix_ms.is_some() {
         return Err("需求方案已经变化，请刷新后重试。".into());
     }
     let source_run = get_run(&manager, &input.owner_user_id, &current.source_run_id).await?;
     validate_plan_run(&current, &source_run)?;
-    if source_run.status != LocalAgentRunStatus::Succeeded {
-        return Err("需求方案尚未生成完成。".into());
-    }
     authentication
         .require_session_generation(&input.owner_user_id, generation)
         .await?;
@@ -307,8 +332,8 @@ pub(crate) async fn confirm_requirement_survey_plan(
                 owner_user_id: input.owner_user_id.clone(),
                 survey_id: input.survey_id.clone(),
                 expected_revision: input.expected_revision,
-                expected_markdown_sha256: None,
-                expected_binding_version: None,
+                expected_markdown_sha256: input.expected_markdown_sha256,
+                expected_binding_version: input.expected_binding_version,
             },
         ))
         .await?;
@@ -318,7 +343,7 @@ pub(crate) async fn confirm_requirement_survey_plan(
     else {
         return Err("Local Agent Host 返回了错误的需求方案确认结果。".into());
     };
-    validate_plan(&survey, &confirmed)?;
+    inbox::verify(&survey, &confirmed, &item)?;
     if confirmed.plan_id != current.plan_id
         || confirmed.revision != current.revision
         || confirmed.markdown != current.markdown
@@ -399,35 +424,7 @@ pub(crate) async fn adopt_requirement_survey_plan(
     authentication
         .require_session_generation(&input.owner_user_id, generation)
         .await?;
-    let result = manager
-        .execute(HostCommand::ConfirmRequirementPlan(
-            ConfirmRequirementPlanCommand {
-                owner_user_id: input.owner_user_id.clone(),
-                survey_id: input.survey_id.clone(),
-                expected_revision: saved.revision,
-                expected_markdown_sha256: None,
-                expected_binding_version: None,
-            },
-        ))
-        .await?;
-    let HostResult::RequirementPlan {
-        plan: Some(confirmed),
-    } = result
-    else {
-        return Err("Local Agent Host 返回了错误的需求方案确认结果。".into());
-    };
-    validate_plan(&survey, &confirmed)?;
-    if confirmed.plan_id != saved.plan_id
-        || confirmed.revision != saved.revision
-        || confirmed.markdown != saved.markdown
-        || confirmed.confirmed_at_unix_ms.is_none()
-    {
-        return Err("Local Agent Host 返回了不匹配的需求方案确认结果。".into());
-    }
-    authentication
-        .require_session_generation(&input.owner_user_id, generation)
-        .await?;
-    Ok(project_plan(confirmed))
+    Ok(project_plan(saved))
 }
 
 async fn get_survey(
@@ -634,6 +631,33 @@ mod tests {
             terminal_outcome: None,
             created_at_unix_ms: 10,
             updated_at_unix_ms: 20,
+        }
+    }
+
+    #[test]
+    fn shared_requirement_fixtures_validate_multiround_evidence_and_direct_review() {
+        let records: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../contracts/local-agent/v54/fixtures/requirement-records.json"
+        ))
+        .unwrap();
+        for row in records {
+            let survey: LocalRequirementSurvey =
+                serde_json::from_value(row["survey"].clone()).unwrap();
+            let mut item: chatos_local_agent_protocol::RequirementItem =
+                serde_json::from_value(row["item"].clone()).unwrap();
+            assert_eq!(item.survey_id, survey.survey_id);
+            if let Some(plan) =
+                serde_json::from_value::<Option<LocalRequirementPlan>>(row["plan"].clone()).unwrap()
+            {
+                assert!(inbox::verify(&survey, &plan, &item).is_ok());
+                item.evidence_ids.retain(|id| id != &survey.survey_id);
+                assert!(inbox::verify(&survey, &plan, &item).is_err());
+            }
+            let projected = serde_json::to_value(project_survey(survey)).unwrap();
+            assert_eq!(projected["surveyId"], item.survey_id);
+            if item.survey_id.starts_with("plan-review:") {
+                assert_eq!(projected["questions"], serde_json::json!([]));
+            }
         }
     }
 

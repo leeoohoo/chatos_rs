@@ -1,3 +1,4 @@
+import { useRequirementNavigation } from "../../requirement-surveys/application/requirementNavigation";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemoteConnectionStore } from "../../remote-connection/application/remoteConnectionStore";
@@ -41,8 +42,10 @@ describe("WorkspaceSidebar remote connections", () => {
     expect(onSelectionChange).toHaveBeenCalledWith({ kind: "remote", id: "remote-1" });
     fireEvent.click(screen.getByRole("button", { name: "本机终端" }));
     expect(onSelectionChange).toHaveBeenCalledWith({ kind: "terminal" });
-    fireEvent.click(screen.getByRole("button", { name: "需求调研" }));
-    expect(onSelectionChange).toHaveBeenCalledWith({ kind: "requirementSurveys" });
+    expect(screen.queryByRole("button", { name: "需求调研" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "待我处理" }));
+    expect(useRequirementNavigation.getState().target).toEqual({ pending_only: true });
+    expect(onSelectionChange).not.toHaveBeenCalledWith({ kind: "requirementSurveys" });
     fireEvent.click(screen.getByRole("button", { name: "AI 创作" }));
     expect(onSelectionChange).toHaveBeenCalledWith({ kind: "mediaStudio" });
     fireEvent.click(screen.getByRole("button", { name: "应用" }));

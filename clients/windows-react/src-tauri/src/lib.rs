@@ -158,7 +158,7 @@ use notepad::{
     delete_notepad_note, export_notepad_markdown, get_notepad_note, import_notepad_image,
     load_notepad, rename_notepad_folder, update_notepad_note,
 };
-use pet::surface_commands::{open_pet_notepad, open_pet_quick_chat};
+use pet::surface_commands::{open_pet_notepad, open_pet_quick_chat, open_pet_requirement};
 use pet::{
     load_pet_preferences, pet_asset_protocol, refresh_pet_presentation, reset_pet_position,
     update_pet_preferences, PetAssetStore, PetPreferencesStore,
@@ -215,6 +215,10 @@ use remote_connection::{
     send_remote_terminal_input, start_remote_terminal, test_remote_connection_draft,
     test_saved_remote_connection, update_remote_connection, upload_remote_file,
     RemoteConnectionManager,
+};
+use requirement_survey::inbox::{
+    list_requirement_items, poll_requirement_changes, read_requirement_revision,
+    read_requirement_survey, revise_requirement_plan,
 };
 use requirement_survey::{
     adopt_requirement_survey_plan, confirm_requirement_survey_plan,
@@ -578,6 +582,11 @@ fn build_app() -> Result<tauri::App, String> {
             load_ask_user_prompts,
             submit_ask_user_prompt,
             cancel_ask_user_prompt,
+            poll_requirement_changes,
+            list_requirement_items,
+            read_requirement_survey,
+            read_requirement_revision,
+            revise_requirement_plan,
             list_project_requirement_surveys,
             resolve_project_requirement_survey,
             load_requirement_survey_follow_up,
@@ -616,6 +625,7 @@ fn build_app() -> Result<tauri::App, String> {
             reset_pet_position,
             refresh_pet_presentation,
             open_pet_notepad,
+            open_pet_requirement,
             open_pet_quick_chat,
             open_pet_translation,
             list_pet_translation_history,

@@ -1,3 +1,4 @@
+import { RequirementButton } from "../../requirement-surveys/ui/RequirementButton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskUserPort } from "../../ask-user/ports/AskUserPort";
 import type { ConversationAttachmentPort } from "../../conversation-attachments/ports/ConversationAttachmentPort";
@@ -110,6 +111,7 @@ export function AgentManagementView({
   const [showsAgentInvite, setShowsAgentInvite] = useState(false);
   const [documentsRefreshSequence, setDocumentsRefreshSequence] = useState(0);
   const [editingTeamMemberId, setEditingTeamMemberId] = useState<string | null>(null);
+  const [sourceTodo, setSourceTodo] = useState<import("../domain/agentManagement").AgentTeamTodo | null>(null);
   const [navigationError, setNavigationError] = useState<string | null>(null);
   const startedNavigationRequest = useRef<number | null>(null);
   const [editor, setEditor] = useState<{
@@ -159,6 +161,7 @@ export function AgentManagementView({
     if (!navigationTarget || startedNavigationRequest.current === navigationTarget.requestId) return;
     setSurface("teams");
     setDirectConversation(null);
+    setSourceTodo(null);
     setNavigationError(null);
     if (!port.listTeams || !port.loadTeam) {
       startedNavigationRequest.current = navigationTarget.requestId;
@@ -175,10 +178,16 @@ export function AgentManagementView({
     }
     startedNavigationRequest.current = navigationTarget.requestId;
     setEditingTeamMemberId(null);
-    void selectTeam(port, navigationTarget.roomId).then(() => {
+    void selectTeam(port, navigationTarget.roomId).then(async () => {
       const state = useAgentTeamStore.getState();
       if (state.detail?.team.id !== navigationTarget.roomId) {
         setNavigationError("来源群聊暂时无法打开，请刷新后重试。");
+      } else {
+        const todos = await port.listTeamTodos?.(ownerUserId, navigationTarget.roomId, true).catch(() => undefined);
+        if (startedNavigationRequest.current !== navigationTarget.requestId) return;
+        const todo = todos?.find(t => t.teamId === navigationTarget.roomId && t.id === navigationTarget.todoId);
+        if (todo) setSourceTodo(todo);
+        else setNavigationError("该历史任务暂不可用。");
       }
       onNavigationHandled(navigationTarget.requestId);
     });
@@ -355,6 +364,13 @@ export function AgentManagementView({
           </div>
         </aside>
         <section className="agent-management__panel">
+        {surface === "teams" && sourceTodo && sourceTodo.teamId === selectedTeamId && (
+          <div className="agent-management__toolbar">
+            <div><strong>{sourceTodo.title}</strong><p>{sourceTodo.result || sourceTodo.executionContract.objective}</p></div>
+            <RequirementButton scope={{ source_task_id: sourceTodo.id }} />
+            <button type="button" onClick={() => setSourceTodo(null)}>关闭</button>
+          </div>
+        )}
         {navigationError && (
           <div className="agent-management__error" role="alert">
             <span>{navigationError}</span>

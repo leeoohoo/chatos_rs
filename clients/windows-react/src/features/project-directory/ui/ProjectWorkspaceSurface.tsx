@@ -1,3 +1,5 @@
+import { RequirementButton } from "../../requirement-surveys/ui/RequirementButton";
+import { useRequirementNavigation } from "../../requirement-surveys/application/requirementNavigation";
 import {
   useEffect,
   useState,
@@ -42,6 +44,8 @@ export function ProjectWorkspaceSurface({
   const [tab, setTab] = useState<ProjectWorkspaceTab>("messages");
   const [directoryTab, setDirectoryTab] = useState<ProjectDirectoryTab>("files");
   const [openFileRequest, setOpenFileRequest] = useState<{ id: number; path: string } | null>(null);
+  const destination = useRequirementNavigation(s => s.destination);
+  useEffect(() => { if (destination) setTab("messages"); }, [destination]);
   const gitChangeCount = useProjectGitStore((state) => state.snapshot.changes.length);
 
   useEffect(() => {
@@ -82,6 +86,7 @@ export function ProjectWorkspaceSurface({
             tabs={PROJECT_WORKSPACE_TABS}
           />
         </div>
+        <RequirementButton scope={{ project_resource_id: projectId }} />
       </header>
       <div className="project-workspace-content">
         {tab === "directory" ? (

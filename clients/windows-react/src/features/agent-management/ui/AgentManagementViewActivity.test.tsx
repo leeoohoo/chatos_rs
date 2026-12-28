@@ -80,7 +80,7 @@ describe("AgentManagementView", () => {
     expect(screen.getByText("Windows React")).toBeVisible();
   });
 
-  it("opens only the group chat from a legacy task link", async () => {
+  it("opens the historical task within its group chat without restoring the old dashboard", async () => {
     const team = {
       id: "11111111-1111-4111-8111-111111111111", projectId: "project-1",
       name: "Alpha Agent 团队", goal: "交付 Alpha", defaultAgentId: "agent-1",
@@ -132,7 +132,11 @@ describe("AgentManagementView", () => {
     expect(onNavigationHandled).toHaveBeenCalledTimes(1);
     expect(onNavigationHandled).toHaveBeenCalledWith(7);
     expect(port.loadTeam).toHaveBeenCalledWith("owner-1", team.id);
-    expect(port.listTeamTodos).not.toHaveBeenCalled();
+    expect(port.listTeamTodos).toHaveBeenCalledWith("owner-1", team.id, true);
+    expect(await screen.findByText(todo.title)).toBeVisible();
+    expect(screen.getByText(todo.result)).toBeVisible();
+    expect(screen.getByRole("button", { name: "需求与方案" })).toBeVisible();
+    expect(port.dispatchNextTeamDelivery).not.toHaveBeenCalled();
   });
 
   it("loads and edits revisioned team shared assets", async () => {

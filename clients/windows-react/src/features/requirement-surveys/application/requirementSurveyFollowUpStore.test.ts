@@ -23,11 +23,12 @@ describe("requirement survey follow-up store", () => {
   });
 
   it("adopts only the exact completed source reply", async () => {
-    const port = stubPort({ loadFollowUp: vi.fn(async () => snapshot({
-      followUp: { status: "completed", markdown: "# 历史方案" },
-    })) });
+    const port = stubPort({ loadFollowUp: vi.fn()
+      .mockResolvedValueOnce(snapshot({ followUp: { status: "completed", markdown: "# 历史方案" } }))
+      .mockResolvedValueOnce(snapshot({ plan: plan({ markdown: "# 历史方案" }), planFollowUp: { status: "completed", markdown: "# 历史方案" } })) });
     await useRequirementSurveyFollowUpStore.getState().activate(port, "owner-1", survey());
     expect(await useRequirementSurveyFollowUpStore.getState().adopt(port)).toBe(true);
+    expect(port.confirmPlan).not.toHaveBeenCalled();
     expect(port.adoptPlan).toHaveBeenCalledWith("owner-1", "project-1", "survey-1");
     expect(useRequirementSurveyFollowUpStore.getState().snapshot?.plan?.markdown).toBe("# 历史方案");
   });
@@ -66,7 +67,7 @@ function stubPort(overrides: Partial<RequirementSurveyPort> = {}): RequirementSu
     resolveProjectRequirementSurvey: vi.fn(),
     loadFollowUp: vi.fn(async () => snapshot()),
     confirmPlan: vi.fn(async () => plan({ confirmedAtUnixMs: 50 })),
-    adoptPlan: vi.fn(async () => plan({ markdown: "# 历史方案", confirmedAtUnixMs: 50 })),
+    adoptPlan: vi.fn(async () => plan({ markdown: "# 历史方案", confirmedAtUnixMs: null })),
   };
   return { ...defaults, ...overrides } as RequirementSurveyPort;
 }

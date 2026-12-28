@@ -1,3 +1,4 @@
+import { openRequirements, useRequirementNavigation } from "../../requirement-surveys/application/requirementNavigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useWorkspaceIndexStore } from "../application/workspaceIndexStore";
 import type { WorkspaceSelection } from "../domain/workspaceIndex";
@@ -28,6 +29,7 @@ export function WorkspaceSidebar({
   onCreateProject,
   onCreateRemoteConnection,
 }: WorkspaceSidebarProps) {
+  const count = useRequirementNavigation(s => s.owner === ownerUserId ? s.count : 0);
   const language = useGeneralSettingsStore((state) => state.settings.interfaceLanguage);
   const text = (key: Parameters<typeof interfaceText>[1]) => interfaceText(language, key);
   const snapshot = useWorkspaceIndexStore((state) => state.snapshot);
@@ -66,6 +68,11 @@ export function WorkspaceSidebar({
 
   return (
     <nav className="workspace-navigation" aria-label={text("resourceNavigation")}>
+      <button className="requirement-open requirement-open--pending" disabled={!hostReady}
+        type="button" onClick={() => openRequirements({ pending_only: true })}>
+        <span>{language === "en-US" ? "Needs me" : "待我处理"}</span>
+        {count > 0 && <strong>{count}</strong>}
+      </button>
       <div className="workspace-navigation__toolbar">
         <span>{text("resourceNavigation")}</span>
         <div className="workspace-navigation__actions">
@@ -114,16 +121,6 @@ export function WorkspaceSidebar({
       >
         <span aria-hidden="true" className="nav-symbol">◎</span>
         <span className="nav-item__copy"><strong>{text("agentManagement")}</strong><small>{language === "en-US" ? "Direct messages and project teams" : "私聊与项目团队"}</small></span>
-      </button>
-      <button
-        aria-label={text("requirementSurveys")}
-        className={`nav-item nav-item--surveys ${selection.kind === "requirementSurveys" ? "nav-item--active" : ""}`}
-        disabled={!hostReady}
-        onClick={() => onSelectionChange({ kind: "requirementSurveys" })}
-        type="button"
-      >
-        <span aria-hidden="true" className="nav-symbol">☷</span>
-        <span className="nav-item__copy"><strong>{text("requirementSurveys")}</strong><small>{language === "en-US" ? "Requirements, solutions, and execution plans" : "需求确认、方案与执行计划"}</small></span>
       </button>
       <button
         aria-label={text("mediaStudio")}

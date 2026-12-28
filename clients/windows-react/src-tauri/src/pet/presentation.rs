@@ -206,6 +206,8 @@ pub(super) fn project_activity(
         _ => None,
     });
     PetActivityProjection {
+        run_id: run.run_id,
+        requirement_action: None,
         source: if run.profile_key == "main_chat" {
             "chat"
         } else {

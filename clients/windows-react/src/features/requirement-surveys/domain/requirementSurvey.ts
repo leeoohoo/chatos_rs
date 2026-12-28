@@ -1,3 +1,4 @@
+import { requirementItem } from "./requirementInbox";
 import { z } from "zod";
 
 const routeIdentifierSchema = z.string().min(1).max(1_024).refine(
@@ -25,7 +26,7 @@ export const requirementSurveySchema = z.object({
     responseKind: z.enum(["text", "single_choice", "multiple_choice", "boolean"]),
     required: z.boolean(),
     options: z.array(z.string().trim().min(1).max(4_000)).max(50),
-  }).strict()).min(1).max(50),
+  }).strict()).max(50),
   answers: z.record(z.string(), requirementSurveyAnswerSchema).nullable(),
   status: z.enum(["open", "resolved", "expired"]),
   version: z.number().int().positive(),
@@ -33,6 +34,10 @@ export const requirementSurveySchema = z.object({
   updatedAtUnixMs: z.number().int().nonnegative(),
   resolvedAtUnixMs: z.number().int().nonnegative().nullable(),
 }).strict().superRefine((survey, context) => {
+  if (!survey.questions.length && !(survey.status === "resolved" && survey.surveyId === "plan-review:" + survey.sourceRunId
+    && survey.answers && !Object.keys(survey.answers).length)) {
+    context.addIssue({ code: "custom", message: "只有直接评审可省略问卷。", path: ["questions"] });
+  }
   if (survey.updatedAtUnixMs < survey.createdAtUnixMs) {
     context.addIssue({ code: "custom", message: "需求调研更新时间不能早于创建时间。", path: ["updatedAtUnixMs"] });
   }
@@ -123,6 +128,7 @@ export const requirementSurveyPlanSchema = z.object({
 
 export const requirementSurveyFollowUpSnapshotSchema = z.object({
   surveyId: z.string().trim().min(1).max(512),
+  item: requirementItem.nullish(),
   surveyVersion: z.number().int().positive(),
   followUp: requirementSurveyFollowUpSchema,
   plan: requirementSurveyPlanSchema.nullable(),
@@ -135,7 +141,14 @@ export const requirementSurveyFollowUpSnapshotSchema = z.object({
   if ((snapshot.plan == null) !== (snapshot.planFollowUp == null)) {
     context.addIssue({ code: "custom", message: "需求方案与来源状态不一致。", path: ["planFollowUp"] });
   }
-  if (snapshot.plan && snapshot.plan.sourceSurveyId !== snapshot.surveyId) {
+  const { item, plan } = snapshot;
+  if (item && item.survey_id !== snapshot.surveyId) {
+    context.addIssue({ code: "custom", message: "需求摘要与问卷不一致。" });
+  }
+  if (plan && (item ? item.plan_id !== plan.planId || item.project_resource_id !== plan.projectId
+      || item.plan_survey_id !== plan.sourceSurveyId || item.revision !== plan.revision
+      || !item.evidence_ids.includes(snapshot.surveyId) || !item.evidence_ids.includes(plan.sourceSurveyId)
+    : plan.sourceSurveyId !== snapshot.surveyId)) {
     context.addIssue({ code: "custom", message: "需求方案调研身份不一致。", path: ["plan", "sourceSurveyId"] });
   }
 });

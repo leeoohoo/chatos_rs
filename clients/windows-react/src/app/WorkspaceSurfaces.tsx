@@ -25,6 +25,16 @@ export const AgentManagementWorkspace = lazy(async () => {
   };
 });
 
+export const RequirementInbox = lazy(async () => {
+  const [adapter, ui] = await Promise.all([
+    import("../features/requirement-surveys/adapters/TauriRequirementSurveyAdapter"),
+    import("../features/requirement-surveys/ui/RequirementInbox"),
+  ]);
+  const port = new adapter.TauriRequirementSurveyAdapter();
+  type Props = Omit<ComponentProps<typeof ui.RequirementInbox>, "port">;
+  return { default: (props: Props) => <ui.RequirementInbox {...props} port={port} /> };
+});
+
 export const RequirementSurveyWorkspace = lazy(async () => {
   const [adapterModule, viewModule] = await Promise.all([
     import("../features/requirement-surveys/adapters/TauriRequirementSurveyAdapter"),

@@ -1,3 +1,5 @@
+import { requirementDraft } from "../application/requirementNavigation";
+import { reviewable } from "../domain/requirementInbox";
 import { useEffect, useMemo, useState } from "react";
 import { useRequirementSurveyCenterStore } from "../application/requirementSurveyCenterStore";
 import { useRequirementSurveyFollowUpStore } from "../application/requirementSurveyFollowUpStore";
@@ -329,7 +331,8 @@ function SurveyPagination({
   );
 }
 
-function RequirementSurveyDetail({
+export function RequirementSurveyDetail({
+  embedded, submitLabel, english,
   survey,
   isSubmitting,
   ownerUserId,
@@ -339,6 +342,9 @@ function RequirementSurveyDetail({
   onOpenTeam,
   onSubmit,
 }: {
+  embedded?: boolean;
+  submitLabel?: string;
+  english?: boolean;
   survey: RequirementSurvey;
   isSubmitting: boolean;
   ownerUserId: string;
@@ -348,7 +354,10 @@ function RequirementSurveyDetail({
   onOpenTeam?(roomId: string, todoId: string): void;
   onSubmit(answers: RequirementSurveyAnswers): Promise<boolean>;
 }) {
-  const [answers, setAnswers] = useState<RequirementSurveyAnswers>(survey.answers ?? {});
+  const [answers, setAnswers] = useState<RequirementSurveyAnswers>(() => survey.answers ?? requirementDraft(ownerUserId, survey) ?? {});
+  useEffect(() => { requirementDraft(ownerUserId, survey, answers); }, [answers, ownerUserId, survey]);
+  const requiredQuestions = survey.questions.filter(q => q.required);
+  const progress = requiredQuestions.filter(q => isRequirementSurveySubmissionValid({ ...survey, questions: [q] }, answers)).length;
   const canSubmit = isRequirementSurveySubmissionValid(survey, answers);
   const setTextAnswer = (questionId: string, required: boolean, value: string) => {
     setAnswers((current) => {
@@ -371,9 +380,9 @@ function RequirementSurveyDetail({
   };
   return (
     <section aria-label="需求调研详情" className="requirement-survey-detail">
-      <div className="requirement-survey-detail__back"><button onClick={onBack} type="button">‹ 返回调研列表</button></div>
+      {!embedded && <div className="requirement-survey-detail__back"><button onClick={onBack} type="button">‹ 返回调研列表</button></div>}
       <div className="requirement-survey-detail__content">
-        <header><span>{survey.sourceTaskId ? "任务需求调研" : "主聊天需求调研"}</span><em className={`is-${survey.status}`}>{survey.status === "open" ? "等待你的输入" : survey.status === "resolved" ? "已提交" : "已失效"}</em><h2>{survey.title}</h2>{survey.description && <p>{survey.description}</p>}</header>
+        {embedded ? <>{survey.description && <p>{survey.description}</p>}{survey.status === "open" && <small>{english ? "Required" : "必填"} {progress}/{requiredQuestions.length}</small>}</> : <header><span>{survey.sourceTaskId ? "任务需求调研" : "主聊天需求调研"}</span><em className={`is-${survey.status}`}>{survey.status === "open" ? "等待你的输入" : survey.status === "resolved" ? "已提交" : "已失效"}</em><h2>{survey.title}</h2>{survey.description && <p>{survey.description}</p>}</header>}
         {survey.questions.map((question, index) => (
           <fieldset disabled={survey.status !== "open" || isSubmitting} key={question.questionId}>
             <legend>{index + 1}. {question.prompt}{question.required && <em> *</em>}</legend>
@@ -386,7 +395,7 @@ function RequirementSurveyDetail({
               />
             ) : question.responseKind === "boolean" ? (
               <div className="requirement-survey-detail__choices">
-                {[true, false].map((value) => <label className={answers[question.questionId] === value ? "is-selected" : ""} key={String(value)}><input checked={answers[question.questionId] === value} name={question.questionId} onChange={() => setAnswers((current) => ({ ...current, [question.questionId]: value }))} type="radio" />{value ? "是" : "否"}</label>)}
+                {[true, false].map((value) => <label className={answers[question.questionId] === value ? "is-selected" : ""} key={String(value)}><input checked={answers[question.questionId] === value} name={survey.surveyId + "/" + question.questionId} onChange={() => setAnswers((current) => ({ ...current, [question.questionId]: value }))} type="radio" />{english ? value ? "Yes" : "No" : value ? "是" : "否"}</label>)}
               </div>
             ) : (
               <div className="requirement-survey-detail__choices is-stacked">
@@ -395,15 +404,15 @@ function RequirementSurveyDetail({
                   const selected = multiple
                     ? Array.isArray(answers[question.questionId]) && (answers[question.questionId] as string[]).includes(option)
                     : answers[question.questionId] === option;
-                  return <label className={selected ? "is-selected" : ""} key={option}><input aria-label={option} checked={selected} name={question.questionId} onChange={() => multiple ? toggleChoiceAnswer(question.questionId, option, question.required) : setAnswers((current) => ({ ...current, [question.questionId]: option }))} type={multiple ? "checkbox" : "radio"} /><span>{option}</span><small>{optionLetter(optionIndex)}</small></label>;
+                  return <label className={selected ? "is-selected" : ""} key={option}><input aria-label={option} checked={selected} name={survey.surveyId + "/" + question.questionId} onChange={() => multiple ? toggleChoiceAnswer(question.questionId, option, question.required) : setAnswers((current) => ({ ...current, [question.questionId]: option }))} type={multiple ? "checkbox" : "radio"} /><span>{option}</span><small>{optionLetter(optionIndex)}</small></label>;
                 })}
               </div>
             )}
           </fieldset>
         ))}
         {survey.status === "open" ? (
-          <footer><span>{!canSubmit && "请完成所有必填题"}</span><button className="primary-button" disabled={!canSubmit || isSubmitting} onClick={() => void onSubmit(answers)} type="button">{isSubmitting ? "提交中…" : "提交并继续"}</button></footer>
-        ) : survey.status === "expired" ? (
+          <footer><span>{!canSubmit && (english ? "Complete required questions" : "请完成所有必填题")}</span><button className="primary-button" disabled={!canSubmit || isSubmitting} onClick={() => void onSubmit(answers)} type="button">{isSubmitting ? "…" : submitLabel ?? "提交并继续"}</button></footer>
+        ) : embedded ? null : survey.status === "expired" ? (
           <p>原对话或任务已结束，这份调研无法提交。你可以回到原对话继续说明需求。</p>
         ) : (
           <>
@@ -453,7 +462,7 @@ function RequirementSurveyFollowUpPanel({
     return () => window.clearInterval(timer);
   }, [port, refresh, snapshot]);
 
-  const planReady = snapshot?.planFollowUp?.status === "completed"
+  const planReady = snapshot?.item ? reviewable(snapshot.item) : snapshot?.planFollowUp?.status === "completed"
     || snapshot?.planFollowUp?.status === "completed_without_reply";
   return (
     <section aria-label="方案与后续回复" className="requirement-survey-follow-up">
@@ -468,14 +477,14 @@ function RequirementSurveyFollowUpPanel({
           <SafeMarkdownDocument markdown={snapshot.plan.markdown} />
           {snapshot.plan.confirmedAtUnixMs == null ? (
             <div className="requirement-survey-plan__action">
-              <p>确认只表示认可当前方案版本，不会自动开始任务；后续任务会固定引用这个版本。</p>
+              <p>确认将固定本版，原流程可按已有授权继续。</p>
               {!planReady && <FollowUpStatus followUp={snapshot.planFollowUp} />}
               <button className="primary-button" disabled={!planReady || action != null} onClick={() => void confirm(port)} type="button">{action === "confirm" ? "确认中…" : "确认当前方案"}</button>
             </div>
           ) : (
             <div className="requirement-survey-plan__confirmed">
-              <strong>方案已确认，本次不会自动执行任何任务</strong>
-              <p>确认只表示认可当前方案版本。需要评审、生成文档或开始实施时，请返回原对话说明下一步；新任务会固定使用这个已确认版本。</p>
+              <strong>方案已确认</strong>
+              <p>当前版本已固定。请在原对话中查看后续进度。</p>
               {(snapshot.sourceTeamRoute ? onOpenTeam : onOpenConversation) && (
                 <button
                   className="primary-button"
@@ -496,7 +505,7 @@ function RequirementSurveyFollowUpPanel({
         <div className="requirement-survey-follow-up__body">
           <FollowUpStatus followUp={snapshot?.followUp ?? null} />
           {snapshot?.followUp.status === "completed" && (
-            <><p>这份历史回复尚未保存为方案版本。保存并确认不会自动开始任务。</p><button className="primary-button" disabled={action != null} onClick={() => void adopt(port)} type="button">{action === "adopt" ? "保存并确认中…" : "保存并确认此方案"}</button></>
+            <><p>这份历史回复尚未保存为方案版本。保存后可审阅并单独确认。</p><button className="primary-button" disabled={action != null} onClick={() => void adopt(port)} type="button">{action === "adopt" ? "保存中…" : "保存为待审方案"}</button></>
           )}
         </div>
       )}
@@ -520,7 +529,7 @@ function FollowUpStatus({ followUp }: { followUp: import("../domain/requirementS
   return <div className={`requirement-survey-follow-up__status is-${followUp.status}`}>{followUp.status === "processing" && <span className="mini-spinner" />}{messages[followUp.status]}</div>;
 }
 
-function SafeMarkdownDocument({ markdown }: { markdown: string }) {
+export function SafeMarkdownDocument({ markdown }: { markdown: string }) {
   return (
     <article aria-label="方案正文" className="requirement-survey-markdown">
       {markdown.split(/\n{2,}/u).map((block, index) => {

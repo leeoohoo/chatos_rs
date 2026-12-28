@@ -21,7 +21,9 @@ export function PetActivitySurface({ port }: { port: PetPresentationPort }) {
     >
       <span aria-hidden="true">{taskGate ? "Ⅱ" : activityIcon(activity.kind)}</span>
       <div><strong>{copy.title}</strong><p>{copy.detail}</p></div>
-      {presentation.activeWorkCount > 1 && <em>{english ? `${presentation.activeWorkCount} active` : `${presentation.activeWorkCount} 项进行中`}</em>}
+      {activity.requirementAction ? <button type="button" onClick={() => void port.openRequirement?.(activity.requirementAction!)}>
+        {english ? "Review" : "查看并处理"}
+      </button> : presentation.activeWorkCount > 1 && <em>{english ? `${presentation.activeWorkCount} active` : `${presentation.activeWorkCount} 项进行中`}</em>}
     </main>
   );
 }

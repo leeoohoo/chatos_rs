@@ -1,3 +1,4 @@
+import { reviewable } from "../domain/requirementInbox";
 import { create } from "zustand";
 import type {
   RequirementSurvey,
@@ -90,9 +91,10 @@ export const useRequirementSurveyFollowUpStore = create<RequirementSurveyFollowU
   async confirm(port) {
     const current = get();
     const plan = current.snapshot?.plan;
+    const item = current.snapshot?.item;
     const planStatus = current.snapshot?.planFollowUp?.status;
     if (!plan || plan.confirmedAtUnixMs != null || current.action || current.requestId !== 0
-      || (planStatus !== "completed" && planStatus !== "completed_without_reply")) return false;
+      || (item ? !reviewable(item) : planStatus !== "completed" && planStatus !== "completed_without_reply")) return false;
     const identity = captureIdentity(current);
     const sequence = current.sequence;
     set({ action: "confirm", error: null });
@@ -102,11 +104,12 @@ export const useRequirementSurveyFollowUpStore = create<RequirementSurveyFollowU
         identity.projectId,
         identity.surveyId,
         plan.revision,
+        ...(item ? [item] as const : []),
       );
       const state = get();
       if (!acceptsAction(state, identity, sequence, "confirm")) return false;
       if (confirmed.planId !== plan.planId || confirmed.revision !== plan.revision
-        || confirmed.sourceSurveyId !== identity.surveyId || confirmed.projectId !== identity.projectId
+        || confirmed.sourceSurveyId !== plan.sourceSurveyId || confirmed.projectId !== identity.projectId
         || confirmed.markdown !== plan.markdown || confirmed.confirmedAtUnixMs == null) {
         throw new Error("需求方案确认结果不一致，请刷新后重试。");
       }
@@ -141,18 +144,20 @@ export const useRequirementSurveyFollowUpStore = create<RequirementSurveyFollowU
       const state = get();
       if (!acceptsAction(state, identity, sequence, "adopt")) return false;
       if (confirmed.sourceSurveyId !== identity.surveyId || confirmed.projectId !== identity.projectId
-        || confirmed.revision !== 1 || confirmed.confirmedAtUnixMs == null
+        || confirmed.revision !== 1 || confirmed.confirmedAtUnixMs != null
         || confirmed.markdown !== current.snapshot.followUp.markdown) {
         throw new Error("历史回复保存结果不一致，请刷新后重试。");
       }
       set((latest) => ({
         snapshot: latest.snapshot ? {
           ...latest.snapshot,
+          item: null,
           plan: confirmed,
           planFollowUp: latest.snapshot.followUp,
         } : null,
         action: null,
       }));
+      await get().refresh(port);
       return true;
     } catch (failure) {
       const state = get();

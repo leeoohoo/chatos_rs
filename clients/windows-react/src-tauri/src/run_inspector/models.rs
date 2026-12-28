@@ -115,6 +115,7 @@ pub struct TaskInspectorDetail {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInspectorTask {
+    pub frozen_plan: Option<chatos_local_agent_protocol::LocalRequirementPlan>,
     pub task_id: String,
     pub title: String,
     pub status: String,

@@ -22,6 +22,7 @@ export const petPresentationSchema = z.object({
   language: z.enum(["zh-CN", "en-US"]),
   animationState: petAnimationStateSchema,
   primaryActivity: z.object({
+    requirementAction: z.string().uuid().optional(),
     source: z.enum(["chat", "task_execution"]),
     kind: petActivityKindSchema,
     detailCode: z.enum([
