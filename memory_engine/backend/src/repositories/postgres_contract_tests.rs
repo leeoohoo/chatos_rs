@@ -14,6 +14,10 @@ use crate::models::{EngineRecord, EngineSummary, UpsertSubjectMemoryRequest, Ups
 use crate::repositories::postgres::{json, timestamp};
 
 pub(crate) async fn pool() -> Option<crate::db::Db> {
+    pool_with_options(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await
+}
+
+async fn pool_with_options(options: sqlx::postgres::PgPoolOptions) -> Option<crate::db::Db> {
     let url = match std::env::var("MEMORY_ENGINE_DATABASE_URL") {
         Ok(url) => url,
         Err(std::env::VarError::NotPresent)
@@ -33,8 +37,7 @@ pub(crate) async fn pool() -> Option<crate::db::Db> {
     };
     assert!(!url.trim().is_empty(), "empty Memory test database URL");
     Some(
-        sqlx::postgres::PgPoolOptions::new()
-            .max_connections(4)
+        options
             .connect(&url)
             .await
             .expect("connect to configured Memory PostgreSQL test database"),

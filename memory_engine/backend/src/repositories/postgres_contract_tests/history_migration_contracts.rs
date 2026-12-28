@@ -3,9 +3,30 @@
 
 use super::*;
 
+// claim_next intentionally reads every tenant. Keep its queue and attempt history
+// private to one session, including when Cargo runs both binaries against one DB.
+async fn rebuild_pool() -> Option<crate::db::Db> {
+    let options = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::raw_sql(
+                    "CREATE TEMP TABLE engine_partition_rebuild_backlog \
+                       (LIKE public.engine_partition_rebuild_backlog INCLUDING ALL); \
+                     CREATE TEMP TABLE engine_partition_rebuild_attempts \
+                       (LIKE public.engine_partition_rebuild_attempts INCLUDING ALL);",
+                )
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        });
+    pool_with_options(options).await
+}
+
 #[tokio::test]
 async fn history_repair_quarantines_untrusted_outputs_and_restores_partition_backlog() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = rebuild_pool().await else {
         return;
     };
     let suffix = Uuid::new_v4().to_string();
@@ -314,7 +335,7 @@ async fn history_repair_quarantines_untrusted_outputs_and_restores_partition_bac
 
 #[tokio::test]
 async fn rebuild_rearm_preserves_attempt_history_and_resets_retry_budget() {
-    let Some(pool) = pool().await else {
+    let Some(pool) = rebuild_pool().await else {
         return;
     };
     let suffix = Uuid::new_v4().to_string();
