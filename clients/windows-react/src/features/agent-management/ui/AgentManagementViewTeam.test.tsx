@@ -1,3 +1,5 @@
+import { AgentTeamOverviewView } from "./AgentTeamOverviewView";
+import { AgentTeamRunsView } from "./AgentTeamRunsView";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentManagementStore } from "../application/agentManagementStore";
@@ -9,7 +11,7 @@ import type { RunInspectorPort } from "../../run-inspector/ports/RunInspectorPor
 import type { ConversationAttachmentPort } from "../../conversation-attachments/ports/ConversationAttachmentPort";
 import { AgentManagementView } from "./AgentManagementView";
 
-import { renderView, stubPort, profile } from "./AgentManagementViewFixtures";
+import { stubPort, profile } from "./AgentManagementViewFixtures";
 vi.mock("../../conversation-history/ui/ConversationHistoryView", () => ({
   ConversationHistoryView: ({ agentBound, assistantName }: { agentBound?: boolean; assistantName: string }) => (
     <div data-testid="agent-conversation-history" data-agent-bound={String(agentBound)} data-assistant-name={assistantName} />
@@ -105,25 +107,35 @@ describe("AgentManagementView", () => {
         attachmentPort={attachmentPort}
         ownerUserId="owner-1"
         port={port}
-        projects={[{ id: "project-1", title: "Alpha" }]}
+        projects={[{ id: "project-1", title: "Alpha" }, { id: "project-2", title: "Beta" }]}
       />,
     );
     await screen.findByText("界面设计师");
     fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "聊天" }));
-    expect(await screen.findByRole("region", { name: "Agent 团队聊天" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "添加团队附件" }));
+    expect(await screen.findByRole("region", { name: "群聊消息" })).toBeVisible();
+    for (const name of ["总览", "任务", "交付中心", "共享资产", "运行"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "关联项目" }));
+    expect(screen.getByText(/群成员仅收到项目名称/)).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    expect(screen.getByRole("menuitemcheckbox", { name: "Alpha" })).toHaveAttribute("aria-checked", "false");
+    for (const name of ["Alpha", "Beta"]) {
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "添加群聊附件" }));
     expect(await screen.findByText("设计图.png")).toBeVisible();
-    fireEvent.change(screen.getByLabelText("团队消息"), { target: { value: " 开始实现 " } });
-    fireEvent.click(screen.getByRole("button", { name: "发送团队消息" }));
+    fireEvent.change(screen.getByLabelText("输入群消息"), { target: { value: " 开始实现 " } });
+    fireEvent.click(screen.getByRole("button", { name: "发送群聊消息" }));
 
     await waitFor(() => expect(queueTeamMessage).toHaveBeenCalledWith(
-      "owner-1", team.id, "开始实现", [], [attachment.id],
+      "owner-1", team.id, "开始实现", [], [attachment.id], ["project-1", "project-2"],
     ));
     expect(await screen.findByText("开始实现")).toBeVisible();
-    expect(await screen.findByText("界面设计师 · 正在执行")).toBeVisible();
+    expect(await screen.findByText("界面设计师 · 正在回复")).toBeVisible();
     expect(screen.getByText("1.0 KB")).toBeVisible();
-    expect(screen.getByLabelText("团队消息")).toHaveValue("");
+    expect(screen.getByLabelText("输入群消息")).toHaveValue("");
   });
 
   it("renders the persisted project dashboard with milestones, brief, and Human issues", async () => {
@@ -163,9 +175,9 @@ describe("AgentManagementView", () => {
         completedDeliveryCount: 0, failedDeliveryCount: 0, cancelledDeliveryCount: 0, runs: [],
       })),
     });
-    renderView(port);
-    await screen.findByRole("heading", { name: "项目经理", level: 3 });
-    fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
+    render(<section aria-label="Agent 团队总览"><AgentTeamOverviewView
+      detail={detail} port={port} ownerUserId="owner-1" profiles={[profile()]} onOpen={vi.fn()} />
+    </section>);
     const overview = await screen.findByRole("region", { name: "Agent 团队总览" });
     expect(await within(overview).findByText("实现与联调")).toBeVisible();
     expect(within(overview).getByText("有风险")).toBeVisible();
@@ -205,9 +217,9 @@ describe("AgentManagementView", () => {
         completedDeliveryCount: 0, failedDeliveryCount: 0, cancelledDeliveryCount: 0, runs: [],
       })),
     });
-    renderView(port);
-    await screen.findByRole("heading", { name: "项目经理", level: 3 });
-    fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
+    render(<section aria-label="Agent 团队总览"><AgentTeamOverviewView
+      detail={detail} port={port} ownerUserId="owner-1" profiles={[profile()]} onOpen={vi.fn()} />
+    </section>);
     const overview = await screen.findByRole("region", { name: "Agent 团队总览" });
 
     expect(await within(overview).findByText("历史简报包含较多技术记录，已默认收起。最新状态请看当前阶段、里程碑和执行情况。")).toBeVisible();
@@ -281,17 +293,9 @@ describe("AgentManagementView", () => {
       loadGraph: vi.fn(), loadTask: vi.fn(), loadRun,
       retryTask: vi.fn(), cancelTask: vi.fn(), restartTask: vi.fn(), startWithoutTerminal: vi.fn(),
     };
-    render(
-      <AgentManagementView
-        ownerUserId="owner-1"
-        port={port}
-        projects={[{ id: "project-1", title: "Alpha" }]}
-        runInspectorPort={runInspectorPort}
-      />,
-    );
-    await screen.findByText("界面设计师");
-    fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "总览" }));
+    render(<section aria-label="Agent 团队总览"><AgentTeamOverviewView
+      runInspectorPort={runInspectorPort} detail={detail} port={port} ownerUserId="owner-1" profiles={[profile()]} onOpen={vi.fn()} />
+    </section>);
     const overview = await screen.findByRole("region", { name: "Agent 团队总览" });
     expect(overview).toBeVisible();
     expect(within(overview).getByText("当前阶段")).toBeVisible();
@@ -299,14 +303,19 @@ describe("AgentManagementView", () => {
     expect(within(overview).getByText("项目经理简报")).toBeVisible();
     expect(await within(overview).findByText("等待确认")).toBeVisible();
     expect(within(overview).getByText(/后续执行等待你的决定/)).toBeVisible();
-    fireEvent.click(await screen.findByRole("button", { name: "运行" }));
+    cleanup();
+    const runs = (selected: string | null) => <section aria-label="Agent 团队运行">
+      <AgentTeamRunsView detail={detail} ownerUserId="owner-1" port={port} profiles={[profile()]}
+        runInspectorPort={runInspectorPort} selectedAgentId={selected} onSelectAgent={vi.fn()} />
+    </section>;
+    const runView = render(runs(null));
 
     await waitFor(() => expect(loadTeamRuns).toHaveBeenCalledWith("owner-1", team.id));
     expect(await screen.findByRole("region", { name: "Agent 团队运行" })).toBeVisible();
     expect(screen.getByText("团队全部运行")).toBeVisible();
     expect(await screen.findByText("默认 Agent · 1 条事件 · 2 次模型调用")).toBeVisible();
     expect(screen.getByText("已完成")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "查看界面设计师的运行状态" }));
+    runView.rerender(runs("agent-1"));
     expect(screen.getByText("界面设计师 的运行")).toBeVisible();
     expect(screen.getByText("通讯与任务执行彼此独立，可同时运行")).toBeVisible();
     expect(screen.getByRole("button", { name: "查看全部" })).toBeVisible();
@@ -382,18 +391,11 @@ describe("AgentManagementView", () => {
       loadGraph: vi.fn(), loadTask: vi.fn(), loadRun,
       retryTask: vi.fn(), cancelTask: vi.fn(), restartTask: vi.fn(), startWithoutTerminal: vi.fn(),
     };
-    render(
-      <AgentManagementView
-        ownerUserId="owner-1"
-        port={port}
-        projects={[{ id: "project-1", title: "Alpha" }]}
-        runInspectorPort={runInspectorPort}
-      />,
-    );
-    await screen.findByText("界面设计师");
-    fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "运行" }));
-    fireEvent.click(await screen.findByRole("button", { name: "查看界面设计师的运行状态" }));
+    const runs = (selected: string | null) => <section aria-label="Agent 团队运行">
+      <AgentTeamRunsView detail={detail} ownerUserId="owner-1" port={port} profiles={[profile()]}
+        runInspectorPort={runInspectorPort} selectedAgentId={selected} onSelectAgent={vi.fn()} />
+    </section>;
+    render(runs("agent-1"));
     fireEvent.click(await screen.findByRole("button", {
       name: "查看界面设计师的通讯运行详情，运行中，默认 Agent，Run run-active",
     }));

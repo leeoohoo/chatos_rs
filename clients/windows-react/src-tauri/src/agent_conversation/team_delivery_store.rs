@@ -12,14 +12,16 @@ impl AgentConversationStore {
         let pending = connection
             .query_row(
                 r#"
-                SELECT delivery.id, delivery.message_id, message.content,
+                SELECT delivery.id, delivery.message_id,
+                       message.content,
                        delivery.trigger_kind, todo.id, todo.execution_plan_json,
                        room.id, profile.id, profile.name, profile.role_prompt,
                        profile.model_config_id, profile.thinking_level,
                        profile.default_plugin_ids_json,
                        profile.default_skill_ids_json, room.project_id, room.name, room.goal,
                        member.role, member.responsibility,
-                       CASE WHEN room.project_manager_agent_id = profile.id THEN 1 ELSE 0 END
+                       CASE WHEN room.project_manager_agent_id = profile.id THEN 1 ELSE 0 END,
+                       message.project_selection_json
                 FROM project_agent_deliveries delivery
                 JOIN project_agent_messages message
                   ON message.owner_user_id = delivery.owner_user_id
@@ -43,6 +45,7 @@ impl AgentConversationStore {
                 WHERE delivery.owner_user_id = $1 AND delivery.room_id = $2
                   AND delivery.status = 'pending' AND room.status = 'active'
                   AND room.conversation_kind = 'project_team'
+                  AND (room.project_id<>'group:'||room.id OR delivery.trigger_kind IN ('default_agent','mention','agent_mention'))
                   AND member.status = 'active' AND profile.status = 'active'
                   AND (delivery.trigger_kind != 'todo' OR todo.status = 'in_progress')
                   AND NOT EXISTS (
@@ -63,6 +66,10 @@ impl AgentConversationStore {
                         delivery_id: row.get(0)?,
                         message_id: row.get(1)?,
                         content: row.get(2)?,
+                        selected_projects: serde_json::from_str(
+                            row.get::<_, Option<String>>(20)?.as_deref().unwrap_or("[]"),
+                        ).map_err(|_| crate::postgres::Error::InvalidQuery)?,
+
                         trigger_kind: row.get(3)?,
                         todo_id: row.get(4)?,
                         execution_plan: row
@@ -211,7 +218,7 @@ impl AgentConversationStore {
         project_id: &str,
     ) -> Result<(), String> {
         let binding = self.load_project_team_execution_binding(owner_user_id, team_id, agent_id)?;
-        if binding.project_id != project_id {
+        if binding.project_id == format!("group:{team_id}") || binding.project_id != project_id {
             return Err("The team executor binding is no longer active for this Project.".into());
         }
         Ok(())

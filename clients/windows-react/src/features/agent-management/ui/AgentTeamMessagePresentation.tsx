@@ -28,10 +28,10 @@ export function TeamMessageAvatar({
 
 export function teamDeliveryStatusLabel(status: "pending" | "running" | "completed" | "failed" | "cancelled") {
   return {
-    pending: "等待执行",
-    running: "正在执行",
-    completed: "已完成",
-    failed: "执行失败",
+    pending: "等待回复",
+    running: "正在回复",
+    completed: "已回复",
+    failed: "回复失败",
     cancelled: "已取消",
   }[status];
 }

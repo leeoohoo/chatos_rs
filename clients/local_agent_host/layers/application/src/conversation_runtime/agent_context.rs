@@ -222,6 +222,16 @@ pub(super) fn normalized_agent_execution_context(
         let object = normalized
             .as_object_mut()
             .ok_or_else(|| invalid_agent_context("normalized Agent context must be an object"))?;
+        if project_id == format!("group:{room_id}") {
+            if team_executor_context.is_some() || is_project_manager {
+                return Err(invalid_agent_context(
+                    "group chats do not support team execution",
+                ));
+            }
+            let (labels, partition) = group_selection(metadata, room_id, agent_id)?;
+            object.insert("selected_projects".into(), json!(labels));
+            object.insert("group_memory_id".into(), json!(partition));
+        }
         object.insert("schema_version".into(), json!(2));
         object.insert("project_id".into(), json!(project_id));
         object.insert("team_name".into(), json!(team_name));
@@ -231,4 +241,36 @@ pub(super) fn normalized_agent_execution_context(
         object.insert("is_project_manager".into(), json!(is_project_manager));
     }
     Ok(Some(normalized))
+}
+
+// Compute the memory identity here. A display name or caller-provided thread
+// identifier must never select another room's or private conversation's memory.
+fn group_selection(
+    metadata: &serde_json::Value,
+    room: &str,
+    agent: &str,
+) -> Result<(Vec<String>, String), LocalAgentRuntimeError> {
+    use sha2::{Digest, Sha256};
+    let projects = metadata["group_projects"]
+        .as_array()
+        .filter(|items| items.len() <= 32)
+        .ok_or_else(|| invalid_agent_context("invalid group project selection"))?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut labels = Vec::new();
+    for project in projects {
+        let item = project
+            .as_object()
+            .filter(|obj| obj.len() == 2)
+            .ok_or_else(|| invalid_agent_context("invalid group project"))?;
+        let id = agent_context_string(item, "id", 512, true)?;
+        if !ids.insert(id) {
+            return Err(invalid_agent_context("duplicate group project"));
+        }
+        labels.push(agent_context_string(item, "name", 512, false)?.to_string());
+    }
+    let mut digest = Sha256::new();
+    for key in [room, agent].into_iter().chain(ids) {
+        digest.update(format!("{}:{key}", key.len()));
+    }
+    Ok((labels, format!("group-{:x}", digest.finalize())))
 }

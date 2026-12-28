@@ -107,6 +107,7 @@ export interface AgentManagementPort {
     content: string,
     mentionedAgentIds: string[],
     attachmentIds: string[],
+    projectIds?: string[],
   ): Promise<QueuedAgentTeamMessage>;
   dispatchNextTeamDelivery?(
     ownerUserId: string,

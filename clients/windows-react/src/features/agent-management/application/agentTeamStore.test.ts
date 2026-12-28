@@ -42,7 +42,7 @@ describe("agent team store", () => {
     const port = stubPort({ listTeams: vi.fn(async () => late.promise) });
     const loading = useAgentTeamStore.getState().activate(port, "owner-1");
     const created = await useAgentTeamStore.getState().createTeam(port, {
-      projectId: "project-1", name: "Alpha Agent 团队", goal: "交付 Alpha",
+      name: "Alpha Agent 团队",
     });
     late.resolve([]);
     await loading;
@@ -113,7 +113,7 @@ describe("agent team store", () => {
     expect(await useAgentTeamStore.getState().mutateMember(
       port, team().id, "agent-1", { kind: "remove" },
     )).toBe(false);
-    expect(useAgentTeamStore.getState().error).toBe("Agent 移出团队结果不一致，请刷新后重试。");
+    expect(useAgentTeamStore.getState().error).toBe("Agent 移出群聊结果不一致，请刷新后重试。");
     expect(useAgentTeamStore.getState().detail).toEqual(initial);
   });
 });

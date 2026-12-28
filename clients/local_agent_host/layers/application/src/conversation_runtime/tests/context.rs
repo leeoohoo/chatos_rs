@@ -367,3 +367,29 @@ async fn project_conversation_carries_its_display_name_into_memory_input() {
     assert_eq!(result.run.input["project_id"], "project-1");
     assert_eq!(result.run.input["project_name"], "红果逆向");
 }
+
+#[test]
+fn group_chat_context_partitions_memory_by_project_ids_and_rejects_managers() {
+    let resource = LocalConversationResourceBinding {
+        kind: LocalConversationResourceKind::Contact,
+        resource_id: "agent-1".into(),
+    };
+    let normalize = |input: &serde_json::Value| {
+        normalized_agent_execution_context(input, "agent-team-v2-team-1-agent-1", Some(&resource), None)
+    };
+    let mut chat = team_agent_context();
+    chat["agent_execution_context"]["project_id"] = json!("group:team-1");
+    chat["agent_execution_context"]["is_project_manager"] = json!(false);
+    chat["group_projects"] = json!([{"id":"p","name":"Alpha"},{"id":"q","name":"Beta"}]);
+    let first = normalize(&chat).unwrap().unwrap();
+    assert_eq!(first["selected_projects"], json!(["Alpha","Beta"]));
+    chat["group_projects"].as_array_mut().unwrap().reverse();
+    let second = normalize(&chat).unwrap().unwrap();
+    assert_eq!(first["group_memory_id"], second["group_memory_id"]);
+    chat["group_projects"][0]["id"] = json!("p");
+    assert!(normalize(&chat).is_err());
+    chat["group_projects"] = json!([]);
+    assert_ne!(first["group_memory_id"], normalize(&chat).unwrap().unwrap()["group_memory_id"]);
+    chat["agent_execution_context"]["is_project_manager"] = json!(true);
+    assert!(normalize(&chat).is_err());
+}

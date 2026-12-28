@@ -13,6 +13,7 @@ impl AgentConversationStore {
             .ok_or_else(|| "团队任务不存在。".into())
     }
 
+    #[cfg(test)]
     pub(in crate::agent_conversation) fn enqueue_ready_project_team_todos(
         &self,
         owner_user_id: &str,

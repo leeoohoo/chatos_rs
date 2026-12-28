@@ -21,6 +21,16 @@ pub(crate) async fn queue_agent_team_message(
     let owner = input.owner_user_id.clone();
     let team = input.team_id.clone();
     let mentions = input.mentioned_agent_ids.clone();
+    let project_ids = input.project_ids.clone();
+    if project_ids.len() > 32
+        || project_ids
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != project_ids.len()
+    {
+        return Err(invalid_team_message());
+    }
     let attachment_scope = AttachmentScope::new(
         &input.owner_user_id,
         &agent_team_attachment_conversation_id(&input.team_id),
@@ -29,13 +39,16 @@ pub(crate) async fn queue_agent_team_message(
     let attachments =
         attachment_manager.verified_draft_payloads(attachment_scope.clone(), &attachment_ids)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        store.queue_project_team_message_with_attachments(
-            &owner,
-            &team,
-            &content,
-            &mentions,
-            &attachments,
-        )
+        let registry = store.database.with_file_name("Projects.pgstore");
+        let projects = project_ids
+            .into_iter()
+            .map(|id| {
+                validate_identifier(&id)?;
+                let name = require_active_project(&registry, &owner, &id)?;
+                Ok(GroupProject { id, name })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        store.queue_group_message(&owner, &team, &content, &mentions, &attachments, &projects)
     })
     .await
     .map_err(|_| "Agent 团队消息入队任务异常退出。".to_owned())??;
@@ -62,15 +75,6 @@ pub(crate) async fn dispatch_next_agent_team_delivery(
     let generation = authentication
         .session_generation_for_owner(&owner_user_id)
         .await?;
-    let enqueue_store = conversations.inner().clone();
-    let enqueue_owner = owner_user_id.clone();
-    let enqueue_team = team_id.clone();
-    let enqueue_now = chrono::Utc::now().timestamp_millis().max(0);
-    tauri::async_runtime::spawn_blocking(move || {
-        enqueue_store.enqueue_ready_project_team_todos(&enqueue_owner, &enqueue_team, enqueue_now)
-    })
-    .await
-    .map_err(|_| "团队 Todo 调度任务异常退出。".to_owned())??;
     let store = conversations.inner().clone();
     let pending_owner = owner_user_id.clone();
     let pending_team = team_id.clone();

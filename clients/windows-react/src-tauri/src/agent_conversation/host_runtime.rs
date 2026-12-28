@@ -305,6 +305,10 @@ pub(super) fn team_agent_execution_metadata(
             "is_project_manager": binding.is_project_manager,
         }
     });
+    if binding.project_id == format!("group:{}", binding.agent.room_id) {
+        metadata["group_projects"] = json!(pending.selected_projects);
+        return Ok(metadata);
+    }
     if pending.trigger_kind != "todo" && binding.is_project_manager {
         metadata["agent_project_management"] = json!({
             "schema_version": 1,

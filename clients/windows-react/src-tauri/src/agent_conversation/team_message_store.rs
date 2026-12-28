@@ -18,6 +18,7 @@ impl AgentConversationStore {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn queue_project_team_message_with_attachments(
         &self,
         owner_user_id: &str,
@@ -26,6 +27,26 @@ impl AgentConversationStore {
         mentioned_agent_ids: &[String],
         attachments: &[crate::conversation_attachments::VerifiedAttachmentPayload],
     ) -> Result<QueueAgentTeamMessageResult, String> {
+        self.queue_group_message(
+            owner_user_id,
+            team_id,
+            content,
+            mentioned_agent_ids,
+            attachments,
+            &[],
+        )
+    }
+
+    pub(super) fn queue_group_message(
+        &self,
+        owner_user_id: &str,
+        team_id: &str,
+        content: &str,
+        mentioned_agent_ids: &[String],
+        attachments: &[crate::conversation_attachments::VerifiedAttachmentPayload],
+        projects: &[GroupProject],
+    ) -> Result<QueueAgentTeamMessageResult, String> {
+        let selection = serde_json::to_string(projects).map_err(|_| invalid_team_message())?;
         validate_identifier(team_id).map_err(|_| invalid_team_input())?;
         validate_text(content, 1_000_000, true).map_err(|_| invalid_team_message())?;
         if content.is_empty() && attachments.is_empty() {
@@ -44,13 +65,13 @@ impl AgentConversationStore {
         reject_link_or_non_file(&self.database)?;
         let mut connection = open_database(&self.database, false)?;
         let transaction = connection.transaction().map_err(|_| team_store_error())?;
-        let default_agent_id = transaction
+        let (default_agent_id, group) = transaction
             .query_row(
-                "SELECT default_agent_id FROM project_agent_rooms \
+                "SELECT default_agent_id,project_id='group:'||id FROM project_agent_rooms \
                  WHERE owner_user_id = $1 AND id = $2 AND status = 'active' \
                    AND conversation_kind = 'project_team'",
                 params![owner_user_id, team_id],
-                |row| row.get::<_, Option<String>>(0),
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
             )
             .optional()
             .map_err(|_| team_store_error())?
@@ -76,11 +97,18 @@ impl AgentConversationStore {
         {
             return Err("@Agent 必须是当前团队的活动成员。".into());
         }
-        let targets = if mentioned_agent_ids.is_empty() {
+        let targets = if group && mentioned_agent_ids.is_empty() {
+            let mut agents = active_member_ids.into_iter().collect::<Vec<_>>();
+            agents.sort();
+            agents
+        } else if mentioned_agent_ids.is_empty() {
             default_agent_id.into_iter().collect::<Vec<_>>()
         } else {
             mentioned_agent_ids.to_vec()
         };
+        if group && !(1..=12).contains(&targets.len()) {
+            return Err("请邀请群成员，或用 @ 选择最多 12 位成员。".into());
+        }
         let message_id = uuid::Uuid::new_v4().to_string().to_lowercase();
         let now = chrono::Utc::now().timestamp_millis().max(0);
         transaction
@@ -89,10 +117,10 @@ impl AgentConversationStore {
                 INSERT INTO project_agent_messages (
                     owner_user_id, id, room_id, sender_kind, sender_id, content,
                     reply_to_message_id, source_run_id, causation_id, root_message_id,
-                    hop_count, created_at_unix_ms
-                ) VALUES ($1, $2, $3, 'human', $1, $4, NULL, NULL, NULL, $2, 0, $5)
+                    hop_count, created_at_unix_ms,project_selection_json
+                ) VALUES ($1, $2, $3, 'human', $1, $4, NULL, NULL, NULL, $2, 0, $5,$6)
                 "#,
-                params![owner_user_id, message_id, team_id, content, now],
+                params![owner_user_id, message_id, team_id, content, now, selection],
             )
             .map_err(|_| team_store_error())?;
         for (position, agent_id) in mentioned_agent_ids.iter().enumerate() {
@@ -205,9 +233,9 @@ impl AgentConversationStore {
             let mut statement = connection
                 .prepare(
                     r#"
-                    SELECT id, sender_kind, sender_id, content, created_at_unix_ms
+                    SELECT id, sender_kind, sender_id, content, created_at_unix_ms,project_selection_json
                     FROM (
-                        SELECT id, sender_kind, sender_id, content, created_at_unix_ms
+                        SELECT id, sender_kind, sender_id, content, created_at_unix_ms,project_selection_json
                         FROM project_agent_messages
                         WHERE owner_user_id = $1 AND room_id = $2
                           AND (
@@ -241,6 +269,7 @@ impl AgentConversationStore {
                             row.get::<_, String>(2)?,
                             row.get::<_, String>(3)?,
                             row.get::<_, i64>(4)?,
+                            row.get::<_, Option<String>>(5)?,
                         ))
                     },
                 )
@@ -337,7 +366,7 @@ impl AgentConversationStore {
             }
         }
         let mut messages = Vec::with_capacity(message_rows.len());
-        for (id, sender_kind, sender_id, content, created_at_unix_ms) in message_rows {
+        for (id, sender_kind, sender_id, content, created_at_unix_ms, selection) in message_rows {
             validate_identifier(&id).map_err(|_| team_store_error())?;
             validate_text(&content, 1_000_000, true).map_err(|_| team_store_error())?;
             let mentioned_agent_ids = mentions_by_message
@@ -347,7 +376,10 @@ impl AgentConversationStore {
                 .map(|(_, agent_id)| agent_id)
                 .collect();
             let attachments = attachments_by_message.remove(&id).unwrap_or_default();
+            let selected_projects = serde_json::from_str(selection.as_deref().unwrap_or("[]"))
+                .map_err(|_| team_store_error())?;
             messages.push(AgentTeamMessageSummary {
+                selected_projects,
                 id,
                 sender_kind,
                 sender_id,

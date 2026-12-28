@@ -292,9 +292,7 @@ export const agentProfileActivitySnapshotSchema = z
 export type AgentProfileActivitySnapshot = z.infer<typeof agentProfileActivitySnapshotSchema>;
 
 export interface CreateAgentTeamInput {
-  projectId: string;
   name: string;
-  goal: string;
 }
 
 export interface UpdateAgentTeamMemberInput {

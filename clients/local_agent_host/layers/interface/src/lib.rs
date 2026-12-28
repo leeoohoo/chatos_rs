@@ -83,9 +83,9 @@ pub use hook::{
     LOCAL_PLUGIN_HOOK_MAX_DEFINITIONS,
 };
 pub use memory::{
-    DeviceAgentMemoryCommand, DeviceAgentMemoryOperation, DeviceAgentMessage, DeviceTransferAction,
-    DeviceTransferCommand, DeviceTransferResult, GetMemorySyncStatusCommand, LocalMemorySyncStatus,
-    MAX_DEVICE_COMPOSE_TOKENS,
+    group_memory_identity, DeviceAgentMemoryCommand, DeviceAgentMemoryOperation,
+    DeviceAgentMessage, DeviceTransferAction, DeviceTransferCommand, DeviceTransferResult,
+    GetMemorySyncStatusCommand, LocalMemorySyncStatus, MAX_DEVICE_COMPOSE_TOKENS,
 };
 pub use notepad::{
     CreateNotepadFolderCommand, CreateNotepadNoteCommand, DeleteNotepadFolderCommand,

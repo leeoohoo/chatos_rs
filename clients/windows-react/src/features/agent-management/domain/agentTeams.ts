@@ -18,7 +18,7 @@ export const agentTeamSummarySchema = z
     if (team.updatedAtUnixMs < team.createdAtUnixMs) {
       context.addIssue({
         code: "custom",
-        message: "Agent 团队更新时间不能早于创建时间。",
+        message: "群聊更新时间不能早于创建时间。",
         path: ["updatedAtUnixMs"],
       });
     }
@@ -29,17 +29,15 @@ export const agentTeamListSchema = z
   .max(1_000)
   .superRefine((teams, context) => {
     const teamIds = new Set<string>();
-    const projectIds = new Set<string>();
     teams.forEach((team, index) => {
-      if (teamIds.has(team.id) || projectIds.has(team.projectId)) {
+      if (teamIds.has(team.id)) {
         context.addIssue({
           code: "custom",
-          message: "同一项目只能有一个活动 Agent 团队。",
+          message: "群聊标识不能重复。",
           path: [index],
         });
       }
       teamIds.add(team.id);
-      projectIds.add(team.projectId);
     });
   });
 
@@ -186,6 +184,7 @@ export const agentTeamMessageSchema = z
     senderKind: z.enum(["human", "agent", "system"]),
     senderId: z.string().trim().min(1).max(512),
     content: z.string().max(1_000_000),
+    selectedProjects: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).max(32).optional(),
     mentionedAgentIds: z.array(z.string().trim().min(1).max(512)).max(100),
     attachments: z
       .array(

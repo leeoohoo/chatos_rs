@@ -55,6 +55,13 @@ impl AgentConversationStore {
         name: &str,
         goal: &str,
     ) -> Result<AgentTeamSummary, String> {
+        let id = uuid::Uuid::new_v4().to_string().to_lowercase();
+        let scope = format!("group:{id}");
+        let project_id = if project_id.is_empty() {
+            scope.as_str()
+        } else {
+            project_id
+        };
         validate_identifier(project_id).map_err(|_| invalid_team_input())?;
         validate_text(name, 160, false).map_err(|_| invalid_team_input())?;
         validate_text(goal, 8_000, true).map_err(|_| invalid_team_input())?;
@@ -74,7 +81,6 @@ impl AgentConversationStore {
             return Err("这个项目已经有 Agent 团队，请直接打开现有团队。".into());
         }
         let now = chrono::Utc::now().timestamp_millis().max(0);
-        let id = uuid::Uuid::new_v4().to_string().to_lowercase();
         transaction
             .execute(
                 r#"
@@ -264,7 +270,7 @@ impl AgentConversationStore {
         transaction
             .execute(
                 "UPDATE project_agent_rooms \
-                 SET default_agent_id = CASE WHEN $1 = 0 THEN $2 ELSE default_agent_id END, \
+                 SET default_agent_id = CASE WHEN $1 = 0 AND project_id<>'group:'||id THEN $2 ELSE default_agent_id END, \
                      updated_at_unix_ms = $3 \
                  WHERE owner_user_id = $4 AND id = $5 AND status = 'active'",
                 params![member_count, agent_id, now, owner_user_id, team_id],
@@ -352,7 +358,7 @@ impl AgentConversationStore {
                      AND profile.status = 'active'
                     WHERE member.owner_user_id = $1 AND member.room_id = $2
                       AND member.agent_id = $3 AND member.status = 'active'
-                      AND room.status = 'active' AND room.conversation_kind = 'project_team'
+                      AND room.project_id <> 'group:'||room.id AND room.status = 'active' AND room.conversation_kind = 'project_team'
                 )
                 "#,
                 params![owner_user_id, team_id, agent_id],

@@ -4,6 +4,20 @@
 use crate::validate_identifier;
 use serde::{Deserialize, Serialize};
 
+/// Only the normalized execution context can select a group memory partition.
+/// The participant still uses the original Contact identity for authorization.
+pub fn group_memory_identity(input: &serde_json::Value) -> Option<&str> {
+    let context = input.get("agent_execution_context")?;
+    let room = context.get("room_id")?.as_str()?;
+    let project = context.get("project_id")?.as_str()?;
+    let id = context.get("group_memory_id")?.as_str()?;
+    let digest = id.strip_prefix("group-")?;
+    (project.strip_prefix("group:") == Some(room)
+        && digest.len() == 64
+        && digest.bytes().all(|c| c.is_ascii_hexdigit()))
+    .then_some(id)
+}
+
 /// Local compose payload safety bound, never a model capacity or API parameter.
 pub const MAX_DEVICE_COMPOSE_TOKENS: usize = 2_000_000;
 

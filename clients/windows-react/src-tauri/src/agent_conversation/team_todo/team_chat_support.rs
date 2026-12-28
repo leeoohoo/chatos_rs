@@ -97,7 +97,7 @@ pub(super) fn resolve_team_message_reference(
              AND profile.id = member.agent_id
             WHERE reference.owner_user_id = $1 AND reference.run_id = $2
               AND reference.message_ref = $3 AND room.status = 'active'
-              AND room.conversation_kind IN ('project_team', 'agent_agent_direct')
+              AND room.conversation_kind IN ('project_team', 'agent_agent_direct') AND room.project_id <> 'group:'||room.id
               AND member.status = 'active' AND profile.status = 'active'
             "#,
             params![owner_user_id, run_id, reference, current_agent_id],
@@ -127,7 +127,7 @@ pub(in crate::agent_conversation) fn resolve_team_reference(
               ON profile.owner_user_id = member.owner_user_id
              AND profile.id = member.agent_id
             WHERE room.owner_user_id = $1 AND room.status = 'active'
-              AND room.conversation_kind = 'project_team'
+              AND room.conversation_kind = 'project_team' AND room.project_id <> 'group:'||room.id
               AND member.status = 'active' AND profile.status = 'active'
             ORDER BY room.id
             "#,
@@ -242,7 +242,7 @@ pub(super) fn open_agent_direct(
                  WHERE owner_user_id = $1 AND id IN ($2, $3) AND status = 'active' ORDER BY id",
             )
             .map_err(|_| team_todo_store_error())?;
-        let profiles = statement
+        statement
             .query_map(
                 params![owner_user_id, initiating_agent_id, target_agent_id],
                 |row| {
@@ -255,8 +255,7 @@ pub(super) fn open_agent_direct(
             )
             .map_err(|_| team_todo_store_error())?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| team_todo_store_error())?;
-        profiles
+            .map_err(|_| team_todo_store_error())?
     };
     if profiles.len() != 2 {
         return Err("The target Agent is unavailable.".into());

@@ -1,3 +1,5 @@
+import { AgentTeamAssetsView } from "./AgentTeamAssetsView";
+import { AgentTeamTodosView } from "./AgentTeamTodosView";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentManagementStore } from "../application/agentManagementStore";
@@ -7,7 +9,7 @@ import { useAgentTeamStore } from "../application/agentTeamStore";
 import { useAgentTeamTodoStore } from "../application/agentTeamTodoStore";
 import { AgentManagementView } from "./AgentManagementView";
 
-import { renderView, activityItem, stubPort } from "./AgentManagementViewFixtures";
+import { profile, renderView, activityItem, stubPort } from "./AgentManagementViewFixtures";
 vi.mock("../../conversation-history/ui/ConversationHistoryView", () => ({
   ConversationHistoryView: ({ agentBound, assistantName }: { agentBound?: boolean; assistantName: string }) => (
     <div data-testid="agent-conversation-history" data-agent-bound={String(agentBound)} data-assistant-name={assistantName} />
@@ -62,10 +64,8 @@ describe("AgentManagementView", () => {
         completedDeliveryCount: 0, failedDeliveryCount: 0, cancelledDeliveryCount: 0, runs: [],
       })),
     });
-    renderView(port);
-    await screen.findByText("界面设计师");
-    fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "任务" }));
+    render(<AgentTeamTodosView detail={detail} port={port} ownerUserId="owner-1"
+      focusTarget={null} onFocusHandled={vi.fn()} />);
 
     expect(await screen.findByRole("region", { name: "团队交付概览" })).toBeVisible();
     expect(screen.getByText("项目文件交付")).toBeVisible();
@@ -80,7 +80,7 @@ describe("AgentManagementView", () => {
     expect(screen.getByText("Windows React")).toBeVisible();
   });
 
-  it("opens the exact team Todo from a requirement-survey return route", async () => {
+  it("opens only the group chat from a legacy task link", async () => {
     const team = {
       id: "11111111-1111-4111-8111-111111111111", projectId: "project-1",
       name: "Alpha Agent 团队", goal: "交付 Alpha", defaultAgentId: "agent-1",
@@ -127,14 +127,12 @@ describe("AgentManagementView", () => {
       />,
     );
 
-    const workspace = await screen.findByRole("region", { name: "Agent 团队任务" });
-    expect(within(workspace).getAllByText("完成团队需求调研")[0]).toBeVisible();
-    expect(within(workspace).getByText("任务授权")).toBeVisible();
-    expect(within(workspace).getByText("需求调研读取")).toBeVisible();
-    expect(within(workspace).getByText("requirement_survey_write")).toBeVisible();
+    expect(await screen.findByRole("region", { name: "群聊消息" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Agent 团队任务" })).not.toBeInTheDocument();
+    expect(onNavigationHandled).toHaveBeenCalledTimes(1);
     expect(onNavigationHandled).toHaveBeenCalledWith(7);
     expect(port.loadTeam).toHaveBeenCalledWith("owner-1", team.id);
-    expect(port.listTeamTodos).toHaveBeenCalledWith("owner-1", team.id, true);
+    expect(port.listTeamTodos).not.toHaveBeenCalled();
   });
 
   it("loads and edits revisioned team shared assets", async () => {
@@ -177,16 +175,9 @@ describe("AgentManagementView", () => {
         editorAgentId: null, createdAtUnixMs: 30,
       }]),
     });
-    render(
-      <AgentManagementView
-        ownerUserId="owner-1"
-        port={port}
-        projects={[{ id: "project-1", title: "Alpha" }]}
-      />,
-    );
-    await screen.findByText("界面设计师");
-    fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "共享资产" }));
+    render(<section aria-label="Agent 团队共享资产">
+      <AgentTeamAssetsView detail={detail} port={port} ownerUserId="owner-1" profiles={[profile()]} />
+    </section>);
     const workspace = await screen.findByRole("region", { name: "Agent 团队共享资产" });
     expect(within(workspace).getByRole("region", { name: "待审核共享资产建议" })).toBeVisible();
     expect(within(workspace).getByText("事件驱动架构")).toBeVisible();
@@ -211,7 +202,7 @@ describe("AgentManagementView", () => {
     expect(within(history).getByRole("heading", { name: "Alpha", level: 1 })).toBeVisible();
   });
 
-  it("routes migrated team surveys to the global requirement-survey workspace", async () => {
+  it("keeps project surveys out of group chats", async () => {
     const team = {
       id: "11111111-1111-4111-8111-111111111111", projectId: "project-1",
       name: "Alpha Agent 团队", goal: "交付 Alpha", defaultAgentId: "agent-1",
@@ -222,14 +213,12 @@ describe("AgentManagementView", () => {
       members: [{ agentId: "agent-1", role: "界面设计师", responsibility: "负责产品界面", joinedAtUnixMs: 20 }],
     };
     const listProjectRequirementSurveys = vi.fn();
-    const onOpenRequirementSurveys = vi.fn();
     const port = stubPort({
       listTeams: vi.fn(async () => [team]), loadTeam: vi.fn(async () => detail),
       listProjectRequirementSurveys,
     });
     render(
       <AgentManagementView
-        onOpenRequirementSurveys={onOpenRequirementSurveys}
         ownerUserId="owner-1"
         port={port}
         projects={[{ id: "project-1", title: "Alpha" }]}
@@ -237,12 +226,8 @@ describe("AgentManagementView", () => {
     );
     await screen.findByText("界面设计师");
     fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "需求调研" }));
-    const workspace = await screen.findByRole("region", { name: "Agent 团队需求调研" });
-    expect(within(workspace).getByText("项目需求调研")).toBeVisible();
-    expect(within(workspace).getByText("团队发起的正式调研由 Local Agent Host 保存；提交后会恢复原团队 Todo 并继续整理方案。")).toBeVisible();
-    fireEvent.click(within(workspace).getByRole("button", { name: "打开需求调研" }));
-    expect(onOpenRequirementSurveys).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("region", { name: "群聊消息" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "需求调研" })).not.toBeInTheDocument();
     expect(listProjectRequirementSurveys).not.toHaveBeenCalled();
   });
 

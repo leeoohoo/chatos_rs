@@ -168,7 +168,7 @@ pub(super) fn require_active_project_team(
     let exists = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM project_agent_rooms WHERE owner_user_id = $1 \
-             AND id = $2 AND status = 'active' AND conversation_kind = 'project_team')",
+             AND id = $2 AND status = 'active' AND conversation_kind = 'project_team' AND project_id<>'group:'||id)",
             params![owner_user_id, team_id],
             |row| row.get::<_, bool>(0),
         )
@@ -358,7 +358,7 @@ pub(super) fn require_active_project(
     database: &Path,
     owner_user_id: &str,
     project_id: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let connection = crate::workspace_index::open_project_registry(database)?;
     let project = connection
         .query_row(
@@ -370,7 +370,7 @@ pub(super) fn require_active_project(
         .optional()
         .map_err(|_| "项目注册表包含无效数据。".to_owned())?;
     let Some((name, revision)) = project else {
-        return Err("项目不存在或已停用，不能创建 Agent 团队。".into());
+        return Err("所选项目已失效，请重新选择。".into());
     };
     if name.trim().is_empty()
         || name.chars().count() > 1_024
@@ -379,7 +379,7 @@ pub(super) fn require_active_project(
     {
         return Err("项目注册表包含无效数据。".into());
     }
-    Ok(())
+    Ok(name)
 }
 
 pub(super) fn parse_identifier_array(json: &str) -> Result<Vec<String>, String> {

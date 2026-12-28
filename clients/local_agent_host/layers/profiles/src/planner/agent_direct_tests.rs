@@ -112,3 +112,34 @@ fn team_asset_tools_are_visible_only_to_the_bound_team_authority() {
     member["agent_execution_context"]["is_project_manager"] = json!(true);
     assert_eq!(scope_agent_direct_tools(tools, &member).len(), 5);
 }
+
+#[test]
+fn group_member_only_sees_attachment_tools_even_with_project_permissions() {
+    let mut chat = input(&[AGENT_PROJECT_PERMISSION]);
+    let context = &mut chat["agent_execution_context"];
+    context["schema_version"] = json!(2);
+    context["team_name"] = json!("Chat");
+    context["project_id"] = json!("group:room-1");
+    context["selected_projects"] = json!(["Alpha", "Beta"]);
+    let prompt = agent_direct_instructions(&chat).unwrap().unwrap();
+    assert!(prompt.contains("Alpha") && prompt.contains("Beta"));
+    assert!(!prompt.contains("Project manager"));
+    let tools = [
+        "local_attachment_read",
+        "read_image",
+        "create_task",
+        "team_asset_get",
+        "todo_complete",
+        "project_dashboard_get",
+    ]
+    .into_iter()
+    .map(|name| json!({"name": name}))
+    .collect();
+    assert_eq!(
+        scope_agent_direct_tools(tools, &chat),
+        vec![
+            json!({"name":"local_attachment_read"}),
+            json!({"name":"read_image"})
+        ]
+    );
+}

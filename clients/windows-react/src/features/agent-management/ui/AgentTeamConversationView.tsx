@@ -30,7 +30,9 @@ export function AgentTeamConversationView({
   ownerUserId,
   port,
   profiles,
+  projects,
 }: {
+  projects: Array<{ id: string; title: string }>;
   attachmentPort?: ConversationAttachmentPort;
   detail: AgentTeamDetail;
   ownerUserId: string;
@@ -48,6 +50,8 @@ export function AgentTeamConversationView({
   const loadOlder = useAgentTeamConversationStore((state) => state.loadOlder);
   const send = useAgentTeamConversationStore((state) => state.send);
   const reset = useAgentTeamConversationStore((state) => state.reset);
+  const [projectIds, setProjectIds] = useState<string[]>([]);
+  const [choosingProjects, setChoosingProjects] = useState(false);
   const [content, setContent] = useState("");
   const [mentionedAgentIds, setMentionedAgentIds] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<ConversationAttachmentDraft[]>([]);
@@ -89,7 +93,7 @@ export function AgentTeamConversationView({
   const mentionCandidates = useMemo(() => memberProfiles.flatMap(({ member, profile }) => profile ? [{
     id: member.agentId,
     name: profile.name,
-    subtitle: member.role,
+    subtitle: profile.description,
   }] : []), [memberProfiles]);
   const visibleMentionCandidates = useMemo(
     () => (mentionSuggestionsSuppressed ? [] : visibleAgentTeamMentionCandidates(content, mentionCandidates))
@@ -104,7 +108,8 @@ export function AgentTeamConversationView({
   const hasActiveDelivery = visibleSnapshot?.deliveries.some(
     (delivery) => delivery.status === "pending" || delivery.status === "running",
   ) ?? false;
-  const canRoute = resolvedMention.ids.length > 0 || detail.team.defaultAgentId != null;
+  const recipients = resolvedMention.ids.length || detail.members.length;
+  const canRoute = recipients > 0 && recipients <= 12;
   const canSend = supportsConversation && (content.trim().length > 0 || attachments.length > 0) && canRoute
     && resolvedMention.error == null && !isSending && !isCycling;
 
@@ -135,6 +140,10 @@ export function AgentTeamConversationView({
   }, [attachmentPort, attachmentScope]);
 
   const sendMessage = () => {
+    if (projectIds.some((id) => !projects.some((project) => project.id === id))) {
+      setMentionError("所选项目已失效，请清空后重新选择。");
+      return;
+    }
     if (resolvedMention.error) {
       setMentionError(resolvedMention.error);
       return;
@@ -145,14 +154,15 @@ export function AgentTeamConversationView({
       content,
       resolvedMention.ids,
       attachments.map((attachment) => attachment.id),
+      projectIds,
     ).then((succeeded) => {
-    if (succeeded) {
-      setContent("");
-      setMentionedAgentIds([]);
-      setAttachments([]);
-      setAttachmentError(null);
-      setMentionError(null);
-    }
+      if (succeeded) {
+        setContent("");
+        setMentionedAgentIds([]);
+        setAttachments([]);
+        setAttachmentError(null);
+        setMentionError(null);
+      }
     });
   };
 
@@ -207,8 +217,8 @@ export function AgentTeamConversationView({
   if (!supportsConversation) {
     return (
       <div className="agent-team-conversation__state is-error" role="alert">
-        <strong>当前版本尚未连接团队聊天</strong>
-        <span>请更新本机客户端后再发送团队消息。</span>
+        <strong>群聊暂时不可用</strong>
+        <span>请更新本机客户端后再发送群聊消息。</span>
       </div>
     );
   }
@@ -251,7 +261,7 @@ export function AgentTeamConversationView({
           >{isLoadingOlder ? "正在加载…" : "↻ 加载更早消息"}</button>
         )}
         {isLoading && !visibleSnapshot ? (
-          <div className="agent-team-conversation__state"><span className="mini-spinner" />正在读取团队消息…</div>
+          <div className="agent-team-conversation__state"><span className="mini-spinner" />正在读取群聊消息…</div>
         ) : visibleSnapshot?.messages.length ? visibleSnapshot.messages.map((message) => {
           const senderName = message.senderKind === "human"
             ? "你"
@@ -272,6 +282,7 @@ export function AgentTeamConversationView({
                   <time>{formatTeamMessageTime(message.createdAtUnixMs)}</time>
                 </div>
                 <div className={`agent-team-message agent-team-message--${message.senderKind}`}>
+                  {!!message.selectedProjects?.length && <small>关联项目 · {message.selectedProjects.map((project) => project.name).join("、")}</small>}
                   {message.content && <SafeMarkdownPreview markdown={message.content} />}
                   {message.attachments.length > 0 && (
                     <div className="agent-team-message__attachments" aria-label="消息附件">
@@ -308,8 +319,8 @@ export function AgentTeamConversationView({
           );
         }) : (
           <div className="agent-team-conversation__state">
-            <strong>开始团队协作</strong>
-            <span>选择一个或多个 Agent，或直接交给默认 Agent。</span>
+            <strong>开始群聊</strong>
+            <span>发给全群，或 @ 指定成员。</span>
           </div>
         )}
       </div>
@@ -330,9 +341,8 @@ export function AgentTeamConversationView({
               type="button"
             >@{profileNames.get(agentId) ?? agentId}<span aria-hidden="true">×</span></button>
           ))}
-          {mentionedAgentIds.length === 0 && detail.team.defaultAgentId && (
-            <span>默认发送给 {profileNames.get(detail.team.defaultAgentId) ?? "默认 Agent"}</span>
-          )}
+          {resolvedMention.ids.length === 0 && canRoute && <span>发给全群</span>}
+          {projectIds.length > 0 && <span className="agent-group-selected-projects">{projects.filter((project) => projectIds.includes(project.id)).map((p) => p.title).join("、")}</span>}
         </div>
         {attachments.length > 0 && (
           <div className="agent-team-composer__attachments" aria-label="待发送附件">
@@ -356,6 +366,29 @@ export function AgentTeamConversationView({
         )}
         <div className="agent-team-composer__surface">
           <div className="agent-team-composer__tools">
+            <div className="agent-team-mention-picker"
+              onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setChoosingProjects(false); }}
+              onKeyDown={(event) => { if (event.key === "Escape") setChoosingProjects(false); }}>
+              <button className="agent-group-project-button" aria-label="关联项目" aria-expanded={choosingProjects} type="button"
+                onClick={() => setChoosingProjects(!choosingProjects)}>关联项目</button>
+              {choosingProjects && <div className="agent-team-mention-picker__menu" role="menu">
+                <small className="agent-group-project-hint">
+                  {projects.length ? "可多选。群成员仅收到项目名称，需要查看的文件请作为附件发送。" : "没有可选项目"}
+                </small>
+                {projects.map(({ id, title }) => {
+                  const selected = projectIds.includes(id);
+                  return <button type="button" key={id} role="menuitemcheckbox" aria-checked={selected}
+                    disabled={!selected && projectIds.length >= 32}
+                    onClick={() => { setMentionError(null); setProjectIds(selected ? projectIds.filter((p) => p !== id) : [...projectIds, id]); }}>
+                    <span aria-hidden="true">{selected ? "✓" : "○"}</span><strong>{title}</strong>
+                  </button>;
+                })}
+                <button type="button" disabled={!projectIds.length}
+                  onClick={() => { setProjectIds([]); setMentionError(null); }}>
+                  <span aria-hidden="true">×</span><strong>清空</strong>
+                </button>
+              </div>}
+            </div>
             <div
               className="agent-team-mention-picker"
               onBlur={(event) => {
@@ -396,7 +429,7 @@ export function AgentTeamConversationView({
             </div>
             {attachmentPort && (
             <button
-              aria-label="添加团队附件"
+              aria-label="添加群聊附件"
               disabled={isPickingAttachments || isSending}
               onClick={() => {
                 setIsPickingAttachments(true);
@@ -428,7 +461,7 @@ export function AgentTeamConversationView({
               </div>
             )}
             <textarea
-              aria-label="团队消息"
+              aria-label="输入群消息"
               disabled={isSending}
               maxLength={1_000_000}
               onChange={(event) => { setContent(event.target.value); setMentionError(null); }}
@@ -454,13 +487,13 @@ export function AgentTeamConversationView({
                 }
               }}
               placeholder={canRoute
-                ? "输入消息；不选择 @ 时交给默认 Agent，也可添加图片、文档和长文本…"
-                : "请先选择一个 Agent"}
+                ? "发给全群，或 @ 指定成员…"
+                : "请先邀请成员或用 @ 点名"}
               rows={2}
               value={content}
             />
             <button
-              aria-label="发送团队消息"
+              aria-label="发送群聊消息"
               className="primary-button"
               disabled={!canSend}
               onClick={sendMessage}
@@ -468,7 +501,7 @@ export function AgentTeamConversationView({
             >{isSending ? <span className="mini-spinner" /> : "↑"}</button>
           </div>
         </div>
-        {!canRoute && <small>当前团队没有默认 Agent，请先选择一个接收者。</small>}
+        {!canRoute && <small>请邀请成员，或 @ 选择最多 12 位成员。</small>}
       </div>
     </div>
   );

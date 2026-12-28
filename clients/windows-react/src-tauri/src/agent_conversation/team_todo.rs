@@ -23,10 +23,12 @@ mod todo_store;
 mod workspace_store;
 
 use domain_support::*;
+#[cfg(test)]
+use execution_support::executor_todo_message;
 pub(super) use execution_support::insert_todo_progress;
 use execution_support::{
-    executor_todo_message, load_dependencies, load_todo_asset_summaries, load_todo_prerequisites,
-    load_todo_progress, project_team_todo, require_running_todo_tool_binding, todo_progress_for_ui,
+    load_dependencies, load_todo_asset_summaries, load_todo_prerequisites, load_todo_progress,
+    project_team_todo, require_running_todo_tool_binding, todo_progress_for_ui,
     validate_asset_update_suggestions,
 };
 pub(crate) use planning_projection::todo_planning_reference;
@@ -228,6 +230,7 @@ struct WorkspaceTeamSnapshot {
     members: Vec<Value>,
 }
 
+#[cfg(test)]
 struct ReadyTeamTodo {
     id: String,
     agent_id: String,

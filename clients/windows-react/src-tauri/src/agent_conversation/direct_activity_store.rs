@@ -119,6 +119,9 @@ impl AgentConversationStore {
                 .map_err(|_| store_error())?
         };
         for (delivery_id, root_message_id, turn_id, run_id, current_status) in mappings {
+            if current_status == "cancelled" {
+                continue;
+            }
             let Some(turn) = detail
                 .turns
                 .iter()
@@ -148,8 +151,10 @@ impl AgentConversationStore {
                         INSERT INTO project_agent_messages (
                             owner_user_id, id, room_id, sender_kind, sender_id, content,
                             reply_to_message_id, source_run_id, causation_id, root_message_id,
-                            hop_count, created_at_unix_ms
-                        ) VALUES ($1, $2, $3, 'agent', $4, $5, $6, $7, $6, $6, 1, $8)
+                            hop_count, created_at_unix_ms, project_selection_json
+                        ) VALUES ($1, $2, $3, 'agent', $4, $5, $6, $7, $6, $6, 1, $8,
+                            (SELECT project_selection_json FROM project_agent_messages
+                             WHERE owner_user_id=$1 AND room_id=$3 AND id=$6))
                         ON CONFLICT DO NOTHING
                         "#,
                         params![

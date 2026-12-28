@@ -184,12 +184,15 @@
 .agent-team-composer__input { position: relative; display: flex; align-items: flex-end; gap: 7px; border: 1px solid rgba(60,60,67,.10); border-radius: 10px; padding: 3px 4px 3px 9px; background: white; }
 .agent-team-composer__input:focus-within { border-color: rgba(10,132,255,.45); box-shadow: 0 0 0 3px rgba(10,132,255,.08); }
 .agent-team-composer__input textarea { min-height: 30px; max-height: 108px; flex: 1; resize: none; border: 0; padding: 6px 0; color: var(--primary); background: transparent; font: 10.5px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif; outline: none; }
-.agent-team-composer__input button[aria-label="发送团队消息"] { display: grid; min-width: 30px; width: 30px; min-height: 30px; height: 30px; place-items: center; border: 0; border-radius: 50%; padding: 0; color: white; background: var(--accent-action); font-size: 16px; font-weight: 700; cursor: pointer; }
+.agent-team-composer__input button[aria-label="发送群聊消息"] { display: grid; min-width: 30px; width: 30px; min-height: 30px; height: 30px; place-items: center; border: 0; border-radius: 50%; padding: 0; color: white; background: var(--accent-action); font-size: 16px; font-weight: 700; cursor: pointer; }
 .agent-team-composer__input button:disabled { cursor: default; opacity: .4; }
+.agent-team-mention-picker > .agent-group-project-button { width: auto; padding: 0 8px; white-space: nowrap; }
+.agent-group-selected-projects { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-team-mention-picker { position: relative; }
-.agent-team-mention-picker__menu { position: absolute; z-index: 6; bottom: 30px; left: 0; display: grid; width: 220px; gap: 2px; border: 1px solid rgba(60,60,67,.12); border-radius: 10px; padding: 5px; background: rgba(255,255,255,.98); box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+.agent-team-mention-picker__menu { max-height: min(280px, 40vh); overflow-y: auto; position: absolute; z-index: 6; bottom: 30px; left: 0; display: grid; width: 220px; gap: 2px; border: 1px solid rgba(60,60,67,.12); border-radius: 10px; padding: 5px; background: rgba(255,255,255,.98); box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 .agent-team-mention-picker__menu button { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 7px; border: 0; border-radius: 7px; padding: 7px 8px; color: var(--primary); background: transparent; text-align: left; cursor: pointer; }
 .agent-team-mention-picker__menu button:hover { background: rgba(10,132,255,.08); }
+.agent-team-mention-picker__menu .agent-group-project-hint { padding: 5px 8px; font-size: 12px; line-height: 1.5; white-space: normal; }
 .agent-team-mention-picker__menu strong { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .agent-team-mention-picker__menu small { color: var(--secondary); font-size: 8px; }
 .agent-team-mention-suggestions { position: absolute; z-index: 7; bottom: calc(100% + 8px); left: 0; display: grid; width: min(360px,80%); gap: 2px; border: 1px solid rgba(60,60,67,.12); border-radius: 10px; padding: 5px; background: rgba(255,255,255,.98); box-shadow: 0 8px 24px rgba(0,0,0,.12); }

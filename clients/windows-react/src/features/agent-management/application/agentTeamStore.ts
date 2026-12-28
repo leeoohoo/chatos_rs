@@ -194,7 +194,7 @@ export const useAgentTeamStore = create<AgentTeamState>((set, get) => ({
       if (state.ownerUserId !== ownerUserId
         || state.selectedTeamId !== teamId
         || state.detailRequestId !== requestId) return;
-      if (detail.team.id !== teamId) throw new Error("Agent 团队身份不一致，请重新选择团队。");
+      if (detail.team.id !== teamId) throw new Error("群聊身份不一致，请重新选择群聊。");
       set({
         detail,
         teams: upsertTeam(state.teams, detail.team),
@@ -233,7 +233,7 @@ export const useAgentTeamStore = create<AgentTeamState>((set, get) => ({
         || state.selectedTeamId !== teamId
         || state.inviteRequestId !== requestId) return false;
       if (detail.team.id !== teamId || !detail.members.some((member) => member.agentId === agentId)) {
-        throw new Error("Agent 团队成员身份不一致，请刷新后重试。");
+        throw new Error("群成员身份不一致，请刷新后重试。");
       }
       set({
         detail,
@@ -355,13 +355,13 @@ function validateMemberMutationResult(
   agentId: string,
   mutation: AgentTeamMemberMutation,
 ) {
-  if (detail.team.id !== teamId) throw new Error("Agent 团队身份不一致，请刷新后重试。");
+  if (detail.team.id !== teamId) throw new Error("群聊身份不一致，请刷新后重试。");
   const containsMember = detail.members.some((member) => member.agentId === agentId);
   if (mutation.kind === "remove") {
-    if (containsMember) throw new Error("Agent 移出团队结果不一致，请刷新后重试。");
+    if (containsMember) throw new Error("Agent 移出群聊结果不一致，请刷新后重试。");
     return;
   }
-  if (!containsMember) throw new Error("Agent 团队成员身份不一致，请刷新后重试。");
+  if (!containsMember) throw new Error("群成员身份不一致，请刷新后重试。");
   if (mutation.kind === "setDefault" && detail.team.defaultAgentId !== agentId) {
     throw new Error("默认 Agent 设置结果不一致，请刷新后重试。");
   }
@@ -373,5 +373,5 @@ function validateMemberMutationResult(
 function errorMessage(error: unknown) {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === "string" && error.trim()) return error;
-  return "Agent 团队暂时无法读取。";
+  return "群聊暂时无法读取。";
 }

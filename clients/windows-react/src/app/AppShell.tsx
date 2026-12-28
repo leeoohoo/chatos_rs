@@ -408,7 +408,6 @@ export function AppShell({
             attachmentPort={conversationAttachments}
             historyPort={conversationHistory}
             ownerUserId={session.user.id}
-            onOpenRequirementSurveys={() => selectWorkspace({ kind: "requirementSurveys" })}
             onNavigationHandled={(requestId) => {
               setAgentTeamNavigationTarget((current) => (
                 current?.requestId === requestId ? null : current

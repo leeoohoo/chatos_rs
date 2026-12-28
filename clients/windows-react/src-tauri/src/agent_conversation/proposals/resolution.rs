@@ -114,7 +114,7 @@ pub(super) fn resolve_creation(
                 .map_err(|_| proposal_store_error())?;
             transaction
                 .execute(
-                    "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, $1), \
+                    "UPDATE project_agent_rooms SET default_agent_id = CASE WHEN project_id='group:'||id THEN NULL ELSE COALESCE(default_agent_id, $1) END, \
                      updated_at_unix_ms = greatest(updated_at_unix_ms, $2) WHERE owner_user_id = $3 \
                      AND id = $4 AND status = 'active' AND conversation_kind = 'project_team'",
                     params![agent_id, now_unix_ms, owner_user_id, source_room_id],
@@ -248,7 +248,7 @@ pub(super) fn resolve_membership(
         }
         transaction
             .execute(
-                "UPDATE project_agent_rooms SET default_agent_id = COALESCE(default_agent_id, $1), \
+                "UPDATE project_agent_rooms SET default_agent_id = CASE WHEN project_id='group:'||id THEN NULL ELSE COALESCE(default_agent_id, $1) END, \
                  updated_at_unix_ms = greatest(updated_at_unix_ms, $2) \
                  WHERE owner_user_id = $3 AND id = $4 AND status = 'active' \
                    AND conversation_kind = 'project_team'",

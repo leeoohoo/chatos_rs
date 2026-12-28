@@ -344,3 +344,19 @@ fn retried_task_reuses_the_logical_task_memory_thread() {
     assert_eq!(plan.scope.thread_id, "task-1");
     assert_eq!(plan.turn_id, "run-1");
 }
+
+#[test]
+fn group_chat_has_no_private_thread_or_project_summary() {
+    let id = format!("group-{}", "a".repeat(64));
+    let claim = claim(MAIN_CHAT_PROFILE_KEY, json!({
+        "message":"Compare",
+        "agent_execution_context":{
+            "room_id":"abc","project_id":"group:abc","agent_id":"member",
+            "group_memory_id":id
+        }
+    }));
+    let plan = memory_plan(&claim, "local_agent", "message").unwrap();
+    assert_eq!(plan.thread_id, format!("client-agent:agent:{id}"));
+    assert_eq!(plan.scope.subject_id, Some(format!("agent:{id}")));
+    assert_eq!(plan.scope.context_project_subject_id,None);
+}

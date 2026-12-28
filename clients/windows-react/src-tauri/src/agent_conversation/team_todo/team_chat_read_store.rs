@@ -115,7 +115,7 @@ impl AgentConversationStore {
                       ON cursor.owner_user_id = message.owner_user_id
                      AND cursor.room_id = message.room_id AND cursor.agent_id = $1
                     WHERE message.owner_user_id = $2 AND room.status = 'active'
-                      AND room.conversation_kind IN ('project_team', 'agent_agent_direct')
+                      AND room.conversation_kind IN ('project_team', 'agent_agent_direct') AND room.project_id <> 'group:'||room.id
                       AND member.status = 'active'
                       AND NOT (
                         message.sender_kind = 'system'
@@ -135,7 +135,7 @@ impl AgentConversationStore {
                     "#,
                 )
                 .map_err(|_| team_todo_store_error())?;
-            let rows = statement
+            statement
                 .query_map(
                     params![binding.agent_id, owner_user_id, limit as i64],
                     |row| {
@@ -153,8 +153,7 @@ impl AgentConversationStore {
                 )
                 .map_err(|_| team_todo_store_error())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| team_todo_store_error())?;
-            rows
+                .map_err(|_| team_todo_store_error())?
         };
         let attachment_messages = rows
             .iter()

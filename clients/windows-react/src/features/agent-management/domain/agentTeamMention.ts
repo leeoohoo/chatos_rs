@@ -59,7 +59,7 @@ export function resolveAgentTeamMentionIds(
     if (!containsAgentTeamMention(text, name)) continue;
     if (group.length === 1) resolved.add(group[0]!.id);
     else if (!group.some((candidate) => resolved.has(candidate.id))) {
-      return { ids: [], error: `团队中有多个 Agent 名为“${name}”，请从 @ 候选列表选择具体成员。` };
+      return { ids: [], error: `群聊中有多个 Agent 名为“${name}”，请从 @ 候选列表选择具体成员。` };
     }
   }
   return { ids: [...resolved].sort(), error: null };

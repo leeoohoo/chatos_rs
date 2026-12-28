@@ -287,6 +287,7 @@ pub(super) fn load_todo_asset_summaries(
         .map_err(|_| team_todo_store_error())
 }
 
+#[cfg(test)]
 pub(super) fn executor_todo_message(
     title: &str,
     detail: &str,

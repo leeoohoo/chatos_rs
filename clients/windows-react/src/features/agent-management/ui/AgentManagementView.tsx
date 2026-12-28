@@ -50,7 +50,6 @@ export function AgentManagementView({
   runtimeSettingsPort,
   runInspectorPort,
   askUserPort,
-  onOpenRequirementSurveys = () => undefined,
   navigationTarget = null,
   onNavigationHandled = () => undefined,
   projects = [],
@@ -63,7 +62,6 @@ export function AgentManagementView({
   runtimeSettingsPort?: ConversationRuntimeSettingsPort;
   runInspectorPort?: RunInspectorPort;
   askUserPort?: AskUserPort;
-  onOpenRequirementSurveys?(): void;
   navigationTarget?: { roomId: string; todoId: string; requestId: number } | null;
   onNavigationHandled?(requestId: number): void;
   projects?: Array<{ id: string; title: string }>;
@@ -164,14 +162,14 @@ export function AgentManagementView({
     setNavigationError(null);
     if (!port.listTeams || !port.loadTeam) {
       startedNavigationRequest.current = navigationTarget.requestId;
-      setNavigationError("当前客户端未提供团队任务导航能力。");
+      setNavigationError("当前客户端未提供群聊导航能力。");
       onNavigationHandled(navigationTarget.requestId);
       return;
     }
     if (teamOwnerUserId !== ownerUserId || isLoadingTeams) return;
     if (!teams.some((team) => team.id === navigationTarget.roomId)) {
       startedNavigationRequest.current = navigationTarget.requestId;
-      setNavigationError("无法定位来源团队；该团队可能已被删除或不属于当前账号。");
+      setNavigationError("无法定位来源群聊；该群聊可能已被删除或不属于当前账号。");
       onNavigationHandled(navigationTarget.requestId);
       return;
     }
@@ -180,9 +178,9 @@ export function AgentManagementView({
     void selectTeam(port, navigationTarget.roomId).then(() => {
       const state = useAgentTeamStore.getState();
       if (state.detail?.team.id !== navigationTarget.roomId) {
-        setNavigationError("来源团队暂时无法打开，请刷新后重试。");
-        onNavigationHandled(navigationTarget.requestId);
+        setNavigationError("来源群聊暂时无法打开，请刷新后重试。");
       }
+      onNavigationHandled(navigationTarget.requestId);
     });
   }, [
     isLoadingTeams,
@@ -328,10 +326,10 @@ export function AgentManagementView({
         <aside className="agent-management__navigation" aria-label="Agent 工作区">
           <div className="agent-management__navigation-heading">
             <span aria-hidden="true">✦</span>
-            <div><strong>Agent</strong><small>私聊与项目团队</small></div>
+            <div><strong>Agent</strong><small>私聊与群聊</small></div>
             <button
-              aria-label="创建 Agent 团队"
-              disabled={!port.createTeam || projects.length === 0 || isCreatingTeam}
+              aria-label="创建群聊"
+              disabled={!port.createTeam || isCreatingTeam}
               onClick={() => setShowsTeamCreator(true)}
               type="button"
             >＋</button>
@@ -342,11 +340,11 @@ export function AgentManagementView({
             <button aria-current={surface === "documents" ? "page" : undefined} className={surface === "documents" ? "is-active" : ""} onClick={() => setSurface("documents")} type="button">⌕ <b>本地 Agent 文档</b><small>跨设备发现与预览</small></button>
           </div>
           <div className="agent-management__navigation-group">
-            <span>团队</span>
+            <span>群聊</span>
             {teams.map((team) => (
-              <button key={team.id} aria-label={team.name} aria-current={surface === "teams" && selectedTeamId === team.id ? "page" : undefined} className={surface === "teams" && selectedTeamId === team.id ? "is-active" : ""} onClick={() => { setSurface("teams"); onSelectTeamFromNav(team.id); }} type="button">♣ <b data-label={team.name} /><small data-label={team.projectId} /></button>
+              <button key={team.id} aria-label={team.name} aria-current={surface === "teams" && selectedTeamId === team.id ? "page" : undefined} className={surface === "teams" && selectedTeamId === team.id ? "is-active" : ""} onClick={() => { setSurface("teams"); onSelectTeamFromNav(team.id); }} type="button">♣ <b data-label={team.name} /><small data-label={team.memberCount + " 位成员"} /></button>
             ))}
-            {teams.length === 0 && <small className="agent-management__navigation-empty">还没有项目团队</small>}
+            {teams.length === 0 && <small className="agent-management__navigation-empty">还没有群聊</small>}
           </div>
           <div className="agent-management__navigation-group agent-management__navigation-group--private">
             <span>私聊</span>
@@ -365,8 +363,8 @@ export function AgentManagementView({
         )}
         {!(surface === "teams" && selectedTeamId) && <header className="agent-management__toolbar">
           <div>
-            <h2>{surface === "documents" ? "本地 Agent 文档" : surface === "teams" ? "项目 Agent 团队" : "Agent 管理"}</h2>
-            <p>{surface === "documents" ? "显示当前账户 Local Agent Host 保存的 Markdown 文档。" : surface === "teams" ? "按项目组织 Agent 团队。" : "管理 Agent、模型和权限。"}</p>
+            <h2>{surface === "documents" ? "本地 Agent 文档" : surface === "teams" ? "群聊" : "Agent 管理"}</h2>
+            <p>{surface === "documents" ? "显示当前账户 Local Agent Host 保存的 Markdown 文档。" : surface === "teams" ? "选择成员，在消息中关联项目。" : "管理 Agent、模型和权限。"}</p>
           </div>
           <div className="agent-management__actions">
             {surface === "agents" ?
@@ -379,12 +377,12 @@ export function AgentManagementView({
             : surface === "documents" ? <button aria-label="刷新本地 Agent 文档" onClick={() => setDocumentsRefreshSequence((value) => value + 1)} type="button">↻ 刷新</button> : <>
               <button
                 className="primary-button"
-                disabled={!port.createTeam || projects.length === 0 || isCreatingTeam}
+                disabled={!port.createTeam || isCreatingTeam}
                 onClick={() => setShowsTeamCreator(true)}
                 type="button"
-              >＋ 创建团队</button>
+              >＋ 创建群聊</button>
               <button
-                aria-label="刷新 Agent 团队"
+                aria-label="刷新群聊"
                 disabled={isLoadingTeams || !port.listTeams}
                 onClick={() => void refreshTeams(port)}
                 type="button"
@@ -425,21 +423,13 @@ export function AgentManagementView({
             profiles={profiles}
             ownerUserId={ownerUserId}
             port={port}
-            runInspectorPort={runInspectorPort}
             projects={projects}
             selectedTeamId={selectedTeamId}
-            navigationTarget={navigationTarget}
-            onNavigationHandled={onNavigationHandled}
             teams={teams}
             onCreate={() => setShowsTeamCreator(true)}
             onInvite={() => setShowsAgentInvite(true)}
             onManageMember={setEditingTeamMemberId}
-            onOpenRequirementSurveys={onOpenRequirementSurveys}
             onRetry={() => void refreshTeams(port)}
-            onStaffingResolved={async (teamId) => {
-              await Promise.all([refresh(port), refreshTeams(port)]);
-              await selectTeam(port, teamId);
-            }}
             onSelect={(teamId) => {
               setEditingTeamMemberId(null);
               void selectTeam(port, teamId);
@@ -451,7 +441,7 @@ export function AgentManagementView({
           <div className="agent-management__empty">
             <span aria-hidden="true">◎</span>
             <h2>还没有 Agent</h2>
-            <p>创建后可以直接私聊，也可以加入项目团队。</p>
+            <p>创建后可以直接私聊，也可以加入群聊。</p>
             <button
               className="primary-button"
               disabled={isCatalogLoading || preparingId === "new-agent"}
@@ -516,9 +506,7 @@ export function AgentManagementView({
       {showsTeamCreator && (
         <CreateAgentTeamSheet
           error={teamError}
-          existingTeams={teams}
           isCreating={isCreatingTeam}
-          projects={projects}
           onCancel={() => setShowsTeamCreator(false)}
           onCreate={async (input) => {
             const created = await createTeam(port, input);
@@ -546,7 +534,6 @@ export function AgentManagementView({
         if (!member) return null;
         return (
           <AgentTeamMemberSheet
-            detail={teamDetail}
             error={teamError}
             isMutating={isMutatingTeamMember && mutatingAgentId === member.agentId}
             key={`${teamDetail.team.id}:${member.agentId}`}

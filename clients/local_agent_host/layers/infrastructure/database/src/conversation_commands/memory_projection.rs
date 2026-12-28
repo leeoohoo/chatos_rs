@@ -58,6 +58,10 @@ pub(crate) async fn project_conversation_message_to_memory(
         conversation_projection_agent_identity(connection, run, conversation_id).await?;
     let project_id = consistent_run_identity(&run.input, "project_id")?;
     let project_name = consistent_run_identity(&run.input, "project_name")?;
+    let (agent_id, project_id) = match chatos_local_agent_protocol::group_memory_identity(&run.input) {
+        Some(partition) => (partition.to_owned(), None),
+        None => (agent_id, project_id),
+    };
     let is_task_execution = run.profile_key == "task_execution";
     let thread_kind = if is_task_execution {
         if consistent_run_identity(&run.input, "todo_id")?.is_some() {

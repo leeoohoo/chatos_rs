@@ -21,6 +21,7 @@ interface AgentTeamConversationState {
     content: string,
     mentionedAgentIds: string[],
     attachmentIds?: string[],
+    projectIds?: string[],
   ): Promise<boolean>;
   reset(): void;
 }
@@ -107,7 +108,7 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
       const older = await port.loadTeamConversation(ownerUserId, teamId, firstMessageId, 50);
       const state = get();
       if (state.ownerUserId !== ownerUserId || state.teamId !== teamId || state.requestId !== requestId) return false;
-      if (older.teamId !== teamId) throw new Error("Agent 团队消息身份不一致，请刷新后重试。");
+      if (older.teamId !== teamId) throw new Error("Agent 群聊消息身份不一致，请刷新后重试。");
       set({
         snapshot: mergeConversationSnapshots(state.snapshot, older, older.hasOlder),
         isLoadingOlder: false,
@@ -122,7 +123,7 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
     }
   },
 
-  async send(port, contentInput, mentionedAgentIds, attachmentIds = []) {
+  async send(port, contentInput, mentionedAgentIds, attachmentIds = [], projectIds = []) {
     const current = get();
     const content = contentInput.trim();
     if (!current.ownerUserId
@@ -143,8 +144,9 @@ export const useAgentTeamConversationStore = create<AgentTeamConversationState>(
         content,
         mentionedAgentIds,
         attachmentIds,
+        ...(projectIds.length ? [projectIds] : []),
       );
-      if (queued.teamId !== teamId) throw new Error("Agent 团队消息身份不一致，请刷新后重试。");
+      if (queued.teamId !== teamId) throw new Error("Agent 群聊消息身份不一致，请刷新后重试。");
       accepted = true;
       const snapshot = await cycleTeamConversation(port, ownerUserId, teamId);
       const state = get();
@@ -200,40 +202,40 @@ async function cycleTeamConversation(
   teamId: string,
 ) {
   let snapshot = await runConversationCycleStage(
-    "读取团队消息",
+    "读取群聊消息",
     () => port.loadTeamConversation(ownerUserId, teamId, null, 50),
   );
-  if (snapshot.teamId !== teamId) throw new Error("Agent 团队消息身份不一致，请刷新后重试。");
+  if (snapshot.teamId !== teamId) throw new Error("Agent 群聊消息身份不一致，请刷新后重试。");
   const runningAgentIds = [...new Set(snapshot.deliveries
     .filter((delivery) => delivery.status === "running")
     .map((delivery) => delivery.targetAgentId))];
   if (runningAgentIds.length > 0) {
     await Promise.all(runningAgentIds.map(async (agentId) => {
       const activity = await runConversationCycleStage(
-        "对账团队 Agent 运行",
+        "检查群成员回复",
         () => port.loadTeamMemberActivity(ownerUserId, teamId, agentId),
       );
       if (activity.roomId !== teamId || activity.agentId !== agentId) {
-        throw new Error("团队 Agent 运行身份不一致，请刷新后重试。");
+        throw new Error("群聊 Agent 运行身份不一致，请刷新后重试。");
       }
     }));
   }
   let dispatched = false;
   for (let count = 0; count < 100; count += 1) {
     const delivery = await runConversationCycleStage(
-      "调度团队 Delivery",
+      "发送群聊消息",
       () => port.dispatchNextTeamDelivery(ownerUserId, teamId),
     );
     if (!delivery) break;
-    if (delivery.teamId !== teamId) throw new Error("Agent Delivery 团队身份不一致，请刷新后重试。");
+    if (delivery.teamId !== teamId) throw new Error("消息所属群聊不一致，请刷新后重试。");
     dispatched = true;
   }
   if (runningAgentIds.length > 0 || dispatched) {
     snapshot = await runConversationCycleStage(
-      "刷新团队消息",
+      "刷新群聊消息",
       () => port.loadTeamConversation(ownerUserId, teamId, null, 50),
     );
-    if (snapshot.teamId !== teamId) throw new Error("Agent 团队消息身份不一致，请刷新后重试。");
+    if (snapshot.teamId !== teamId) throw new Error("Agent 群聊消息身份不一致，请刷新后重试。");
   }
   return snapshot;
 }
@@ -271,5 +273,5 @@ function mergeConversationSnapshots(
 function errorMessage(error: unknown) {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === "string" && error.trim()) return error;
-  return "Agent 团队消息暂时不可用。";
+  return "Agent 群聊消息暂时不可用。";
 }

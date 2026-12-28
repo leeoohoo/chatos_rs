@@ -23,31 +23,20 @@ pub(crate) async fn list_agent_teams(
 
 #[tauri::command]
 pub(crate) async fn create_agent_team(
-    app: AppHandle,
     input: CreateAgentTeamInput,
     authentication: State<'_, AuthenticationManager>,
     conversations: State<'_, AgentConversationStore>,
 ) -> Result<AgentTeamSummary, String> {
     validate_owner(&input.owner_user_id)?;
-    validate_identifier(&input.project_id).map_err(|_| invalid_team_input())?;
     validate_text(&input.name, 160, false).map_err(|_| invalid_team_input())?;
-    validate_text(&input.goal, 8_000, true).map_err(|_| invalid_team_input())?;
     let generation = authentication
         .session_generation_for_owner(&input.owner_user_id)
         .await?;
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "项目注册表不可用。".to_owned())?;
-    let project_database = data_dir.join("NativeConnector").join("Projects.pgstore");
     let store = conversations.inner().clone();
     let owner = input.owner_user_id.clone();
-    let project_id = input.project_id.clone();
     let name = input.name.clone();
-    let goal = input.goal.clone();
     let team = tauri::async_runtime::spawn_blocking(move || {
-        require_active_project(&project_database, &owner, &project_id)?;
-        store.create_project_team(&owner, &project_id, &name, &goal)
+        store.create_project_team(&owner, "", &name, "")
     })
     .await
     .map_err(|_| "Agent 团队创建任务异常退出。".to_owned())??;

@@ -232,7 +232,7 @@ impl Connection {
                     .as_deref()
                     .unwrap_or("127.0.0.1"),
             )
-            .options(&format!(
+            .options(format!(
                 "-c search_path={schema} -c lock_timeout=30000 -c client_min_messages=warning"
             ));
         let client = block_on(driver.spawn(async move {

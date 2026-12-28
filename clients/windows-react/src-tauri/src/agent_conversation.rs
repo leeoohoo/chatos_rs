@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::{
     attachment_tool_worker::AttachmentToolWorker,
@@ -128,6 +128,7 @@ struct TeamExecutionBinding {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingTeamDelivery {
+    selected_projects: Vec<GroupProject>,
     delivery_id: String,
     message_id: String,
     content: String,
@@ -253,9 +254,7 @@ pub(crate) struct AgentTeamSummary {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CreateAgentTeamInput {
     owner_user_id: String,
-    project_id: String,
     name: String,
-    goal: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -309,6 +308,8 @@ pub(crate) struct QueueAgentTeamMessageInput {
     #[serde(default)]
     mentioned_agent_ids: Vec<String>,
     #[serde(default)]
+    project_ids: Vec<String>,
+    #[serde(default)]
     attachment_ids: Vec<String>,
 }
 
@@ -347,6 +348,12 @@ pub(crate) struct DispatchedAgentTeamDelivery {
     run_id: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct GroupProject {
+    id: String,
+    name: String,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentTeamMessageSummary {
@@ -355,6 +362,7 @@ pub(crate) struct AgentTeamMessageSummary {
     sender_id: String,
     content: String,
     mentioned_agent_ids: Vec<String>,
+    selected_projects: Vec<GroupProject>,
     attachments: Vec<AgentTeamMessageAttachmentSummary>,
     created_at_unix_ms: i64,
 }
@@ -601,6 +609,12 @@ impl AgentConversationStore {
             .map_err(|_| store_error())?;
         connection
             .install("agent_conversations", SCHEMA)
+            .map_err(|_| store_error())?;
+        connection
+            .install(
+                "group_chats",
+                include_str!("agent_conversation/group_chats.sql"),
+            )
             .map_err(|_| store_error())?;
         Ok(Self { database })
     }

@@ -47,7 +47,7 @@ describe("agent team conversation store", () => {
     expect(port.queueTeamMessage).toHaveBeenCalledWith(
       "owner-1", TEAM_ID, "", [], ["attachment-1"],
     );
-    expect(useAgentTeamConversationStore.getState().error).toBe("读取团队消息失败：刷新暂时失败");
+    expect(useAgentTeamConversationStore.getState().error).toBe("读取群聊消息失败：刷新暂时失败");
   });
 
   it("reconciles running Agent lanes before dispatching more work", async () => {
@@ -78,7 +78,7 @@ describe("agent team conversation store", () => {
     });
     await useAgentTeamConversationStore.getState().activate(port, "owner-1", TEAM_ID);
     expect(useAgentTeamConversationStore.getState().error).toBe(
-      "对账团队 Agent 运行失败：存储暂时繁忙",
+      "检查群成员回复失败：存储暂时繁忙",
     );
   });
 

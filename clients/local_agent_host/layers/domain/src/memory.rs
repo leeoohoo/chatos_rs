@@ -73,6 +73,11 @@ impl ProgramMessage<'_> {
             memory_identity_value(source_run_input, "agent_name").or(legacy_agent_name.as_deref());
         let project_id = memory_identity_value(source_run_input, "project_id");
         let project_name = memory_identity_value(source_run_input, "project_name");
+        let (agent_id, project_id) =
+            match chatos_local_agent_protocol::group_memory_identity(source_run_input) {
+                Some(partition) => (partition.to_owned(), None),
+                None => (agent_id, project_id),
+            };
         let thread_kind = if agent_id == "jiguli" {
             "main_chat"
         } else {

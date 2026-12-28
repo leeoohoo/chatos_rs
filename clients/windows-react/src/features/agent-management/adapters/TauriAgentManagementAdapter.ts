@@ -244,10 +244,11 @@ export class TauriAgentManagementAdapter implements AgentManagementPort {
     content: string,
     mentionedAgentIds: string[],
     attachmentIds: string[],
+    projectIds?: string[],
   ) {
     return queuedAgentTeamMessageSchema.parse(
       await invoke("queue_agent_team_message", {
-        input: { ownerUserId, teamId, content, mentionedAgentIds, attachmentIds },
+        input: { ownerUserId, teamId, content, mentionedAgentIds, attachmentIds, ...(projectIds ? { projectIds } : {}) },
       }),
     );
   }

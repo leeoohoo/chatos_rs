@@ -17,14 +17,13 @@ impl AgentConversationStore {
                      WHERE owner_user_id = $1 AND status = 'active' ORDER BY name, id",
                 )
                 .map_err(|_| team_todo_store_error())?;
-            let rows = statement
+            statement
                 .query_map(params![owner_user_id], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(|_| team_todo_store_error())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| team_todo_store_error())?;
-            rows
+                .map_err(|_| team_todo_store_error())?
         };
         let team_rows = {
             let mut statement = connection
@@ -41,13 +40,13 @@ impl AgentConversationStore {
                       ON profile.owner_user_id = member.owner_user_id
                      AND profile.id = member.agent_id AND profile.status = 'active'
                     WHERE room.owner_user_id = $1 AND room.status = 'active'
-                      AND room.conversation_kind = 'project_team'
+                      AND room.conversation_kind = 'project_team' AND room.project_id <> 'group:'||room.id
                     ORDER BY room.created_at_unix_ms, room.id,
                              member.joined_at_unix_ms, member.agent_id
                     "#,
                 )
                 .map_err(|_| team_todo_store_error())?;
-            let rows = statement
+            statement
                 .query_map(params![owner_user_id], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -62,8 +61,7 @@ impl AgentConversationStore {
                 })
                 .map_err(|_| team_todo_store_error())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| team_todo_store_error())?;
-            rows
+                .map_err(|_| team_todo_store_error())?
         };
         let mut teams: Vec<WorkspaceTeamSnapshot> = Vec::new();
         let mut team_names_by_agent: Vec<(String, Vec<String>)> = Vec::new();

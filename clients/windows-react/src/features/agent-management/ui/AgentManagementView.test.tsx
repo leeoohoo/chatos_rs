@@ -218,7 +218,7 @@ describe("AgentManagementView", () => {
     expect(screen.getByText(/创建后可以直接私聊/)).toBeVisible();
   });
 
-  it("creates one project-bound Agent team with the macOS default name", async () => {
+  it("creates a named group chat without any registered project", async () => {
     const createdTeam = {
       id: "11111111-1111-4111-8111-111111111111",
       projectId: "project-1",
@@ -238,22 +238,21 @@ describe("AgentManagementView", () => {
       <AgentManagementView
         ownerUserId="owner-1"
         port={port}
-        projects={[{ id: "project-1", title: "Alpha" }]}
+        projects={[]}
       />,
     );
     await screen.findByText("界面设计师");
-    fireEvent.click(screen.getByRole("button", { name: "创建 Agent 团队" }));
-    expect(await screen.findByRole("dialog", { name: "创建 Agent 团队" })).toBeVisible();
-    expect(screen.getByLabelText("绑定项目")).toHaveValue("project-1");
-    fireEvent.click(screen.getByRole("button", { name: "创建团队" }));
+    fireEvent.click(screen.getByRole("button", { name: "创建群聊" }));
+    expect(await screen.findByRole("dialog", { name: "创建群聊" })).toBeVisible();
+    expect(screen.queryByLabelText("绑定项目")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("群聊名称"), { target: { value: "Alpha Agent 团队" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
 
     await waitFor(() => expect(port.createTeam).toHaveBeenCalledWith("owner-1", {
-      projectId: "project-1",
       name: "Alpha Agent 团队",
-      goal: "",
     }));
     expect(await screen.findByText("Alpha Agent 团队")).toBeVisible();
-    const memberRail = await screen.findByRole("region", { name: "Agent 团队成员" });
+    const memberRail = await screen.findByRole("region", { name: "群成员" });
     expect(within(memberRail).getByText("0")).toBeVisible();
   });
 
@@ -299,7 +298,7 @@ describe("AgentManagementView", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
     await screen.findByText("Alpha Agent 团队");
     await waitFor(() => expect(port.loadTeam).toHaveBeenCalledWith("owner-1", team.id));
-    expect(await screen.findByRole("region", { name: "Agent 团队成员" })).toBeVisible();
+    expect(await screen.findByRole("region", { name: "群成员" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "邀请 Agent" }));
     expect(await screen.findByRole("dialog", { name: "邀请 Agent" })).toBeVisible();
     expect(screen.getByRole("option", { name: /后端工程师/ })).toHaveAttribute("aria-selected", "true");
@@ -308,11 +307,11 @@ describe("AgentManagementView", () => {
     await waitFor(() => expect(port.inviteAgentToTeam).toHaveBeenCalledWith(
       "owner-1", team.id, "agent-2",
     ));
-    expect(await screen.findByText(/负责后端服务/)).toBeVisible();
-    expect(within(screen.getByRole("region", { name: "Agent 团队成员" })).getByText("2")).toBeVisible();
+    expect(await within(screen.getByRole("region", { name: "群成员" })).findByText("后端工程师")).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "群成员" })).getByText("2")).toBeVisible();
   });
 
-  it("edits team-scoped duties and assigns a qualified project manager", async () => {
+  it("removes a chat member without assignment controls", async () => {
     const team = {
       id: "11111111-1111-4111-8111-111111111111",
       projectId: "project-1",
@@ -331,20 +330,14 @@ describe("AgentManagementView", () => {
         agentId: "agent-1", role: "交付负责人", responsibility: "负责项目交付", joinedAtUnixMs: 20,
       }],
     };
-    const updatedDetail = {
-      team,
-      members: [{ ...initialDetail.members[0]!, role: "项目统筹", responsibility: "维护计划与风险" }],
-    };
-    const managedDetail = {
-      ...updatedDetail,
-      team: { ...team, projectManagerAgentId: "agent-1", updatedAtUnixMs: 30 },
-    };
     const port = stubPort({
       listProfiles: vi.fn(async () => [manager]),
       listTeams: vi.fn(async () => [team]),
       loadTeam: vi.fn(async () => initialDetail),
-      updateTeamMember: vi.fn(async () => updatedDetail),
-      setTeamProjectManager: vi.fn(async () => managedDetail),
+      removeAgentFromTeam: vi.fn(async () => ({
+        team: { ...team, memberCount: 0, defaultAgentId: null }, members: [],
+      })),
+      setTeamProjectManager: vi.fn(),
     });
     render(
       <AgentManagementView
@@ -355,22 +348,14 @@ describe("AgentManagementView", () => {
     );
     await screen.findByRole("heading", { name: "项目经理", level: 3 });
     fireEvent.click(await screen.findByRole("button", { name: "Alpha Agent 团队" }));
-    fireEvent.click(await screen.findByRole("button", { name: "管理" }));
-    expect(await screen.findByRole("dialog", { name: "管理团队成员" })).toBeVisible();
-    fireEvent.change(screen.getByLabelText("当前项目角色"), { target: { value: " 项目统筹 " } });
-    fireEvent.change(screen.getByLabelText("当前项目职责"), { target: { value: " 维护计划与风险 " } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(port.updateTeamMember).toHaveBeenCalledWith(
-      "owner-1", team.id, "agent-1", { role: "项目统筹", responsibility: "维护计划与风险" },
-    ));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "管理团队成员" })).not.toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("button", { name: "管理" }));
-    fireEvent.click(await screen.findByRole("button", { name: "设为项目经理" }));
-    await waitFor(() => expect(port.setTeamProjectManager).toHaveBeenCalledWith(
-      "owner-1", team.id, "agent-1",
-    ));
-    expect(await screen.findByText("项目经理", { selector: "em" })).toBeVisible();
+    fireEvent.click(await screen.findByRole("button", { name: "移出 项目经理" }));
+    expect(await screen.findByRole("dialog", { name: "移出群聊" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "设为项目经理" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("群内职责")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "确认移出" }));
+    await waitFor(() => expect(port.removeAgentFromTeam).toHaveBeenCalledWith("owner-1", team.id, "agent-1"));
+    expect(await screen.findByText("邀请成员开始聊天")).toBeVisible();
+    expect(port.setTeamProjectManager).not.toHaveBeenCalled();
   });
 
 });

@@ -34,6 +34,11 @@ pub(super) fn memory_plan(
     let agent_name = memory_agent_name(claim, agent_id.as_str())?;
     let project_id = memory_project_id(claim)?;
     let project_name = memory_project_name(claim)?;
+    let (agent_id, project_id) =
+        match chatos_local_agent_protocol::group_memory_identity(&claim.run.input) {
+            Some(partition) => (partition.to_owned(), None),
+            None => (agent_id, project_id),
+        };
     if project_name.is_some() && project_id.is_none() {
         return Err("Memory project_name requires project_id".to_string());
     }

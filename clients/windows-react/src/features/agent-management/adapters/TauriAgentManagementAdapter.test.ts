@@ -169,7 +169,7 @@ describe("TauriAgentManagementAdapter avatar boundary", () => {
     expect(invoke).toHaveBeenLastCalledWith("list_agent_teams", { ownerUserId: "owner-1" });
 
     vi.mocked(invoke).mockResolvedValueOnce(team);
-    const createInput = { projectId: "project-1", name: "Alpha Agent 团队", goal: "交付 Alpha" };
+    const createInput = { name: "Alpha Agent 团队" };
     await adapter.createTeam("owner-1", createInput);
     expect(invoke).toHaveBeenLastCalledWith("create_agent_team", {
       input: { ownerUserId: "owner-1", ...createInput },
