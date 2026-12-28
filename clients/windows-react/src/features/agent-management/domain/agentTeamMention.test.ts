@@ -32,3 +32,23 @@ describe("agent team mentions", () => {
     });
   });
 });
+
+describe("group recipient safety", () => {
+  const members = [...candidates, { id: "designer", name: "阿策-设计" }];
+  it("consumes the longest name only once, then deduplicates separate mentions", () => {
+    expect(resolveAgentTeamMentionIds("@阿策-设计 请处理", [], members).ids).toEqual(["designer"]);
+    expect(resolveAgentTeamMentionIds("@阿策-设计，@子龙 @子龙", ["agent-2"], members).ids)
+      .toEqual(["agent-2", "designer"]);
+  });
+  it("supports adjacent Chinese text and repeated @, without falling back to a removed longer name", () => {
+    expect(resolveAgentTeamMentionIds("请@阿策@子龙 处理", [], members).ids).toEqual(["agent-1", "agent-2"]);
+    expect(resolveAgentTeamMentionIds("@阿策-设计 请处理", [], candidates).error).toBeTruthy();
+  });
+  it.each(["@阿策帮我看看", "@子龙 和 @不存在", "@", "@阿策-设计师"])("blocks unresolved %s", (text) => {
+    expect(resolveAgentTeamMentionIds(text, [], members).error).toBeTruthy();
+  });
+  it("never silently drops a stale selected member or interprets email as a mention", () => {
+    expect(resolveAgentTeamMentionIds("消息", ["gone"], members).error).toBeTruthy();
+    expect(resolveAgentTeamMentionIds("mail@example.com", [], members)).toEqual({ ids: [], error: null });
+  });
+});

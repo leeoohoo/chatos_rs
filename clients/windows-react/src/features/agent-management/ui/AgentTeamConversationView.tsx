@@ -57,6 +57,7 @@ export function AgentTeamConversationView({
   const [attachments, setAttachments] = useState<ConversationAttachmentDraft[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isPickingAttachments, setIsPickingAttachments] = useState(false);
+  const [literalMentions, setLiteralMentions] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionError, setMentionError] = useState<string | null>(null);
   const [mentionSuggestionsSuppressed, setMentionSuggestionsSuppressed] = useState(false);
@@ -96,14 +97,20 @@ export function AgentTeamConversationView({
     subtitle: profile.description,
   }] : []), [memberProfiles]);
   const visibleMentionCandidates = useMemo(
-    () => (mentionSuggestionsSuppressed ? [] : visibleAgentTeamMentionCandidates(content, mentionCandidates))
+    () => (literalMentions || mentionSuggestionsSuppressed ? [] : visibleAgentTeamMentionCandidates(content, mentionCandidates))
       .filter((candidate) => !mentionedAgentIds.includes(candidate.id)),
-    [content, mentionCandidates, mentionedAgentIds, mentionSuggestionsSuppressed],
+    [content, literalMentions, mentionCandidates, mentionedAgentIds, mentionSuggestionsSuppressed],
   );
-  const resolvedMention = useMemo(
+  const typedMention = useMemo(
     () => resolveAgentTeamMentionIds(content, mentionedAgentIds, mentionCandidates),
     [content, mentionCandidates, mentionedAgentIds],
   );
+  const selectedOnly = useMemo(
+    () => resolveAgentTeamMentionIds("", mentionedAgentIds, mentionCandidates),
+    [mentionedAgentIds, mentionCandidates],
+  );
+  const resolvedMention = literalMentions ? selectedOnly : typedMention;
+  const typedRecipients = resolvedMention.ids.filter((id) => !mentionedAgentIds.includes(id));
   const visibleSnapshot = snapshot?.teamId === detail.team.id ? snapshot : null;
   const hasActiveDelivery = visibleSnapshot?.deliveries.some(
     (delivery) => delivery.status === "pending" || delivery.status === "running",
@@ -157,6 +164,7 @@ export function AgentTeamConversationView({
       projectIds,
     ).then((succeeded) => {
       if (succeeded) {
+        setLiteralMentions(false);
         setContent("");
         setMentionedAgentIds([]);
         setAttachments([]);
@@ -186,10 +194,9 @@ export function AgentTeamConversationView({
     return () => window.clearInterval(timer);
   }, [hasActiveDelivery, port, refresh, supportsConversation]);
 
-  useEffect(() => {
-    const memberIds = new Set(detail.members.map((member) => member.agentId));
-    setMentionedAgentIds((current) => current.filter((agentId) => memberIds.has(agentId)));
-  }, [detail.members]);
+  useLayoutEffect(() => {
+    setLiteralMentions(false);
+  }, [content, mentionedAgentIds, mentionCandidates]);
 
   useEffect(() => {
     setHighlightedMentionIndex(0);
@@ -341,7 +348,9 @@ export function AgentTeamConversationView({
               type="button"
             >@{profileNames.get(agentId) ?? agentId}<span aria-hidden="true">×</span></button>
           ))}
-          {resolvedMention.ids.length === 0 && canRoute && <span>发给全群</span>}
+          {typedRecipients.map((id) => <span key={id}>@{profileNames.get(id)}</span>)}
+          {!resolvedMention.error && !resolvedMention.ids.length && canRoute && <span>发给全群</span>}
+          {literalMentions && <button type="button" onClick={() => setLiteralMentions(false)}>恢复识别正文中的 @</button>}
           {projectIds.length > 0 && <span className="agent-group-selected-projects">{projects.filter((project) => projectIds.includes(project.id)).map((p) => p.title).join("、")}</span>}
         </div>
         {attachments.length > 0 && (
@@ -359,6 +368,16 @@ export function AgentTeamConversationView({
                 >×</button>
               </span>
             ))}
+          </div>
+        )}
+        {resolvedMention.error && (
+          <div className="agent-team-conversation__error" role="alert">
+            {resolvedMention.error}
+            {!selectedOnly.error && (
+              <button type="button" onClick={() => setLiteralMentions(true)}>
+                正文中的 @ 仅作文本，{selectedOnly.ids.length ? "仅发给已选成员" : "发给全群"}
+              </button>
+            )}
           </div>
         )}
         {(attachmentError || mentionError) && (
