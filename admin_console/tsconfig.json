@@ -15,7 +15,7 @@
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "types": ["vite/client", "vitest/globals"]
+    "types": ["vite/client", "vitest/globals", "vitest/jsdom"]
   },
   "include": ["src", "vite.config.ts", "vitest.config.ts"]
 }

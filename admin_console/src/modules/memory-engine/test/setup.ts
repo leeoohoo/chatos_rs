@@ -4,6 +4,12 @@
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
+// Node's built-in localStorage can shadow the per-test jsdom storage.
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: jsdom.window.localStorage,
+});
+
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -40,4 +46,5 @@ if (!globalThis.ResizeObserver) {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
 });
