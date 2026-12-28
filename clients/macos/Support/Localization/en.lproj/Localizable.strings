@@ -669,6 +669,12 @@
 "执行计划" = "Execution Plan";
 "授予需求调研 Skill" = "Grant Requirement Survey Skill";
 "提交调研" = "Submit Survey";
+"待填写" = "Needs Answers";
+"从列表移除" = "Remove from List";
+"从列表移除？" = "Remove from the list?";
+"从列表移除「%@」" = "Remove “%@” from the list";
+"保存为待审方案" = "Save for Review";
+"可将历史回复保存为方案，审阅后再决定是否确认。" = "You can save the previous reply as a plan and review it before confirming.";
 "从需求调研列表删除？" = "Remove from the requirements survey list?";
 "从需求调研列表删除" = "Remove from the requirements survey list";
 "从需求调研列表删除「%@」" = "Remove “%@” from the requirements survey list";
