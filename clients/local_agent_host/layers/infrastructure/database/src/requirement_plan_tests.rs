@@ -13,6 +13,9 @@ use chatos_local_agent_protocol::{
     TransitionRequirementWorkflowCommand, LOCAL_REQUIREMENT_PLAN_SAVE_TOOL_NAME,
 };
 
+#[path = "requirement_plan_tests/inbox.rs"]
+mod inbox;
+
 async fn start_project_turn(
     storage: &PostgresClientStorage,
     conversation_id: &str,
@@ -211,8 +214,7 @@ async fn removing_a_plan_review_keeps_its_plan_and_frees_a_slot_in_the_list() {
         .is_ok());
 }
 
-#[tokio::test]
-async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the_same_run() {
+async fn waiting_review() -> (PostgresClientStorage, LocalRequirementPlan) {
     let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut project = conversation("plan-tool-chat");
     project.resource = Some(LocalConversationResourceBinding {
@@ -355,6 +357,12 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
     .await
     .unwrap();
     assert_eq!(visible_status, "plan_waiting");
+    (storage, plan)
+}
+
+#[tokio::test]
+async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the_same_run() {
+    let (storage, plan) = waiting_review().await;
 
     let confirmed = storage
         .confirm_requirement_plan(
@@ -379,7 +387,7 @@ async fn committed_plan_tool_waits_for_confirmation_and_confirmation_resumes_the
     .await
     .unwrap();
     assert_eq!(confirmed_status, "plan_confirmed");
-    let resumed = storage.get_run(&started.run.run_id).await.unwrap().unwrap();
+    let resumed = storage.get_run(&plan.source_run_id).await.unwrap().unwrap();
     assert_eq!(resumed.status, LocalAgentRunStatus::ContinuationReady);
     let continuation = resumed.continuation_input.as_ref().unwrap();
     assert_eq!(continuation["type"], "tool_results");

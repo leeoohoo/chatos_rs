@@ -136,6 +136,15 @@ async fn multiple_surveys_from_one_planning_run_share_one_plan_stream() {
         .unwrap()
         .unwrap();
     assert_eq!(evidence_plan.plan_id, original.plan_id);
+    let mut q = inbox::query();
+    let page = storage.list_requirement_items(&q).await.unwrap();
+    assert_eq!(page.pending_count, 1);
+    assert_eq!(page.items.len(), 1);
+    q.survey_id = Some("survey-evidence-2".into());
+    let selected = storage.list_requirement_items(&q).await.unwrap();
+    assert_eq!(selected.items[0].survey_id, "survey-evidence-2");
+    assert_eq!(selected.items[0].evidence_ids.len(), 2);
+    assert_eq!(selected.items[0].plan_id.as_ref(), Some(&original.plan_id));
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT plan_id) FROM local_requirement_plans WHERE source_run_id = 'run-proposal'",
     )
@@ -250,6 +259,13 @@ async fn revision_change_requires_new_confirmation_and_old_task_retries_keep_v1(
         .await
         .unwrap();
     assert_eq!(v2.revision, 2);
+    let mut query = inbox::query();
+    query.survey_id = Some("survey-1".into());
+    let detail = storage.list_requirement_items(&query).await.unwrap();
+    assert_eq!(detail.items[0].revision, Some(2));
+    assert_eq!(detail.items[0].tasks.len(), 1);
+    assert_eq!(detail.items[0].tasks[0].revision, 1);
+    assert_eq!(detail.items[0].tasks[0].task_id, "task-v1");
     assert!(v2.confirmed_at_unix_ms.is_none());
     let mut mixed = plan_graph(&revise.turn.turn_id, "v1-in-batch", &original);
     mixed

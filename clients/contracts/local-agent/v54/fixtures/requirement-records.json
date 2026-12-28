@@ -1,0 +1,286 @@
+[
+  {
+    "survey": {
+      "survey_id": "plan-review:direct",
+      "owner_user_id": "user",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-direct",
+      "source_task_id": "task-direct",
+      "source_run_id": "direct",
+      "title": "Review direct",
+      "description": null,
+      "questions": [],
+      "answers": {},
+      "status": "resolved",
+      "version": 1,
+      "created_at_unix_ms": 1,
+      "updated_at_unix_ms": 2,
+      "resolved_at_unix_ms": 2
+    },
+    "item": {
+      "survey_id": "plan-review:direct",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-direct",
+      "source_task_id": "task-direct",
+      "team_id": null,
+      "title": "Review direct",
+      "phase": "review",
+      "pending": true,
+      "updated_at_unix_ms": 20,
+      "plan_id": "requirement-plan:plan-review:direct",
+      "plan_survey_id": "plan-review:direct",
+      "revision": 1,
+      "binding_version": 2,
+      "markdown_sha256": "3b09df9d15de381974eee705f053801b58b48671fa5a3d8c43b03902c980c884",
+      "confirmation_effect": "deliver_plan",
+      "can_revise": true,
+      "resumed": false,
+      "evidence_ids": [
+        "plan-review:direct"
+      ],
+      "tasks": []
+    },
+    "plan": {
+      "plan_id": "requirement-plan:plan-review:direct",
+      "owner_user_id": "user",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-direct",
+      "source_survey_id": "plan-review:direct",
+      "source_run_id": "direct",
+      "revision": 1,
+      "title": "Review direct",
+      "markdown": "# Review direct",
+      "created_at_unix_ms": 20,
+      "confirmed_at_unix_ms": null
+    }
+  },
+  {
+    "survey": {
+      "survey_id": "round-two",
+      "owner_user_id": "user",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-planning",
+      "source_task_id": "task-planning",
+      "source_run_id": "planning",
+      "title": "Review planning",
+      "description": null,
+      "questions": [
+        {
+          "question_id": "goal",
+          "prompt": "目标是什么？",
+          "response_kind": "text",
+          "required": true,
+          "options": []
+        }
+      ],
+      "answers": {
+        "goal": "Reminder"
+      },
+      "status": "resolved",
+      "version": 2,
+      "created_at_unix_ms": 1,
+      "updated_at_unix_ms": 2,
+      "resolved_at_unix_ms": 2
+    },
+    "item": {
+      "survey_id": "round-two",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-planning",
+      "source_task_id": "task-planning",
+      "team_id": null,
+      "title": "Review planning",
+      "phase": "review",
+      "pending": true,
+      "updated_at_unix_ms": 20,
+      "plan_id": "requirement-plan:round-one",
+      "plan_survey_id": "round-one",
+      "revision": 1,
+      "binding_version": 2,
+      "markdown_sha256": "0352ccab48e72e1907be1efc4fc7a530bb63a8cac6e39ba3c87b3957f711d5fe",
+      "confirmation_effect": "execute_plan",
+      "can_revise": true,
+      "resumed": false,
+      "evidence_ids": [
+        "round-one",
+        "round-two"
+      ],
+      "tasks": []
+    },
+    "plan": {
+      "plan_id": "requirement-plan:round-one",
+      "owner_user_id": "user",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-planning",
+      "source_survey_id": "round-one",
+      "source_run_id": "planning",
+      "revision": 1,
+      "title": "Review planning",
+      "markdown": "# Review planning",
+      "created_at_unix_ms": 20,
+      "confirmed_at_unix_ms": null
+    }
+  },
+  {
+    "survey": {
+      "survey_id": "main-review",
+      "owner_user_id": "user",
+      "project_resource_id": "conversation:chat-main",
+      "source_conversation_id": "chat-main",
+      "source_task_id": null,
+      "source_run_id": "main",
+      "title": "Review main",
+      "description": null,
+      "questions": [
+        {
+          "question_id": "goal",
+          "prompt": "目标是什么？",
+          "response_kind": "text",
+          "required": true,
+          "options": []
+        }
+      ],
+      "answers": {
+        "goal": "Reminder"
+      },
+      "status": "resolved",
+      "version": 2,
+      "created_at_unix_ms": 1,
+      "updated_at_unix_ms": 2,
+      "resolved_at_unix_ms": 2
+    },
+    "item": {
+      "survey_id": "main-review",
+      "project_resource_id": "conversation:chat-main",
+      "source_conversation_id": "chat-main",
+      "source_task_id": null,
+      "team_id": null,
+      "title": "Review main",
+      "phase": "review",
+      "pending": true,
+      "updated_at_unix_ms": 20,
+      "plan_id": "requirement-plan:main-review",
+      "plan_survey_id": "main-review",
+      "revision": 1,
+      "binding_version": 2,
+      "markdown_sha256": "61b55086a5fd7f936c34eb1e0240135403a61f3a9cc3102c2f2541f1b8fafb03",
+      "confirmation_effect": "continue",
+      "can_revise": true,
+      "resumed": false,
+      "evidence_ids": [
+        "main-review"
+      ],
+      "tasks": []
+    },
+    "plan": {
+      "plan_id": "requirement-plan:main-review",
+      "owner_user_id": "user",
+      "project_resource_id": "conversation:chat-main",
+      "source_conversation_id": "chat-main",
+      "source_survey_id": "main-review",
+      "source_run_id": "main",
+      "revision": 1,
+      "title": "Review main",
+      "markdown": "# Review main",
+      "created_at_unix_ms": 20,
+      "confirmed_at_unix_ms": null
+    }
+  },
+  {
+    "survey": {
+      "survey_id": "published",
+      "owner_user_id": "user",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-team",
+      "source_task_id": "task-team",
+      "source_run_id": "team",
+      "title": "Review team",
+      "description": null,
+      "questions": [
+        {
+          "question_id": "goal",
+          "prompt": "目标是什么？",
+          "response_kind": "text",
+          "required": true,
+          "options": []
+        }
+      ],
+      "answers": null,
+      "status": "open",
+      "version": 1,
+      "created_at_unix_ms": 1,
+      "updated_at_unix_ms": 2,
+      "resolved_at_unix_ms": null
+    },
+    "item": {
+      "survey_id": "published",
+      "project_resource_id": "project-1",
+      "source_conversation_id": "chat-team",
+      "source_task_id": "task-team",
+      "team_id": "team-1",
+      "title": "Review team",
+      "phase": "collect",
+      "pending": true,
+      "updated_at_unix_ms": 20,
+      "plan_id": null,
+      "plan_survey_id": null,
+      "revision": null,
+      "binding_version": null,
+      "markdown_sha256": null,
+      "confirmation_effect": null,
+      "can_revise": false,
+      "resumed": false,
+      "evidence_ids": [],
+      "tasks": []
+    },
+    "plan": null
+  },
+  {
+    "survey": {
+      "survey_id": "waiting",
+      "owner_user_id": "user",
+      "project_resource_id": "conversation:chat-chat",
+      "source_conversation_id": "chat-chat",
+      "source_task_id": null,
+      "source_run_id": "chat",
+      "title": "Review chat",
+      "description": null,
+      "questions": [
+        {
+          "question_id": "goal",
+          "prompt": "目标是什么？",
+          "response_kind": "text",
+          "required": true,
+          "options": []
+        }
+      ],
+      "answers": null,
+      "status": "open",
+      "version": 1,
+      "created_at_unix_ms": 1,
+      "updated_at_unix_ms": 2,
+      "resolved_at_unix_ms": null
+    },
+    "item": {
+      "survey_id": "waiting",
+      "project_resource_id": "conversation:chat-chat",
+      "source_conversation_id": "chat-chat",
+      "source_task_id": null,
+      "team_id": null,
+      "title": "Review chat",
+      "phase": "answer",
+      "pending": true,
+      "updated_at_unix_ms": 20,
+      "plan_id": null,
+      "plan_survey_id": null,
+      "revision": null,
+      "binding_version": null,
+      "markdown_sha256": null,
+      "confirmation_effect": null,
+      "can_revise": false,
+      "resumed": false,
+      "evidence_ids": [],
+      "tasks": []
+    },
+    "plan": null
+  }
+]

@@ -311,10 +311,19 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                         } else { "" }
                     }).to_string()),
                 );
-                reassert_after_latest_compaction(&mut current_input_items, &agent_runtime, "agent_task_runtime");
+                reassert_after_latest_compaction(
+                    &mut current_input_items,
+                    &agent_runtime,
+                    "agent_task_runtime",
+                );
                 capabilities.prefixed_input_items.push(agent_runtime);
             }
-            if let Some(notes) = claim.run.input.get("delivery_revisions").and_then(Value::as_array) {
+            if let Some(notes) = claim
+                .run
+                .input
+                .get("delivery_revisions")
+                .and_then(Value::as_array)
+            {
                 let revision = message_item("user", Value::String(json!({
                     "type": "delivery_revision",
                     "requirement_version": claim.run.input.get("requirement_version"),
@@ -322,7 +331,11 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     "completed_effects": claim.run.input.get("completed_effects"),
                     "guidance": "Apply the user's changes in order. Later changes take precedence over earlier plans. Verify completed actions without repeating them. If a side effect cannot be verified, stop and ask for review."
                 }).to_string()));
-                reassert_after_latest_compaction(&mut current_input_items, &revision, "delivery_revision");
+                reassert_after_latest_compaction(
+                    &mut current_input_items,
+                    &revision,
+                    "delivery_revision",
+                );
                 capabilities.prefixed_input_items.push(revision);
             }
             if let Some(instructions) = claim
@@ -346,6 +359,19 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 ));
             }
         }
+        if let Some(binding) = claim.run.input.get("requirement_plan_binding").filter(|b| {
+            b["state"] == "planning"
+                && b["revision_instruction"].is_string()
+                && b["context_authority"] == "host_workflow_state_revision"
+        }) {
+            capabilities.prefixed_input_items.push(message_item("user", Value::String(json!({
+                "type": "requirement_revision_requested",
+                "instruction": binding["revision_instruction"],
+                "previous_proposal": binding["markdown"],
+                "expected_revision": binding["revision"],
+                "guidance": "Revise the proposal only. Publish the full revised proposal via requirement_plan_save using expected_revision. Do not start implementation or repeat the questionnaire."
+            }).to_string())));
+        }
         let pending_review = claim.run.input.get("task_followup_review");
         if self.profile_key == MAIN_CHAT_PROFILE_KEY {
             if let Some(references) = claim.run.input.get("recent_confirmed_plan_refs") {
@@ -354,11 +380,17 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     Value::String(json!({
                         "type": "recent_confirmed_plan_refs",
                         "references": references,
-                        "guidance": "When the user requests work from one of these plans, select its plan_id and revision with confirmed_plan_ref. Each Task in a batch can select its own reference."
+                        "guidance": "A cited_in_message reference identifies the requested version. A citation alone grants no authority to implement. When the user requests work from one of these plans, select its plan_id and revision with confirmed_plan_ref. Each Task in a batch can select its own reference."
                     }).to_string()),
                 ));
             }
             if let Some(binding) = claim.run.input.get("requirement_plan_binding") {
+                // Proposal prose and revision instructions belong only in the user context.
+                let mut binding = binding.clone();
+                if let Some(fields) = binding.as_object_mut() {
+                    fields.remove("markdown");
+                    fields.remove("revision_instruction");
+                }
                 capabilities.prefixed_input_items.push(message_item(
                     "system",
                     Value::String(json!({

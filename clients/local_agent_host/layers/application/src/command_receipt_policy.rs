@@ -86,6 +86,7 @@ impl CommandReceiptPolicy {
             | HostCommand::ListArtifacts(_)
             | HostCommand::GetArtifactData(_)
             | HostCommand::GetArtifactFile(_)
+            | HostCommand::ListRequirementItems(_)
             | HostCommand::ListRequirementSurveys(_)
             | HostCommand::GetRequirementSurvey(_)
             | HostCommand::GetRequirementPlan(_) => Self::ReadEphemeral,
@@ -137,6 +138,7 @@ impl CommandReceiptPolicy {
             | HostCommand::ResolveRequirementSurvey(_)
             | HostCommand::RemoveRequirementSurvey(_)
             | HostCommand::SaveRequirementPlan(_)
+            | HostCommand::ReviseRequirementPlan(_)
             | HostCommand::ConfirmRequirementPlan(_) => Self::ReplayableWrite,
         }
     }

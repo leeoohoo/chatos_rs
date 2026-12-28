@@ -2,6 +2,11 @@ use super::*;
 
 #[async_trait]
 pub trait LocalRequirementSurveyStore: Send + Sync {
+    async fn list_requirement_items(
+        &self,
+        command: &chatos_local_agent_protocol::ListRequirementItemsCommand,
+    ) -> Result<chatos_local_agent_protocol::RequirementItemPage, ClientStorageError>;
+
     async fn get_requirement_plan(
         &self,
         owner_user_id: &str,

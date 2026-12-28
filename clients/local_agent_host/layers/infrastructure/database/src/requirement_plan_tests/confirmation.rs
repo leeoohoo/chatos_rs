@@ -423,6 +423,14 @@ async fn confirming_a_plan_only_task_does_not_reopen_the_coordinator() {
     .await
     .unwrap();
 
+    let inbox = storage
+        .list_requirement_items(&inbox::query())
+        .await
+        .unwrap();
+    assert_eq!(
+        inbox.items[0].confirmation_effect.as_deref(),
+        Some("deliver_plan")
+    );
     let confirmed = storage
         .confirm_requirement_plan(&idempotency("confirm-plan-only"), &confirmation(1), 5_000)
         .await

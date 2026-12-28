@@ -692,6 +692,8 @@ impl LocalAgentRuntime {
                 self.handle_artifact_command(&idempotency, command).await
             }
             command @ (HostCommand::CreateRequirementSurvey(_)
+            | HostCommand::ListRequirementItems(_)
+            | HostCommand::ReviseRequirementPlan(_)
             | HostCommand::ListRequirementSurveys(_)
             | HostCommand::GetRequirementSurvey(_)
             | HostCommand::RemoveRequirementSurvey(_)

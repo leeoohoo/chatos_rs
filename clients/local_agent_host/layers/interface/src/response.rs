@@ -276,6 +276,12 @@ pub enum HostResult {
     RequirementSurvey {
         survey: LocalRequirementSurvey,
     },
+    RequirementItems {
+        page: crate::RequirementItemPage,
+    },
+    RequirementRevisionRequested {
+        receipt: serde_json::Value,
+    },
     RequirementSurveys {
         surveys: Vec<LocalRequirementSurvey>,
     },

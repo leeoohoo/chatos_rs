@@ -6,7 +6,7 @@ use serde_json::json;
 
 fn fixture() -> LocalConversationHistoryPage {
     let envelope: Value = serde_json::from_str(include_str!(
-        "../../../../../contracts/local-agent/v53/fixtures/conversation-presentation-success.json"
+        "../../../../../contracts/local-agent/v54/fixtures/conversation-presentation-success.json"
     ))
     .unwrap();
     serde_json::from_value(envelope["result"]["page"].clone()).unwrap()

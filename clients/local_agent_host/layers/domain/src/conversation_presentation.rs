@@ -290,11 +290,11 @@ fn survey_text(value: &Value, title: &str) -> String {
         .map(|n| format!("第 {n} 版"))
         .unwrap_or_default();
     match value["status"].as_str() {
-        Some("plan_waiting") => format!("方案{version}待你确认：{title}。请打开需求调研审阅并确认。"),
+        Some("plan_waiting") => format!("方案{version}待你确认：{title}。请审阅并确认本版方案。"),
         Some("plan_confirmed") => format!("方案{version}已确认：{title}。"),
         Some("resolved") => format!("需求调研已提交：{title}。将根据你的回答整理需求与后续方案。"),
         Some("cancelled") => format!("需求调研已取消：{title}。本轮不再等待填写。"),
-        _ => format!("已发起需求调研：{title}。请在左侧“需求调研”填写并提交，帮助我了解你的目标和想法；提交后整理需求与后续方案。"),
+        _ => format!("已发起需求调研：{title}。请在此填写并提交，帮助我了解你的目标和想法。"),
     }
 }
 

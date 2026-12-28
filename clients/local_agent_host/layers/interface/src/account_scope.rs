@@ -106,6 +106,8 @@ impl HostCommand {
             Self::GetArtifactFile(command) => Some(&command.owner_user_id),
             Self::DeleteArtifact(command) => Some(&command.owner_user_id),
             Self::CreateRequirementSurvey(command) => Some(&command.owner_user_id),
+            Self::ListRequirementItems(command) => Some(&command.owner_user_id),
+            Self::ReviseRequirementPlan(command) => Some(&command.owner_user_id),
             Self::ListRequirementSurveys(command) => Some(&command.owner_user_id),
             Self::GetRequirementSurvey(command) => Some(&command.owner_user_id),
             Self::RemoveRequirementSurvey(command) => Some(&command.owner_user_id),

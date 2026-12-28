@@ -85,6 +85,14 @@ pub(crate) async fn delete_open_surveys_for_cancelled_run(
 
 #[async_trait]
 impl LocalRequirementSurveyStore for PostgresClientStorage {
+    async fn list_requirement_items(
+        &self,
+        command: &chatos_local_agent_protocol::ListRequirementItemsCommand,
+    ) -> Result<chatos_local_agent_protocol::RequirementItemPage, ClientStorageError> {
+        let mut connection = self.pool.acquire().await.db()?;
+        super::requirement_inbox::list(&mut connection, command).await
+    }
+
     async fn get_requirement_plan(
         &self,
         owner: &str,

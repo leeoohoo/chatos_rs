@@ -270,6 +270,8 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::GuideConversationTurn(_)
         | HostCommand::ResumeConversationTurn(_)
         | HostCommand::CancelConversationTurn(_)
+        | HostCommand::ReviseRequirementPlan(_)
+        | HostCommand::ConfirmRequirementPlan(_)
         | HostCommand::ResolveRequirementSurvey(_) => true,
         HostCommand::Health
         | HostCommand::SetSchedulerPressure(_)
@@ -356,7 +358,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::RemoveRequirementSurvey(_)
         | HostCommand::GetRequirementPlan(_)
         | HostCommand::SaveRequirementPlan(_)
-        | HostCommand::ConfirmRequirementPlan(_) => false,
+        | HostCommand::ListRequirementItems(_) => false,
     }
 }
 

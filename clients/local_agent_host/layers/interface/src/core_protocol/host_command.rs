@@ -99,6 +99,8 @@ pub enum HostCommand {
     GetArtifactFile(GetArtifactFileCommand),
     DeleteArtifact(DeleteArtifactCommand),
     CreateRequirementSurvey(CreateRequirementSurveyCommand),
+    ListRequirementItems(ListRequirementItemsCommand),
+    ReviseRequirementPlan(TransitionRequirementWorkflowCommand),
     ListRequirementSurveys(ListRequirementSurveysCommand),
     GetRequirementSurvey(GetRequirementSurveyCommand),
     RemoveRequirementSurvey(RemoveRequirementSurveyCommand),
@@ -208,6 +210,13 @@ impl HostCommand {
             Self::GetArtifactFile(command) => command.validate(),
             Self::DeleteArtifact(command) => command.validate(),
             Self::CreateRequirementSurvey(command) => command.validate(),
+            Self::ListRequirementItems(command) => command.validate(),
+            Self::ReviseRequirementPlan(command) => {
+                if command.transition != RequirementWorkflowTransition::Planning {
+                    return Err("only revision requests are accepted here".into());
+                }
+                command.validate()
+            }
             Self::ListRequirementSurveys(command) => command.validate(),
             Self::GetRequirementSurvey(command) => command.validate(),
             Self::RemoveRequirementSurvey(command) => command.validate(),

@@ -24,6 +24,13 @@ pub(crate) async fn confirm(
         let source = PostgresClientStorage::fetch_run_on(&mut connection, &plan.source_run_id).await?
             .ok_or_else(|| ClientStorageError::NotFound(plan.source_run_id.clone()))?;
         if plan.confirmed_at_unix_ms.is_none() {
+            // A main turn intentionally stops *before* success for this review.
+            // Other waiting_user states (e.g. AskUser) cannot be advanced by confirmation.
+            if source.status != LocalAgentRunStatus::Succeeded &&
+                !(source.status == LocalAgentRunStatus::WaitingUser && source.profile_key == "main_chat"
+                    && super::waiting_for_revision(&mut connection, &plan).await?) {
+                return Err(ClientStorageError::Conflict("this revision is not ready for review".into()));
+            }
             let (mut coordinator, coordinator_turn_id, coordinator_conversation_id) =
                 find_plan_coordinator(&mut connection, &plan, &source).await?.ok_or_else(|| {
                     ClientStorageError::InvalidState(

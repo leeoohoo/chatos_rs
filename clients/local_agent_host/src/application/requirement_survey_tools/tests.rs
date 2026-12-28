@@ -209,6 +209,24 @@ async fn team_todo_can_finish_after_scoped_readback_and_accept_answers_later() {
         ))
         .await
         .expect("finish the source run");
+    let read = HostCommand::ListRequirementItems(
+        chatos_local_agent_protocol::ListRequirementItemsCommand {
+            owner_user_id: "user-1".into(),
+            source_task_id: Some("todo-1".into()),
+            limit: 1,
+            ..Default::default()
+        },
+    );
+    let HostResult::RequirementItems { page } = runtime
+        .try_handle(envelope("before-collect", read.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(page.pending_count, 1);
+    assert_eq!(page.items[0].phase, "collect");
+    assert!(page.items[0].team_id.is_some());
     let HostResult::RequirementSurveyResolved { resolution } = runtime
         .try_handle(envelope(
             "resolve-after-publication",
@@ -228,6 +246,15 @@ async fn team_todo_can_finish_after_scoped_readback_and_accept_answers_later() {
         resolution.survey.status,
         LocalRequirementSurveyStatus::Resolved
     );
+    let HostResult::RequirementItems { page } = runtime
+        .try_handle(envelope("after-collect", read))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(page.pending_count, 0);
+    assert_eq!(page.items[0].phase, "collected");
     assert_eq!(resolution.resumed_run.run_id, claim.run.run_id);
     assert_eq!(
         resolution.resumed_run.status,

@@ -95,7 +95,41 @@ pub(super) async fn recent_confirmed_plan_refs(
     owner: &str,
     scope_id: &str,
     conversation_id: &str,
+    message: &str,
 ) -> Result<Vec<Value>, ClientStorageError> {
+    // Citations are user input. Resolve them against this conversation's confirmed
+    // revisions only. A citation supplies context, never authority to run a task.
+    let mut references = Vec::new();
+    for citation in message.split("[Plan v").skip(1).take(8) {
+        let Some((label, _)) = citation.split_once(']') else {
+            continue;
+        };
+        let Some((version, id)) = label.split_once(" · ") else {
+            continue;
+        };
+        let Ok(revision) = version.parse::<i64>() else {
+            continue;
+        };
+        if revision < 1 || id.is_empty() || id.len() > 1024 || id.contains(['\n', '\r', '\0']) {
+            continue;
+        }
+        if references
+            .iter()
+            .any(|r: &Value| r["plan_id"] == id && r["revision"] == revision)
+        {
+            continue;
+        }
+        let title = sqlx::query_scalar::<_,String>(
+            "SELECT title FROM local_requirement_plans WHERE owner_user_id=$1 AND project_resource_id=$2
+             AND source_conversation_id=$3 AND plan_id=$4 AND revision=$5 AND confirmed_at_unix_ms IS NOT NULL"
+        ).bind(owner).bind(scope_id).bind(conversation_id).bind(id).bind(revision)
+            .fetch_optional(&mut *connection).await.db()?;
+        if let Some(title) = title {
+            references.push(
+                json!({"plan_id":id,"revision":revision,"title":title,"cited_in_message":true}),
+            );
+        }
+    }
     let plans = sqlx::query_as::<_, (String, i64, String)>(
         "SELECT plan_id, revision, title FROM local_requirement_plans \
          WHERE owner_user_id = $1 AND project_resource_id = $2 AND source_conversation_id = $3 \
@@ -108,9 +142,16 @@ pub(super) async fn recent_confirmed_plan_refs(
     .fetch_all(&mut *connection)
     .await
     .db()?;
-    Ok(plans.into_iter().map(|(plan_id, revision, title)| {
-        json!({"plan_id": plan_id, "revision": revision, "title": title})
-    }).collect())
+    for (plan_id, revision, title) in plans {
+        if references
+            .iter()
+            .all(|r| r["plan_id"] != plan_id || r["revision"] != revision)
+        {
+            references.push(json!({"plan_id":plan_id,"revision":revision,"title":title}));
+        }
+    }
+    references.truncate(20);
+    Ok(references)
 }
 
 /// Returns the current workflow state for planning and review. A reference to
@@ -352,6 +393,24 @@ pub(super) async fn save(
         Ok(plan)
     }.await;
     PostgresClientStorage::finish_write(&mut connection, result).await
+}
+
+async fn waiting_for_revision(
+    connection: &mut PgConnection,
+    plan: &LocalRequirementPlan,
+) -> Result<bool, ClientStorageError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM local_agent_events
+        WHERE run_id = $1 AND event_type = 'requirement_plan_waiting'
+          AND payload_field(payload_json, '$.survey_id') = $2
+          AND payload_field(payload_json, '$.revision') = $3)",
+    )
+    .bind(&plan.source_run_id)
+    .bind(&plan.source_survey_id)
+    .bind(plan.revision.to_string())
+    .fetch_one(connection)
+    .await
+    .db()
 }
 
 async fn ensure_direct_plan_review_survey(

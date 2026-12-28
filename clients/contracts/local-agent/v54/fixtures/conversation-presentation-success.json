@@ -271,7 +271,7 @@
           "message_id": "review",
           "display_id": "review:2",
           "replacement_key": "plan-review:review",
-          "text": "方案第 2 版待你确认：实施方案。请打开需求调研审阅并确认。"
+          "text": "方案第 2 版待你确认：实施方案。请审阅并确认本版方案。"
         },
         {
           "message_id": "second",

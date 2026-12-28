@@ -23,6 +23,8 @@ mod memory;
 mod notepad;
 mod plugin;
 mod remote_connection;
+mod requirement_inbox;
+pub use requirement_inbox::*;
 mod requirement_plan;
 mod requirement_survey;
 mod response;

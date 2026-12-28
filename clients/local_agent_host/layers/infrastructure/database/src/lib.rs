@@ -47,6 +47,7 @@ mod receipt_store;
 #[cfg(test)]
 mod receipt_store_tests;
 mod remote_connection_store;
+mod requirement_inbox;
 mod requirement_plan_store;
 mod requirement_survey_store;
 mod run_commands;

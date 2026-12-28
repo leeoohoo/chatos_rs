@@ -460,7 +460,7 @@ impl LocalConversationStore for PostgresClientStorage {
                     input.insert("requirement_plan".into(), serde_json::to_value(plan)?);
                 }
                 let confirmed_plan_refs = super::requirement_plan_store::recent_confirmed_plan_refs(
-                    &mut connection, &turn.owner_user_id, &scope, &turn.conversation_id,
+                    &mut connection, &turn.owner_user_id, &scope, &turn.conversation_id, &turn.message,
                 ).await?;
                 if !confirmed_plan_refs.is_empty() {
                     let input = bound_run.input.as_object_mut().ok_or_else(|| {

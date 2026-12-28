@@ -34,6 +34,17 @@ impl LocalAgentRuntime {
         command: HostCommand,
     ) -> Result<HostResult, LocalAgentRuntimeError> {
         match command {
+            HostCommand::ListRequirementItems(command) => Ok(HostResult::RequirementItems {
+                page: self.store.list_requirement_items(&command).await?,
+            }),
+            HostCommand::ReviseRequirementPlan(command) => {
+                Ok(HostResult::RequirementRevisionRequested {
+                    receipt: self
+                        .store
+                        .transition_requirement_workflow(idempotency, &command, self.now()?)
+                        .await?,
+                })
+            }
             HostCommand::GetRequirementPlan(command) => Ok(HostResult::RequirementPlan {
                 plan: self
                     .store

@@ -24,7 +24,7 @@ pub(crate) async fn transition_workflow(
             RequirementWorkflowTransition::Superseded => ("superseded", "pending_draft"),
         };
         let head = sqlx::query(
-            "SELECT source_task_id, source_survey_id FROM local_requirement_workflow_heads \
+            "SELECT source_task_id, source_survey_id, source_run_id FROM local_requirement_workflow_heads \
              WHERE owner_user_id = $1 AND project_resource_id = $2 AND source_conversation_id = $3 \
                AND plan_id = $4 AND plan_revision = $5 AND markdown_sha256 = $6 \
                AND version = $7 AND state = $8",
@@ -47,6 +47,7 @@ pub(crate) async fn transition_workflow(
         })?;
         let source_task_id: Option<String> = head.try_get("source_task_id").db()?;
         let source_survey_id: Option<String> = head.try_get("source_survey_id").db()?;
+        let source_run_id: String = head.try_get("source_run_id").db()?;
         let updated = sqlx::query(
             "UPDATE local_requirement_workflow_heads SET state = $1, version = version + 1, \
              updated_at_unix_ms = $2 WHERE owner_user_id = $3 AND project_resource_id = $4 \
@@ -71,15 +72,11 @@ pub(crate) async fn transition_workflow(
                 "requirement workflow changed before the requested transition".into(),
             ));
         }
-        if matches!(
-            transition.transition,
-            RequirementWorkflowTransition::Planning
-        ) {
-            let source_task_id = source_task_id.ok_or_else(|| {
-                ClientStorageError::InvalidState(
-                    "pending draft revision requires its original Planning Task".into(),
-                )
-            })?;
+        if target == "planning" && source_task_id.is_none() {
+            resume_main_revision(&mut connection, transition, &source_run_id, now).await?;
+        } else if target == "planning" {
+            let source_task_id = source_task_id.ok_or_else(|| ClientStorageError::InvalidState(
+                "revision has no source task".into()))?;
             let source_survey_id = source_survey_id.ok_or_else(|| {
                 ClientStorageError::InvalidState(
                     "pending draft revision requires its original Requirement Survey".into(),
@@ -110,6 +107,11 @@ pub(crate) async fn transition_workflow(
             let task_version: i64 = task.try_get("version").db()?;
             let input_json: String = task.try_get("input_json").db()?;
             let mut input: Value = serde_json::from_str(&input_json)?;
+            if input["task_kind"] != "planning" {
+                return Err(ClientStorageError::InvalidState("revision requires a planning task".into()));
+            }
+            let original = get_by_identity(&mut connection, &transition.owner_user_id, &transition.plan_id, transition.expected_revision)
+                .await?.ok_or_else(|| ClientStorageError::NotFound(transition.plan_id.clone()))?;
             let object = input.as_object_mut().ok_or_else(|| {
                 ClientStorageError::InvalidState("Planning Task input must be an object".into())
             })?;
@@ -126,11 +128,15 @@ pub(crate) async fn transition_workflow(
                     "source_survey_id": source_survey_id,
                     "state": "planning",
                     "revision_instruction": transition.revision_instruction,
+                    "markdown": original.markdown,
                     "context_authority": "host_workflow_state_revision"
                 }),
             );
+            if serde_json::to_vec(&input)?.len() > LOCAL_AGENT_MAX_INPUT_BYTES {
+                return Err(ClientStorageError::InvalidState("revision exceeds task context limit".into()));
+            }
             let task_updated = sqlx::query(
-                "UPDATE local_tasks SET input_json = $1, status = 'ready', active_run_id = NULL, \
+                "UPDATE local_tasks SET input_json = $1, status = 'ready', terminal_run_id = NULL, active_run_id = NULL, \
                  version = version + 1, updated_at_unix_ms = $2 \
                  WHERE task_id = $3 AND version = $4 AND active_run_id IS NULL \
                    AND status IN ('succeeded','failed','cancelled')",
@@ -164,6 +170,11 @@ pub(crate) async fn transition_workflow(
             .execute(&mut *connection)
             .await
             .db()?;
+        }
+        if target == "planning" {
+            PostgresClientStorage::insert_event(&mut connection, &uuid::Uuid::new_v4().to_string(),
+                &source_run_id, "requirement_plan_revising",
+                &json!({"plan_id":transition.plan_id,"revision":transition.expected_revision}), now).await?;
         }
         let value = json!({
             "transitioned": true,
@@ -248,4 +259,72 @@ pub(super) async fn is_exact_workflow_revision_run(
     .fetch_one(&mut *connection)
     .await
     .db()
+}
+
+async fn resume_main_revision(
+    connection: &mut PgConnection,
+    transition: &TransitionRequirementWorkflowCommand,
+    run_id: &str,
+    now: i64,
+) -> Result<(), ClientStorageError> {
+    let plan = get_by_identity(
+        connection,
+        &transition.owner_user_id,
+        &transition.plan_id,
+        transition.expected_revision,
+    )
+    .await?
+    .ok_or_else(|| ClientStorageError::NotFound(transition.plan_id.clone()))?;
+    let run = PostgresClientStorage::fetch_run_on(connection, run_id)
+        .await?
+        .ok_or_else(|| ClientStorageError::NotFound(run_id.to_owned()))?;
+    if run.profile_key != "main_chat"
+        || run.owner_entity_type != "conversation_turn"
+        || run.owner_user_id != transition.owner_user_id
+        || run.status != LocalAgentRunStatus::WaitingUser
+        || plan.source_run_id != run_id
+        || !waiting_for_revision(connection, &plan).await?
+    {
+        return Err(ClientStorageError::Conflict(
+            "this turn is not awaiting proposal review".into(),
+        ));
+    }
+    let mut input = run.input.clone();
+    input["requirement_plan_binding"] = json!({
+        "source_survey_id":plan.source_survey_id,"state":"planning",
+        "revision":plan.revision,"plan_id":plan.plan_id,"markdown":plan.markdown,
+        "revision_instruction":transition.revision_instruction,
+        "context_authority":"host_workflow_state_revision",
+    });
+    if serde_json::to_vec(&input)?.len() > LOCAL_AGENT_MAX_INPUT_BYTES {
+        return Err(ClientStorageError::InvalidState(
+            "revision exceeds conversation context limit".into(),
+        ));
+    }
+    let continuation = super::super::run_continuation::for_resume(connection,&run,
+        &json!({"type":"resume","reason":"requirement_plan_revision",
+            "input":{"revision_instruction":transition.revision_instruction,"expected_revision":plan.revision}})
+    ).await?;
+    let changed = sqlx::query(
+        "UPDATE local_agent_runs SET input_json=$1, continuation_input_json=$2,
+        status='continuation_ready',version=version+1,updated_at_unix_ms=$3
+        WHERE run_id=$4 AND version=$5 AND status='waiting_user'
+          AND EXISTS (SELECT 1 FROM local_conversation_turns WHERE run_id=$4
+            AND conversation_id=$6 AND status='running')",
+    )
+    .bind(input.to_string())
+    .bind(continuation.to_string())
+    .bind(now)
+    .bind(run_id)
+    .bind(run.version as i64)
+    .bind(&transition.source_conversation_id)
+    .execute(connection)
+    .await
+    .db()?;
+    if changed.rows_affected() != 1 {
+        return Err(ClientStorageError::Conflict(
+            "the original conversation is no longer active".into(),
+        ));
+    }
+    Ok(())
 }
