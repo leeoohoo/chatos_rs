@@ -7,10 +7,8 @@ set -euo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bootstrap_file="${CHATOS_BOOTSTRAP_FILE:-$root_dir/docker/bootstrap.conf}"
 if [[ -f "$bootstrap_file" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$bootstrap_file"
-  set +a
+  source "$root_dir/scripts/compose-env.sh"
+  load_postgres_env "$bootstrap_file"
 fi
 
 expected_users="${EXPECTED_MIGRATED_USER_COUNT:-}"

@@ -109,39 +109,18 @@ ensure_cloud_network() {
 }
 
 env_value() {
-  local key="$1"
-  local default_value="$2"
-  local value=""
-  if [[ -n "${!key:-}" ]]; then
-    printf '%s' "${!key}"
-    return 0
+  local key="$1" default_value="$2" entry
+  if [[ -n "${!key+x}" ]]; then
+    printf '%s' "${!key:-$default_value}"
+    return
   fi
-  if [[ -f "$ENV_FILE" ]]; then
-    value="$(
-      awk -F= -v key="$key" '
-        /^[[:space:]]*(#|$)/ { next }
-        {
-          name = $1
-          sub(/^[[:space:]]+/, "", name)
-          sub(/[[:space:]]+$/, "", name)
-          if (name == key) {
-            sub(/^[^=]*=/, "", $0)
-            sub(/\r$/, "", $0)
-            sub(/^[[:space:]]+/, "", $0)
-            sub(/[[:space:]]+$/, "", $0)
-            gsub(/^"|"$/, "", $0)
-            print $0
-            exit
-          }
-        }
-      ' "$ENV_FILE"
-    )"
-  fi
-  if [[ -n "$value" ]]; then
-    printf '%s' "$value"
-  else
-    printf '%s' "$default_value"
-  fi
+  while IFS= read -r entry; do
+    if [[ "${entry%%=*}" == "$key" && -n "${entry#*=}" ]]; then
+      printf '%s' "${entry#*=}"
+      return
+    fi
+  done <<< "$bootstrap_entries"
+  printf '%s' "$default_value"
 }
 
 env_flag_enabled() {
@@ -458,6 +437,9 @@ if [[ "$ACTION" == "build-services" ]]; then
   print_build_services
   exit 0
 fi
+
+source "$ROOT_DIR/scripts/compose-env.sh"
+bootstrap_entries="$(compose_env_entries "$ENV_FILE")"
 
 if [[ "$ACTION" == "validate-postgres-budget" ]]; then
   validate_postgres_budget

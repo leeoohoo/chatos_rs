@@ -8,6 +8,7 @@
 - Docker Compose v2，也就是 `docker compose`
 - Git，可选；如果不是通过 git 获取部署文件，可以不装
 - Bash
+- Python 3.9 或更高版本，用于读取部署配置和生成网关、监控配置
 - OpenSSL（生成和校验 Configuration Center mTLS 证书）
 - 可选：`make`
 

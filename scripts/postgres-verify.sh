@@ -6,11 +6,9 @@ set -euo pipefail
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bootstrap_file="${CHATOS_BOOTSTRAP_FILE:-$root_dir/docker/bootstrap.conf}"
-if [[ -z "${POSTGRES_ADMIN_PASSWORD:-}" && -f "$bootstrap_file" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$bootstrap_file"
-  set +a
+if [[ -f "$bootstrap_file" ]]; then
+  source "$root_dir/scripts/compose-env.sh"
+  load_postgres_env "$bootstrap_file"
 fi
 
 postgres_host="${POSTGRES_HOST:-127.0.0.1}"

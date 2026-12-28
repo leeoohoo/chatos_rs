@@ -100,6 +100,24 @@ class MigrationTests(unittest.TestCase):
             self.values[key] = previous
         self.assertFalse(self.output.exists())
 
+    def test_postgres_environment_preserves_migrated_literals_with_or_without_docker(self):
+        self.run_export()
+        with tempfile.TemporaryDirectory() as tools:
+            # No Docker CLI or daemon is needed for the standalone psql path.
+            for name, command in [("python3", sys.executable), ("dirname", shutil.which("dirname"))]:
+                (Path(tools) / name).symlink_to(command)
+            for path in (SANDBOX["PATH"], tools):
+                with self.subTest(offline=path == tools):
+                    result = subprocess.run(
+                        ["/bin/bash", "-euc",
+                         'source scripts/compose-env.sh; load_env_file "$1" USER_SERVICE_JWT_SECRET; '
+                         'test "$USER_SERVICE_JWT_SECRET" = "$2"; '
+                         'test -z "${CONFIG_CENTER_MIGRATED_RELEASE_IDS+x}"',
+                         "test", str(self.output), SAMPLE],
+                        cwd=ROOT, env={**SANDBOX, "PATH": path}, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("private-test", result.stderr + result.stdout)
+
     @unittest.skipUnless(shutil.which("docker"), "requires Compose CLI")
     def test_compose_preserves_literals_and_only_supplies_deployment_settings(self):
         self.run_export()
