@@ -136,7 +136,7 @@ struct AgentProfileEditorSheet: View {
                             .textFieldStyle(.roundedBorder)
                     }
                     Toggle("允许招募和解雇成员", isOn: $canManageStaff)
-                    Toggle("允许查看项目并创建团队", isOn: $canAccessLocalProjects)
+                    Toggle("允许查看项目并创建群聊", isOn: $canAccessLocalProjects)
                     Toggle("允许读写整台电脑的文件", isOn: $canReadWriteComputerFiles)
                     Toggle("允许私聊读取记事本", isOn: $canReadNotes)
                         .onChange(of: canReadNotes) { _, enabled in
@@ -247,108 +247,33 @@ struct AgentProfileEditorSheet: View {
     }
 }
 
-struct CreateAgentTeamSheet: View {
+struct CreateGroupChatSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let projects: [ResourceItem]
     @ObservedObject var viewModel: AgentGroupChatWorkspaceViewModel
-    @EnvironmentObject private var model: AppModel
-    let create: (String, String, String, String?, String?, String, Bool) async -> Bool
-    @State private var requestKey = UUID().uuidString.lowercased()
-    @State private var reuse = false
-
-    @State private var useTemplate = true
-    @State private var modelID = ""
-    @State private var selectedProjectID = ""
-    @State private var managerID = ""
+    let create: (String, [String]) async -> Bool
+    @State private var selected: Set<String> = []
     @State private var name = ""
-    @State private var goal = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("创建 Agent 团队")
-                .font(.title2.weight(.semibold))
-            Text("选择一个项目。只有主动创建团队的项目才会进入 Agent 群聊。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            Picker("绑定项目", selection: $selectedProjectID) {
-                Text("请选择项目").tag("")
-                ForEach(projects) { project in
-                    Text(project.title).tag(project.id)
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            Text("创建群聊").font(.title2.weight(.semibold))
+            TextField("群聊名称", text: $name)
+            Text("选择成员，也可以建群后再邀请").foregroundStyle(.secondary)
+            List(viewModel.agents.filter { $0.status == .active }) { agent in
+                Toggle(agent.draft.name, isOn: Binding(
+                    get: { selected.contains(agent.id) },
+                    set: { if $0 { selected.insert(agent.id) } else { selected.remove(agent.id) } }
+                ))
             }
-
-            Picker("创建方式", selection: $useTemplate) {
-                Text("项目交付团队").tag(true)
-                Text("手动组建").tag(false)
-            }.pickerStyle(.segmented)
-            if useTemplate {
-                if viewModel.directory.values.contains(where: { $0.templateProjects.contains(selectedProjectID) }) {
-                    Toggle("复用该项目上次归档的四位成员", isOn: $reuse)
-                        .onChange(of: selectedProjectID) { _, _ in reuse = false }
-                }
-                Text(reuse ? "保留原成员的身份和记忆。若模型、权限或角色指令已变，请新建独立成员。" :
-                     "新建项目经理、开发、文档、验收四位成员。默认关闭主动巡检，不授予额外插件或人员管理权限。")
-                    .font(.callout)
-                if viewModel.availableModels.isEmpty {
-                    HStack {
-                        Text("请先在设置中配置可用模型，或选择手动组建。")
-                        Button("模型设置") { model.openGlobalSearchSettings(tab: .models) }
-                        Button("刷新模型") { Task { _ = await viewModel.refreshModelCatalog(reportErrors: true) } }
-                    }
-                } else {
-                    AgentModelPicker(selection: $modelID, models: viewModel.availableModels)
-                }
-            } else if viewModel.agents.contains(where: { $0.status == .active }) {
-                Picker("项目经理", selection: $managerID) {
-                    Text("暂不指定").tag("")
-                    ForEach(viewModel.agents.filter { $0.status == .active }) { agent in
-                        Text(viewModel.agentLabel(agent)).tag(agent.id)
-                    }
-                }
-            }
-
-            TextField("团队名称", text: $name)
-            TextField("团队目标（可选）", text: $goal, axis: .vertical)
-                .lineLimit(2...5)
-
-            Text("团队创建后，可以手动创建 Agent，也可以让 Agent Builder 生成草案并由你确认。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
-                Button("创建团队") {
-                    Task {
-                        if await create(selectedProjectID, resolvedName, goal,
-                                        useTemplate || managerID.isEmpty ? nil : managerID,
-                                        useTemplate ? modelID : nil, requestKey, useTemplate && reuse) {
-                            dismiss()
-                        }
-                    }
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("创建群聊") {
+                    Task { if await create(name, selected.sorted()) { dismiss() } }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isCreating || selectedProjectID.isEmpty ||
-                          (useTemplate && !viewModel.availableModels.contains { $0.id == modelID }))
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 160)
             }
-        }
-        .padding(24)
-        .frame(width: 520)
-        .task { await viewModel.loadModelCatalogIfNeeded() }
-        .onChange(of: viewModel.availableModels, initial: true) { _, options in
-            if !options.contains(where: { $0.id == modelID }) { modelID = options.first?.id ?? "" }
-        }
-        .onAppear {
-            guard selectedProjectID.isEmpty else { return }
-            selectedProjectID = projects.first?.id ?? ""
-        }
-    }
-
-    private var resolvedName: String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        let projectName = projects.first(where: { $0.id == selectedProjectID })?.title ?? "项目"
-        return "\(projectName) Agent 团队"
+        }.padding(20).frame(width: 400, height: 390).disabled(viewModel.isCreating)
     }
 }

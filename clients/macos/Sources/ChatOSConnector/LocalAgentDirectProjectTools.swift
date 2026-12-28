@@ -11,6 +11,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     let projectsService: NativeLocalProjectsService
     let connector: NativeLocalConnectorService
     let productSkills: ProductToolSkillSession
+    let groupStore: PostgresAgentGroupChatStore?
     let taskService: NativeLocalAgentDirectProjectTasks?
 
     public init(
@@ -18,13 +19,15 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         projectsService: NativeLocalProjectsService,
         connector: NativeLocalConnectorService,
         productSkills: ProductToolSkillSession,
-        taskService: NativeLocalAgentDirectProjectTasks? = nil
+        taskService: NativeLocalAgentDirectProjectTasks? = nil,
+        groupStore: PostgresAgentGroupChatStore? = nil
     ) {
         self.context = context
         self.projectsService = projectsService
         self.connector = connector
         self.productSkills = productSkills
-        self.taskService = taskService
+        self.groupStore = groupStore
+        self.taskService = context.isGroupChat ? nil : taskService
     }
 
     static let taskCapabilities = [
@@ -114,6 +117,17 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     }
 
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        if context.isGroupChat {
+            let owner = context.ownerUserID
+            guard let groupStore, await connector.state.user?.id == owner,
+                  try await groupStore.canReadAgentHistory(context: context, roomID: context.roomID),
+                  let delivery = try await groupStore.delivery(ownerUserID: owner, deliveryID: context.deliveryID),
+                  delivery.status == .running, delivery.targetAgentID == context.agentID, delivery.roomID == context.roomID,
+                  delivery.messageID == context.triggerMessageID,
+                  try await groupStore.message(ownerUserID: owner, roomID: context.roomID,
+                                               messageID: delivery.messageID)?.selectedProjects == context.selectedProjects
+            else { throw AgentGroupChatError.permissionDenied }
+        }
         let args = try LocalAgentChatToolProvider.arguments(call)
         guard let selection = context.selectedProjects else { return .failure("当前消息不支持私聊任务。") }
         if [Self.getTaskName, Self.retryTaskName].contains(call.name), let taskService {

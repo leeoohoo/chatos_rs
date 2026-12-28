@@ -153,7 +153,7 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(coverage.coveredTools, 4)
         XCTAssertFalse(definitions.map(\.name).contains("team_propose"))
         for definition in definitions {
-            XCTAssertTrue(definition.description.contains("查看项目并创建团队"), definition.name)
+            XCTAssertTrue(definition.description.contains("查看项目并创建群聊"), definition.name)
             XCTAssertFalse(String(decoding: definition.schema, as: UTF8.self).contains("project_type"))
         }
         let catalog = try await provider.execute(.init(
@@ -245,7 +245,10 @@ extension PostgresAgentGroupChatStoreTests {
             ownerUserID: "alice",
             projectID: secretProjectID
         )
-        let createdRoom = try XCTUnwrap(activeRoom)
+        XCTAssertNil(activeRoom)
+        let group = try await store.room(ownerUserID: "alice", roomID: XCTUnwrap(proposal.createdRoomID))
+        let createdRoom = try XCTUnwrap(group)
+        XCTAssertTrue(createdRoom.isGroupChat)
         XCTAssertEqual(createdRoom.id, proposal.createdRoomID)
         XCTAssertEqual(createdRoom.draft.name, "设计团队")
         let sourceMessages = try await store.pageRecentMessages(

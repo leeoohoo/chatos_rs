@@ -106,7 +106,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         var definitions: [AgentToolDefinition] = [
             .init(
                 name: Self.catalogToolName,
-                description: "读取\(catalogScope)概况，返回准确总数、项目显示名称、是否已有活跃团队、可用于 team_propose_existing 的本轮临时选项，以及提交任何团队提案前必须激活的 Skill 目录。拥有‘查看项目并创建团队’权限即可调用，不要求当前 Agent 是项目经理或任何团队成员。不会返回真实项目 ID 或路径。回答项目总数、项目清单或哪些项目尚未建团队前必须调用。",
+                description: "读取\(catalogScope)概况，返回准确总数、项目显示名称、可用于 team_propose_existing 的本轮临时选项，以及提交任何团队提案前必须激活的 Skill 目录。拥有‘查看项目并创建群聊’权限即可调用，不会返回真实项目 ID 或路径。回答项目总数、项目清单或哪些项目尚未建团队前必须调用。",
                 schema: emptyObjectSchema,
                 providerID: ProductToolProviderID.localProjectTeam,
                 skillBindingID: ProductToolSkillBindingID.projectTeamCatalog
@@ -115,7 +115,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         if !options.isEmpty {
             definitions.append(.init(
                 name: Self.proposeExistingTeamToolName,
-                description: "为 project_catalog 中尚无活跃团队的已有 ChatOS 项目直接创建团队。只传该工具 schema 中的 project_option、team_name、team_goal；不得传新项目字段、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+                description: "根据 project_catalog 中的已有项目直接创建独立群聊。群聊不绑定项目，发送消息时由用户选择项目。只传该工具 schema 中的 project_option、team_name、team_goal；不得传新项目字段、absolute_path 或 URL。拥有‘查看项目并创建群聊’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
                 schema: try JSONSerialization.data(
                     withJSONObject: existingSchema,
                     options: [.sortedKeys]
@@ -128,7 +128,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         guard context.projectFilter == nil else { return definitions }
         definitions.append(.init(
             name: Self.proposeNewProjectTeamToolName,
-            description: "在 Human 明确要求新建 ChatOS 项目并同时创建团队时直接执行，目录由 ChatOS 在默认工作区创建。只传该工具 schema 中的新项目与团队字段；不得传 project_option、absolute_path 或 URL。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+            description: "在 Human 明确要求新建 ChatOS 项目并同时创建独立群聊时直接执行，目录由 ChatOS 在默认工作区创建。只传该工具 schema 中的新项目与团队字段；不得传 project_option、absolute_path 或 URL。拥有‘查看项目并创建群聊’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
             schema: try JSONSerialization.data(
                 withJSONObject: newProjectSchema,
                 options: [.sortedKeys]
@@ -140,7 +140,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         if projectsService != nil {
             definitions.append(.init(
                 name: Self.proposeImportedDirectoryTeamToolName,
-                description: "把 Human 在本次委托中明确给出的、已经存在的本机绝对目录直接注册为 ChatOS 项目并创建团队。absolute_path 必须原样使用 Human 给出的以 / 开头的目录。同一会话同一范围内明确续办时可沿用之前给出的唯一路径；不得猜测、补全或编造 /。GitHub/GitLab URL、git@ 和其他远程仓库地址都不是本机路径。目录必须位于已授权工作区且不能是软链接；导入不会创建、移动、复制或链接目录。拥有‘查看项目并创建团队’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
+                description: "把 Human 在本次委托中明确给出的、已经存在的本机绝对目录直接注册为 ChatOS 项目并创建独立群聊。absolute_path 必须原样使用 Human 给出的以 / 开头的目录。同一会话同一范围内明确续办时可沿用之前给出的唯一路径；不得猜测、补全或编造 /。GitHub/GitLab URL、git@ 和其他远程仓库地址都不是本机路径。目录必须位于已授权工作区且不能是软链接；导入不会创建、移动、复制或链接目录。拥有‘查看项目并创建群聊’权限即可调用。操作立即生效，并保留已批准的审计记录，不再等待 Human 逐项确认。",
                 schema: try JSONSerialization.data(
                     withJSONObject: importDirectorySchema,
                     options: [.sortedKeys]
@@ -225,7 +225,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
                 return .failure(
                     "absolute_path 只接受 Human 在本次委托中明确给出的、以 / 开头的已有本机目录；"
                         + "不得猜测或编造 /。GitHub/GitLab 和其他远程仓库 URL 不是本机路径。"
-                        + "若 Human 要求新建空白 ChatOS 项目并创建团队，请使用 team_propose_new_project；"
+                        + "若 Human 要求新建空白 ChatOS 项目并创建独立群聊，请使用 team_propose_new_project；"
                         + "注册本地仓库时先核对用户在当前会话本次委托中给出的目录，只有确实缺少或不明确时再问。"
                 )
             }

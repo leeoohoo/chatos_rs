@@ -50,6 +50,8 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
     public let lane: LocalAgentRunLane
     public let selectedProjects: [ProjectAgentMessageProject]?
 
+    var isGroupChat: Bool { projectID == "group:" + roomID }
+
     /// A nonempty selection narrows existing project grants for this message.
     /// An empty selection never grants file access by itself.
     var projectFilter: [String]? {
@@ -97,7 +99,7 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
         self.hopCount = hopCount
         if let selectedProjects { try ProjectAgentMessageProject.validate(selectedProjects) }
         self.lane = lane
-        self.selectedProjects = selectedProjects
+        self.selectedProjects = projectID == "group:" + roomID ? (selectedProjects ?? []) : selectedProjects
     }
 
     private enum CodingKeys: String, CodingKey {

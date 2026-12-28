@@ -8,15 +8,13 @@ final class AgentTeamHeaderTests: XCTestCase {
     func testRunControlsResistLongHighPriorityTitle() async throws {
         let normal = try await measureControls(containerWidth: 1_000)
         let narrow = try await measureControls(containerWidth: 260)
-        XCTAssertGreaterThan(normal.width, 120)
+        XCTAssertGreaterThan(normal.width, 65)
         XCTAssertEqual(narrow.width, normal.width, accuracy: 1)
     }
 
-    func testProgressKeepsBothActionWidthsStable() async throws {
+    func testProgressKeepsStopWidthStable() async throws {
         let normal = try await measureControls(containerWidth: 260)
-        let pausing = try await measureControls(containerWidth: 260, isPausing: true)
         let stopping = try await measureControls(containerWidth: 260, isStopping: true)
-        XCTAssertEqual(pausing.width, normal.width, accuracy: 1)
         XCTAssertEqual(stopping.width, normal.width, accuracy: 1)
     }
 
@@ -28,7 +26,7 @@ final class AgentTeamHeaderTests: XCTestCase {
         XCTAssertGreaterThan(narrow.width, regular.width)
     }
 
-    func testHeaderKeepsStableTwoRowHeight() async throws {
+    func testHeaderKeepsStableHeight() async throws {
         let wide = try await measureHeader(width: 1_200)
         let narrow = try await measureHeader(width: 550)
         XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
@@ -49,8 +47,6 @@ final class AgentTeamHeaderTests: XCTestCase {
         for index in 0..<40 {
             hosting.rootView = header(
                 isRunning: index.isMultiple(of: 2),
-                hasInterruptedRuns: index.isMultiple(of: 3),
-                isPausing: index.isMultiple(of: 5),
                 isStopping: index.isMultiple(of: 7)
             )
             hosting.layoutSubtreeIfNeeded()
@@ -62,16 +58,13 @@ final class AgentTeamHeaderTests: XCTestCase {
     }
 
     private func measureControls(
-        containerWidth: CGFloat, isPausing: Bool = false, isStopping: Bool = false,
+        containerWidth: CGFloat, isStopping: Bool = false,
         fontSize: CGFloat = 14
     ) async throws -> CGSize {
         let measurement = HeaderMeasurement()
         let root = HStack {
             Text(String(repeating: "很长的团队介绍", count: 60)).lineLimit(1).layoutPriority(1)
-            AgentTeamRunControls(
-                isRunning: true, hasInterruptedRuns: true,
-                isPausing: isPausing, isStopping: isStopping, onPause: {}, onStop: {}
-            )
+            AgentTeamRunControls(isStopping: isStopping, onStop: {})
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { measurement.size = $0 }
         }
         .font(.system(size: fontSize))
@@ -83,7 +76,7 @@ final class AgentTeamHeaderTests: XCTestCase {
 
     private func measureHeader(width: CGFloat) async throws -> CGSize {
         let measurement = HeaderMeasurement()
-        let root = header(isRunning: true, hasInterruptedRuns: true)
+        let root = header(isRunning: true)
             .frame(width: width)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { measurement.size = $0 }
@@ -93,15 +86,11 @@ final class AgentTeamHeaderTests: XCTestCase {
 
     private func header(
         isRunning: Bool,
-        hasInterruptedRuns: Bool = false,
-        isPausing: Bool = false,
         isStopping: Bool = false
     ) -> some View {
         AgentTeamHeader(
-            name: "FinFlow 财务产品团队", goal: String(repeating: "构建可运行的财务业务流程。", count: 30),
-            selectedSection: .constant(.chat), isRunning: isRunning,
-            hasInterruptedRuns: hasInterruptedRuns, isPausing: isPausing,
-            isStopping: isStopping, onPause: {}, onStop: {}
+            name: String(repeating: "很长的群聊名称", count: 30),
+            isRunning: isRunning, isStopping: isStopping, onStop: {}
         )
     }
 

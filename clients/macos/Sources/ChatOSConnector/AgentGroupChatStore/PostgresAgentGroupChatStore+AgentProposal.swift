@@ -230,7 +230,7 @@ extension PostgresAgentGroupChatStore {
                     ]
                 )
                 member = createdMember
-                if room.defaultAgentID == nil {
+                if !room.isGroupChat, room.defaultAgentID == nil {
                     try execute(
                         """
                         UPDATE project_agent_rooms SET default_agent_id = ?, updated_at_unix_ms = ?

@@ -34,6 +34,9 @@ extension LocalAgentChatToolProvider {
         let replyReference = try Self.optionalString(arguments, key: "reply_to_message_ref")
         let targetAgentReference = try Self.optionalString(arguments, key: "target_agent_ref")
         let teamReference = try Self.optionalString(arguments, key: "team_ref")
+        if context.isGroupChat, teamReference != nil || targetAgentReference != nil {
+            throw AgentGroupChatError.permissionDenied
+        }
         let selectors = [replyReference, targetAgentReference, teamReference].compactMap { $0 }
         guard selectors.count <= 1 else {
             return Self.structuredFailure(
@@ -73,9 +76,9 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "invalid_message_ref",
                     field: "reply_to_message_ref",
-                    message: "回复消息引用无效或已经过期，请重新读取全部未读或任务来源。",
+                    message: "回复消息引用无效或已经过期，请重新读取本轮消息。",
                     retryable: true,
-                    nextTool: Self.readAllUnreadToolName
+                    nextTool: inboxToolForRun
                 )
             }
             targetRoomID = authority.roomID
@@ -113,7 +116,7 @@ extension LocalAgentChatToolProvider {
                   let team = try await store.room(
                     ownerUserID: context.ownerUserID,
                     roomID: teamRoomID
-                  ), team.status == .active, context.includesProject(team.projectID),
+                  ), team.status == .active, !team.isGroupChat, context.includesProject(team.projectID),
                   team.conversationKind == .projectTeam else {
                 return Self.structuredFailure(
                     code: "invalid_team_ref",
@@ -143,6 +146,7 @@ extension LocalAgentChatToolProvider {
             replyMessage = trigger
         }
 
+        if context.isGroupChat && targetRoomID != context.roomID { throw AgentGroupChatError.permissionDenied }
         let members = try await store.listMembers(
             ownerUserID: context.ownerUserID,
             roomID: targetRoomID
@@ -164,16 +168,16 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "invalid_agent_ref",
                     field: "mention_agent_refs[\(index)]",
-                    message: "被 @ 的 Agent 引用无效或已经过期，请重新读取账户 Agent 与团队列表。",
+                    message: "被 @ 的 Agent 引用无效或已经过期，请重新读取成员列表。",
                     retryable: true,
-                    nextTool: Self.workspaceSnapshotToolName
+                    nextTool: context.isGroupChat ? Self.listMembersToolName : Self.workspaceSnapshotToolName
                 )
             }
             guard activeMemberIDs.contains(agentID) else {
                 return Self.structuredFailure(
                     code: "mention_not_in_target_conversation",
                     field: "mention_agent_refs[\(index)]",
-                    message: "被 @ 的 Agent 不属于目标会话；请去掉该 @，或直接用 target_agent_ref 主动私聊并唤醒目标 Agent。",
+                    message: "被 @ 的 Agent 不属于目标会话，请去掉该 @。",
                     retryable: true,
                     nextTool: Self.sendMessageToolName
                 )

@@ -43,10 +43,15 @@ extension LocalAgentGroupChatScheduler {
             executionTodo = nil
         }
 
-        let scopedDirectMessage = if room.conversationKind == .humanAgentDirect, delivery.lane == .manager {
+        let scopedDirectMessage = if (room.conversationKind == .humanAgentDirect || room.isGroupChat), delivery.lane == .manager {
             try await store.message(ownerUserID: ownerUserID, roomID: room.id, messageID: delivery.messageID)
         } else {
             nil as ProjectAgentMessage?
+        }
+        if room.isGroupChat {
+            guard delivery.lane == .manager, scopedDirectMessage?.selectedProjects != nil,
+                  [.mention, .agentMention, .defaultAgent].contains(delivery.triggerKind)
+            else { throw AgentGroupChatError.conflict }
         }
         let selectedProjects = scopedDirectMessage?.selectedProjects
         let run: LocalAgentGroupChatRun
@@ -115,7 +120,7 @@ extension LocalAgentGroupChatScheduler {
             // Resolve Agent-team SubagentStart against the exact Project workspace. The migrated
             // Host owns PreToolUse/PostToolUse; this bridge preserves the project-
             // scoped startup context until Host project resources can resolve local paths itself.
-            let hookContexts = if room.conversationKind == .projectTeam {
+            let hookContexts = if room.conversationKind == .projectTeam && !room.isGroupChat {
                 try await teamHookContextProvider(
                     ownerUserID,
                     projectID,
@@ -133,7 +138,8 @@ extension LocalAgentGroupChatScheduler {
                 communicationSkill: communicationSkill,
                 builtinCapabilities: builtinCapabilities,
                 attachments: inputAttachments,
-                directProjects: selectedProjects
+                directProjects: selectedProjects, groupChat: room.isGroupChat,
+                progressiveCommunication: progressiveCommunication
             )
             if !hookContexts.isEmpty {
                 let insertionIndex = max(1, initialMessages.count - 1)
@@ -305,7 +311,17 @@ extension LocalAgentGroupChatScheduler {
         var memoryProvider: (any AgentContextProviding)?
         do {
             let memoryScope: AgentMemoryScope
-            if let boundScope = checkpoint.memory?.scope {
+            if room.isGroupChat {
+                // The regular Agent thread spans private conversations. Group recall is
+                // isolated by participant, room and the exact set of selected projects.
+                let keys = [room.id, profile.id] + (selectedProjects ?? []).map(\.id).sorted()
+                let partition = NativePluginManifestLoader.sha256(keys.map { "\($0.utf8.count):\($0)" }.joined())
+                memoryScope = try AgentMemoryScope(
+                    tenantID: ownerUserID, agentID: "group-" + partition, agentName: profile.draft.name,
+                    projectID: nil, runID: runID, runtimeScope: scope
+                )
+                if let saved = checkpoint.memory?.scope, saved != memoryScope { throw AgentRuntimeError.scopeMismatch }
+            } else if let boundScope = checkpoint.memory?.scope {
                 memoryScope = boundScope
             } else {
                 if let executionTodo {
@@ -332,7 +348,7 @@ extension LocalAgentGroupChatScheduler {
             }
             let baseMemory = try await services.makeAgentMemory(scope: memoryScope)
             let memory: any AgentMemoryServicing
-            if let projects = context.selectedProjects, projects.count > 1 {
+            if let projects = context.selectedProjects, !room.isGroupChat, projects.count > 1 {
                 memory = LocalAgentSelectedProjectMemory(
                     primary: baseMemory, services: services, scope: memoryScope, projects: projects
                 )
@@ -398,7 +414,7 @@ extension LocalAgentGroupChatScheduler {
         let chatProvider = try await relayMCP.connect(
             context: context,
             progressiveCommunication: checkpoint.toolVisibility != nil,
-            todoPluginOptions: context.lane == .manager
+            todoPluginOptions: context.lane == .manager && !room.isGroupChat
                 ? try await todoPluginCatalogProvider(ownerUserID)
                 : [],
             productSkillSession: productSkillSession
@@ -423,14 +439,14 @@ extension LocalAgentGroupChatScheduler {
         )
         // Only a Human's scoped direct message can open plugins in the communication lane.
         // Reuse the verified catalog already loaded for this delivery.
-        if checkpoint.toolVisibility != nil, scopedDirectMessage?.senderKind == .human,
+        if !room.isGroupChat, checkpoint.toolVisibility != nil, scopedDirectMessage?.senderKind == .human,
            let directPluginConnector,
            let broker = NativeAgentCapabilityToolProvider.directChat(
                service: directPluginConnector, context: context, profile: profile,
                member: member, catalog: chatProvider.todoPluginOptions
            ) {
             extraProviders.append(broker)
-        } else if checkpoint.toolVisibility != nil, delivery.lane == .manager {
+        } else if !room.isGroupChat, checkpoint.toolVisibility != nil, delivery.lane == .manager {
             extraProviders.append(LocalAgentBuiltinSearchProvider())
         }
         let toolRegistry = try await AgentToolProviderRegistry(

@@ -170,12 +170,14 @@ extension PostgresAgentGroupChatStoreTests {
             if selected.isEmpty {
                 let all = try await projects.registry().list(ownerUserID: owner)
                 let newProject = try XCTUnwrap(all.first { $0.draft.name == "Charlie" })
-                XCTAssertEqual(actual?.projectID, newProject.id)
+                XCTAssertNotEqual(actual?.projectID, newProject.id)
+                XCTAssertTrue(actual?.isGroupChat == true)
                 let refreshed = try await projectProvider.execute(.init(id: "verify", name: "project_catalog", arguments: "{}"))
                 XCTAssertTrue(refreshed.content.contains("Charlie"))
                 XCTAssertTrue(refreshed.content.contains(#""total_project_count":3"#))
             } else {
-                XCTAssertEqual(actual?.projectID, second.id)
+                XCTAssertNotEqual(actual?.projectID, second.id)
+                XCTAssertTrue(actual?.isGroupChat == true)
             }
             let contextTools = try await disclosure.execute(.init(
                 id: "context", name: "agent_skill_activate",

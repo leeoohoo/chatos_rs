@@ -17,13 +17,14 @@ public struct AgentDirectoryEntry: Sendable, Equatable {
 extension PostgresAgentGroupChatStore {
     public func agentDirectory(owner: String) throws -> [String: AgentDirectoryEntry] {
         let rows = try query("""
-            SELECT m.agent_id,r.name,r.id,r.project_id,r.status,r.conversation_kind,
+            SELECT m.agent_id,r.name,r.id,COALESCE(legacy.project_id,r.project_id),r.status,r.conversation_kind,
                    d.role_name,COALESCE(v.pinned,0),m.status,
                    CASE WHEN r.conversation_kind='human_agent_direct' AND EXISTS(
                        SELECT FROM project_agent_messages msg WHERE msg.owner_user_id=r.owner_user_id
                        AND msg.room_id=r.id AND msg.sender_kind='human') THEN 1 ELSE 0 END
             FROM project_agent_room_members m JOIN project_agent_rooms r
               ON r.owner_user_id=m.owner_user_id AND r.id=m.room_id
+            LEFT JOIN local_legacy_group_bindings legacy ON legacy.owner_user_id=r.owner_user_id AND legacy.room_id=r.id
             LEFT JOIN local_delivery_roles d ON d.owner_user_id=m.owner_user_id AND d.agent_id=m.agent_id AND d.room_id=m.room_id
             LEFT JOIN local_agent_visibility v ON v.owner_user_id=m.owner_user_id AND v.agent_id=m.agent_id
             WHERE m.owner_user_id=? ORDER BY r.created_at_unix_ms DESC,r.id DESC

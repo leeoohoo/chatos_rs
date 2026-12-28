@@ -6,15 +6,10 @@ struct ProjectDeliveryCenter: View {
     @EnvironmentObject private var model: AppModel
     let owner: String
     let projectID: String
-    var openTodo: ((String) -> Void)?
-    var draftRequest: ((String) -> Void)?
-    var closeProjectSheet: (() -> Void)?
     @Environment(\.chatLanguage) private var language
     @State private var pageSize = 40
     @State private var operationID = UUID().uuidString.lowercased()
     @State private var original: String?
-    @State private var appending: ProjectDelivery?
-    @State private var recipients: [DeliveryRecipient] = []
     @State private var partial = false
     @State private var hiddenChange: String?
     @State private var items: [ProjectDelivery] = []
@@ -90,11 +85,6 @@ struct ProjectDeliveryCenter: View {
                                     pageSize = max(pageSize, (items.firstIndex(where: { $0.id == parent }) ?? 0) + 1)
                                 }
                             }
-                            if ProjectDelivery.changesEnabled, !recipients.isEmpty, item.requestID != nil, item.execution != .cancelled,
-                               item.successorID == nil, [.team, .direct, .conversation].contains(item.origin) {
-                                Button(language.localized("为此委托追加工作", english: "Add work to this request"),
-                                       systemImage: "plus") { appending = item }.disabled(busy)
-                            }
                             if item.sourceMessageID != nil && [.conversation, .direct].contains(item.origin) {
                                 Button(language.localized("查看原消息", english: "View original message")) {
                                     Task { await showOrigin(item) }
@@ -110,14 +100,6 @@ struct ProjectDeliveryCenter: View {
                             }
                             section("任务目标", [item.objective])
                             section("阻塞原因", [item.blocker])
-                            if !item.assetVersions.isEmpty {
-                                DisclosureGroup("执行时的资料版本") {
-                                    Text(item.assetVersions.joined(separator: "\n"))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            section("团队资料变更", item.changedAssets)
-                            section("新增资料，可能影响本项", item.possibleAssets)
                             section("预期交付", item.outputs)
                             let paths = DeliveryFileLinks.paths(item.outputs + item.evidence + [item.result])
                             if !paths.isEmpty {
@@ -132,18 +114,13 @@ struct ProjectDeliveryCenter: View {
                             section("验收标准", item.criteria.enumerated().map { "#\($0.offset + 1)  \($0.element)" })
                             section("核验证据", item.evidence)
                             section("执行结果", [item.result])
-                            if item.todoID == nil { DeliveryTaskEvidence(item: item).id(item.id + item.version) }
+                            DeliveryTaskEvidence(item: item).id(item.id + item.version)
                             ForEach(item.reviews.reversed(), id: \.sequence) { review in
                                 section("\(review.approved ? "人工验收" : "要求变更") · #\(review.sequence) · \(Date(timeIntervalSince1970: Double(review.timestamp)/1000).formatted())", [review.note])
                             }
                             Divider()
                             HStack {
-                                if let todoID = item.todoID {
-                                    Button("任务详情") { Task { await goToTodo(item, id: todoID) } }
-                                }
-                                if let successor = item.successorID {
-                                    Button("查看返工任务") { Task { await goToTodo(item, id: successor) } }
-                                } else if ProjectDelivery.changesEnabled, item.execution != .cancelled, item.origin == .team || item.origin == .conversation {
+                                if ProjectDelivery.changesEnabled, item.execution != .cancelled, item.origin == .conversation {
                                     Button("变更要求") { edit(item, approve: false) }
                                 }
                                 if item.canDispatch {
@@ -154,18 +131,11 @@ struct ProjectDeliveryCenter: View {
                                         .buttonStyle(.borderedProminent)
                                 }
                             }.disabled(busy)
-                            if ProjectDelivery.changesEnabled, let draftRequest, item.stage == .review, item.origin == .team {
-                                Button("起草团队重验请求", systemImage: "bubble.left") {
-                                    let change = item.reviews.last(where: { !$0.approved })?.note ?? ""
-                                    draftRequest(["请复核「\(item.title)」并按最新要求更新受影响的成果，逐项报告证据。",
-                                                  change, item.changedAssets.joined(separator: "、")].filter { !$0.isEmpty }.joined(separator: "\n"))
-                                }
-                            }
                         }
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
                     }.id(item.id).frame(minWidth: 300)
                 } else {
-                    ContentUnavailableView("暂无交付项", systemImage: "tray", description: Text("这里汇总本项目的会话任务和团队任务。"))
+                    ContentUnavailableView("暂无交付项", systemImage: "tray", description: Text("这里汇总本项目的会话和私聊任务。"))
                 }
             }
         }
@@ -186,21 +156,13 @@ struct ProjectDeliveryCenter: View {
                 Button("关闭") { original = nil }.keyboardShortcut(.cancelAction)
             }.padding().frame(width: 520, height: 360)
         }
-        .sheet(item: $appending) { item in
-            AppendDeliveryWorkSheet(owner: owner, project: projectID, source: item, recipients: recipients) { id in
-                appending = nil
-                focus = "todo:" + id
-                filter = nil
-                Task { await refresh() }
-            }
-        }
         .sheet(item: $editing, onDismiss: {
             if !pendingRevisions.isEmpty { Task { await refresh(.revisions) } }
         }) { item in
             VStack(alignment: .leading, spacing: 14) {
                 Text(approving ? "确认交付" : "变更要求并标记待重验").font(.headline)
                 Text(item.title).lineLimit(2)
-                Text(approving ? "请填写核验过的文件、测试结果或其他验收依据。" : "记录本项变更。原始执行记录会保留，保存后可向团队发送重验请求。")
+                Text(approving ? "请填写核验过的文件、测试结果或其他验收依据。" : "记录本项变更，并保留原始执行记录。")
                     .foregroundStyle(.secondary)
                 TextEditor(text: $note).font(.body).frame(height: 120).border(.quaternary)
                 if let saveError { Text(saveError).foregroundStyle(.red) }
@@ -237,23 +199,15 @@ struct ProjectDeliveryCenter: View {
         guard !busy, model.localProjectOwnerUserID == owner else { return }
         busy = true
         do {
-            let updated: ProjectDelivery
-            if item.todoID == nil {
-                guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
-                if !approving, item.sourceMessageID != nil {
-                    try await service.changeDelivery(item, operationID: operationID, note: note, dispatch: false)
-                    busy = false
-                    editing = nil
-                    await refresh()
-                    return
-                }
-                updated = try await service.reviewTaskDelivery(item, approve: approving, note: note)
-            } else {
-                let store = try await model.agentGroupChatService.store()
-                updated = try await store.reviewDelivery(
-                    ownerUserID: owner, projectID: projectID, item: item, approve: approving, note: note, operationID: operationID
-                )
+            guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
+            if !approving, item.sourceMessageID != nil {
+                try await service.changeDelivery(item, operationID: operationID, note: note, dispatch: false)
+                busy = false
+                editing = nil
+                await refresh()
+                return
             }
+            let updated = try await service.reviewTaskDelivery(item, approve: approving, note: note)
             if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = updated }
             filter = nil
             busy = false
@@ -262,21 +216,6 @@ struct ProjectDeliveryCenter: View {
             saveError = "无法保存，请刷新后核对最新状态。\(error.localizedDescription)"
             busy = false
         }
-    }
-
-    private func goToTodo(_ item: ProjectDelivery, id: String) async {
-        do {
-            let store = try await model.agentGroupChatService.store()
-            let actual = try await store.teamDelivery(owner: owner, project: projectID, item: item)
-            guard model.localProjectOwnerUserID == owner, let room = actual.roomID, actual.todoID == id || actual.successorID == id
-            else { throw AgentGroupChatError.conflict }
-            if let openTodo { openTodo(id) }
-            else {
-                closeProjectSheet?()
-                model.requestedAgentTeamNavigation = .init(roomID: room, todoID: id)
-                model.selection = .agentGroupChat
-            }
-        } catch { message = "来源不可用，请核对项目权限。" }
     }
 
     private func showOrigin(_ item: ProjectDelivery) async {
@@ -298,16 +237,8 @@ struct ProjectDeliveryCenter: View {
         guard !busy, model.localProjectOwnerUserID == owner else { return }
         busy = true
         do {
-            if item.origin == .team {
-                let store = try await model.agentGroupChatService.store()
-                guard let roomID = item.roomID else { throw AgentGroupChatError.notFound }
-                let id = try await store.dispatchTeamRevision(owner: owner, project: projectID, item: item)
-                focus = "todo:" + id
-                await model.agentGroupChatService.publishChange(.init(ownerUserID: owner, roomID: roomID, kind: .roomUpdated))
-            } else {
-                guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
-                try await service.changeDelivery(item, operationID: UUID().uuidString.lowercased(), note: "apply", dispatch: true)
-            }
+            guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
+            try await service.changeDelivery(item, operationID: UUID().uuidString.lowercased(), note: "apply", dispatch: true)
             busy = false
             filter = nil
             await refresh()
@@ -333,23 +264,15 @@ struct ProjectDeliveryCenter: View {
         }
         do {
             let store = try await model.agentGroupChatService.store()
-            let members = try? await store.deliveryRecipients(owner: owner, project: projectID)
-            var loaded: [ProjectDelivery] = []
-            do {
-                guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
-                loaded += try await service.projectDeliveries(owner: owner, project: projectID, store: store)
-            } catch { failures.append("会话任务暂时不可用或已更新，请刷新。") }
-            do {
-                loaded += try await store.projectTeamDeliveries(owner: owner, project: projectID)
-            } catch { failures.append("团队任务暂时无法读取，请刷新。") }
+            guard let service = model.messageTaskGraphService else { throw AgentGroupChatError.notFound }
+            let loaded = try await service.projectDeliveries(owner: owner, project: projectID, store: store)
             guard !Task.isCancelled, model.localProjectOwnerUserID == owner else { return }
-            recipients = members ?? []
-            partial = !failures.isEmpty
+            partial = false
             items = loaded.sorted { a,b in
                 if a.decisionOrder != b.decisionOrder { return a.decisionOrder < b.decisionOrder }
                 return (a.activityTime, a.id) > (b.activityTime, b.id)
             }
-            message = failures.isEmpty ? nil : failures.joined()
+            message = nil
             if let focus, let index = filtered.firstIndex(where: { $0.id == focus }) {
                 pageSize = max(pageSize, index + 1)
             }
@@ -358,6 +281,7 @@ struct ProjectDeliveryCenter: View {
             }
         } catch {
             partial = true
+            items = []
             failures.append("交付数据暂不可用。")
             message = failures.joined()
         }

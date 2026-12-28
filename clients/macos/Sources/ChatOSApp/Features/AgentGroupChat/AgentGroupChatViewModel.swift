@@ -75,6 +75,9 @@ final class AgentGroupChatViewModel: ObservableObject {
         }
     }
 
+    @Published var availableProjects: [LocalProjectRecord] = []
+    @Published var selectedProjectIDs: Set<String> = []
+    var projectSelectionKey: String { "agent-group-selection.\(ownerUserID).\(projectID)" }
     let projectID: String
     let ownerUserID: String
 
@@ -114,7 +117,6 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var hasOlderMessages = false
     @Published var isSending = false
     @Published var isRunningAgents = false
-    @Published var isPausingAgents = false
     @Published var isStoppingAgents = false
     @Published var runActionDeliveryIDs: Set<String> = []
     @Published var proposalActionIDs: Set<String> = []
@@ -130,8 +132,6 @@ final class AgentGroupChatViewModel: ObservableObject {
     let builderService: LocalAgentBuilderService
     let projectsService: NativeLocalProjectsService
     var openedStore: PostgresAgentGroupChatStore?
-    var schedulerTask: Task<Void, Never>?
-    var schedulerNeedsAnotherPass = false
     var communicationSchedulerTask: Task<Void, Never>?
     var communicationSchedulerNeedsAnotherPass = false
     var changeObservationTask: Task<Void, Never>?
@@ -176,10 +176,10 @@ final class AgentGroupChatViewModel: ObservableObject {
         self.scheduler = scheduler
         self.builderService = builderService
         self.projectsService = projectsService
+        selectedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: projectSelectionKey) ?? [])
     }
 
     deinit {
-        schedulerTask?.cancel()
         communicationSchedulerTask?.cancel()
         changeObservationTask?.cancel()
         supplementaryLoadTask?.cancel()
@@ -256,10 +256,17 @@ final class AgentGroupChatViewModel: ObservableObject {
         do {
             let store = try await resolveStore()
             let agents = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
-            let (teams, room, members) = try await store.activeProjectTeams(
-                ownerUserID: ownerUserID,
-                projectID: projectID
-            )
+            let teams: [ProjectAgentRoom]
+            let room: ProjectAgentRoom?
+            let members: [ProjectAgentRoomMember]
+            if projectID.hasPrefix("group:") {
+                (room, members) = try await store.groupChatMembers(
+                    ownerUserID: ownerUserID, roomID: String(projectID.dropFirst("group:".count))
+                )
+                teams = []
+            } else {
+                (teams, room, members) = try await store.activeProjectTeams(ownerUserID: ownerUserID, projectID: projectID)
+            }
             let messagePage: ProjectAgentMessagePage?
             if let room {
                 messagePage = try await store.pageRecentMessages(
@@ -380,6 +387,14 @@ final class AgentGroupChatViewModel: ObservableObject {
                     store: store,
                     maximumMemoryCost: availableThumbnailMemory
                 )
+                if room.isGroupChat {
+                    var thumbnails = retainedAttachmentThumbnails
+                    thumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
+                    guard !Task.isCancelled, let self, self.room?.id == room.id else { return }
+                    self.publishIfChanged(thumbnails, at: \.attachmentThumbnailsByID)
+                    self.supplementaryLoadTask = nil
+                    return
+                }
                 let pendingProposals = try await store.listAgentProposals(
                     ownerUserID: ownerUserID,
                     roomID: room.id,

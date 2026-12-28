@@ -12,8 +12,8 @@ extension ProjectAgentGroupChatView {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("团队成员").appFont(.headline.weight(.semibold))
-                    Text("点击成员查看运行状态")
+                    Text("群成员").appFont(.headline.weight(.semibold))
+                    Text("点击成员即可 @")
                         .appFont(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -25,28 +25,22 @@ extension ProjectAgentGroupChatView {
                     .background(AppPalette.aiSoft, in: Capsule())
             }
             if viewModel.activeMembers.isEmpty {
-                Text("还没有 Agent。添加成员后可以指定项目经理。")
+                Text("邀请成员开始聊天。")
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
-            }
-            if !viewModel.activeMembers.isEmpty,
-               viewModel.room?.projectManagerAgentID == nil {
-                Label("尚未指定项目经理，团队任务板暂不可创建任务。", systemImage: "exclamationmark.triangle")
-                    .appFont(.caption)
-                    .foregroundStyle(.orange)
             }
             ForEach(pagedActiveMembers) { item in
                 HStack(spacing: 8) {
                     Button {
-                        selectedRunAgentID = item.member.agentID
-                        selectedSection = .runs
+                        viewModel.selectMention(agentID: item.member.agentID)
+                        showMembers = false
                     } label: {
                         memberSummary(item)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .help("查看此 Agent 的运行情况")
+                    .help("在消息中 @ 此成员")
 
                     Button {
                         editingMember = item
@@ -89,19 +83,12 @@ extension ProjectAgentGroupChatView {
                 }
                 .padding(10)
                 .background(
-                    selectedRunAgentID == item.member.agentID && selectedSection == .runs
-                        ? AppPalette.aiSoft
-                        : AppPalette.surface,
+                    AppPalette.surface,
                     in: RoundedRectangle(cornerRadius: 12)
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(
-                            selectedRunAgentID == item.member.agentID && selectedSection == .runs
-                                ? AppPalette.ai.opacity(0.35)
-                                : AppPalette.border.opacity(0.65),
-                            lineWidth: 1
-                        )
+                        .stroke(AppPalette.border.opacity(0.65), lineWidth: 1)
                 }
             }
             if !viewModel.activeMembers.isEmpty {
@@ -115,44 +102,21 @@ extension ProjectAgentGroupChatView {
             }
             Spacer()
             Button {
+                showMembers = false
                 showsAddExistingAgent = true
             } label: {
                 Label("邀请 Agent", systemImage: "person.crop.circle.badge.plus")
             }
             .buttonStyle(.borderedProminent)
             .frame(maxWidth: .infinity)
-            Menu {
-                Button("手动创建", systemImage: "square.and.pencil") {
-                    Task {
-                        if await viewModel.prepareAgentEditor() {
-                            showsCreateAgent = true
-                        }
-                    }
-                }
-                Button("Agent Builder", systemImage: "sparkles") {
-                    Task {
-                        if await viewModel.prepareAgentEditor() {
-                            showsAgentBuilder = true
-                        }
-                    }
-                }
-            } label: {
-                if viewModel.isLoadingModels {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("创建新 Agent", systemImage: "plus")
-                }
+            Button("创建新 Agent", systemImage: "plus") {
+                showMembers = false
+                Task { if await viewModel.prepareAgentEditor() { showsCreateAgent = true } }
             }
-            .buttonStyle(.bordered)
-            .frame(maxWidth: .infinity)
             .disabled(viewModel.isLoadingModels)
         }
         .padding(16)
         .background(AppPalette.surfaceSubtle)
-        .onChange(of: viewModel.activeMembers.map(\.member.agentID)) { _, agentIDs in
-            guard let selectedRunAgentID, !agentIDs.contains(selectedRunAgentID) else { return }
-            self.selectedRunAgentID = nil
-        }
     }
 
     private func memberSummary(_ item: AgentGroupChatViewModel.MemberPresentation) -> some View {
@@ -174,26 +138,8 @@ extension ProjectAgentGroupChatView {
                         .frame(width: 7, height: 7)
                         .help("可用")
                 }
-                Text(item.member.draft.role)
-                    .appFont(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    if viewModel.room?.projectManagerAgentID == item.member.agentID {
-                        memberBadge("项目经理", color: AppPalette.terminalGreen)
-                    }
-                }
             }
         }
-    }
-
-    private func memberBadge(_ title: String, color: Color) -> some View {
-        Text(title)
-            .appFont(.caption2.weight(.medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.09), in: Capsule())
     }
 
     private func memberEditorPresentation(for agentID: String) -> Binding<Bool> {

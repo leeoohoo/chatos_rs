@@ -82,13 +82,13 @@ extension PostgresAgentGroupChatStore {
                 database, ownerUserID: ownerUserID, roomID: roomID, forHumanPost: draft.senderKind == .human,
                 preparedStatement: recordPreparedStatement
             ), room.status == .active else { throw AgentGroupChatError.notFound }
-            if draft.selectedProjects != nil, room.conversationKind != .humanAgentDirect {
+            if draft.selectedProjects != nil, room.conversationKind != .humanAgentDirect, !room.isGroupChat {
                 throw AgentGroupChatError.invalidField("selectedProjects")
             }
             // A single membership snapshot validates every explicit mention and is also reused
             // for direct-conversation routing. Previously each mentioned Agent performed its own
             // SELECT, so message-send latency grew linearly before any message was persisted.
-            let activeMemberIDs: [String]? = if room.conversationKind.isDirect
+            let activeMemberIDs: [String]? = if room.conversationKind.isDirect || room.isGroupChat
                 || !draft.mentionedAgentIDs.isEmpty {
                 try AgentConversationRepository.activeMemberIDs(
                     database,
@@ -131,7 +131,8 @@ extension PostgresAgentGroupChatStore {
                     """, [.text(ownerUserID), .text(roomID)])
                 if previous < Int64.max { now = max(now, previous + 1) }
             }
-            let selectionJSON = try draft.selectedProjects.map {
+            let projects = draft.selectedProjects ?? (room.isGroupChat ? [] : nil)
+            let selectionJSON = try projects.map {
                 String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
             }
             try execute(
@@ -152,7 +153,7 @@ extension PostgresAgentGroupChatStore {
                     .optionalText(draft.senderKind == .human ? voiceRoute?.reference : nil),
                 ]
             )
-            if draft.selectedProjects != nil, voiceRoute == nil, draft.senderKind != .system,
+            if room.conversationKind == .humanAgentDirect, draft.selectedProjects != nil, voiceRoute == nil, draft.senderKind != .system,
                DirectChatMemory.safeText(draft.content) != nil,
                draft.causationID?.hasPrefix("voice-task-") != true,
                draft.causationID?.hasPrefix("agent-direct-graph-") != true {
@@ -183,6 +184,7 @@ extension PostgresAgentGroupChatStore {
                 ownerUserID: ownerUserID,
                 roomID: roomID,
                 draft: draft,
+                selectedProjects: projects,
                 rootMessageID: rootMessageID,
                 attachments: persistedAttachments,
                 createdAtUnixMs: now
@@ -192,10 +194,15 @@ extension PostgresAgentGroupChatStore {
                 candidates = activeMemberIDs ?? []
             } else if !draft.mentionedAgentIDs.isEmpty {
                 candidates = draft.mentionedAgentIDs
+            } else if room.isGroupChat, draft.senderKind == .human {
+                candidates = activeMemberIDs ?? []
             } else if draft.senderKind == .human, let managerID = room.projectManagerAgentID {
                 candidates = [managerID]
             } else {
                 candidates = []
+            }
+            if room.isGroupChat, candidates.count > limits.maximumAgentRunsPerRootMessage {
+                throw AgentGroupChatError.invalidField("mentionedAgentIDs")
             }
             let targets = candidates.filter {
                 !(draft.senderKind == .agent && $0 == draft.senderID)

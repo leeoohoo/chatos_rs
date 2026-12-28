@@ -45,7 +45,12 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
             throw XCTSkip("Set CHATOS_RUN_AGENT_UI_BASELINE=1 to run the UI refresh baseline.")
         }
 
-        let fixture = try await makeFixture()
+        try await measureWorkspace(group: false)
+        try await measureWorkspace(group: true)
+    }
+
+    private func measureWorkspace(group: Bool) async throws {
+        let fixture = try await makeFixture(group: group)
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let store = try await fixture.service.store()
         let viewModel = try makeViewModel(fixture: fixture)
@@ -66,10 +71,11 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
         await probeTask.value
 
         XCTAssertEqual(viewModel.agents.count, 20)
-        XCTAssertEqual(viewModel.teams.count, 10)
+        XCTAssertEqual(viewModel.teams.count, group ? 0 : 10)
+        XCTAssertEqual(viewModel.room?.isGroupChat, group)
         XCTAssertEqual(viewModel.members.count, 20)
         XCTAssertEqual(viewModel.messages.count, 50)
-        XCTAssertEqual(viewModel.teamTodos.count, 10)
+        XCTAssertEqual(viewModel.teamTodos.count, group ? 0 : 10)
 
         let initialLoadPreparedStatements = await store.preparedStatementCountForTesting()
             - initialStatementCount
@@ -99,10 +105,10 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
 
         // Freeze the trailing-edge coalesced refresh fan-out. A 500-event burst must settle as
         // one complete refresh; any higher result is a duplicate-refresh regression.
-        XCTAssertEqual(initialLoadPreparedStatements, 27)
+        XCTAssertEqual(initialLoadPreparedStatements, group ? 9 : 26)
         // Initial hydration publishes only values that differ from their empty defaults.
-        XCTAssertEqual(initialLoadPublications, 13)
-        XCTAssertEqual(burstRefreshPreparedStatements, 24)
+        XCTAssertEqual(initialLoadPublications, group ? 10 : 12)
+        XCTAssertEqual(burstRefreshPreparedStatements, group ? 7 : 24)
         // A durable-state verification with no data changes must not invalidate SwiftUI.
         XCTAssertEqual(burstRefreshPublications, 0)
         XCTAssertGreaterThan(probe.sampleCount, 0)
@@ -111,7 +117,7 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
             fixtureAgents: 20,
             fixtureRooms: 10,
             fixtureMessages: 500,
-            fixtureTodos: 100,
+            fixtureTodos: group ? 0 : 100,
             initialLoadReturnMilliseconds: milliseconds(from: initialStart, to: initialReturn),
             initialLoadSettledMilliseconds: milliseconds(from: initialStart, to: initialSettled),
             initialLoadPreparedStatements: initialLoadPreparedStatements,
@@ -128,7 +134,7 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
         withExtendedLifetime(cancellable) {}
     }
 
-    private func makeFixture() async throws -> Fixture {
+    private func makeFixture(group: Bool) async throws -> Fixture {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-ui-baseline-\(UUID().uuidString)", isDirectory: true)
         let service = NativeAgentGroupChatService(
@@ -149,6 +155,12 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
 
         var rooms: [ProjectAgentRoom] = []
         for roomIndex in 0..<10 {
+            if group {
+                let ids = roomIndex == 0 ? agents.map(\.id) : [agents[roomIndex].id]
+                rooms.append(try await store.createGroupChat(ownerUserID: Self.ownerUserID,
+                    name: "UI Group \(roomIndex)", agentIDs: ids))
+                continue
+            }
             let room = try await store.createRoom(
                 ownerUserID: Self.ownerUserID,
                 projectID: "ui-baseline-project-\(roomIndex)",
@@ -168,7 +180,7 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
             }
         }
 
-        for index in 0..<100 {
+        for index in 0..<(group ? 0 : 100) {
             let room = rooms[index % rooms.count]
             let agent = agents[(index % rooms.count) * 2 + (index / rooms.count) % 2]
             _ = try await store.createAgentTodo(
@@ -185,8 +197,8 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
                 ownerUserID: Self.ownerUserID,
                 roomID: rooms[0].id,
                 draft: .init(
-                    senderKind: .human,
-                    senderID: Self.ownerUserID,
+                    senderKind: group ? .agent : .human,
+                    senderID: group ? agents[index % agents.count].id : Self.ownerUserID,
                     content: "UI baseline message \(index)"
                 ),
                 limits: .init()

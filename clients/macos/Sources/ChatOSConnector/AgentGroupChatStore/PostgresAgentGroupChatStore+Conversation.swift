@@ -106,6 +106,26 @@ extension PostgresAgentGroupChatStore {
         }
     }
 
+    /// Create an independent conversation, with no project, manager or implicit member grants.
+    public func createGroupChat(ownerUserID owner: String, name: String, agentIDs: [String]) throws -> ProjectAgentRoom {
+        let id = UUID().uuidString.lowercased()
+        let timestamp = Self.now()
+        let room = ProjectAgentRoom(id: id, ownerUserID: owner, projectID: "group:" + id,
+            draft: .init(name: name.trimmingCharacters(in: .whitespacesAndNewlines)),
+            createdAtUnixMs: timestamp, updatedAtUnixMs: timestamp)
+        try room.validate()
+        return try transaction {
+            try AgentConversationRepository.insertRooms(database, rooms: [room], preparedStatement: recordPreparedStatement)
+            for agentID in agentIDs {
+                guard let profile = try readAgent(ownerUserID: owner, agentID: agentID),
+                      profile.status == .active else { throw AgentGroupChatError.notMember }
+                _ = try addMember(ownerUserID: owner, roomID: id, agentID: agentID,
+                                  draft: .init(role: profile.draft.name))
+            }
+            return room
+        }
+    }
+
     public func createRoom(
         ownerUserID: String,
         projectID: String,
@@ -334,6 +354,15 @@ extension PostgresAgentGroupChatStore {
         )
     }
 
+    public func groupChatMembers(ownerUserID: String, roomID: String) throws -> (ProjectAgentRoom?, [ProjectAgentRoomMember]) {
+        guard let room = try room(ownerUserID: ownerUserID, roomID: roomID),
+              room.isGroupChat, room.status == .active else { return (nil, []) }
+        let members = try AgentConversationRepository.listMembers(
+            database, ownerUserID: ownerUserID, roomID: roomID, preparedStatement: recordPreparedStatement
+        )
+        return (room, members)
+    }
+
     /// Resolve the selected team from the owner's active rooms before reading its members.
     public func activeProjectTeams(
         ownerUserID: String,
@@ -511,7 +540,7 @@ extension PostgresAgentGroupChatStore {
         try validateOwnerRoomAgent(ownerUserID: ownerUserID, roomID: roomID, agentID: agentID)
         return try transaction {
             guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID),
-                  room.status == .active else {
+                  room.status == .active, !room.isGroupChat else {
                 throw AgentGroupChatError.notFound
             }
             guard try readMember(ownerUserID: ownerUserID, roomID: roomID, agentID: agentID)?.status == .active else {
@@ -547,7 +576,7 @@ extension PostgresAgentGroupChatStore {
         try validateOwnerRoomAgent(ownerUserID: ownerUserID, roomID: roomID, agentID: agentID)
         return try transaction {
             guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID),
-                  room.status == .active, room.conversationKind == .projectTeam else {
+                  room.status == .active, room.conversationKind == .projectTeam, !room.isGroupChat else {
                 throw AgentGroupChatError.notFound
             }
             guard try readMember(

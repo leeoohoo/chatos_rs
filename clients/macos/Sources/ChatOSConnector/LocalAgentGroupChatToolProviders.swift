@@ -27,6 +27,13 @@ extension LocalAgentGroupChatScheduler {
     ) -> AdditionalToolProviderFactory {
         { profile, member, runContext, productSkillSession in
             var providers: [any AgentToolProvider] = []
+            if runContext.isGroupChat {
+                guard runContext.lane == .manager, let selection = runContext.selectedProjects,
+                      !selection.isEmpty else { return [] }
+                let store = try await agentGroupChatService.store()
+                return [LocalAgentDirectProjectTools(context: runContext, projectsService: localProjectsService,
+                    connector: localConnectorService, productSkills: productSkillSession, groupStore: store)]
+            }
             if runContext.lane == .manager, let selection = runContext.selectedProjects {
                 let store = try await agentGroupChatService.store()
                 providers.append(LocalAgentDirectProjectTools(

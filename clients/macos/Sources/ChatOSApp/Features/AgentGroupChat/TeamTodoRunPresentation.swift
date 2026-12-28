@@ -85,3 +85,45 @@ struct TeamTodoRunPresentation: Equatable, Sendable {
         }
     }
 }
+
+// Historical team records retain their original review and summary rules.
+extension TeamTodoRunPresentation {
+    nonisolated static func recoveredIssueIDs(
+        dashboard: LocalAgentProjectDashboard,
+        todoStatuses: [String: LocalAgentTodoStatus],
+        runsByTodoID: [String: TeamTodoRunPresentation]
+    ) -> Set<String> {
+        let linkedIssues = dashboard.issues.filter { $0.owner == .human && $0.relatedTodoID != nil }
+        let issuesByTodo = Dictionary(grouping: linkedIssues, by: \.relatedTodoID)
+        return Set(issuesByTodo.compactMap { todoID, issues in
+            // Older brief entries have no action type. Require a single linked action
+            // and a verified recovery newer than the brief before hiding it.
+            guard let todoID, issues.count == 1, let issue = issues.first,
+                  let todoStatus = todoStatuses[todoID], let run = runsByTodoID[todoID],
+                  let retriedAt = run.latestAuthorizedRetryAtUnixMs, retriedAt > dashboard.updatedAtUnixMs
+            else { return nil }
+            switch (todoStatus, run.status) {
+            case (.inProgress, .running), (.completed, .completed):
+                return issue.id
+            default:
+                return nil
+            }
+        })
+    }
+}
+
+enum TeamTodoCardText {
+    static func collapsedSummary(
+        _ value: String,
+        maximumCharacters: Int = 220
+    ) -> String {
+        let normalized = value
+            .split(whereSeparator: \Character.isWhitespace)
+            .joined(separator: " ")
+        guard maximumCharacters > 0, normalized.count > maximumCharacters else {
+            return normalized
+        }
+        let end = normalized.index(normalized.startIndex, offsetBy: maximumCharacters)
+        return normalized[..<end].trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+}

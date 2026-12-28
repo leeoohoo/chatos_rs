@@ -92,12 +92,19 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         self.roomChangeHandler = roomChangeHandler
     }
 
+    private var groupTools: Set<String> {
+        [inboxToolForRun, Self.sendMessageToolName, Self.completeManagerCycleToolName, Self.readMessagesToolName,
+         Self.readAttachmentToolName, Self.listMembersToolName, Self.createDocumentToolName,
+         Self.agentSkillActivateToolName, Self.agentSkillReadResourceToolName]
+    }
+
     public func definitions() async throws -> [AgentToolDefinition] {
         var definitions = Self.toolDefinitions
         guard let delivery = try await store.delivery(
             ownerUserID: context.ownerUserID,
             deliveryID: context.deliveryID
         ) else { throw AgentGroupChatError.notFound }
+        if context.isGroupChat, delivery.lane != .manager { throw AgentGroupChatError.permissionDenied }
         if delivery.lane == .executor {
             let executorTools: Set<String> = [
                 Self.todoGetContextToolName,
@@ -112,6 +119,27 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             return try await skillBoundDefinitions(
                 definitions.filter { executorTools.contains($0.name) }
             )
+        }
+        if progressiveCommunication {
+            definitions.removeAll { [Self.completeHeartbeatToolName, Self.todoScheduleStateToolName].contains($0.name) }
+            if let index = definitions.firstIndex(where: { $0.name == Self.readAllUnreadToolName }) {
+                definitions[index].name = Self.inboxToolName
+                definitions[index].description = "分页读取本轮待处理收件箱。wake_context 返回触发消息及当前会话范围内的近期历史和引用摘录；历史正文按原发送者和时间提供。分页读完后仍可通过 wake_context 查看本轮触发消息。"
+            }
+            if let index = definitions.firstIndex(where: { $0.name == Self.agentSkillActivateToolName }) {
+                definitions[index].description = "打开能力目录中指定的 Skill。提供 tool_names 来展开本次需要的工具。省略时读取 Skill 说明。"
+                definitions[index].schema = Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"tool_names":{"type":"array","items":{"type":"string","minLength":1,"maxLength":120}}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
+            }
+            definitions.append(try Self.historyDefinition())
+        }
+        if context.isGroupChat {
+            definitions.removeAll { !groupTools.contains($0.name) }
+            definitions.append(.init(
+                name: Self.listMembersToolName,
+                description: "查看本群成员姓名和用于 @ 的 agent_ref。",
+                schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
+            ))
+            return try await skillBoundDefinitions(definitions.map(groupDefinition))
         }
         let executorOnly: Set<String> = [
             Self.todoGetContextToolName,
@@ -156,18 +184,6 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             ]
             definitions.removeAll { projectManagerOnly.contains($0.name) }
         }
-        if progressiveCommunication {
-            definitions.removeAll { [Self.completeHeartbeatToolName, Self.todoScheduleStateToolName].contains($0.name) }
-            if let index = definitions.firstIndex(where: { $0.name == Self.readAllUnreadToolName }) {
-                definitions[index].name = Self.inboxToolName
-                definitions[index].description = "分页读取本轮待处理收件箱。wake_context 返回触发消息及当前会话范围内的近期历史和引用摘录；历史正文按原发送者和时间提供。分页读完后仍可通过 wake_context 查看本轮触发消息。"
-            }
-            if let index = definitions.firstIndex(where: { $0.name == Self.agentSkillActivateToolName }) {
-                definitions[index].description = "打开能力目录中指定的 Skill。提供 tool_names 来展开本次需要的工具。省略时读取 Skill 说明。"
-                definitions[index].schema = Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"tool_names":{"type":"array","items":{"type":"string","minLength":1,"maxLength":120}}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
-            }
-            definitions.append(try Self.historyDefinition())
-        }
         if context.selectedProjects != nil {
             let legacyInboxTools = [Self.bootstrapToolName, Self.readUnreadToolName, Self.markReadToolName]
             definitions.removeAll { legacyInboxTools.contains($0.name) }
@@ -177,6 +193,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
 
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         do {
+            if context.isGroupChat && !groupTools.contains(call.name) { throw AgentGroupChatError.permissionDenied }
             if let failure = try await productSkillGateFailure(for: call.name) {
                 return failure
             }

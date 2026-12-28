@@ -114,7 +114,7 @@ struct AgentManagementView<Chat: View>: View {
             Button("取消", role: .cancel) { agentPendingDeletion = nil }
         } message: {
             Text(model.localized(
-                "Agent 会从列表和现有团队中移除，未完成的任务与运行会停止，主动巡检会关闭；历史消息、运行记录和审计数据仍保留在本机。",
+                "Agent 会从列表和现有群聊中移除，未完成的任务与运行会停止，主动巡检会关闭；历史消息、运行记录和审计数据仍保留在本机。",
                 english: "The Agent will be removed from the list and existing teams. Unfinished tasks and runs will stop, and proactive checks will be disabled. Messages, run history, and audit data remain on this Mac."
             ))
         }
@@ -218,7 +218,7 @@ struct AgentManagementView<Chat: View>: View {
                             }
                             if !viewModel.triggerRuns.isEmpty {
                                 activitySectionHeader(
-                                    "通讯与团队运行", count: viewModel.triggerRuns.count, page: $triggerRunPage
+                                    "通讯与群聊记录", count: viewModel.triggerRuns.count, page: $triggerRunPage
                                 )
                                 .padding(.top, tasks.isEmpty ? 0 : 8)
                                 ForEach(viewModel.triggerRuns.agentPage(index: triggerRunPage, size: activityPageSize)) { item in

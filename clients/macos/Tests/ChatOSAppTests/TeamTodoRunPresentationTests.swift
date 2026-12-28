@@ -82,7 +82,7 @@ final class TeamTodoRunPresentationTests: XCTestCase {
                 todoID: "todo-1", runID: UUID(), status: runStatus, receiptCount: 0,
                 committedPaths: [], updatedAtUnixMs: 300, latestAuthorizedRetryAtUnixMs: 200
             ))
-            return ProjectAgentDashboardView.recoveredIssueIDs(
+            return TeamTodoRunPresentation.recoveredIssueIDs(
                 dashboard: dashboard, todoStatuses: ["todo-1": todoStatus], runsByTodoID: ["todo-1": run]
             )
         }

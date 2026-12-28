@@ -76,7 +76,7 @@ extension LocalAgentChatToolProvider {
         // A team is created empty. The creating turn can verify it and invite members
         // without turning the creator into a member or granting it access to chat history.
         var createdTeams = Set<String>()
-        if context.selectedProjects?.isEmpty == true, let agent = profilesByID[context.agentID],
+        if context.selectedProjects != nil, let agent = profilesByID[context.agentID],
            LocalAgentPermission.canAccessLocalProjects(agent.draft.permissionIDs) {
             let approvals = try await store.listTeamProposals(
                 ownerUserID: context.ownerUserID, sourceRoomID: context.roomID, status: .approved
@@ -97,7 +97,7 @@ extension LocalAgentChatToolProvider {
         for room in rooms {
             let members = membersByRoomID[room.id] ?? []
             let isMember = members.contains { $0.agentID == context.agentID }
-            guard context.includesProject(room.projectID) else { continue }
+            guard context.includesProject(room.projectID) || createdTeams.contains(room.id) else { continue }
             if context.selectedProjects?.isEmpty == true, !isMember, !createdTeams.contains(room.id) { continue }
             var memberResponses: [WorkspaceTeamMemberResponse] = []
             for member in members {
@@ -115,7 +115,7 @@ extension LocalAgentChatToolProvider {
                 teamReference: await references.teamReference(teamID: room.id),
                 conversationReference: isMember ? await references.conversationReference(roomID: room.id) : nil,
                 isCurrentAgentMember: isMember,
-                projectReference: await references.projectReference(projectID: room.projectID),
+                projectReference: room.isGroupChat ? nil : await references.projectReference(projectID: room.projectID),
                 name: room.draft.name,
                 goal: room.draft.goal,
                 hasProjectManager: room.projectManagerAgentID != nil,
@@ -173,6 +173,15 @@ extension LocalAgentChatToolProvider {
             includeArchived: false
         )
         let profiles = Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0) })
+        if context.isGroupChat {
+            var response: [[String: String]] = []
+            for member in members where member.status == .active {
+                guard let profile = profiles[member.agentID] else { continue }
+                response.append(["name": profile.draft.name,
+                                 "agent_ref": await references.agentReference(agentID: member.agentID)])
+            }
+            return try Self.outcome(response)
+        }
         let room = try await store.room(
             ownerUserID: context.ownerUserID,
             roomID: context.roomID

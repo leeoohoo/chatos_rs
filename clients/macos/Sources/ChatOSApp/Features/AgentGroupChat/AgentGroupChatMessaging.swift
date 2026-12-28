@@ -11,10 +11,19 @@ extension AgentGroupChatViewModel {
         let outgoingAttachments = attachments
         guard !content.isEmpty || !outgoingAttachments.isEmpty else { return }
         guard let mentionedAgentIDs = resolvedMentionAgentIDs(in: content) else { return }
+        if room.isGroupChat {
+            let count = mentionedAgentIDs.isEmpty ? activeMembers.count : mentionedAgentIDs.count
+            guard count > 0 else { errorMessage = "请先邀请群成员。"; return }
+            let limit = AgentGroupChatRoutingLimits().maximumAgentRunsPerRootMessage
+            guard count <= limit else { errorMessage = "每次最多唤醒 \(limit) 位成员，请用 @ 选择。"; return }
+        }
+        let selected = selectedProjectIDs
         isSending = true
         defer { isSending = false }
         do {
             let store = try await resolveStore()
+            let projects = room.isGroupChat ? try await selectedProjectsForSend(selected) : nil
+            guard self.room?.id == room.id else { throw AgentGroupChatError.conflict }
             let post = try await store.postMessage(
                 ownerUserID: ownerUserID,
                 roomID: room.id,
@@ -23,7 +32,8 @@ extension AgentGroupChatViewModel {
                     senderID: ownerUserID,
                     content: content,
                     mentionedAgentIDs: mentionedAgentIDs.sorted(),
-                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init)
+                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init),
+                    selectedProjects: projects
                 ),
                 limits: .init()
             )
@@ -75,7 +85,7 @@ extension AgentGroupChatViewModel {
             if members.count == 1, let agentID = members.first?.1 {
                 result.insert(agentID)
             } else if result.isDisjoint(with: Set(members.map(\.1))) {
-                errorMessage = "团队中有多个 Agent 名为“\(name)”，请从 @ 候选列表选择具体成员。"
+                errorMessage = "群聊中有多个 Agent 名为“\(name)”，请从 @ 候选列表选择具体成员。"
                 return nil
             }
         }
@@ -153,32 +163,13 @@ extension AgentGroupChatViewModel {
         }
     }
 
-    func pauseAgents() async {
-        guard isRunningAgents, !isPausingAgents, !isStoppingAgents else { return }
-        isPausingAgents = true
-        schedulerNeedsAnotherPass = false
-        communicationSchedulerNeedsAnotherPass = false
-        let activeTask = schedulerTask
-        let activeCommunicationTask = communicationSchedulerTask
-        activeTask?.cancel()
-        activeCommunicationTask?.cancel()
-        await activeTask?.value
-        await activeCommunicationTask?.value
-        await load()
-        isPausingAgents = false
-    }
-
     func stopAllAgents() async {
         guard !isStoppingAgents else { return }
         isStoppingAgents = true
-        schedulerNeedsAnotherPass = false
         communicationSchedulerNeedsAnotherPass = false
-        let activeTask = schedulerTask
-        let activeCommunicationTask = communicationSchedulerTask
+        let activeTask = communicationSchedulerTask
         activeTask?.cancel()
-        activeCommunicationTask?.cancel()
         await activeTask?.value
-        await activeCommunicationTask?.value
         do {
             _ = try await scheduler.stopProject(
                 ownerUserID: ownerUserID,
@@ -214,58 +205,18 @@ extension AgentGroupChatViewModel {
     }
 
     func startScheduler() {
-        if let roomID = room?.id {
-            startCommunicationScheduler(roomID: roomID)
-        }
-        schedulerNeedsAnotherPass = true
-        guard schedulerTask == nil else { return }
-        isRunningAgents = true
-        let scheduler = scheduler
-        let service = service
-        let ownerUserID = ownerUserID
-        schedulerTask = Task { [weak self] in
-            repeat {
-                guard self != nil else { return }
-                self?.schedulerNeedsAnotherPass = false
-                var didProcessDelivery = false
-                do {
-                    let results = try await scheduler.drainAccount(ownerUserID: ownerUserID)
-                    didProcessDelivery = !results.isEmpty
-                    if let roomID = self?.room?.id {
-                        let roomIDs = try await Self.loadSchedulerRoomIDs(
-                            receipts: results,
-                            ownerUserID: ownerUserID,
-                            service: service
-                        )
-                        guard !Task.isCancelled else { return }
-                        self?.applySchedulerResults(
-                            results,
-                            roomIDByDeliveryID: roomIDs,
-                            roomID: roomID
-                        )
-                    }
-                } catch is CancellationError {
-                    // Account draining is process-wide. A competing surface owning the lease is
-                    // normal and its durable updates will be observed by this room.
-                } catch {
-                    self?.errorMessage = error.localizedDescription
-                }
-                if didProcessDelivery {
-                    NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
-                }
-            } while self?.schedulerNeedsAnotherPass == true && !Task.isCancelled
-            self?.isRunningAgents = false
-            self?.schedulerTask = nil
-        }
-    }
-
-    private func startCommunicationScheduler(roomID: String) {
+        guard let roomID = room?.id, !isStoppingAgents else { return }
         communicationSchedulerNeedsAnotherPass = true
         guard communicationSchedulerTask == nil else { return }
         let scheduler = scheduler
         let service = service
         let ownerUserID = ownerUserID
+        isRunningAgents = true
         communicationSchedulerTask = Task { [weak self] in
+            defer {
+                self?.isRunningAgents = false
+                self?.communicationSchedulerTask = nil
+            }
             repeat {
                 guard self != nil else { return }
                 self?.communicationSchedulerNeedsAnotherPass = false
@@ -296,7 +247,6 @@ extension AgentGroupChatViewModel {
                     NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
                 }
             } while self?.communicationSchedulerNeedsAnotherPass == true && !Task.isCancelled
-            self?.communicationSchedulerTask = nil
         }
     }
 }

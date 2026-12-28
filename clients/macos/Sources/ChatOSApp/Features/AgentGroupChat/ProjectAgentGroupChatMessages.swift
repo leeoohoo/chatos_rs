@@ -22,7 +22,7 @@ extension ProjectAgentGroupChatView {
                 ContentUnavailableView(
                     "还没有消息",
                     systemImage: "bubble.left.and.bubble.right",
-                    description: Text("创建 Agent 后，通过 @ 提及开始协作。")
+                    description: Text("直接发送给全群，或用 @ 指定回复的成员。")
                 )
             }
         )
@@ -54,13 +54,17 @@ extension ProjectAgentGroupChatView {
                 }
 
                 VStack(alignment: .leading, spacing: 9) {
+                    if let projects = message.selectedProjects, !projects.isEmpty {
+                        Label(projects.map(\.name).joined(separator: "、"), systemImage: "folder")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if !message.content.isEmpty {
                         MarkdownDocumentView(
                             markdown: message.content,
                             allowsTextSelection: true,
                             widthBehavior: .fitContent
                         )
-                        .projectFileLinks(projectIDs: [viewModel.projectID])
+                        .projectFileLinks(projectIDs: message.selectedProjects?.map(\.id) ?? [])
                     }
                     if !message.attachmentItems.isEmpty {
                         AgentMessageAttachmentChips(
@@ -137,7 +141,7 @@ extension ProjectAgentGroupChatView {
             state: viewModel.composerState,
             isRunningAgents: viewModel.isRunningAgents,
             isSending: viewModel.isSending,
-            hasProjectManager: viewModel.room?.projectManagerAgentID != nil,
+            viewModel: viewModel,
             mentionCandidates: mentionCandidates,
             onToggleMention: { viewModel.toggleMention(agentID: $0) },
             onMentionSelected: { viewModel.selectMention(agentID: $0) },
@@ -161,7 +165,7 @@ private struct AgentGroupChatComposerSection: View {
     @ObservedObject var state: AgentChatComposerState
     let isRunningAgents: Bool
     let isSending: Bool
-    let hasProjectManager: Bool
+    @ObservedObject var viewModel: AgentGroupChatViewModel
     let mentionCandidates: [AgentChatMentionCandidate]
     let onToggleMention: (String) -> Void
     let onMentionSelected: (String) -> Void
@@ -189,13 +193,12 @@ private struct AgentGroupChatComposerSection: View {
             AgentChatComposerView(
                 state: state,
                 isSending: isSending,
-                placeholder: hasProjectManager
-                    ? "输入消息；不选择 @ 时交给项目经理，也可粘贴图片、文档和长文本…"
-                    : "尚未指定项目经理，可用 @ 唤醒指定成员…",
+                placeholder: "发给全群，或 @ 指定成员…",
                 mentionCandidates: availableMentionCandidates,
                 onMentionSelected: onMentionSelected,
                 onSend: onSend
             ) {
+                AgentMessageProjectPicker(viewModel: viewModel, isGroup: true)
                 Menu {
                     if mentionCandidates.isEmpty {
                         Text("先创建 Agent")
@@ -216,9 +219,7 @@ private struct AgentGroupChatComposerSection: View {
                 }
                 .menuStyle(.borderlessButton)
                 .disabled(mentionCandidates.isEmpty)
-                .help(hasProjectManager
-                      ? String(localized: "选择要 @ 的 Agent；不选择时交给项目经理")
-                      : String(localized: "选择要 @ 的 Agent"))
+                .help("选择要 @ 的成员")
             }
         }
         .padding(.horizontal, 18)

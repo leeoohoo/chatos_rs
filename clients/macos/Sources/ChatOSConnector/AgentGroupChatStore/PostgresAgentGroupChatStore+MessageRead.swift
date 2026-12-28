@@ -100,12 +100,13 @@ extension PostgresAgentGroupChatStore {
         excludingTaskReceipts: Bool = false,
         limit: Int
     ) throws -> [LocalAgentHistoryEntry] {
+        if context.isGroupChat, roomID != context.roomID { throw AgentGroupChatError.permissionDenied }
         // Only an explicitly addressed team may contribute its own project to an unlinked
         // chat. An untargeted search and all direct-message provenance remain unchanged.
         let projects: String?
         if context.selectedProjects?.isEmpty == true, let roomID,
            let team = try readRoom(ownerUserID: context.ownerUserID, roomID: roomID),
-           team.conversationKind == .projectTeam {
+           team.conversationKind == .projectTeam, !team.isGroupChat {
             projects = try encodeStrings([team.projectID])
         } else {
             projects = try context.selectedProjects.map { try encodeStrings($0.map(\.id)) }
@@ -120,13 +121,15 @@ extension PostgresAgentGroupChatStore {
                            origin.project_selection_json,
                            root_origin.project_selection_json,
                            CASE WHEN room.conversation_kind = 'project_team'
-                                THEN json_build_array(json_build_object('id', room.project_id))::text END
+                                THEN json_build_array(json_build_object('id', COALESCE(legacy.project_id,room.project_id)))::text END
                        ) AS project_provenance
                 FROM project_agent_room_members member
                 JOIN project_agent_rooms room
                   ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
                 JOIN project_agent_messages msg
                   ON msg.owner_user_id = room.owner_user_id AND msg.room_id = room.id
+                LEFT JOIN local_legacy_group_bindings legacy
+                  ON legacy.owner_user_id=room.owner_user_id AND legacy.room_id=room.id
                 LEFT JOIN local_agent_group_chat_runs run
                   ON run.owner_user_id = msg.owner_user_id AND run.id = msg.source_run_id
                  AND run.agent_id = msg.sender_id AND run.delivery_id = msg.causation_id
@@ -148,7 +151,8 @@ extension PostgresAgentGroupChatStore {
                  AND root_origin.sender_kind = 'human'
                 WHERE member.owner_user_id = ?1 AND member.agent_id = ?2 AND member.status = 'active'
                   AND room.status = 'active' AND (?3::text IS NULL OR room.id = ?3)
-                  AND (room.conversation_kind <> 'project_team' OR ?8::text IS NULL
+                  \(context.isGroupChat ? "" : "AND room.project_id <> 'group:'||room.id")
+                  AND (room.conversation_kind <> 'project_team' OR room.project_id='group:'||room.id OR ?8::text IS NULL
                        OR room.project_id IN (SELECT value FROM json_array_elements_text(?8::json)))
                   AND (?4::bigint IS NULL OR (msg.created_at_unix_ms, msg.id) < (?4, ?5))
                   AND msg.voice_call_id IS NULL
@@ -198,12 +202,19 @@ extension PostgresAgentGroupChatStore {
         guard let room = try readRoom(ownerUserID: context.ownerUserID, roomID: roomID), room.status == .active,
               try readMember(ownerUserID: context.ownerUserID, roomID: roomID, agentID: context.agentID)?.status == .active
         else { return false }
+        if context.isGroupChat { return room.isGroupChat && roomID == context.roomID }
+        guard !room.isGroupChat else { return false }
         return room.conversationKind != .projectTeam
             || context.selectedProjects?.isEmpty == true
             || (context.selectedProjects?.contains { $0.id == room.projectID } ?? true)
     }
 
     func agentHistoryConversations(context: LocalAgentChatRunContext) throws -> [(id: String, name: String)] {
+        if context.isGroupChat {
+            guard try canReadAgentHistory(context: context, roomID: context.roomID),
+                  let room = try readRoom(ownerUserID: context.ownerUserID, roomID: context.roomID) else { return [] }
+            return [(room.id, room.draft.name)]
+        }
         let projects = try context.selectedProjects.flatMap { selected in
             selected.isEmpty ? nil : try encodeStrings(selected.map(\.id))
         }
@@ -214,6 +225,7 @@ extension PostgresAgentGroupChatStore {
             JOIN project_agent_rooms room ON room.owner_user_id = member.owner_user_id AND room.id = member.room_id
             WHERE member.owner_user_id = ? AND member.agent_id = ?
               AND member.status = 'active' AND room.status = 'active'
+              AND room.project_id <> 'group:'||room.id
               AND (room.conversation_kind <> 'project_team' OR ?::text IS NULL
                    OR room.project_id IN (SELECT value FROM json_array_elements_text(?::json)))
             ORDER BY room.updated_at_unix_ms DESC, room.id DESC

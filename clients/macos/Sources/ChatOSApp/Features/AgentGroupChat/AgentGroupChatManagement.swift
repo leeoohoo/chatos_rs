@@ -85,6 +85,7 @@ extension AgentGroupChatViewModel {
     func activate() async {
         await load()
         startChangeObservation()
+        if !selectedProjectIDs.isEmpty { await refreshProjectOptions() }
         if room != nil {
             startScheduler()
         }
@@ -108,6 +109,9 @@ extension AgentGroupChatViewModel {
                     self?.cancelScheduledRunRefreshes()
                     refreshCoalescer.signal()
                 case .deliveryClaimed, .runUpdated:
+                    // Group transcripts refresh on room changes. Checkpoints are
+                    // internal to the scheduler and have no rows in the chat.
+                    if self?.room?.isGroupChat == true { continue }
                     guard let runID = change.runID else {
                         refreshCoalescer.signal()
                         continue
@@ -115,100 +119,6 @@ extension AgentGroupChatViewModel {
                     self?.scheduleRunRefresh(runID)
                 }
             }
-        }
-    }
-
-    func saveTeamAsset(
-        existing: LocalAgentTeamAsset?,
-        category: LocalAgentTeamAssetCategory,
-        title: String,
-        markdown: String
-    ) async -> Bool {
-        guard let room else { return false }
-        do {
-            let store = try await resolveStore()
-            let saved = try await store.upsertTeamAsset(
-                ownerUserID: ownerUserID,
-                teamRoomID: room.id,
-                assetID: existing?.id,
-                editorAgentID: nil,
-                category: category,
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                markdown: markdown,
-                expectedRevision: existing?.revision,
-                nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
-            )
-            teamAssetRevisions.removeValue(forKey: saved.id)
-            await load()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    func archiveTeamAsset(_ asset: LocalAgentTeamAsset) async {
-        guard let room else { return }
-        do {
-            let store = try await resolveStore()
-            _ = try await store.archiveTeamAsset(
-                ownerUserID: ownerUserID,
-                teamRoomID: room.id,
-                assetID: asset.id,
-                editorAgentID: nil,
-                expectedRevision: asset.revision,
-                nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
-            )
-            teamAssetRevisions.removeValue(forKey: asset.id)
-            await load()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    func loadTeamAssetRevisions(_ asset: LocalAgentTeamAsset, force: Bool = false) async {
-        guard let room,
-              asset.teamRoomID == room.id,
-              force || teamAssetRevisions[asset.id] == nil,
-              loadingTeamAssetRevisionIDs.insert(asset.id).inserted else { return }
-        defer { loadingTeamAssetRevisionIDs.remove(asset.id) }
-        do {
-            let store = try await resolveStore()
-            let revisions = try await store.listTeamAssetRevisions(
-                ownerUserID: ownerUserID,
-                teamRoomID: room.id,
-                assetID: asset.id,
-                limit: 500
-            )
-            guard self.room?.id == room.id,
-                  teamAssets.contains(where: { $0.id == asset.id }) else { return }
-            teamAssetRevisions[asset.id] = revisions
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    func createRoom(
-        name: String,
-        goal: String,
-        projectManagerAgentID: String
-    ) async -> Bool {
-        do {
-            let store = try await resolveStore()
-            _ = try await store.createManagedRoom(
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                draft: .init(
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    goal: goal.trimmingCharacters(in: .whitespacesAndNewlines)
-                ),
-                projectManagerAgentID: projectManagerAgentID
-            )
-            await load()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
         }
     }
 
@@ -263,13 +173,6 @@ extension AgentGroupChatViewModel {
                     pluginAllowlist: []
                 )
             )
-            if members.isEmpty {
-                _ = try await store.setDefaultAgent(
-                    ownerUserID: ownerUserID,
-                    roomID: room.id,
-                    agentID: agent.id
-                )
-            }
             await load()
             return true
         } catch {
@@ -297,13 +200,6 @@ extension AgentGroupChatViewModel {
                     pluginAllowlist: []
                 )
             )
-            if members.isEmpty {
-                _ = try await store.setDefaultAgent(
-                    ownerUserID: ownerUserID,
-                    roomID: room.id,
-                    agentID: agentID
-                )
-            }
             await load()
             return true
         } catch {
@@ -350,71 +246,22 @@ extension AgentGroupChatViewModel {
                 profileDraft: .init(
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     avatarData: avatarData,
-                    description: responsibility.trimmingCharacters(in: .whitespacesAndNewlines),
+                    description: existingProfile.draft.description,
                     rolePrompt: rolePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
                     modelConfigID: normalizedModelConfigID,
                     thinkingLevel: normalizedThinkingLevel,
-                    defaultPluginIDs: [],
-                    defaultSkillIDs: existingProfile.draft.defaultSkillIDs
+                    defaultPluginIDs: existingProfile.draft.defaultPluginIDs,
+                    defaultSkillIDs: existingProfile.draft.defaultSkillIDs,
+                    permissionIDs: existingProfile.draft.permissionIDs,
+                    heartbeatEnabled: existingProfile.draft.heartbeatEnabled,
+                    heartbeatIntervalSeconds: existingProfile.draft.heartbeatIntervalSeconds,
+                    heartbeatPrompt: existingProfile.draft.heartbeatPrompt
                 ),
                 memberDraft: .init(
                     role: role.trimmingCharacters(in: .whitespacesAndNewlines),
                     responsibility: responsibility.trimmingCharacters(in: .whitespacesAndNewlines),
                     pluginAllowlist: []
                 )
-            )
-            await load()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    func setProjectManager(agentID: String) async -> Bool {
-        guard let room,
-              profilesByID[agentID]?.status == .active,
-              members.contains(where: { $0.agentID == agentID && $0.status == .active }) else {
-            errorMessage = AgentGroupChatError.notMember.localizedDescription
-            return false
-        }
-        do {
-            let store = try await resolveStore()
-            _ = try await store.setProjectManager(
-                ownerUserID: ownerUserID,
-                roomID: room.id,
-                agentID: agentID
-            )
-            await load()
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    func generateAgentDraft(brief: String, builderModelConfigID: String) async -> LocalAgentDraft? {
-        do {
-            let draft = try await builderService.generateDraft(
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                brief: brief,
-                builderModelConfigID: builderModelConfigID
-            )
-            errorMessage = nil
-            return draft
-        } catch {
-            errorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    func confirmAgentDraft(_ draft: LocalAgentDraft) async -> Bool {
-        do {
-            _ = try await builderService.createConfirmedDraft(
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                draft: draft
             )
             await load()
             return true

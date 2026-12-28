@@ -9,12 +9,25 @@ extension LocalAgentGroupChatScheduler {
         communicationSkill: LocalAgentCommunicationSkillSnapshot,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>,
         attachments: [AgentMessageAttachment] = [],
-        directProjects: [ProjectAgentMessageProject]? = nil
+        directProjects: [ProjectAgentMessageProject]? = nil, groupChat: Bool = false,
+        progressiveCommunication: Bool = true
     ) throws -> [AgentMessage] {
         let language = communicationSkill.language
         let english = language == .english
         func render(_ template: LocalAgentPromptTemplate, values: [String: String] = [:]) -> String {
             LocalAgentPromptCatalog.render(template, language: language, values: values)
+        }
+        if groupChat {
+            let labels = try JSONEncoder().encode((directProjects ?? []).map(\.name))
+            let inbox = progressiveCommunication ? "chat_read_inbox" : "chat_read_all_unread"
+            let instructions = english
+                ? "You are a group chat participant. Read the current message with \(inbox), reply here with chat_send_message and finish with agent_cycle_complete. Only consult the projects selected for this message, numbered from 1. Never assign or claim work."
+                : "你是群聊成员。先用 \(inbox) 查看本条消息，用 chat_send_message 在本群直接回复，再用 agent_cycle_complete 结束本轮。仅可查阅本条消息选定的项目，编号从 1 开始。不要创建、分派或领取任务。"
+            return [
+                .init(role: .system, content: [profile.draft.name, profile.draft.rolePrompt, instructions,
+                    String(decoding: labels, as: UTF8.self)].joined(separator: "\n")),
+                .init(role: .user, content: english ? "Read the group message." : "请查看群消息。", attachments: attachments)
+            ]
         }
         var guidance = [AgentWorkPrompt.autonomy.text(language)]
         if delivery.lane == .manager { guidance.append(AgentWorkPrompt.delegation.text(language)) }

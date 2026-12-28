@@ -223,7 +223,7 @@ extension LocalAgentChatToolProvider {
         let teamReference: String
         let conversationReference: String?
         let isCurrentAgentMember: Bool
-        let projectReference: String
+        let projectReference: String?
         let name: String
         let goal: String
         let hasProjectManager: Bool

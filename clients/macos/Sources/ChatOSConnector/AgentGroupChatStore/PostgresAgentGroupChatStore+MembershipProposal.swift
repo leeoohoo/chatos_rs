@@ -67,7 +67,14 @@ extension PostgresAgentGroupChatStore {
                   trigger.roomID == sourceRoomID else { throw AgentGroupChatError.permissionDenied }
             if let selection = trigger.selectedProjects, !selection.isEmpty,
                !selection.contains(where: { $0.id == targetRoom.projectID }) {
-                throw AgentGroupChatError.permissionDenied
+                guard targetRoom.isGroupChat, try scalarInt64("""
+                    SELECT COUNT(*) FROM local_agent_team_creation_proposals
+                    WHERE owner_user_id=? AND source_room_id=? AND source_delivery_id=? AND proposer_agent_id=?
+                      AND status='approved' AND created_room_id=?
+                    """, [.text(ownerUserID), .text(sourceRoomID), .text(sourceDeliveryID),
+                          .text(proposerAgentID), .text(targetRoom.id)]) == 1 else {
+                    throw AgentGroupChatError.permissionDenied
+                }
             }
             guard try readMember(
                 ownerUserID: ownerUserID,
@@ -212,7 +219,7 @@ extension PostgresAgentGroupChatStore {
             try execute(
                 """
                 UPDATE project_agent_rooms
-                SET default_agent_id = COALESCE(default_agent_id, ?),
+                SET default_agent_id = CASE WHEN project_id='group:'||id THEN NULL ELSE COALESCE(default_agent_id, ?) END,
                     updated_at_unix_ms = ?
                 WHERE owner_user_id = ? AND id = ? AND status = 'active'
                 """,

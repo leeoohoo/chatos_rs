@@ -43,6 +43,34 @@ enum HistoryReadFailure {
 extension LocalAgentChatToolProvider {
     static let maximumReadableAttachmentBytes = 20 * 1_024 * 1_024
 
+    func groupDefinition(_ definition: AgentToolDefinition) throws -> AgentToolDefinition {
+        var tool = definition
+        let excluded: [String]
+        switch tool.name {
+        case inboxToolForRun:
+            tool.description = "读取本轮群消息及所选项目范围内的相关聊天记录。"
+            return tool
+        case Self.completeManagerCycleToolName:
+            tool.description = "在读取并处理本轮群消息后结束本轮。该操作不会发送消息。"
+            return tool
+        case Self.sendMessageToolName:
+            tool.description = "在本群发言，默认回复本轮消息。可用 reply_to_message_ref 引用本群消息，用 mention_agent_refs 点名群成员。发言后调用 agent_cycle_complete 结束本轮。"
+            excluded = ["target_agent_ref", "team_ref"]
+        case Self.readMessagesToolName:
+            tool.description = "读取本群中所选项目范围内的聊天记录。第一页传 {}，搜索时传 query。翻页时保持相同查询，将 next_cursor 传入 cursor。"
+            excluded = ["scope", "conversation_ref"]
+        default:
+            return tool
+        }
+        guard var schema = try JSONSerialization.jsonObject(with: tool.modelSchema ?? tool.schema) as? [String: Any],
+              var properties = schema["properties"] as? [String: Any] else { throw AgentRuntimeError.invalidResponse }
+        for key in excluded { properties.removeValue(forKey: key) }
+        schema["properties"] = properties
+        tool.schema = try JSONSerialization.data(withJSONObject: schema, options: .sortedKeys)
+        tool.modelSchema = nil
+        return tool
+    }
+
     static func historyDefinition() throws -> AgentToolDefinition {
         let schema = Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500,"description":"仅限上一页返回的 next_cursor。第一页省略。"},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
         guard var accepted = try JSONSerialization.jsonObject(with: schema) as? [String: Any],
@@ -69,6 +97,7 @@ extension LocalAgentChatToolProvider {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let scope = try Self.optionalString(arguments, key: "scope")
             ?? (conversationRef == nil ? "current" : "accessible")
+        if context.isGroupChat, conversationRef != nil || scope != "current" { throw AgentGroupChatError.permissionDenied }
         guard ["current", "accessible"].contains(scope) else { throw AgentGroupChatError.invalidField("scope") }
         let query = try Self.optionalString(arguments, key: "query")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let search = query.flatMap { $0.isEmpty ? nil : $0 }

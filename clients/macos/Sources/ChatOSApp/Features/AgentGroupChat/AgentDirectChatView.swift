@@ -8,7 +8,6 @@ struct AgentDirectChatView: View {
     @StateObject private var viewModel: AgentDirectChatViewModel
     @State private var showingVoice = false
     @State private var reviewingMemory = false
-    @State private var choosingProjects = false
     private let ownerUserID: String
     private let directTasks: [LocalAgentDirectTaskActivity]
 
@@ -283,7 +282,7 @@ struct AgentDirectChatView: View {
     private func proposalCard(_ proposal: LocalAgentTeamCreationProposal) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(
-                proposal.draft.importedProjectDraft == nil ? "创建团队" : "导入目录并创建团队",
+                proposal.draft.importedProjectDraft == nil ? "创建群聊" : "导入目录并创建群聊",
                 systemImage: "person.3.sequence.fill"
             )
                 .font(.headline)
@@ -310,8 +309,8 @@ struct AgentDirectChatView: View {
                 }
                 Button(
                     proposal.draft.existingProjectID == nil
-                        ? "确认创建项目和团队"
-                        : "确认创建团队"
+                        ? "确认创建项目和群聊"
+                        : "确认创建群聊"
                 ) {
                     Task {
                         if let project = await viewModel.approveTeamProposal(proposal) {
@@ -334,7 +333,7 @@ struct AgentDirectChatView: View {
         let agentName = viewModel.profilesByID[proposal.draft.targetAgentID]?.draft.name
             ?? "Agent"
         let teamName = viewModel.teamsByID[proposal.draft.targetTeamRoomID]?.draft.name
-            ?? "项目团队"
+            ?? "项目群聊"
         return VStack(alignment: .leading, spacing: 8) {
             Label("邀请现有 Agent", systemImage: "person.crop.circle.badge.plus")
                 .font(.headline)
@@ -351,7 +350,7 @@ struct AgentDirectChatView: View {
                 Button("拒绝", role: .destructive) {
                     Task { await viewModel.rejectMembershipProposal(proposal) }
                 }
-                Button("确认加入团队") {
+                Button("确认加入群聊") {
                     Task { await viewModel.approveMembershipProposal(proposal) }
                 }
                 .buttonStyle(.borderedProminent)
@@ -391,69 +390,9 @@ struct AgentDirectChatView: View {
     }
 
     private var projectPicker: some View {
-        let names = viewModel.selectedProjectNames.joined(separator: "、")
         let computerReadWrite = viewModel.conversation?.defaultAgentID
             .flatMap { viewModel.profilesByID[$0] }?.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) == true
-        let title = if viewModel.selectedProjectIDs.isEmpty {
-            computerReadWrite ? String(localized: "关联项目 · 整机读写") : String(localized: "关联项目")
-        } else if names.isEmpty {
-            String(localized: "已选项目")
-        } else {
-            names
-        }
-        return Button {
-            choosingProjects.toggle()
-        } label: {
-            Label(title, systemImage: "folder")
-                .lineLimit(1)
-                .frame(maxWidth: 150, alignment: .leading)
-        }
-        .help(title)
-        .popover(isPresented: $choosingProjects, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("为接下来的消息选择项目").font(.headline)
-                    Spacer()
-                    Button("清空") { viewModel.clearProjectSelection() }
-                        .disabled(viewModel.selectedProjectIDs.isEmpty)
-                }
-                Group {
-                    if computerReadWrite {
-                        Text("未关联项目时可读写整机文件。选择项目后仅限所选项目。")
-                    } else {
-                        Text("选中后，项目列表、文件和团队任务仅限所选项目。清空后恢复原有授权范围。")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                Group {
-                    if viewModel.availableProjects.isEmpty {
-                        Text("没有可选项目").foregroundStyle(.secondary)
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(viewModel.availableProjects) { project in
-                                    Toggle(
-                                        project.draft.name,
-                                        isOn: Binding(
-                                            get: { viewModel.selectedProjectIDs.contains(project.id) },
-                                            set: { _ in viewModel.toggleSelectedProject(project.id) }
-                                        )
-                                    )
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-                // Keep the popover tall enough when projects arrive after it opens.
-                .frame(height: 260, alignment: .topLeading)
-            }
-            .padding(14)
-            .frame(width: 300)
-            .task { await viewModel.refreshProjectOptions() }
-        }
+        return AgentMessageProjectPicker(viewModel: viewModel, computerReadWrite: computerReadWrite)
     }
 
     private var composer: some View {

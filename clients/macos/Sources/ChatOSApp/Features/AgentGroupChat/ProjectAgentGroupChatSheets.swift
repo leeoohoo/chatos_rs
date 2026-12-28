@@ -11,12 +11,9 @@ struct EditLocalAgentSheet: View {
     let item: AgentGroupChatViewModel.MemberPresentation
     @State private var name: String
     @State private var avatarData: Data?
-    @State private var role: String
-    @State private var responsibility: String
     @State private var rolePrompt: String
     @State private var modelConfigID: String
     @State private var thinkingLevel: String
-    @State private var shouldBeProjectManager: Bool
     @State private var isSaving = false
 
     init(
@@ -28,19 +25,15 @@ struct EditLocalAgentSheet: View {
         let profile = item.profile
         _name = State(initialValue: profile?.draft.name ?? item.member.agentID)
         _avatarData = State(initialValue: profile?.draft.avatarData)
-        _role = State(initialValue: item.member.draft.role)
-        _responsibility = State(initialValue: item.member.draft.responsibility)
         _rolePrompt = State(initialValue: profile?.draft.rolePrompt ?? "")
         _modelConfigID = State(initialValue: profile?.draft.modelConfigID ?? "")
         _thinkingLevel = State(initialValue: profile?.draft.thinkingLevel ?? "")
-        _shouldBeProjectManager = State(
-            initialValue: viewModel.room?.projectManagerAgentID == item.member.agentID
-        )
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("编辑Agent").font(.title2).fontWeight(.semibold)
+            Text("编辑 Agent").font(.title2).fontWeight(.semibold)
+            Text("修改会同步到使用该 Agent 的其他会话。").foregroundStyle(.secondary)
             Form {
                 AgentAvatarEditor(
                     avatarData: $avatarData,
@@ -48,9 +41,6 @@ struct EditLocalAgentSheet: View {
                     generatedImages: model.mediaStudio.history.flatMap(\.images)
                 )
                 TextField("名称", text: $name)
-                TextField("当前项目角色", text: $role)
-                TextField("当前项目职责", text: $responsibility, axis: .vertical)
-                    .lineLimit(2...4)
                 TextField("角色 Prompt", text: $rolePrompt, axis: .vertical)
                     .lineLimit(4...8)
                 AgentModelPicker(selection: $modelConfigID, models: viewModel.availableModels)
@@ -64,11 +54,6 @@ struct EditLocalAgentSheet: View {
                     }
                 }
                 .disabled(selectedModel?.supportsReasoning != true)
-                Toggle("设为当前团队的项目经理", isOn: $shouldBeProjectManager)
-                    .disabled(viewModel.room?.projectManagerAgentID == item.member.agentID)
-                Text("项目经理独占团队任务板的创建、分配、优先级和依赖管理权限。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             HStack {
                 Spacer()
@@ -80,8 +65,8 @@ struct EditLocalAgentSheet: View {
                             agentID: item.member.agentID,
                             name: name,
                             avatarData: avatarData,
-                            role: role,
-                            responsibility: responsibility,
+                            role: item.member.draft.role,
+                            responsibility: item.member.draft.responsibility,
                             rolePrompt: rolePrompt,
                             modelConfigID: modelConfigID,
                             thinkingLevel: thinkingLevel
@@ -90,15 +75,6 @@ struct EditLocalAgentSheet: View {
                             isSaving = false
                             return
                         }
-                        if shouldBeProjectManager,
-                           viewModel.room?.projectManagerAgentID != item.member.agentID {
-                            guard await viewModel.setProjectManager(
-                                agentID: item.member.agentID
-                            ) else {
-                                isSaving = false
-                                return
-                            }
-                        }
                         dismiss()
                         isSaving = false
                     }
@@ -106,7 +82,7 @@ struct EditLocalAgentSheet: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     isSaving || selectedModel == nil
-                        || [name, role, rolePrompt, modelConfigID].contains {
+                        || [name, rolePrompt, modelConfigID].contains {
                             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }
                 )
@@ -155,7 +131,7 @@ struct InviteExistingAgentSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("邀请 Agent")
                 .font(.title2.weight(.semibold))
-            Text("选择一个已有 Agent 加入当前团队。同一个 Agent 可以加入多个团队。")
+            Text("选择一个已有 Agent 加入当前群聊。同一个 Agent 可以加入多个群聊。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -163,7 +139,7 @@ struct InviteExistingAgentSheet: View {
                 ContentUnavailableView(
                     "没有可邀请的 Agent",
                     systemImage: "person.crop.circle.badge.exclamationmark",
-                    description: Text("所有已有 Agent 都已加入当前团队，或尚未创建 Agent。")
+                    description: Text("所有已有 Agent 都已加入当前群聊，或尚未创建 Agent。")
                 )
             } else {
                 ScrollView {
@@ -248,77 +224,12 @@ struct InviteExistingAgentSheet: View {
     }
 }
 
-struct CreateAgentRoomSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject var viewModel: AgentGroupChatViewModel
-    @State private var name = "项目 Agent 群聊"
-    @State private var goal = ""
-    @State private var projectManagerAgentID = ""
-    @State private var isSaving = false
-
-    private var projectManagerCandidates: [LocalAgentProfile] {
-        viewModel.agents.filter {
-            $0.status == .active
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("创建Agent 群聊").font(.title2).fontWeight(.semibold)
-            TextField("群聊名称", text: $name)
-            TextField("群聊目标（可选）", text: $goal, axis: .vertical).lineLimit(2...5)
-            if projectManagerCandidates.isEmpty {
-                Label("请先创建一个 Agent，再指定项目经理。", systemImage: "person.crop.circle.badge.exclamationmark")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-            } else {
-                Picker("项目经理", selection: $projectManagerAgentID) {
-                    Text("请选择项目经理").tag("")
-                    ForEach(projectManagerCandidates) { agent in
-                        Text(agent.draft.name).tag(agent.id)
-                    }
-                }
-                Text("项目经理负责创建、分配和维护团队任务与前置依赖。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text("聊天记录和调度状态只保存在这台 Mac。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }
-                Button("创建") {
-                    isSaving = true
-                    Task {
-                        if await viewModel.createRoom(
-                            name: name,
-                            goal: goal,
-                            projectManagerAgentID: projectManagerAgentID
-                        ) { dismiss() }
-                        isSaving = false
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(
-                    isSaving
-                        || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || projectManagerAgentID.isEmpty
-                )
-            }
-        }
-        .padding(24)
-        .frame(width: 480)
-    }
-}
-
 struct CreateLocalAgentSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: AppModel
     @ObservedObject var viewModel: AgentGroupChatViewModel
     @State private var name = ""
     @State private var avatarData: Data?
-    @State private var role = ""
-    @State private var responsibility = ""
     @State private var rolePrompt = ""
     @State private var modelConfigID = ""
     @State private var thinkingLevel = ""
@@ -334,8 +245,6 @@ struct CreateLocalAgentSheet: View {
                     generatedImages: model.mediaStudio.history.flatMap(\.images)
                 )
                 TextField("名称", text: $name)
-                TextField("群聊角色", text: $role)
-                TextField("职责说明", text: $responsibility, axis: .vertical).lineLimit(2...4)
                 TextField("角色 Prompt", text: $rolePrompt, axis: .vertical).lineLimit(4...8)
                 if viewModel.availableModels.isEmpty {
                     Text("没有已启用且配置了密钥的模型")
@@ -364,8 +273,8 @@ struct CreateLocalAgentSheet: View {
                         if await viewModel.createAgentAndJoin(
                             name: name,
                             avatarData: avatarData,
-                            role: role,
-                            responsibility: responsibility,
+                            role: name,
+                            responsibility: "",
                             rolePrompt: rolePrompt,
                             modelConfigID: modelConfigID,
                             thinkingLevel: thinkingLevel
@@ -376,7 +285,7 @@ struct CreateLocalAgentSheet: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     isSaving
-                        || [name, role, rolePrompt, modelConfigID].contains {
+                        || [name, rolePrompt, modelConfigID].contains {
                             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }
                 )
@@ -409,158 +318,4 @@ struct CreateLocalAgentSheet: View {
             allowedValues: selectedModel?.thinkingLevels ?? []
         ) ?? ""
     }
-}
-
-struct LocalAgentBuilderSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var model: AppModel
-    @ObservedObject var viewModel: AgentGroupChatViewModel
-    @State private var brief = ""
-    @State private var builderModelConfigID = ""
-    @State private var proposedDraft: LocalAgentDraft?
-    @State private var isGenerating = false
-    @State private var isCreating = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Label("Agent Builder", systemImage: "sparkles")
-                    .font(.title2)
-                    .fontWeight(.semibold)
-                Spacer()
-                Text("本地受控创建")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let proposedDraft {
-                draftConfirmation(proposedDraft)
-            } else {
-                builderRequest
-            }
-
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }
-                if let proposedDraft {
-                    Button("重新生成") { self.proposedDraft = nil }
-                        .disabled(isCreating)
-                    Button("确认创建并加入") {
-                        isCreating = true
-                        Task {
-                            if await viewModel.confirmAgentDraft(proposedDraft) { dismiss() }
-                            isCreating = false
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isCreating)
-                } else {
-                    Button("生成草案") {
-                        isGenerating = true
-                        Task {
-                            proposedDraft = await viewModel.generateAgentDraft(
-                                brief: brief,
-                                builderModelConfigID: builderModelConfigID
-                            )
-                            isGenerating = false
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(
-                        isGenerating
-                            || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || builderModelConfigID.isEmpty
-                    )
-                }
-            }
-        }
-        .padding(24)
-        .frame(width: 620)
-        .onAppear {
-            if builderModelConfigID.isEmpty {
-                builderModelConfigID = viewModel.availableModels.first?.id ?? ""
-            }
-        }
-    }
-
-    private var builderRequest: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("描述希望新 Agent 承担的工作")
-                .font(.subheadline.weight(.medium))
-            TextField(
-                "",
-                text: $brief,
-                axis: .vertical
-            )
-            .lineLimit(4...8)
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: .infinity)
-
-            if viewModel.availableModels.isEmpty {
-                Text("没有可供 Builder 使用的模型，请先配置并启用模型。")
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("Builder 模型")
-                        .font(.subheadline.weight(.medium))
-                    Picker("", selection: $builderModelConfigID) {
-                        ForEach(viewModel.availableModels) { model in
-                            Text("\(model.name) · \(model.modelName)").tag(model.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            if isGenerating {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在生成可确认的 Agent 草案…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func draftConfirmation(_ draft: LocalAgentDraft) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Label("等待你的确认", systemImage: "checkmark.seal")
-                    .font(.headline)
-                draftField("名称", draft.name)
-                draftField("群聊角色", draft.role)
-                draftField("职责", draft.responsibility.isEmpty ? "未单独设置" : draft.responsibility)
-                draftField("模型", modelName(draft.modelConfigID))
-                draftField("创建理由", draft.rationale.isEmpty ? "未说明" : draft.rationale)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("角色 Prompt").font(.caption).foregroundStyle(.secondary)
-                    Text(draft.rolePrompt)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                }
-                Text("点击确认前不会创建 Agent。确认时客户端会重新校验模型是否仍然可用。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(minHeight: 360, maxHeight: 560)
-    }
-
-    private func draftField(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).textSelection(.enabled)
-        }
-    }
-
-    private func modelName(_ id: String) -> String {
-        guard let model = viewModel.availableModels.first(where: { $0.id == id }) else {
-            return id
-        }
-        return "\(model.name) · \(model.modelName)"
-    }
-
 }

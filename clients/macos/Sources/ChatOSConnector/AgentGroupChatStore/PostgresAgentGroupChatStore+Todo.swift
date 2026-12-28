@@ -190,7 +190,7 @@ extension PostgresAgentGroupChatStore {
             guard let team = try readRoom(
                 ownerUserID: ownerUserID,
                 roomID: resolvedTeamRoomID
-            ), team.status == .active, team.conversationKind == .projectTeam,
+            ), team.status == .active, team.conversationKind == .projectTeam, !team.isGroupChat,
                (draft.creatorAgentID == nil
                    || team.projectManagerAgentID == creatorAgentID),
                try readMember(
@@ -342,6 +342,8 @@ extension PostgresAgentGroupChatStore {
                 agentID: agentID,
                 todoID: todoID
             ) else { throw AgentGroupChatError.notFound }
+            guard try readRoom(ownerUserID: ownerUserID, roomID: existing.teamRoomID)?.isGroupChat != true
+            else { throw AgentGroupChatError.conflict }
             let title = update.title ?? existing.title
             let detail = update.detail ?? existing.detail
             let priority = update.priority ?? existing.priority

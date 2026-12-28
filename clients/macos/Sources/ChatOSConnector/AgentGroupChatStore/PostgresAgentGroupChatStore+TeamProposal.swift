@@ -141,35 +141,8 @@ extension PostgresAgentGroupChatStore {
                     throw AgentGroupChatError.conflict
                 }
             }
-            guard try readActiveRoom(
-                ownerUserID: ownerUserID,
-                projectID: resolvedProjectID
-            ) == nil else { throw AgentGroupChatError.conflict }
-            let room = ProjectAgentRoom(
-                id: UUID().uuidString.lowercased(),
-                ownerUserID: ownerUserID,
-                projectID: resolvedProjectID,
-                draft: .init(
-                    name: proposal.draft.teamName,
-                    goal: proposal.draft.teamGoal
-                ),
-                createdAtUnixMs: nowUnixMs,
-                updatedAtUnixMs: nowUnixMs
-            )
-            try room.validate()
-            try execute(
-                """
-                INSERT INTO project_agent_rooms (
-                    owner_user_id, id, project_id, name, goal, default_agent_id, status,
-                    created_at_unix_ms, updated_at_unix_ms
-                ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?)
-                """,
-                [
-                    .text(ownerUserID), .text(room.id), .text(resolvedProjectID),
-                    .text(room.draft.name), .text(room.draft.goal),
-                    .integer(nowUnixMs), .integer(nowUnixMs),
-                ]
-            )
+            // The proposal may also have registered a project. The conversation is independent.
+            let room = try createGroupChat(ownerUserID: ownerUserID, name: proposal.draft.teamName, agentIDs: [])
             try execute(
                 """
                 UPDATE local_agent_team_creation_proposals

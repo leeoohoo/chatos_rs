@@ -33,6 +33,9 @@ public struct ProjectAgentRoom: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let ownerUserID: String
     public let projectID: String
+    /// The legacy project_id column is also the unique conversation namespace.
+    /// Like direct:<id>, group:<id> is never a project grant.
+    public var isGroupChat: Bool { conversationKind == .projectTeam && projectID == "group:" + id }
     public let draft: ProjectAgentRoomDraft
     public let defaultAgentID: String?
     /// Explicit project-management authority for the shared team Todo board. This is independent
@@ -359,7 +362,7 @@ public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
     public let rootMessageID: String?
     public let hopCount: Int
     public let attachments: [ProjectAgentMessageAttachmentDraft]?
-    /// Nil denotes a legacy or team message. An empty selection is an explicit plain direct message.
+    /// Nil denotes a legacy message. An empty selection is an explicit plain message.
     public let selectedProjects: [ProjectAgentMessageProject]?
     public let sendIdentity: ProjectAgentMessageSendIdentity?
 
@@ -453,6 +456,7 @@ public struct ProjectAgentMessage: Codable, Sendable, Equatable, Identifiable {
         ownerUserID: String,
         roomID: String,
         draft: ProjectAgentMessageDraft,
+        selectedProjects: [ProjectAgentMessageProject]? = nil,
         rootMessageID: String,
         attachments: [ProjectAgentMessageAttachment] = [],
         createdAtUnixMs: Int64
@@ -469,7 +473,7 @@ public struct ProjectAgentMessage: Codable, Sendable, Equatable, Identifiable {
         causationID = draft.causationID
         self.rootMessageID = rootMessageID
         hopCount = draft.hopCount
-        selectedProjects = draft.selectedProjects
+        self.selectedProjects = selectedProjects ?? draft.selectedProjects
         self.attachments = attachments.isEmpty ? nil : attachments
         self.createdAtUnixMs = createdAtUnixMs
     }

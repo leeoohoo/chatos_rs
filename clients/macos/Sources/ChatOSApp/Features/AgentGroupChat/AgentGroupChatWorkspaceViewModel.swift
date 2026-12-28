@@ -570,39 +570,15 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         return agent.draft.name + " · " + name
     }
 
-    func createRoom(
-        projectID: String, name: String, goal: String, projectManagerAgentID: String? = nil, deliveryModelID: String? = nil,
-        requestKey: String = UUID().uuidString.lowercased(), reuseArchived: Bool = false
-    ) async -> Bool {
+    func createGroup(name: String, agentIDs: [String]) async -> Bool {
         guard !isCreating else { return false }
         isCreating = true
         defer { isCreating = false }
         do {
             let store = try await resolveStore()
-            let draft = ProjectAgentRoomDraft(
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                goal: goal.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-            let room: ProjectAgentRoom
-            if let deliveryModelID {
-                guard await refreshModelCatalog(reportErrors: true) else { return false }
-                guard availableModels.contains(where: { $0.id == deliveryModelID }) else {
-                    throw LocalAgentBuilderError.modelUnavailable
-                }
-                room = try await store.createDeliveryTeam(
-                    ownerUserID: ownerUserID, projectID: projectID, draft: draft, modelConfigID: deliveryModelID,
-                    requestKey: requestKey, reuseArchived: reuseArchived
-                )
-                await service.publishChange(.init(ownerUserID: ownerUserID, roomID: room.id, kind: .roomUpdated))
-                await load()
-            } else if let projectManagerAgentID {
-                room = try await store.createManagedRoom(
-                    ownerUserID: ownerUserID, projectID: projectID, draft: draft,
-                    projectManagerAgentID: projectManagerAgentID
-                )
-            } else {
-                room = try await store.createRoom(ownerUserID: ownerUserID, projectID: projectID, draft: draft)
-            }
+            let room = try await store.createGroupChat(ownerUserID: ownerUserID, name: name, agentIDs: agentIDs)
+            await service.publishChange(.init(ownerUserID: ownerUserID, roomID: room.id, kind: .roomUpdated))
+            await load()
             rooms = try await store.listRooms(ownerUserID: ownerUserID)
             selectedRoomID = room.id
             errorMessage = nil

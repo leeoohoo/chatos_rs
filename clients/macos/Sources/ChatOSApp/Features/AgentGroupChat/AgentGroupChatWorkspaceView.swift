@@ -22,14 +22,12 @@ struct AgentGroupChatWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var viewModel: AgentGroupChatWorkspaceViewModel
     @State private var showsCreateTeam = false
-    @State private var showsCreateProject = false
     @State private var showCollapsed = false
     @State private var destination: AgentGroupChatWorkspaceDestination = .empty
     @State private var showsCreateAgent = false
     @State private var isPreparingCreateAgent = false
     @State private var directChatLoadFailedAgentID: String?
     @State private var roomPendingDeletion: ProjectAgentRoom?
-    @State private var activityNavigation: AgentTeamNavigationTarget?
 
     private let ownerUserID: String
     private let service: NativeAgentGroupChatService
@@ -82,24 +80,9 @@ struct AgentGroupChatWorkspaceView: View {
                 destination = .agent(profile.id)
             }
         }
-        .sheet(isPresented: $showsCreateProject) {
-            if let creator = model.localProjectCreator, let owner = model.localProjectOwnerUserID {
-                CreateProjectSheetHost(connectorStatus: model.localConnectorControl.status,
-                    filesystemService: model.projectFilesystemService, creationService: creator) { project in
-                    guard model.localProjectOwnerUserID == owner else { return }
-                    model.registerCreatedProject(project)
-                }
-            }
-        }
         .sheet(isPresented: $showsCreateTeam) {
-            CreateAgentTeamSheet(
-                projects: availableProjects,
-                viewModel: viewModel
-            ) { projectID, name, goal, managerID, deliveryModelID, key, reuse in
-                let created = await viewModel.createRoom(
-                    projectID: projectID, name: name, goal: goal, projectManagerAgentID: managerID,
-                    deliveryModelID: deliveryModelID, requestKey: key, reuseArchived: reuse
-                )
+            CreateGroupChatSheet(viewModel: viewModel) { name, members in
+                let created = await viewModel.createGroup(name: name, agentIDs: members)
                 if created, let roomID = viewModel.selectedRoomID {
                     destination = .room(roomID)
                 }
@@ -120,14 +103,14 @@ struct AgentGroupChatWorkspaceView: View {
             Text(viewModel.errorMessage ?? "")
         }
         .confirmationDialog(
-            model.localized("删除这个 Agent 团队？", english: "Delete this Agent team?"),
+            model.localized("删除这个 Agent 群聊？", english: "Delete this group chat?"),
             isPresented: Binding(
                 get: { roomPendingDeletion != nil },
                 set: { if !$0 { roomPendingDeletion = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button(model.localized("删除团队", english: "Delete Team"), role: .destructive) {
+            Button(model.localized("删除群聊", english: "Delete Group"), role: .destructive) {
                 guard let room = roomPendingDeletion else { return }
                 Task {
                     if await viewModel.deleteRoom(room) {
@@ -150,15 +133,10 @@ struct AgentGroupChatWorkspaceView: View {
                 Text("专属 \(members.count - shared) · 共享 \(shared) · 有私聊 \(chats)。保留历史和置顶，未使用的专属模板成员将收起。")
             }
             Text(model.localized(
-                "团队会立即从列表移除，尚未开始的工作会取消，正在运行的记录会停止；历史消息和运行记录仍保留在本机以保证数据完整。",
-                english: "The team will disappear immediately. Queued work will be cancelled and active run records stopped; local history is retained for data integrity."
+                "群聊会立即从列表移除，尚未开始的工作会取消，正在运行的记录会停止；历史消息和运行记录仍保留在本机以保证数据完整。",
+                english: "The group will disappear immediately. Queued work will be cancelled and active run records stopped; local history is retained for data integrity."
             ))
         }
-    }
-
-    private var availableProjects: [ResourceItem] {
-        let boundProjectIDs = Set(viewModel.rooms.map(\.projectID))
-        return model.projects.filter { !boundProjectIDs.contains($0.id) }
     }
 
     private var selectedRoom: ProjectAgentRoom? {
@@ -183,7 +161,7 @@ struct AgentGroupChatWorkspaceView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Agent")
                             .appFont(.headline.weight(.semibold))
-                        Text("私聊与项目团队")
+                        Text("私聊与群聊")
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -192,15 +170,7 @@ struct AgentGroupChatWorkspaceView: View {
                 Menu {
                     Button("创建 Agent", systemImage: "person.badge.plus", action: createAgent)
                         .disabled(isPreparingCreateAgent)
-                    if availableProjects.isEmpty {
-                        Button("先创建项目", systemImage: "folder.badge.plus") { showsCreateProject = true }
-                            .disabled(model.localProjectCreator == nil)
-                        if let team = viewModel.rooms.first {
-                            Button("所有项目已绑定 · 打开已有团队") { destination = .room(team.id) }
-                        }
-                    } else {
-                        Button("创建 Agent 团队", systemImage: "person.3") { showsCreateTeam = true }
-                    }
+                    Button("创建群聊", systemImage: "person.3") { showsCreateTeam = true }
                 } label: {
                     if isPreparingCreateAgent {
                         ProgressView().controlSize(.small)
@@ -226,10 +196,10 @@ struct AgentGroupChatWorkspaceView: View {
                     LazyVStack(alignment: .leading, spacing: 3) {
                         directorySection("置顶", group: 0)
                         directorySection("我的私聊", group: 1)
-                        directorySection("团队成员", group: 2)
+                        directorySection("群聊成员", group: 2)
                         if sidebarAgents.contains(where: { directoryGroup($0) == 3 }) {
                             DisclosureGroup("已收起", isExpanded: $showCollapsed) {
-                                directorySection("已归档团队的成员", group: 3)
+                                directorySection("已归档群聊的成员", group: 3)
                             }.padding(.horizontal, 10)
                         }
 
@@ -248,9 +218,9 @@ struct AgentGroupChatWorkspaceView: View {
                             }
                         }
 
-                        sidebarSectionTitle("团队")
+                        sidebarSectionTitle("群聊")
                         if viewModel.rooms.isEmpty {
-                            Text("还没有项目团队")
+                            Text("还没有群聊")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 10)
@@ -263,10 +233,6 @@ struct AgentGroupChatWorkspaceView: View {
                                             VStack(alignment: .leading, spacing: 3) {
                                                 Text(room.draft.name)
                                                     .appFont(.body.weight(.medium))
-                                                Text(projectName(for: room.projectID))
-                                                    .appFont(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
                                             }
                                         } icon: {
                                             Image(systemName: "person.3.fill")
@@ -275,7 +241,7 @@ struct AgentGroupChatWorkspaceView: View {
                                         Spacer(minLength: 0)
                                         Menu {
                                             Button(
-                                                model.localized("删除团队", english: "Delete Team"),
+                                                model.localized("删除群聊", english: "Delete Group"),
                                                 systemImage: "trash",
                                                 role: .destructive
                                             ) {
@@ -438,7 +404,7 @@ struct AgentGroupChatWorkspaceView: View {
             ContentUnavailableView {
                 Label("还没有 Agent", systemImage: "person.crop.rectangle.stack")
             } description: {
-                Text("创建后可以直接私聊，也可以加入项目团队。")
+                Text("创建后可以直接私聊，也可以加入群聊。")
             } actions: {
                 Button("创建 Agent", action: createAgent)
                     .buttonStyle(.borderedProminent)
@@ -458,23 +424,20 @@ struct AgentGroupChatWorkspaceView: View {
             )
             .id(conversation.id)
         } else if let room = selectedRoom {
-            let navigation = activityNavigation
-                .flatMap { $0.roomID == room.id ? $0 : nil }
             ProjectAgentGroupChatView(
                 projectID: room.projectID,
                 ownerUserID: ownerUserID,
                 service: service,
                 scheduler: scheduler,
                 builderService: builderService,
-                projectsService: model.localProjectsService,
-                focusedTodoID: navigation?.todoID
+                projectsService: model.localProjectsService
             )
-            .id("\(room.id):\(navigation?.id.uuidString ?? "default")")
+            .id(room.id)
         } else {
             ContentUnavailableView {
-                Label("团队不存在", systemImage: "person.3.sequence.fill")
+                Label("群聊不存在", systemImage: "person.3.sequence.fill")
             } description: {
-                Text("请选择其他团队，或新建一个绑定项目的团队。")
+                Text("请选择其他群聊，或创建群聊。")
             }
         }
     }
@@ -530,10 +493,8 @@ struct AgentGroupChatWorkspaceView: View {
     private func applyRequestedNavigation() {
         guard let target = model.requestedAgentTeamNavigation else { return }
         if let agentID = target.agentID {
-            activityNavigation = nil
             destination = .agent(agentID)
         } else {
-            activityNavigation = target
             destination = .room(target.roomID)
         }
         model.requestedAgentTeamNavigation = nil
