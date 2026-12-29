@@ -45,7 +45,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "team_asset_reviews_pending",
                     field: "manager_cycle",
-                    message: "仍有执行者提交的共享资产建议待审核。请先应用到团队资产，或给出事实理由明确拒绝。",
+                    message: prompt(.feedbackPendingAssets),
                     retryable: true,
                     nextTool: Self.teamAssetReviewListToolName
                 )
@@ -58,7 +58,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "ready_todo_requires_start",
                     field: "manager_cycle",
-                    message: "当前 Agent 仍有可独立启动的 ready 任务。请先调用 todo_start_next，再结束本轮通讯处理。",
+                    message: prompt(.feedbackReadyTasks),
                     retryable: true,
                     nextTool: Self.todoStartNextToolName
                 )
@@ -69,7 +69,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "manager_inbox_not_read",
                 field: "manager_cycle",
-                message: "本轮尚未读取待处理消息。请先调用 \(inboxToolForRun)。",
+                message: prompt(.feedbackReadInbox, values: ["inbox_tool": inboxToolForRun]),
                 retryable: true,
                 nextTool: inboxToolForRun
             )
@@ -99,9 +99,9 @@ extension LocalAgentChatToolProvider {
             return .failure(Self.structuredFailure(
                 code: "too_many_document_refs",
                 field: "document_refs",
-                message: "每条消息最多可附加 \(policy.maximumDocumentsPerMessage) 个文档。",
+                message: prompt(.feedbackAttachmentCount, values: ["limit": String(policy.maximumDocumentsPerMessage)]),
                 retryable: true,
-                nextTool: Self.createDocumentToolName
+                nextTool: Self.sendMessageToolName
             ))
         }
         guard Set(documentReferences).count == documentReferences.count else {
@@ -109,12 +109,15 @@ extension LocalAgentChatToolProvider {
             return .failure(Self.structuredFailure(
                 code: "duplicate_document_ref",
                 field: "document_refs",
-                message: "document_refs 不能包含重复引用。",
+                message: prompt(.feedbackDuplicateRef),
                 retryable: true
             ))
         }
         guard !documentReferences.isEmpty else {
             return .ready(references: [], drafts: [])
+        }
+        func recreateTool(at index: Int) -> String {
+            documentReferences[index].hasPrefix("media_") ? Self.createMediaToolName : Self.createDocumentToolName
         }
         switch await references.reserveDocuments(
             references: documentReferences,
@@ -123,23 +126,25 @@ extension LocalAgentChatToolProvider {
         ) {
         case let .success(drafts):
             return .ready(references: documentReferences, drafts: drafts)
+        case .tooLarge:
+            return .failure(.failure(prompt(.feedbackAttachmentSize, values: ["limit": String(AgentChatMediaFormat.maximumMessageMiB)])))
         case let .invalid(index):
             await recordRejection(.invalidDocumentRef)
             return .failure(Self.structuredFailure(
                 code: "invalid_document_ref",
                 field: "document_refs[\(index)]",
-                message: "请核对文档引用、当前会话和使用状态。项目原稿只能发送到来源私聊，引用过期时可重新读取原文件。",
+                message: prompt(.feedbackAttachmentRef),
                 retryable: true,
-                nextTool: Self.createDocumentToolName
+                nextTool: recreateTool(at: index)
             ))
         case let .integrityChanged(index):
             await recordRejection(.documentIntegrityChanged)
             return .failure(Self.structuredFailure(
                 code: "document_integrity_changed",
                 field: "document_refs[\(index)]",
-                message: "本地文档草稿的大小或哈希已经变化，请重新创建文档。",
+                message: prompt(.feedbackAttachmentChanged),
                 retryable: true,
-                nextTool: Self.createDocumentToolName
+                nextTool: recreateTool(at: index)
             ))
         }
     }
@@ -155,7 +160,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "tool_call_id_reused",
                 field: nil,
-                message: "同一工具调用 ID 不能用于不同的发送参数。",
+                message: prompt(.feedbackCallID),
                 retryable: false
             )
         }

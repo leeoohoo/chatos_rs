@@ -7,6 +7,7 @@ actor LocalAgentCommunicationToolDisclosure {
     static let coreNames = [
         LocalAgentChatToolProvider.inboxToolName,
         LocalAgentChatToolProvider.sendMessageToolName,
+        LocalAgentChatToolProvider.createMediaToolName,
         LocalAgentChatToolProvider.completeManagerCycleToolName,
         LocalAgentChatToolProvider.agentSkillActivateToolName,
     ]
@@ -61,14 +62,14 @@ actor LocalAgentCommunicationToolDisclosure {
         self.visibility = saved
     }
 
-    func directory(language: ChatOSLanguage = .english) -> String {
+    func directory() -> String {
         let lines = skills.keys.sorted().compactMap { ref -> String? in
             guard let skill = skills[ref], let names = toolsBySkill[ref] else { return nil }
             return "- \(ref) · \(skill.description) · \(names.sorted().map(index.label).joined(separator: ", "))"
         }
         return """
         <!-- chatos-product-skill-router -->
-        \(AgentWorkPrompt.directory.text(language))
+        \(chat.prompt(.directory, values: ["inbox_tool": chat.inboxToolForRun]))
         \(lines.joined(separator: "\n"))
         """
     }
@@ -103,9 +104,9 @@ actor LocalAgentCommunicationToolDisclosure {
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         var outcome: AgentToolOutcome
         if visibility.containsPrivateNotes == true, try await !permittedWithPrivateNotes(call) {
-            outcome = .failure("Private Notepad data is limited to this chat. Reply without selecting another target.")
+            outcome = .failure(chat.prompt(.feedbackPrivateNotes))
         } else if let required = visibility.requiredName, call.name != required {
-            outcome = .failure("当前先完成待办调度，请调用 \(required)。")
+            outcome = .failure(chat.prompt(.feedbackRequiredTool, values: ["tool": required]))
         } else if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
             outcome = try await open(call)
             if !outcome.isError { pluginTools.removeAll() }
@@ -128,6 +129,9 @@ actor LocalAgentCommunicationToolDisclosure {
                 pluginTools.removeAll()
             }
             if hasSearch, !outcome.isError {
+                if call.name == Broker.invokeToolName {
+                    outcome = await chat.withPluginImageReferences(outcome)
+                }
                 if call.name == Broker.searchToolName {
                     outcome = try index.search(call, plugins: outcome, visible: visibility.names,
                                                skills: skills, bySkill: toolsBySkill)
@@ -201,7 +205,7 @@ actor LocalAgentCommunicationToolDisclosure {
     }
 
     private func availableWithPrivateNotes(_ name: String) -> Bool {
-        guard let tool = index.tools[name] else { return false }
+        guard name != LocalAgentChatToolProvider.createMediaToolName, let tool = index.tools[name] else { return false }
         return Self.coreNames.contains(name) || tool.providerID == ProductToolProviderID.notepad
             || (tool.effect == .readOnly && tool.providerID == ProductToolProviderID.localAgentChat)
             || name == Broker.searchToolName
@@ -224,7 +228,7 @@ actor LocalAgentCommunicationToolDisclosure {
             .filter { seen.insert($0).inserted }
         let allowed = toolsBySkill[ref] ?? []
         guard requested.allSatisfy(allowed.contains) else {
-            return .failure("只能打开目录中属于该能力的工具。")
+            return .failure(chat.prompt(.feedbackSkillScope))
         }
         let activation = ref == requestedRef ? call : try activationCall(id: call.id, ref: ref)
         let outcome = try await registry.execute(activation)
@@ -234,7 +238,7 @@ actor LocalAgentCommunicationToolDisclosure {
                 return .failure(index.label(denied))
             }
             if visibility.containsPrivateNotes == true, !opening.allSatisfy(availableWithPrivateNotes) {
-                return .failure("Private Notepad data is limited to this chat.")
+                return .failure(chat.prompt(.feedbackPrivateNotes))
             }
             try await activateRequiredSkills(for: opening)
             visibility.skillRef = ref

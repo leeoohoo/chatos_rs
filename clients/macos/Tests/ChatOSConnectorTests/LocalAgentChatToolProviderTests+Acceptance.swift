@@ -180,7 +180,7 @@ extension LocalAgentChatToolProviderTests {
             rootMessageID: delivery.rootMessageID,
             runID: "private-source-routing-run",
             hopCount: delivery.hopCount
-        ))
+        ), productSkillSession: .init(promptLanguage: .simplifiedChinese))
         try await activateProductSkill("chatos-todo-planning", on: provider)
 
         let listed = try await provider.execute(.init(

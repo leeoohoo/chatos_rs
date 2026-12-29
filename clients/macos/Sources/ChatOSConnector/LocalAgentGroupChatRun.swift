@@ -2,6 +2,14 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
+extension AgentRunCheckpoint {
+    /// A resumed run keeps the language that produced its original system instructions.
+    var agentPromptLanguage: ChatOSLanguage {
+        let snapshot = instructionBundleItems.first { $0.name == LocalAgentCompactCommunicationSkill.name }
+        return ChatOSLanguage(promptLanguage: snapshot?.language)
+    }
+}
+
 public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let context: LocalAgentChatRunContext

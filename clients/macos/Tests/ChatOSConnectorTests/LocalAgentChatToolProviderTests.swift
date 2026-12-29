@@ -59,8 +59,8 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
     func testAllChatToolsHaveCentralSkillCoverage() {
         let report = LocalAgentChatToolProvider.skillCoverageReport()
 
-        XCTAssertEqual(report.totalTools, 35)
-        XCTAssertEqual(report.coveredTools, 35)
+        XCTAssertEqual(report.totalTools, 36)
+        XCTAssertEqual(report.coveredTools, 36)
         XCTAssertTrue(report.isComplete)
         XCTAssertTrue(report.issues.isEmpty)
     }
@@ -142,14 +142,14 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             service: service,
             now: { incoming.message.createdAtUnixMs + 2 }
         )
-        let provider = try await relayMCP.connect(context: context)
+        let provider = try await relayMCP.connect(context: context, productSkillSession: .init(promptLanguage: .simplifiedChinese))
 
         let definitions = try await provider.definitions()
         XCTAssertEqual(
             Set(definitions.map(\.name)),
             [
                 "agent_skill_activate", "agent_skill_read_resource",
-                "agent_workspace_snapshot", "chat_read_attachment", "chat_document_create",
+                "agent_workspace_snapshot", "chat_read_attachment", "chat_document_create", "chat_media_create",
                 "agent_propose_member",
                 "agent_propose_existing_member", "agent_propose_member_removal",
                 "agent_delete",
@@ -171,7 +171,7 @@ final class LocalAgentChatToolProviderTests: XCTestCase {
             ($0.name, $0.description)
         })
         XCTAssertTrue(descriptions[LocalAgentChatToolProvider.workspaceSnapshotToolName]?.contains(
-            "agent_ref 直接传给 chat_send_message"
+            "agent_ref 填入 chat_send_message 的 target_agent_ref"
         ) == true)
         XCTAssertTrue(descriptions[LocalAgentChatToolProvider.sendMessageToolName]?.contains(
             "均不提供 conversation_ref"

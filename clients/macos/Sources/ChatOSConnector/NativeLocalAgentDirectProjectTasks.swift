@@ -161,6 +161,10 @@ public actor NativeLocalAgentDirectProjectTasks {
     let remoteClient: NativeLocalAgentRemoteConnectionClient
     private let controls: NativeLocalAgentControlPlaneClient
     private let conversations: NativeLocalAgentProjectConversationService
+
+    func workspaceConversationID(owner: String, room: String) async throws -> String? {
+        try await conversations.existingConversationID(ownerUserID: owner, binding: .directRoom(room))
+    }
     let projectService: NativeLocalProjectsService
     let connector: NativeLocalConnectorService?
     let groupChat: NativeAgentGroupChatService
@@ -302,22 +306,24 @@ public actor NativeLocalAgentDirectProjectTasks {
             "plugin_hints": .array([]),
             "plugin_release_snapshots": .array([]),
         ])
-        let language = ChatOSLanguage.promptLanguage(for: context.ownerUserID)
-        var instructions = AgentWorkPrompt.directTask.text(language)
+        let language = run.checkpoint.agentPromptLanguage
+        var instructions = LocalAgentPromptCatalog.render(
+            .directTask, language: language, values: ["limit": String(AgentChatMediaFormat.maximumMessageMiB)]
+        )
         if let connector {
             let scope = try await store.taskToolScope(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
             instructions += await connector.taskCatalogSummary(owner: context.ownerUserID, scope: scope)
         }
         if project == nil {
-            instructions += "\n" + (computerFileReadWrite
-                ? (language == .english ? "Read and write files on local and external drives as requested." : "已开启整机读写，可按要求读写本机和外接硬盘文件。")
-                : (language == .english ? "File operations are limited to this conversation workspace." : "文件操作仅限当前私聊工作目录。"))
+            instructions += "\n" + LocalAgentPromptCatalog.render(
+                computerFileReadWrite ? .taskComputerFiles : .taskWorkspace, language: language
+            )
         }
-        let english = language == .english
-        let goal = english ? "Delegated outcome" : "委托目标"
-        let hint = english ? "Optional approach, replace as needed" : "可选方法，可按实际情况替换"
-        let prompt = [instructions, "\(goal)\n\(objective)", suggestion.isEmpty ? nil : "\(hint)\n\(suggestion)"]
-            .compactMap { $0 }.joined(separator: "\n\n")
+        let goal = LocalAgentPromptCatalog.render(.taskGoal, language: language, values: ["objective": objective])
+        let hint = suggestion.isEmpty ? nil : LocalAgentPromptCatalog.render(
+            .taskMethod, language: language, values: ["suggestion": suggestion]
+        )
+        let prompt = [instructions, goal, hint].compactMap { $0 }.joined(separator: "\n\n")
         var input: [String: LocalAgentJSONValue] = [
             "objective": .string(objective),
             "prompt": .string(prompt),

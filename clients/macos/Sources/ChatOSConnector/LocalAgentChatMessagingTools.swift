@@ -48,16 +48,16 @@ extension LocalAgentChatToolProvider {
         let excluded: [String]
         switch tool.name {
         case inboxToolForRun:
-            tool.description = "读取本轮群消息及所选项目范围内的相关聊天记录。"
+            tool.description = prompt(.groupInbox)
             return tool
         case Self.completeManagerCycleToolName:
-            tool.description = "在读取并处理本轮群消息后结束本轮。该操作不会发送消息。"
+            tool.description = prompt(.groupComplete)
             return tool
         case Self.sendMessageToolName:
-            tool.description = "在本群发言，默认回复本轮消息。可用 reply_to_message_ref 引用本群消息，用 mention_agent_refs 点名群成员。发言后调用 agent_cycle_complete 结束本轮。"
+            tool.description = prompt(.groupSend)
             excluded = ["target_agent_ref", "team_ref"]
         case Self.readMessagesToolName:
-            tool.description = "读取本群中所选项目范围内的聊天记录。第一页传 {}，搜索时传 query。翻页时保持相同查询，将 next_cursor 传入 cursor。"
+            tool.description = prompt(.groupHistory)
             excluded = ["scope", "conversation_ref"]
         default:
             return tool
@@ -71,8 +71,9 @@ extension LocalAgentChatToolProvider {
         return tool
     }
 
-    static func historyDefinition() throws -> AgentToolDefinition {
-        let schema = Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500,"description":"仅限上一页返回的 next_cursor。第一页省略。"},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
+    func historyDefinition() throws -> AgentToolDefinition {
+        let cursorHelp = String(decoding: try JSONEncoder().encode(prompt(.historyCursor)), as: UTF8.self)
+        let schema = Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500,"description":\#(cursorHelp)},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
         guard var accepted = try JSONSerialization.jsonObject(with: schema) as? [String: Any],
               var properties = accepted["properties"] as? [String: Any] else {
             throw AgentRuntimeError.invalidResponse
@@ -80,8 +81,8 @@ extension LocalAgentChatToolProvider {
         properties["before_message_ref"] = ["type": "string", "minLength": 1, "maxLength": 600]
         accepted["properties"] = properties
         var definition = AgentToolDefinition(
-            name: readMessagesToolName,
-            description: "读取已读及未读聊天原文。读当前群的第一页只传 {}。读其他群只传工作区返回的 conversation_ref。scope=accessible 可搜索有权读取的会话，包括 Agent 私聊。query 仅筛选正文，通读历史时省略。翻页保持相同查询并传入上一页的 next_cursor 作为 cursor。不要填写占位符。",
+            name: Self.readMessagesToolName,
+            description: prompt(.historyRead),
             schema: try JSONSerialization.data(withJSONObject: accepted, options: .sortedKeys)
         )
         definition.modelSchema = schema

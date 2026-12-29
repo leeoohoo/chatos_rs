@@ -123,7 +123,7 @@ struct NativeApprovalAgent: Sendable {
             guard systemPrompt.trimmedNonEmpty != nil else {
                 throw NativeApprovalAgentError.invalidSystemPrompt
             }
-            let definitions = try Self.toolDefinitions()
+            let definitions = try Self.toolDefinitions(language: language)
             let operationSkill = try BundledAgentSkillLoader.load(
                 named: "chatos-command-approval"
             )
@@ -193,16 +193,16 @@ struct NativeApprovalAgent: Sendable {
                 "purpose": request.purpose ?? "null",
                 "requested_permissions": request.requestedPermissionsDescription ?? "null",
                 "risk_level": request.riskLevel,
-                "risk_reason": request.riskReason ?? (language == .english ? "none" : "无"),
+                "risk_reason": request.riskReason ?? LocalAgentPromptCatalog.render(.approvalNone, language: language),
             ]
         )
     }
 
-    private static var toolSchemas: [[String: Any]] { [
-        functionTool("read_file_raw", "读取项目内 UTF-8 文本文件。", [
+    private static func toolSchemas(language: ChatOSLanguage) -> [[String: Any]] { [
+        functionTool("read_file_raw", LocalAgentPromptCatalog.render(.approvalRead, language: language), [
             "type": "object", "properties": ["path": ["type": "string"]], "required": ["path"],
         ]),
-        functionTool("read_file_range", "读取文本文件的指定行范围。", [
+        functionTool("read_file_range", LocalAgentPromptCatalog.render(.approvalRange, language: language), [
             "type": "object",
             "properties": [
                 "path": ["type": "string"],
@@ -211,10 +211,10 @@ struct NativeApprovalAgent: Sendable {
             ],
             "required": ["path", "start_line", "end_line"],
         ]),
-        functionTool("list_dir", "列出项目内目录。", [
+        functionTool("list_dir", LocalAgentPromptCatalog.render(.approvalList, language: language), [
             "type": "object", "properties": ["path": ["type": "string"]], "required": ["path"],
         ]),
-        functionTool("search_text", "在项目文本文件中搜索固定文本。", [
+        functionTool("search_text", LocalAgentPromptCatalog.render(.approvalSearch, language: language), [
             "type": "object",
             "properties": [
                 "query": ["type": "string"],
@@ -222,7 +222,7 @@ struct NativeApprovalAgent: Sendable {
             ],
             "required": ["query"],
         ]),
-        functionTool("approval_decision", "提交唯一且最终的审批结论。", [
+        functionTool("approval_decision", LocalAgentPromptCatalog.render(.approvalDecide, language: language), [
             "type": "object",
             "properties": [
                 "decision": ["type": "string", "enum": ["approve", "deny", "ask_user"]],
@@ -233,8 +233,8 @@ struct NativeApprovalAgent: Sendable {
         ]),
     ] }
 
-    private static func toolDefinitions() throws -> [AgentToolDefinition] {
-        try toolSchemas.map { schema -> AgentToolDefinition in
+    private static func toolDefinitions(language: ChatOSLanguage = .english) throws -> [AgentToolDefinition] {
+        try toolSchemas(language: language).map { schema -> AgentToolDefinition in
             guard let function = schema["function"] as? [String: Any],
                   let name = function["name"] as? String,
                   let description = function["description"] as? String,

@@ -29,7 +29,18 @@ struct DirectTaskInboxItem: Codable, Sendable {
         updatedAtUnixMs = notice.createdAtUnixMs
         project = notice.project?.name
         title = VoicePrivacy.sensitive(notice.title) ? nil : String(notice.title.prefix(160))
-        detail = notice.text.isEmpty || VoicePrivacy.sensitive(notice.text) ? nil : String(notice.text.prefix(750))
+        detail = notice.text.isEmpty || VoicePrivacy.sensitive(notice.text) ? nil : Self.preview(notice.text, limit: 750)
+    }
+
+    /// Keep the conclusion or question at the end of a long report or earlier reply.
+    /// Callers screen the full text for sensitive data before taking an excerpt.
+    static func preview(_ text: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        let gap = "\n[…]\n"
+        guard limit > gap.count else { return String(text.prefix(max(0, limit))) }
+        let remaining = limit - gap.count
+        let head = remaining / 2
+        return String(text.prefix(head)) + gap + String(text.suffix(remaining - head))
     }
 }
 

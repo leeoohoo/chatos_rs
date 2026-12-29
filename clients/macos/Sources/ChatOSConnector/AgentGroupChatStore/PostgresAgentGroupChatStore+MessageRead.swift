@@ -97,6 +97,7 @@ extension PostgresAgentGroupChatStore {
         query search: String? = nil,
         includeUnassigned: Bool = false,
         onlyMessageID: String? = nil,
+        onlyOwnRepliesTo: String? = nil,
         excludingTaskReceipts: Bool = false,
         limit: Int
     ) throws -> [LocalAgentHistoryEntry] {
@@ -158,6 +159,8 @@ extension PostgresAgentGroupChatStore {
                   AND msg.voice_call_id IS NULL
                   AND (?6::text IS NULL OR strpos(lower(msg.content), lower(?6)) > 0)
                   AND (?7::text IS NULL OR msg.id = ?7)
+                  AND (?11::text IS NULL OR (msg.sender_kind = 'agent' AND msg.sender_id = ?2
+                       AND msg.reply_to_message_id = ?11))
                   \(excludingTaskReceipts ? "AND NOT (msg.sender_kind = 'agent' AND COALESCE(msg.causation_id, '') LIKE 'agent-direct-graph-%')" : "")
                   AND NOT (msg.sender_kind = 'system' AND COALESCE(msg.causation_id, '') IN ('heartbeat', 'todo', 'todo_status'))
             )
@@ -182,6 +185,7 @@ extension PostgresAgentGroupChatStore {
                 before.map { .integer($0.createdAtUnixMs) } ?? .null, .optionalText(before?.messageID),
                 .optionalText(search), .optionalText(onlyMessageID), .optionalText(projects),
                 .integer(includeUnassigned ? 1 : 0), .integer(Int64(limit)),
+                .optionalText(onlyOwnRepliesTo),
             ]
         ) { statement in
             let recordProjects = try Self.optionalString(statement, 14).map {

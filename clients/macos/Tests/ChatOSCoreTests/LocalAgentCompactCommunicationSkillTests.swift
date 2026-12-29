@@ -25,7 +25,7 @@ final class LocalAgentCompactCommunicationSkillTests: XCTestCase {
         )
 
         XCTAssertEqual(managerZH.name, "chatos-compact-communication")
-        XCTAssertEqual(managerZH.version, 3)
+        XCTAssertEqual(managerZH.version, LocalAgentCompactCommunicationSkill.version)
         XCTAssertEqual(managerZH.contentSHA256.count, 64)
         XCTAssertEqual(
             managerZH.contentSHA256,

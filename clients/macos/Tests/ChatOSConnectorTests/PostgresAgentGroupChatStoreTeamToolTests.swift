@@ -94,7 +94,7 @@ extension PostgresAgentGroupChatStoreTests {
             createdAtUnixMs: 1,
             updatedAtUnixMs: 1
         )
-        let productSkillSession = ProductToolSkillSession()
+        let productSkillSession = ProductToolSkillSession(promptLanguage: .simplifiedChinese)
         let provider = LocalAgentProjectToolProvider(
             store: store,
             projects: [target],

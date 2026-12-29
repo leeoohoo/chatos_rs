@@ -8,10 +8,10 @@ use serde_json::{json, Value};
 macro_rules! prompt {
     ($name:literal, $lang:literal) => {
         include_str!(concat!(
-            "../../../../../macos/Sources/ChatOSCore/Resources/AgentPrompt.",
-            $name,
-            ".",
+            "../../../../../macos/Sources/ChatOSCore/AgentPrompts/",
             $lang,
+            "/Shared/",
+            $name,
             ".md"
         ))
     };

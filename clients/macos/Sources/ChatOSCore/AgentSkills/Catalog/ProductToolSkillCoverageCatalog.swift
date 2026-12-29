@@ -146,7 +146,7 @@ public extension ToolSkillCoverageCatalog {
                     id: ProductToolSkillBindingID.collaborationMessaging,
                     providerID: ProductToolProviderID.localAgentChat,
                     toolNames: [
-                        "chat_document_create", "chat_send_message",
+                        "chat_document_create", "chat_media_create", "chat_send_message",
                         "chat_heartbeat_complete", "agent_cycle_complete",
                     ],
                     routerSkillName: "chatos-collaboration-messaging",

@@ -16,6 +16,7 @@ actor LocalAgentRunReferenceVault {
         case success([ProjectAgentMessageAttachmentDraft])
         case invalid(index: Int)
         case integrityChanged(index: Int)
+        case tooLarge
     }
 
     enum SendReceiptLookup: Sendable {
@@ -90,6 +91,7 @@ actor LocalAgentRunReferenceVault {
 
     private struct DocumentAuthority: Sendable {
         let localFileURL: URL
+        let mediaFormat: AgentChatMediaFormat?
         let sourceRoomID: String?
         let name: String
         let title: String
@@ -117,6 +119,29 @@ actor LocalAgentRunReferenceVault {
     private var teamAssetReviews: [String: TeamAssetReviewAuthority] = [:]
     private var documents: [String: DocumentAuthority] = [:]
     private var createdDocumentBytes = 0
+    private var createdMediaBytes = 0
+    // Plugin results can contain many screenshots. Only promoted images consume
+    // a document quota or survive as a message attachment.
+    private var recentImages: [(ref: String, data: Data)] = []
+
+    func cachePluginImages(_ images: [Data]) -> [String] {
+        var result: [String] = []
+        for image in images.prefix(8) where image.count <= AgentChatMediaFormat.maximumMessageBytes {
+            let ref = "image_" + UUID().uuidString.lowercased()
+            recentImages.append((ref, image))
+            while recentImages.count > 8 ||
+                  recentImages.reduce(0, { $0 + $1.data.count }) > AgentChatMediaFormat.maximumMessageBytes {
+                recentImages.removeFirst()
+            }
+            result.append(ref)
+        }
+        return result.filter { ref in recentImages.contains { $0.ref == ref } }
+    }
+
+    func pluginImage(_ ref: String) -> Data? {
+        recentImages.first { $0.ref == ref }?.data
+    }
+
     private var sendReceipts: [String: SendReceipt] = [:]
     private let documentDraftDirectoryURL: URL
     private let communicationPolicy: AgentCommunicationPolicy
@@ -441,26 +466,33 @@ actor LocalAgentRunReferenceVault {
     func unsentDrafts() -> [UnsentDraft] {
         documents.keys.sorted().compactMap { key in
             guard let draft = documents[key], !draft.consumed, draft.reservedByCallID == nil,
-                  draft.sourceRoomID == nil,
+                  draft.sourceRoomID == nil, draft.mediaFormat == nil,
                   let data = try? NativeBoundedFileReader.read(draft.localFileURL, maximumBytes: draft.size),
                   data.count == draft.size, Self.sha256(data) == draft.sha256 else { return nil }
             return UnsentDraft(name: draft.name, title: draft.title, data: data)
         }
     }
 
-    func createDocument(name: String, title: String, data: Data, sourceRoomID: String? = nil) throws -> (
+    func createDocument(
+        name: String, title: String, data: Data, sourceRoomID: String? = nil,
+        mediaFormat: AgentChatMediaFormat? = nil
+    ) throws -> (
         reference: String,
         size: Int,
         sha256: String
     ) {
         guard !data.isEmpty else { throw DocumentCreateFailure.empty }
-        guard data.count <= communicationPolicy.maximumDocumentBytes else {
+        guard data.count <= (mediaFormat?.maximumBytes ?? communicationPolicy.maximumDocumentBytes) else {
             throw DocumentCreateFailure.tooLarge
         }
         guard documents.count < communicationPolicy.maximumDocumentsPerRun else {
             throw DocumentCreateFailure.tooMany
         }
-        guard createdDocumentBytes + data.count <= communicationPolicy.maximumDocumentBytesPerRun else {
+        if mediaFormat != nil {
+            guard sourceRoomID != nil, createdMediaBytes + data.count <= AgentChatMediaFormat.maximumRunBytes else {
+                throw DocumentCreateFailure.runTooLarge
+            }
+        } else if createdDocumentBytes + data.count > communicationPolicy.maximumDocumentBytesPerRun {
             throw DocumentCreateFailure.runTooLarge
         }
         let localFileURL = documentDraftDirectoryURL.appendingPathComponent(
@@ -478,9 +510,11 @@ actor LocalAgentRunReferenceVault {
             throw DocumentCreateFailure.storage
         }
         let sha256 = Self.sha256(data)
-        let reference = "document_\(UUID().uuidString.lowercased())"
+        let prefix = mediaFormat == nil ? "document_" : "media_"
+        let reference = prefix + UUID().uuidString.lowercased()
         documents[reference] = .init(
             localFileURL: localFileURL,
+            mediaFormat: mediaFormat,
             sourceRoomID: sourceRoomID,
             name: name,
             title: title,
@@ -489,7 +523,7 @@ actor LocalAgentRunReferenceVault {
             reservedByCallID: nil,
             consumed: false
         )
-        createdDocumentBytes += data.count
+        if mediaFormat == nil { createdDocumentBytes += data.count } else { createdMediaBytes += data.count }
         return (reference, data.count, sha256)
     }
 
@@ -499,6 +533,7 @@ actor LocalAgentRunReferenceVault {
         callID: String
     ) -> DocumentReservationResult {
         var drafts: [ProjectAgentMessageAttachmentDraft] = []
+        var remaining = AgentChatMediaFormat.maximumMessageBytes
         for (index, reference) in requestedReferences.enumerated() {
             guard let authority = documents[reference],
                   authority.sourceRoomID == nil || authority.sourceRoomID == targetRoomID,
@@ -506,6 +541,8 @@ actor LocalAgentRunReferenceVault {
                   authority.reservedByCallID == nil || authority.reservedByCallID == callID else {
                 return .invalid(index: index)
             }
+            guard authority.size <= remaining else { return .tooLarge }
+            remaining -= authority.size
             guard authority.size > 0,
                   let data = try? NativeBoundedFileReader.read(
                       authority.localFileURL,
@@ -517,8 +554,8 @@ actor LocalAgentRunReferenceVault {
             }
             drafts.append(.init(
                 name: authority.name,
-                mimeType: "text/markdown; charset=utf-8",
-                kind: .file,
+                mimeType: authority.mediaFormat?.rawValue ?? "text/markdown; charset=utf-8",
+                kind: authority.mediaFormat?.attachmentKind ?? .file,
                 origin: .file,
                 data: data
             ))

@@ -22,7 +22,7 @@ enum MermaidFailure: Error, Equatable {
 final class MarkdownMermaidRenderer: NSObject, WKNavigationDelegate {
     static let shared = MarkdownMermaidRenderer()
     static let maximumDiagrams = 12
-    static let maximumBytes = 48_000
+    static let maximumBytes = AgentChatMediaFormat.maximumDiagramBytes
     typealias Output = Result<NSImage, MermaidFailure>
 
     private struct Request {

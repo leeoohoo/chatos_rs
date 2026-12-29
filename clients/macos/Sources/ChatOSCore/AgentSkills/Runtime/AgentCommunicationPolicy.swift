@@ -74,13 +74,15 @@ public struct LocalAgentCommunicationSkillSnapshot: Codable, Sendable, Equatable
 /// Immutable product Skill used by every Agent communication run.
 public enum LocalAgentCompactCommunicationSkill {
     public static let name = "chatos-compact-communication"
-    public static let version = 3
+    public static let version = 4
 
     public static func snapshot(
         language: ChatOSLanguage,
         audience: LocalAgentCommunicationSkillAudience
     ) -> LocalAgentCommunicationSkillSnapshot {
-        let markdown = content(language: language, audience: audience)
+        let markdown = LocalAgentPromptCatalog.render(
+            audience == .manager ? .compactManager : .compactExecutor, language: language
+        )
         let digest = SHA256.hash(data: Data(markdown.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
@@ -92,32 +94,5 @@ public enum LocalAgentCompactCommunicationSkill {
             markdown: markdown,
             contentSHA256: digest
         )
-    }
-
-    private static func content(
-        language: ChatOSLanguage,
-        audience: LocalAgentCommunicationSkillAudience
-    ) -> String {
-        let resource: String
-        switch (audience, language) {
-        case (.manager, .simplifiedChinese): resource = "SKILL.zh-CN"
-        case (.manager, .english): resource = "SKILL.en"
-        case (.executor, .simplifiedChinese): resource = "EXECUTOR.zh-CN"
-        case (.executor, .english): resource = "EXECUTOR.en"
-        }
-        let subdirectory = "Skills/chatos-compact-communication"
-        guard let url = ChatOSCoreResourceBundle.bundle.url(
-            forResource: resource,
-            withExtension: "md",
-            subdirectory: subdirectory
-        ) ?? ChatOSCoreResourceBundle.bundle.url(forResource: resource, withExtension: "md"),
-        let value = try? String(contentsOf: url, encoding: .utf8) else {
-            fatalError("Bundled compact communication Skill is missing: \(resource)")
-        }
-        let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else {
-            fatalError("Bundled compact communication Skill is empty: \(resource)")
-        }
-        return normalized
     }
 }

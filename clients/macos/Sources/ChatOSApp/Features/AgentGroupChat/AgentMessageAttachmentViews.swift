@@ -9,9 +9,11 @@ struct AgentMessageAttachmentChips: View {
     let roomID: String
     let messageID: String
     let creatorName: String
+    let isAgent: Bool
     let attachments: [ProjectAgentMessageAttachment]
     let thumbnailsByID: [String: AgentMessageAttachmentThumbnail]
     let service: NativeAgentGroupChatService
+    @State private var visibleThumbnails: [String: AgentMessageAttachmentThumbnail] = [:]
     @State private var previewedImage: AgentImagePreviewItem?
     @State private var previewedDocument: AgentMarkdownPreviewItem?
     @State private var loadingAttachmentIDs: Set<String> = []
@@ -21,15 +23,22 @@ struct AgentMessageAttachmentChips: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(attachments, id: \.id) { attachment in
-                if attachment.kind == .image,
-                   let thumbnail = thumbnailsByID[attachment.id] {
+                if isAgent, attachment.kind == .file,
+                   let format = AgentChatMediaFormat(rawValue: attachment.mimeType), format.attachmentKind == .file {
+                    AgentChatInlineMedia(
+                        attachment: attachment, format: format,
+                        load: { try await attachmentPayload(attachment) },
+                        save: { saveAttachment(attachment) }
+                    )
+                } else if attachment.kind == .image,
+                   let thumbnail = thumbnailsByID[attachment.id] ?? visibleThumbnails[attachment.id] {
                     Button {
                         loadImagePreview(attachment)
                     } label: {
                         Image(decorative: thumbnail.decoded.image, scale: 1)
                             .resizable()
                             .scaledToFit()
-                            .frame(maxWidth: 360, maxHeight: 220)
+                            .frame(maxWidth: isAgent ? 620 : 360, maxHeight: isAgent ? 380 : 220)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 10)
@@ -38,6 +47,10 @@ struct AgentMessageAttachmentChips: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(loadingAttachmentIDs.contains(attachment.id))
+                    .accessibilityLabel(attachment.name)
+                    .contextMenu {
+                        Button("另存为", systemImage: "square.and.arrow.down") { saveAttachment(attachment) }
+                    }
                 } else if attachment.kind == .image {
                     Button {
                         loadImagePreview(attachment)
@@ -69,6 +82,23 @@ struct AgentMessageAttachmentChips: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(loadingAttachmentIDs.contains(attachment.id))
+                    .task(id: attachment.id) {
+                        // The shared thumbnail cache covers only the newest images.
+                        // Decode earlier Agent screenshots while their row is visible.
+                        guard isAgent else { return }
+                        do {
+                            try await Task.sleep(for: .milliseconds(400))
+                            let payload = try await attachmentPayload(attachment)
+                            let decoded = try await AgentMessageAttachmentImageLoader.load(
+                                payload, ownerUserID: ownerUserID,
+                                maximumDisplayPixelSize: AgentMessageAttachmentThumbnailLoader.maximumDisplayPixelSize
+                            )
+                            try Task.checkCancellation()
+                            visibleThumbnails[attachment.id] = .init(attachment: attachment, decoded: decoded)
+                        } catch {
+                            // Preserve the manual retry button for a missing or damaged file.
+                        }
+                    }
                 } else {
                     HStack(spacing: 9) {
                         Button {
@@ -128,6 +158,7 @@ struct AgentMessageAttachmentChips: View {
                 }
             }
         }
+        .onDisappear { visibleThumbnails.removeAll() }
         .sheet(item: $previewedImage) { item in
             AgentLocalImagePreview(
                 name: item.attachment.name,
@@ -152,13 +183,7 @@ struct AgentMessageAttachmentChips: View {
         Task {
             defer { loadingAttachmentIDs.remove(attachment.id) }
             do {
-                let store = try await service.store()
-                guard let payload = try await store.messageAttachment(
-                    ownerUserID: ownerUserID,
-                    roomID: roomID,
-                    messageID: messageID,
-                    attachmentID: attachment.id
-                ) else { throw AgentAttachmentPresentationError.notFound }
+                let payload = try await attachmentPayload(attachment)
                 let decoded = try await AgentMessageAttachmentImageLoader.load(
                     payload,
                     ownerUserID: ownerUserID
@@ -228,13 +253,7 @@ struct AgentMessageAttachmentChips: View {
         Task {
             defer { loadingAttachmentIDs.remove(attachment.id) }
             do {
-                let store = try await service.store()
-                guard let payload = try await store.messageAttachment(
-                    ownerUserID: ownerUserID,
-                    roomID: roomID,
-                    messageID: messageID,
-                    attachmentID: attachment.id
-                ) else { throw AgentAttachmentPresentationError.notFound }
+                let payload = try await attachmentPayload(attachment)
                 try await AgentMessageAttachmentFileExporter.export(
                     payload,
                     to: destinationURL
@@ -261,7 +280,9 @@ struct AgentMessageAttachmentChips: View {
         }
     }
 
-    private func attachmentData(_ attachment: ProjectAgentMessageAttachment) async throws -> Data {
+    private func attachmentPayload(
+        _ attachment: ProjectAgentMessageAttachment
+    ) async throws -> ProjectAgentMessageAttachmentPayload {
         let store = try await service.store()
         guard let payload = try await store.messageAttachment(
             ownerUserID: ownerUserID,
@@ -269,7 +290,11 @@ struct AgentMessageAttachmentChips: View {
             messageID: messageID,
             attachmentID: attachment.id
         ) else { throw AgentAttachmentPresentationError.notFound }
-        return try await AgentMessageAttachmentDataLoader.load(payload)
+        return payload
+    }
+
+    private func attachmentData(_ attachment: ProjectAgentMessageAttachment) async throws -> Data {
+        try await AgentMessageAttachmentDataLoader.load(attachmentPayload(attachment))
     }
 
     private func isMarkdown(_ attachment: ProjectAgentMessageAttachment) -> Bool {
@@ -327,7 +352,7 @@ private struct AgentImagePreviewItem: Identifiable {
 }
 
 enum AgentMessageAttachmentDataLoader {
-    static let maximumBytes = 20 * 1_024 * 1_024
+    static let maximumBytes = AgentChatMediaFormat.maximumMessageBytes
 
     static func load(_ payload: ProjectAgentMessageAttachmentPayload) async throws -> Data {
         let expectedBytes = payload.attachment.size

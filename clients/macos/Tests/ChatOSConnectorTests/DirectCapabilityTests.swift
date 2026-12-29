@@ -33,8 +33,8 @@ final class DirectCapabilityTests: XCTestCase {
             builtinCapabilities: [], directProjects: []
         )
         XCTAssertTrue(messages[0].content.contains("用中文回复"))
-        XCTAssertTrue(messages[0].content.contains(AgentWorkPrompt.autonomy.text(.english)))
-        XCTAssertTrue(messages[0].content.contains(AgentWorkPrompt.direct.text(.english)))
+        XCTAssertTrue(messages[0].content.contains(LocalAgentPromptCatalog.render(.autonomy)))
+        XCTAssertTrue(messages[0].content.contains(LocalAgentPromptCatalog.render(.direct, values: ["inbox_tool": "chat_read_inbox"])))
         let direct = try context([])
         var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: direct), messages: [])
         checkpoint.id = id
@@ -119,15 +119,12 @@ final class DirectCapabilityTests: XCTestCase {
     func testBilingualGuidanceIsIndependentOfMessageLanguage() throws {
         XCTAssertEqual(ChatOSLanguage(promptLanguage: nil), .english)
         XCTAssertEqual(ChatOSLanguage(promptLanguage: "invalid"), .english)
-        for prompt in AgentWorkPrompt.allCases {
-            let english = prompt.text(.english)
-            let chinese = prompt.text(.simplifiedChinese)
-            XCTAssertFalse(english.isEmpty)
-            XCTAssertFalse(chinese.isEmpty)
-            XCTAssertNotEqual(english, chinese)
-            XCTAssertFalse(english.contains("{{") || chinese.contains("{{"))
+        for language in ChatOSLanguage.allCases {
+            let voice = LocalAgentPromptCatalog.render(
+                .voice, language: language, values: ["agent_name": "Sam", "role_prompt": "角色"]
+            )
+            XCTAssertTrue(voice.contains("<AGENT>"))
+            XCTAssertTrue(voice.contains("角色"))
         }
-        XCTAssertTrue(AgentWorkPrompt.voice.text(.english).contains("<AGENT>"))
-        XCTAssertTrue(AgentWorkPrompt.voice.text(.simplifiedChinese).contains("<AGENT>"))
     }
 }

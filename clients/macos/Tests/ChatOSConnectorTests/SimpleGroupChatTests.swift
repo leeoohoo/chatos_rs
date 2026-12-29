@@ -122,7 +122,7 @@ final class SimpleGroupChatTests: XCTestCase {
         let context = try LocalAgentChatRunContext(ownerUserID: owner, projectID: room.projectID, roomID: room.id,
             agentID: profile.id, deliveryID: XCTUnwrap(claimed?.id), triggerMessageID: post.message.id,
             rootMessageID: post.message.id, runID: UUID().uuidString.lowercased(), hopCount: 0, selectedProjects: selected)
-        let providers = try await assemble(profile, XCTUnwrap(members.first), context, ProductToolSkillSession())
+        var providers = try await assemble(profile, XCTUnwrap(members.first), context, ProductToolSkillSession())
         let registry = try await AgentToolProviderRegistry(providers: providers)
         XCTAssertEqual(Set(registry.definitions.map(\.name)), ["list_dir", "search_text", "read_file_range"])
         let read = try await registry.execute(.init(id: "read", name: "read_file_range",
@@ -135,6 +135,16 @@ final class SimpleGroupChatTests: XCTestCase {
         XCTAssertTrue(outside.content.contains("error"))
         let invalid = try await registry.execute(.init(id: "wrong", name: "list_dir", arguments: #"{"project_slot":3}"#))
         XCTAssertTrue(invalid.isError)
+        let relay = try await LocalAgentRelayMCPServer(service: service).connect(context: context, progressiveCommunication: true)
+        let chat = relay.bindingProjectDocuments(in: &providers)
+        let tools = try await AgentToolProviderRegistry(providers: [chat] + providers)
+        try "<h1>Beta</h1>".write(to: root.appendingPathComponent("Beta/demo.html"), atomically: true, encoding: .utf8)
+        let prepared = try await tools.execute(.init(id: "media", name: "chat_media_create",
+            arguments: #"{"project_slot":2,"path":"demo.html","format":"html"}"#))
+        XCTAssertFalse(prepared.isError, prepared.content)
+        let escaped = try await tools.execute(.init(id: "escape", name: "chat_media_create",
+            arguments: #"{"project_slot":1,"path":"../Beta/demo.html","format":"html"}"#))
+        XCTAssertTrue(escaped.isError)
     }
 
     func testGroupSchedulerRepliesToEachSelectionAndClearsContext() async throws {

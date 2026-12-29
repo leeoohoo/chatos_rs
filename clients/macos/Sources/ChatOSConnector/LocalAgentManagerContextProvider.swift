@@ -40,10 +40,13 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
                 // or falsely tell the model that the inbox is empty.
                 state = #"{"inbox":{"status":"unavailable","has_new_messages":null,"read_tool":"\#(readToolName)"}}"#
             }
+            let instructions = LocalAgentPromptCatalog.render(
+                .inboxUpdate, language: checkpoint.agentPromptLanguage, values: ["inbox_tool": readToolName]
+            )
             checkpoint.messages.append(.init(role: .system, content: """
             \(AgentRuntime.runtimeStateMarker)
             \(state)
-            Latest Agent-wide inbox snapshot. If true or unavailable, call \(readToolName) before continuing. If false, do not poll again. For earlier discussion use chat_read_messages, not the unread inbox. Reading does not confirm processing.
+            \(instructions)
             """))
         }
         let prepared = try await base.prepare(

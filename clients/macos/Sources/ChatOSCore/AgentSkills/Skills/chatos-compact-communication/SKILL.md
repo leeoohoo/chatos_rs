@@ -1,8 +1,4 @@
 # chatos-compact-communication
 
-Product-owned communication policy for local ChatOS Agents.
-
-- Version: 2
-- Manager content: `SKILL.zh-CN.md` / `SKILL.en.md`
-- Executor subset: `EXECUTOR.zh-CN.md` / `EXECUTOR.en.md`
-- The client records the selected language, audience, version and content SHA-256 in the Run checkpoint.
+The Agent prompt catalog supplies the localized Compact.Manager or Compact.Executor section from Team.md.
+The client records the language, audience, version and content SHA-256 in the Run checkpoint.

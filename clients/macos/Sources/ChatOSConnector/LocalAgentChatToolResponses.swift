@@ -85,6 +85,7 @@ extension LocalAgentChatToolProvider {
         let senderAgentReference: String?
         let content: String
         let replyToMessageReference: String?
+        let priorReplyToRequest: Bool?
         let attachments: [AttachmentResponse]
         let createdAtUnixMs: Int64
         let historyConversation: String?
@@ -98,6 +99,7 @@ extension LocalAgentChatToolProvider {
             case senderAgentReference = "sender_agent_ref"
             case content
             case replyToMessageReference = "reply_to_message_ref"
+            case priorReplyToRequest = "prior_reply_to_request"
             case attachments
             case createdAtUnixMs = "created_at_unix_ms"
             case historyConversation = "conversation"
@@ -153,6 +155,7 @@ extension LocalAgentChatToolProvider {
     struct InboxWakeContext: Codable {
         let trigger: MessageResponse
         let recentHistory: [MessageResponse]
+        let omittedPriorReplies: Int?
         let recentTasks: [DirectTaskInboxItem]?
         let taskResult: DirectTaskInboxItem?
         let quotedMessage: MessageResponse?
@@ -161,6 +164,7 @@ extension LocalAgentChatToolProvider {
         enum CodingKeys: String, CodingKey {
             case trigger
             case recentHistory = "recent_history"
+            case omittedPriorReplies = "omitted_prior_replies"
             case recentTasks = "recent_tasks"
             case taskResult = "task_result"
             case quotedMessage = "quoted_message"

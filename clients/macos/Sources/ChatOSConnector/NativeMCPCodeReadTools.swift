@@ -21,11 +21,13 @@ struct NativeMCPCodeReadTools: Sendable {
         "read_file", "search_files", "open_file_in_pet",
     ]
 
-    static var toolDefinitions: [NativeJSONValue] {
+    static var toolDefinitions: [NativeJSONValue] { toolDefinitions(language: .simplifiedChinese) }
+
+    static func toolDefinitions(language: ChatOSLanguage) -> [NativeJSONValue] {
         [
             definition(
                 name: "read_file_raw",
-                description: "读取当前本机项目中的 UTF-8 文本文件。",
+                description: LocalAgentPromptCatalog.render(.projectRead, language: language),
                 properties: [
                     "path": .object(["type": .string("string")]),
                     "with_line_numbers": .object([
@@ -36,7 +38,7 @@ struct NativeMCPCodeReadTools: Sendable {
             ),
             definition(
                 name: "read_file_range",
-                description: "按 1-based 行号读取当前本机项目中的文本片段。",
+                description: LocalAgentPromptCatalog.render(.projectRange, language: language),
                 properties: [
                     "path": .object(["type": .string("string")]),
                     "start_line": .object(["type": .string("integer"), "minimum": .number(1)]),
@@ -47,7 +49,7 @@ struct NativeMCPCodeReadTools: Sendable {
             ),
             definition(
                 name: "list_dir",
-                description: "列出当前本机项目中的目录内容。path 省略、为空或为 . 时，严格表示当前会话绑定的项目根目录；返回条目就是该根目录内容，不要根据子目录名称重新推断项目根目录。",
+                description: LocalAgentPromptCatalog.render(.projectList, language: language),
                 properties: [
                     "path": .object(["type": .string("string")]),
                     "max_entries": .object([
@@ -58,7 +60,7 @@ struct NativeMCPCodeReadTools: Sendable {
             ),
             definition(
                 name: "search_text",
-                description: "使用客户端内置 ripgrep 在当前本机项目中递归搜索固定文本。",
+                description: LocalAgentPromptCatalog.render(.projectSearch, language: language),
                 properties: [
                     "pattern": .object(["type": .string("string"), "minLength": .number(1)]),
                     "path": .object(["type": .string("string")]),
@@ -70,7 +72,7 @@ struct NativeMCPCodeReadTools: Sendable {
             ),
             definition(
                 name: "read_file",
-                description: "read_file_raw/read_file_range 的兼容别名。",
+                description: LocalAgentPromptCatalog.render(.projectReadAlias, language: language),
                 properties: [
                     "path": .object(["type": .string("string")]),
                     "start_line": .object(["type": .string("integer"), "minimum": .number(1)]),
@@ -83,7 +85,7 @@ struct NativeMCPCodeReadTools: Sendable {
             ),
             definition(
                 name: "search_files",
-                description: "search_text 的兼容别名，query 会映射到 pattern。",
+                description: LocalAgentPromptCatalog.render(.projectSearchAlias, language: language),
                 properties: [
                     "query": .object(["type": .string("string"), "minLength": .number(1)]),
                     "path": .object(["type": .string("string")]),
@@ -95,7 +97,7 @@ struct NativeMCPCodeReadTools: Sendable {
             ),
             definition(
                 name: "open_file_in_pet",
-                description: "仅当用户明确要求打开、查看或编辑某个项目文件时使用。在桌面宠物头顶的文件台中打开文件；支持文本、代码和图片。",
+                description: LocalAgentPromptCatalog.render(.projectOpen, language: language),
                 properties: [
                     "path": .object(["type": .string("string")]),
                     "line": .object(["type": .string("integer"), "minimum": .number(1)]),

@@ -1,76 +1,16 @@
-import ChatOSCore
+@testable import ChatOSCore
 import XCTest
 
 final class LocalAgentPromptCatalogTests: XCTestCase {
     func testEveryBundledTemplateLoadsWithItsDeclaredValues() {
         for template in LocalAgentPromptTemplate.allCases {
-            let values: [String: String] = switch template {
-            case .conversationProjectTeam:
-                ["room_goal": "目标"]
-            case .managerCycle:
-                ["heartbeat_directive": "巡检"]
-            case .heartbeatDirective:
-                ["heartbeat_prompt": "处理未读"]
-            case .groupChatSystem:
-                [
-                    "conversation_role": "team",
-                    "agent_name": "agent",
-                    "member_role": "role",
-                    "responsibility": "responsibility",
-                    "role_prompt": "role prompt",
-                    "conversation_context": "context",
-                    "capability_discovery_skill": "capability skill",
-                    "staffing_instructions": "staffing",
-                    "project_instructions": "project",
-                    "manager_instructions": "manager",
-                    "executor_instructions": "executor",
-                    "todo_status_instructions": "todo status",
-                    "compact_communication_skill": "compact communication skill",
-                ]
-            case .managerSystem:
-                [
-                    "agent_name": "agent",
-                    "responsibility": "responsibility",
-                    "role_prompt": "role prompt",
-                    "capability_discovery_skill": "capability skill",
-                    "staffing_instructions": "staffing",
-                    "project_instructions": "project",
-                    "manager_instructions": "manager",
-                    "todo_status_instructions": "todo status",
-                    "compact_communication_skill": "compact communication skill",
-                ]
-            case .executorSystem:
-                [
-                    "agent_name": "agent",
-                    "role_prompt": "role prompt",
-                    "capability_discovery_skill": "capability skill",
-                    "executor_instructions": "executor",
-                    "compact_communication_skill": "compact communication skill",
-                ]
-            case .deliveryUser:
-                [
-                    "trigger_kind": "message",
-                    "attachment_count": "0",
-                    "trigger_payload": "{}",
-                    "requested_action": "act",
-                ]
-            case .builderUser:
-                ["brief": "brief"]
-            case .approvalUser:
-                [
-                    "source": "plugin",
-                    "cwd": "/project",
-                    "purpose": "验证项目状态",
-                    "operation": "tool --flag",
-                    "requested_permissions": "read",
-                    "risk_level": "low",
-                    "risk_reason": "none",
-                ]
-            default:
-                [:]
-            }
+            let values = Dictionary(uniqueKeysWithValues: template.requiredPlaceholders.map { ($0, "value-\($0)") })
             let rendered = LocalAgentPromptCatalog.render(template, values: values)
             let chinese = LocalAgentPromptCatalog.render(template, language: .simplifiedChinese, values: values)
+            for text in [rendered, chinese] {
+                XCTAssertFalse(text.contains("{{"), template.rawValue)
+                for value in values.values { XCTAssertTrue(text.contains(value), template.rawValue) }
+            }
             XCTAssertFalse(rendered.isEmpty, template.rawValue)
             XCTAssertFalse(chinese.isEmpty, template.rawValue)
             XCTAssertNotEqual(rendered, chinese, template.rawValue)
@@ -78,13 +18,50 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         }
     }
 
-    func testPromptTemplatesSubstituteRuntimeValues() {
-        let rendered = LocalAgentPromptCatalog.render(
-            .conversationProjectTeam,
-            values: ["room_goal": "交付桌面客户端"]
+    func testRejectsDamagedOrStaleCatalogBeforeRendering() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("zh-CN")
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("Shared"), withIntermediateDirectories: true
         )
-        XCTAssertTrue(rendered.contains("交付桌面客户端"))
-        XCTAssertFalse(rendered.contains("{{room_goal}}"))
+        func check(_ markdown: String, expected: LocalAgentPromptCatalog.CatalogError) throws {
+            try markdown.write(to: folder.appendingPathComponent("Chat.md"), atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try LocalAgentPromptCatalog.load(language: .simplifiedChinese, root: root)) {
+                XCTAssertEqual($0 as? LocalAgentPromptCatalog.CatalogError, expected)
+            }
+        }
+        try check("# Action.Default\nold", expected: .invalidSection("Action.Default"))
+        try check("# Inbox\n  ", expected: .invalidSection("Inbox"))
+        try check("# Inbox\nfirst\n# Inbox\nsecond", expected: .duplicate("Inbox"))
+        try check("# Direct\nmissing tool", expected: .invalidPlaceholders("Direct"))
+        try check("# Inbox\n{{bad-key}}", expected: .invalidPlaceholders("Inbox"))
+        try check("# Inbox\n{{extra}}", expected: .invalidPlaceholders("Inbox"))
+        let missing = LocalAgentPromptTemplate.allCases.filter { $0 != .inbox }.map(\.rawValue).sorted()
+        try check("# Inbox\r\ntext\r\n## Note\r\nmore", expected: .missing(missing))
+    }
+
+    func testSharedMarkdownAndCapabilityDiscoveryHaveOneSource() throws {
+        let root = try XCTUnwrap(ChatOSCoreResourceBundle.bundle.url(forResource: "AgentPrompts", withExtension: nil))
+        for language in ChatOSLanguage.allCases {
+            let shared = root.appendingPathComponent(language.rawValue).appendingPathComponent("Shared")
+            for template in [LocalAgentPromptTemplate.autonomy, .delegation, .recovery, .agentDefaultRole] {
+                let source = try String(contentsOf: shared.appendingPathComponent(template.rawValue + ".md"), encoding: .utf8)
+                XCTAssertEqual(source.trimmingCharacters(in: .whitespacesAndNewlines),
+                               LocalAgentPromptCatalog.render(template, language: language))
+            }
+        }
+        XCTAssertEqual(LocalAgentPromptCatalog.render(.discovery),
+                       try BundledAgentSkillLoader.load(named: "chatos-capability-discovery").instructions)
+    }
+
+    func testPromptTemplatesSubstituteRuntimeValues() {
+        let role = "保持 {{agent_name}}、{{role_prompt}} 和 $1 原样 🧑🏽‍💻"
+        let rendered = LocalAgentPromptCatalog.render(
+            .directIdentity, values: ["agent_name": "Ada {{role_prompt}}", "role_prompt": role]
+        )
+        XCTAssertTrue(rendered.contains(role))
+        XCTAssertTrue(rendered.contains("Ada {{role_prompt}}"))
     }
 
     func testLocalProjectPermissionIsIndependentOfSkillsAndManagerAppointment() {
@@ -102,10 +79,13 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
     func testCommunicationCycleSeparatesProjectPermissionFromTodoManagerRouting() {
         let rendered = LocalAgentPromptCatalog.render(
             .managerCycle, language: .simplifiedChinese,
-            values: ["heartbeat_directive": ""]
+            values: ["heartbeat_directive": "", "inbox_tool": "chat_read_inbox"]
         )
         XCTAssertTrue(rendered.contains("不属于任何群聊、私聊或项目"))
-        XCTAssertTrue(rendered.contains("chat_read_all_unread"))
+        XCTAssertTrue(rendered.contains("chat_read_inbox"))
+        XCTAssertTrue(rendered.contains("reply_to_message_ref"))
+        XCTAssertTrue(rendered.contains("target_agent_ref"))
+        XCTAssertFalse(rendered.contains("chat_read_all_unread"))
         XCTAssertTrue(rendered.contains("统一调用 chat_send_message"))
         XCTAssertTrue(rendered.contains("禁止索要或编排 conversation_ref"))
         XCTAssertTrue(rendered.contains("只有团队明确指定的项目经理"))
@@ -115,7 +95,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         let todoStatus = LocalAgentPromptCatalog.render(.todoStatusCycle, language: .simplifiedChinese)
         XCTAssertTrue(todoStatus.contains("Agent 通讯层唤醒"))
         XCTAssertTrue(todoStatus.contains("不是 Todo 执行层继续运行"))
-        XCTAssertTrue(todoStatus.contains("chat_read_all_unread"))
+        XCTAssertFalse(todoStatus.contains("chat_read_all_unread"))
         XCTAssertTrue(todoStatus.contains("禁止管理 conversation_ref"))
     }
 
@@ -136,7 +116,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         )
         XCTAssertTrue(manager.contains("通讯 Run 属于你这个 Agent"))
         XCTAssertTrue(manager.contains("恢复你自己的长期 Memory"))
-        XCTAssertTrue(manager.contains("chat_read_all_unread"))
+        XCTAssertTrue(manager.contains("agent_cycle_complete"))
         XCTAssertFalse(manager.contains("当前群目标"))
 
         let executor = LocalAgentPromptCatalog.render(

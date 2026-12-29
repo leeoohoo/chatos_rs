@@ -69,19 +69,23 @@ extension LocalAgentChatToolProvider {
     }
 
 
-    static func messageLengthFailure(_ content: String) -> AgentToolOutcome? {
+    func messageLengthFailure(_ content: String) -> AgentToolOutcome? {
         let maximum = AgentCommunicationPolicy.standard.maximumMessageCharacters
         guard content.count > maximum else { return nil }
-        return structuredFailure(
+        return Self.structuredFailure(
             code: "message_too_long",
             field: "content",
-            message: "消息正文超过 \(maximum) 字符。请保留结论、风险和下一步，把详细内容写入 Markdown 文档后附加发送。",
+            message: prompt(.feedbackMessageLength, values: ["limit": String(maximum)]),
             retryable: true,
-            nextTool: createDocumentToolName
+            nextTool: Self.createDocumentToolName
         )
     }
 
     static func sanitizedMarkdownDocumentName(_ rawValue: String) -> String? {
+        sanitizedAttachmentName(rawValue, fileExtension: "md")
+    }
+
+    static func sanitizedAttachmentName(_ rawValue: String, fileExtension: String) -> String? {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
@@ -101,14 +105,15 @@ extension LocalAgentChatToolProvider {
             CharacterSet(charactersIn: ".-")
         ))
         guard !value.isEmpty else { return nil }
-        if !value.lowercased().hasSuffix(".md") {
-            value += ".md"
+        let suffix = "." + fileExtension
+        if value.lowercased().hasSuffix(suffix) {
+            if fileExtension == "md", value.count <= 240 { return value }
+            value.removeLast(suffix.count)
+        } else if fileExtension != "md", let dot = value.lastIndex(of: ".") {
+            value = String(value[..<dot])
         }
-        if value.count > 240 {
-            let stem = String(value.dropLast(3).prefix(237))
-            value = stem + ".md"
-        }
-        return value
+        guard !value.isEmpty else { return nil }
+        return String(value.prefix(240 - suffix.count)) + suffix
     }
 
     static func outcome<Value: Encodable>(_ value: Value) throws -> AgentToolOutcome {

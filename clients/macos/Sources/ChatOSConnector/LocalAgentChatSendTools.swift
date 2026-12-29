@@ -27,8 +27,13 @@ extension LocalAgentChatToolProvider {
             return try await sendOutcome(for: posted)
         }
         let arguments = try Self.arguments(call)
-        let content = try Self.requiredString(arguments, key: "content")
-        let lengthFailure = Self.messageLengthFailure(content)
+        let content = try Self.optionalString(arguments, key: "content") ?? ""
+        if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard content.isEmpty, try !Self.optionalStringArray(arguments, key: "document_refs").isEmpty else {
+                return .failure(prompt(.feedbackContent))
+            }
+        }
+        let lengthFailure = messageLengthFailure(content)
         await recordMessageAttempt(content, rejected: lengthFailure != nil)
         if let lengthFailure { return lengthFailure }
         let replyReference = try Self.optionalString(arguments, key: "reply_to_message_ref")
@@ -42,7 +47,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "ambiguous_message_target",
                 field: "message_target",
-                message: "reply_to_message_ref、target_agent_ref 和 team_ref 最多只能提供一个。回复未读、主动私聊和主动发团队消息是同一发送工具的三种目标，不是三套运行入口。",
+                message: prompt(.feedbackTarget),
                 retryable: true,
                 nextTool: Self.sendMessageToolName
             )
@@ -59,7 +64,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "agent_cycle_not_running",
                 field: nil,
-                message: "这次 Agent 通讯周期已经结束或被替换，不能继续发送。请等待下一次唤醒或由客户端重试该周期。",
+                message: prompt(.feedbackClosed),
                 retryable: false
             )
         }
@@ -76,7 +81,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "invalid_message_ref",
                     field: "reply_to_message_ref",
-                    message: "回复消息引用无效或已经过期，请重新读取本轮消息。",
+                    message: prompt(.feedbackMessageRef),
                     retryable: true,
                     nextTool: inboxToolForRun
                 )
@@ -89,7 +94,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "invalid_agent_ref",
                     field: "target_agent_ref",
-                    message: "目标 Agent 引用无效、已停用或指向当前 Agent，请重新读取账户 Agent 列表。",
+                    message: prompt(.feedbackAgentRef),
                     retryable: true,
                     nextTool: Self.workspaceSnapshotToolName
                 )
@@ -106,7 +111,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "target_agent_unavailable",
                     field: "target_agent_ref",
-                    message: "目标 Agent 已不存在或停用，请重新读取账户 Agent 列表。",
+                    message: prompt(.feedbackAgentGone),
                     retryable: true,
                     nextTool: Self.workspaceSnapshotToolName
                 )
@@ -121,7 +126,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "invalid_team_ref",
                     field: "team_ref",
-                    message: "团队引用无效或已经过期，请重新读取账户团队列表。",
+                    message: prompt(.feedbackTeamRef),
                     retryable: true,
                     nextTool: Self.workspaceSnapshotToolName
                 )
@@ -137,9 +142,9 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "trigger_message_unavailable",
                     field: nil,
-                    message: "唤醒消息已经不可用，请重新读取全部未读后再回复。",
+                    message: prompt(.feedbackTrigger),
                     retryable: true,
-                    nextTool: Self.readAllUnreadToolName
+                    nextTool: inboxToolForRun
                 )
             }
             targetRoomID = context.roomID
@@ -156,7 +161,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "target_conversation_not_accessible",
                 field: nil,
-                message: "当前 Agent 无权向这条消息所属会话发送。请继续处理其他未读和任务，不要把路由失败升级为整轮阻塞。",
+                message: prompt(.feedbackNoAccess),
                 retryable: true,
                 nextTool: Self.workspaceSnapshotToolName
             )
@@ -168,7 +173,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "invalid_agent_ref",
                     field: "mention_agent_refs[\(index)]",
-                    message: "被 @ 的 Agent 引用无效或已经过期，请重新读取成员列表。",
+                    message: prompt(.feedbackMentionRef),
                     retryable: true,
                     nextTool: context.isGroupChat ? Self.listMembersToolName : Self.workspaceSnapshotToolName
                 )
@@ -177,7 +182,9 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "mention_not_in_target_conversation",
                     field: "mention_agent_refs[\(index)]",
-                    message: "被 @ 的 Agent 不属于目标会话，请去掉该 @。",
+                    message: context.isGroupChat
+                        ? prompt(.feedbackGroupMention)
+                        : prompt(.feedbackMention),
                     retryable: true,
                     nextTool: Self.sendMessageToolName
                 )
@@ -219,9 +226,9 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "target_conversation_not_accessible",
                 field: nil,
-                message: "发送期间目标会话的成员关系发生变化。本轮 Agent 仍可继续处理其他未读和任务；不要把这次发送失败升级成整轮阻塞。",
+                message: prompt(.feedbackMemberChanged),
                 retryable: true,
-                nextTool: Self.readAllUnreadToolName
+                nextTool: inboxToolForRun
             )
         } catch {
             await references.releaseDocuments(references: documentReferences, callID: call.id)

@@ -39,6 +39,9 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
 
     public func definitions() async throws -> [AgentToolDefinition] {
         guard let selection = context.selectedProjects else { return [] }
+        func text(_ key: LocalAgentPromptTemplate) -> String {
+            LocalAgentPromptCatalog.render(key, language: productSkills.promptLanguage)
+        }
         var tools = selection.isEmpty ? [] : try await projectReadDefinitions()
         guard taskService != nil else { return tools }
         let binding = ProductToolSkillBindingID.directProjectTask
@@ -46,13 +49,13 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         let options = Self.capabilities(hasProject: !selection.isEmpty).keys.sorted()
         var properties: [String: Any] = [
             "remote_target": ["type": "string", "minLength": 1, "maxLength": 256,
-                              "description": "远程操作时填用户指定的已保存连接名或主机地址。明确接续同一操作时，可沿用本私聊、同一项目范围内用户最近点名的唯一目标。用户改选时以新目标为准。本地任务省略。"],
+                              "description": text(.projectRemoteTarget)],
             "title": ["type": "string", "minLength": 1, "maxLength": 160],
             "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
-                          "description": "用户要的成果、明确限制、已有证据和未完成部分。仅当用户或项目明确要求时指定实现方式。"],
+                          "description": text(.projectObjective)],
             "suggested_method": ["type": "string", "maxLength": 2000,
-                                 "description": "可选的实现建议和尝试记录。执行者可根据实际可用工具更换方法。"],
-            "capabilities": ["type": "array", "description": "终端和已选项目的读取能力自动可用。需要修改项目时明确选择 project_write。",
+                                 "description": text(.projectSuggestion)],
+            "capabilities": ["type": "array", "description": text(.projectCapabilities),
                              "items": ["type": "string", "enum": options]]
         ]
         if !selection.isEmpty {
@@ -64,9 +67,9 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         ], options: .sortedKeys)
         var task = AgentToolDefinition(
             name: Self.startTaskName,
-            description: "每次调用都会新建独立任务。按用户要的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 \(Self.getTaskName) 查看。" + (selection.isEmpty
-                ? "执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。"
-                : "多选项目时按项目编号选择唯一目标。读取项目文件用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。"),
+            description: LocalAgentPromptCatalog.render(
+                .projectTaskStart, language: productSkills.promptLanguage, values: ["get_task": Self.getTaskName]
+            ) + " " + text(selection.isEmpty ? .projectLocalTask : .projectBoundTask),
             schema: schema, effect: .write,
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
@@ -74,7 +77,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         tools.append(task)
         var get = AgentToolDefinition(
             name: Self.getTaskName,
-            description: "只读查询当前私聊范围内的任务进度和结果。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时按委托顺序从新到旧列出任务，包括尚未发进度的任务。继续翻页只传上页 next_before_task_ref 作为 before_task_ref。",
+            description: text(.projectTaskGet),
             schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"before_task_ref":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}"#.utf8),
             providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
@@ -82,7 +85,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         tools.append(get)
         var retry = AgentToolDefinition(
             name: Self.retryTaskName,
-            description: "收到原任务结果或用户要求继续、补充信息时，可在原授权范围内重试受阻或失败的原任务。使用查询返回的任务编号和版本，说明新方法或补充信息。先核对副作用。",
+            description: text(.projectTaskRetry),
             schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"integer","minimum":1},"instruction":{"type":"string","minLength":1,"maxLength":4000}},"required":["task_ref","version","instruction"],"additionalProperties":false}"#.utf8),
             effect: .write, providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
         )
@@ -98,7 +101,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     private func projectReadDefinitions() async throws -> [AgentToolDefinition] {
         try await productSkills.register(providerID: ProductToolProviderID.projectRead,
                                          skillBindingID: ProductToolSkillBindingID.projectRead)
-        return try NativeMCPCodeReadTools.toolDefinitions.compactMap { definition -> AgentToolDefinition? in
+        return try NativeMCPCodeReadTools.toolDefinitions(language: productSkills.promptLanguage).compactMap { definition -> AgentToolDefinition? in
             guard case let .object(tool) = definition,
                   case let .string(name)? = tool["name"], Self.readToolNames.contains(name),
                   case let .string(description)? = tool["description"],
@@ -110,9 +113,11 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
             ])
             schema["properties"] = .object(properties)
             let attachment = name == "read_file_range" && documentReferences != nil
-                ? "读取 Markdown 会附带整份原文件的 project_file_ref，可交给 chat_document_create 做成附件。" : ""
+                ? LocalAgentPromptCatalog.render(.projectMarkdown, language: productSkills.promptLanguage) : ""
             return .init(
-                name: name, description: description + attachment + " project_slot 使用本轮项目编号。省略时，搜索和列表遍历所选项目；读取文件需要唯一项目。",
+                name: name, description: [
+                    description, attachment, LocalAgentPromptCatalog.render(.projectSlot, language: productSkills.promptLanguage),
+                ].filter { !$0.isEmpty }.joined(separator: " "),
                 schema: try JSONEncoder().encode(NativeJSONValue.object(schema)),
                 providerID: ProductToolProviderID.projectRead, skillBindingID: ProductToolSkillBindingID.projectRead
             )
@@ -122,18 +127,22 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     func readProject(
         _ project: ProjectAgentMessageProject, operation: String, arguments: [String: NativeJSONValue]
     ) async throws -> NativeJSONValue {
-        guard context.selectedProjects?.contains(project) == true else { throw AgentGroupChatError.permissionDenied }
-        let projectContext = try await projectsService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
-        guard let rootPath = projectContext.projectRoot else { throw NativeConnectorError.workspaceUnavailable }
-        let root = try await connector.conversationFileRoot(
-            ownerUserID: context.ownerUserID, conversationID: context.roomID, projectRootPath: rootPath
-        )
+        let root = try await projectRoot(project)
         return try await NativeCodeReadWorkerBridge.execute(
             name: operation, arguments: arguments, projectRoot: root, requestCWD: nil, defaultToolRoot: nil
         )
     }
 
-    public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+    func projectRoot(_ project: ProjectAgentMessageProject) async throws -> URL {
+        guard context.selectedProjects?.contains(project) == true else { throw AgentGroupChatError.permissionDenied }
+        let projectContext = try await projectsService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
+        guard let rootPath = projectContext.projectRoot else { throw NativeConnectorError.workspaceUnavailable }
+        return try await connector.conversationFileRoot(
+            ownerUserID: context.ownerUserID, conversationID: context.roomID, projectRootPath: rootPath
+        )
+    }
+
+    func requireGroupReadAccess() async throws {
         if context.isGroupChat {
             let owner = context.ownerUserID
             guard let groupStore, await connector.state.user?.id == owner,
@@ -145,6 +154,10 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
                                                messageID: delivery.messageID)?.selectedProjects == context.selectedProjects
             else { throw AgentGroupChatError.permissionDenied }
         }
+    }
+
+    public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        try await requireGroupReadAccess()
         let args = try LocalAgentChatToolProvider.arguments(call)
         guard let selection = context.selectedProjects else { return .failure("当前消息不支持私聊任务。") }
         if [Self.getTaskName, Self.retryTaskName].contains(call.name), let taskService {

@@ -13,25 +13,28 @@ extension LocalAgentGroupChatScheduler {
         progressiveCommunication: Bool = true
     ) throws -> [AgentMessage] {
         let language = communicationSkill.language
-        let english = language == .english
         func render(_ template: LocalAgentPromptTemplate, values: [String: String] = [:]) -> String {
             LocalAgentPromptCatalog.render(template, language: language, values: values)
         }
+        let inbox = LocalAgentChatToolProvider.inboxName(progressive: progressiveCommunication)
+        let inboxValues = ["inbox_tool": inbox]
         if groupChat {
             let labels = try JSONEncoder().encode((directProjects ?? []).map(\.name))
-            let inbox = progressiveCommunication ? "chat_read_inbox" : "chat_read_all_unread"
-            let instructions = english
-                ? "You are a group chat participant. Read the current message with \(inbox), reply here with chat_send_message and finish with agent_cycle_complete. Only consult the projects selected for this message, numbered from 1. Never assign or claim work."
-                : "你是群聊成员。先用 \(inbox) 查看本条消息，用 chat_send_message 在本群直接回复，再用 agent_cycle_complete 结束本轮。仅可查阅本条消息选定的项目，编号从 1 开始。不要创建、分派或领取任务。"
+            let system = [
+                profile.draft.name, profile.draft.rolePrompt, render(.group, values: inboxValues),
+                render(.visualReply), String(decoding: labels, as: UTF8.self),
+            ].joined(separator: "\n")
             return [
-                .init(role: .system, content: [profile.draft.name, profile.draft.rolePrompt, instructions,
-                    String(decoding: labels, as: UTF8.self)].joined(separator: "\n")),
-                .init(role: .user, content: english ? "Read the group message." : "请查看群消息。", attachments: attachments)
+                .init(role: .system, content: system),
+                .init(role: .user, content: render(.groupWake), attachments: attachments),
             ]
         }
-        var guidance = [AgentWorkPrompt.autonomy.text(language)]
-        if delivery.lane == .manager { guidance.append(AgentWorkPrompt.delegation.text(language)) }
-        if delivery.triggerKind == .todoStatus { guidance.append(AgentWorkPrompt.recovery.text(language)) }
+        var guidance = [render(.autonomy)]
+        if delivery.lane == .manager {
+            guidance.append(render(.delegation))
+            guidance.append(render(.visualReply))
+        }
+        if delivery.triggerKind == .todoStatus { guidance.append(render(.recovery)) }
         let work = guidance.joined(separator: "\n")
         let staffingInstructions = LocalAgentPermission.canManageStaff(
             profile.draft.permissionIDs
@@ -44,56 +47,42 @@ extension LocalAgentGroupChatScheduler {
         } else {
             projectInstructions = render(.permissionLocalProjects)
         }
-        let heartbeatDirective: String
-        if delivery.triggerKind == .heartbeat {
-            heartbeatDirective = render(
-                .heartbeatDirective,
-                values: [
-                    "heartbeat_prompt": profile.draft.heartbeatPrompt.isEmpty
-                        ? render(.heartbeatDefault)
-                        : profile.draft.heartbeatPrompt,
-                ]
-            )
-        } else {
-            heartbeatDirective = ""
-        }
-        let heartbeatInstructions = delivery.lane == .manager
-            ? render(
-                .managerCycle,
-                values: ["heartbeat_directive": heartbeatDirective]
-            )
-            : ""
-        let todoInstructions = delivery.triggerKind == .todo
-            ? render(.executorCycle)
-            : ""
-        let todoStatusInstructions = delivery.triggerKind == .todoStatus
-            ? render(.todoStatusCycle)
-            : ""
-        let inboxGuidance = AgentWorkPrompt.inbox.text(language)
+        let inboxGuidance = render(.inbox)
         if delivery.lane == .manager, let directProjects {
             let labels = try JSONEncoder().encode(directProjects.map(\.name))
-            let system = [
-                english ? "You are ChatOS Agent \(profile.draft.name)." : "你是 ChatOS Agent「\(profile.draft.name)」。",
-                (english ? "Role: " : "角色指令：") + profile.draft.rolePrompt,
-                work, inboxGuidance, render(.directConversationStyle), AgentWorkPrompt.direct.text(language),
-                (english ? "Project labels: " : "项目标签：") + String(decoding: labels, as: UTF8.self),
+            var sections = [
+                render(.directIdentity, values: [
+                    "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt,
+                ]),
+                work, inboxGuidance, render(.directConversationStyle), render(.direct, values: inboxValues),
+                render(.directProjects, values: ["projects": String(decoding: labels, as: UTF8.self)]),
                 staffingInstructions, projectInstructions,
-            ].joined(separator: "\n\n")
-            if delivery.triggerKind == .directTaskResult {
-                return [
-                    .init(role: .system, content: system + "\n\n" + AgentWorkPrompt.directResult.text(language)),
-                    .init(role: .user, content: english ? "Background task result received." : "后台任务结果已送达。",
-                          attachments: attachments),
-                ]
-            }
+            ]
+            let isResult = delivery.triggerKind == .directTaskResult
+            if isResult { sections.append(render(.directResult, values: inboxValues)) }
             return [
-                .init(role: .system, content: system),
-                .init(role: .user, content: english ? "Handle the current private message." : "请处理本次私聊消息。",
-                      attachments: attachments),
+                .init(role: .system, content: sections.filter { !$0.isEmpty }.joined(separator: "\n\n")),
+                .init(role: .user, content: render(isResult ? .directResultWake : .directWake), attachments: attachments),
             ]
         }
-        let discovery = AgentWorkPrompt.discovery.text(language)
+        let discovery = render(.discovery)
         if delivery.lane == .manager {
+            let heartbeatDirective: String
+            if delivery.triggerKind == .heartbeat {
+                heartbeatDirective = render(
+                    .heartbeatDirective,
+                    values: [
+                        "heartbeat_prompt": profile.draft.heartbeatPrompt.isEmpty
+                            ? render(.heartbeatDefault)
+                            : profile.draft.heartbeatPrompt,
+                    ]
+                )
+            } else {
+                heartbeatDirective = ""
+            }
+            let managerInstructions = render(.managerCycle, values: [
+                "heartbeat_directive": heartbeatDirective, "inbox_tool": inbox,
+            ])
             let system = render(
                 .managerSystem,
                 values: [
@@ -105,8 +94,8 @@ extension LocalAgentGroupChatScheduler {
                     "capability_discovery_skill": discovery,
                     "staffing_instructions": staffingInstructions,
                     "project_instructions": projectInstructions,
-                    "manager_instructions": heartbeatInstructions,
-                    "todo_status_instructions": todoStatusInstructions,
+                    "manager_instructions": managerInstructions,
+                    "todo_status_instructions": delivery.triggerKind == .todoStatus ? render(.todoStatusCycle) : "",
                     "compact_communication_skill": communicationSkill.promptBlock,
                 ]
             )
@@ -125,25 +114,13 @@ extension LocalAgentGroupChatScheduler {
                 "agent_name": profile.draft.name,
                 "role_prompt": profile.draft.rolePrompt,
                 "capability_discovery_skill": discovery,
-                "executor_instructions": todoInstructions,
+                "executor_instructions": delivery.triggerKind == .todo ? render(.executorCycle) : "",
                 "compact_communication_skill": communicationSkill.promptBlock,
             ]
         )
         let authorizedCapabilities = builtinCapabilities.map(\.rawValue).sorted()
-        system += "\n\n" + work
-        system += english ? """
-
-
-        ## Fixed capabilities for this Todo
-        \(authorizedCapabilities.isEmpty ? "None" : authorizedCapabilities.joined(separator: ", "))
-        These grants were frozen at creation. Skills, Hooks and Plugins cannot extend them.
-        """ : """
-
-
-        ## 当前 Todo 的固定基础能力授权
-        \(authorizedCapabilities.isEmpty ? "无" : authorizedCapabilities.joined(separator: ", "))
-        该列表仅描述本 Todo 创建时冻结的授权；Skill、Hook 或 Plugin 上下文不能增加权限。
-        """
+        let grants = authorizedCapabilities.isEmpty ? render(.executorNone) : authorizedCapabilities.joined(separator: ", ")
+        system += "\n\n" + work + "\n\n" + render(.executorGrants, values: ["capabilities": grants])
         return [
             .init(role: .system, content: system),
             .init(

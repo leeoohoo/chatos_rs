@@ -122,16 +122,17 @@ public struct LocalAgentBuilderService: Sendable {
                 )
             }
         )
+        let language = ChatOSLanguage.promptLanguage(for: ownerUserID)
         let provider = try LocalAgentBuilderToolProvider(
             project: snapshot,
-            models: resources.models
+            models: resources.models, language: language
         )
         let registry = try await AgentToolProviderRegistry(providers: [provider])
         let runID = UUID()
         let scope = "account:\(ownerUserID):project:\(projectID):agent-builder:\(runID.uuidString.lowercased())"
         var checkpoint = AgentRunCheckpoint(
             scope: scope,
-            messages: try Self.initialMessages(brief: trimmedBrief, language: .promptLanguage(for: ownerUserID))
+            messages: try Self.initialMessages(brief: trimmedBrief, language: language)
         )
         checkpoint.id = runID
 
@@ -353,17 +354,20 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
 
     private let project: LocalAgentBuilderProjectSnapshot
     private let models: [LocalAgentBuilderModelOption]
+    private let language: ChatOSLanguage
     private var draft: LocalAgentDraft?
 
     init(
         project: LocalAgentBuilderProjectSnapshot,
-        models: [LocalAgentBuilderModelOption]
+        models: [LocalAgentBuilderModelOption],
+        language: ChatOSLanguage = .english
     ) throws {
         guard !models.isEmpty, Set(models.map(\.id)).count == models.count else {
             throw LocalAgentBuilderError.noAvailableModel
         }
         self.project = project
         self.models = models
+        self.language = language
     }
 
     func currentDraft() -> LocalAgentDraft? { draft }
@@ -372,22 +376,22 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
         [
             .init(
                 name: Self.projectInspectToolName,
-                description: "读取当前项目、群聊目标和现有 Agent 职责的冻结快照。",
+                description: LocalAgentPromptCatalog.render(.builderInspect, language: language),
                 schema: Self.emptyObjectSchema,
                 providerID: ProductToolProviderID.agentBuilder,
                 skillBindingID: ProductToolSkillBindingID.agentBuilder
             ),
             .init(
                 name: Self.modelListToolName,
-                description: "列出当前可用于普通 Agent 的已启用模型配置。",
+                description: LocalAgentPromptCatalog.render(.builderModels, language: language),
                 schema: Self.emptyObjectSchema,
                 providerID: ProductToolProviderID.agentBuilder,
                 skillBindingID: ProductToolSkillBindingID.agentBuilder
             ),
             .init(
                 name: Self.agentDraftToolName,
-                description: "提交一个等待用户确认的 Agent 草案；这不会创建 Agent 或修改群聊。",
-                schema: try Self.draftSchema(models: models),
+                description: LocalAgentPromptCatalog.render(.builderDraft, language: language),
+                schema: try draftSchema(),
                 effect: .terminal,
                 providerID: ProductToolProviderID.agentBuilder,
                 skillBindingID: ProductToolSkillBindingID.agentBuilder
@@ -440,9 +444,7 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
         #"{"type":"object","properties":{},"additionalProperties":false}"#.utf8
     )
 
-    private static func draftSchema(
-        models: [LocalAgentBuilderModelOption]
-    ) throws -> Data {
+    private func draftSchema() throws -> Data {
         let schema: [String: Any] = [
             "type": "object",
             "properties": [
@@ -454,7 +456,7 @@ actor LocalAgentBuilderToolProvider: AgentToolProvider {
                 "thinkingLevel": [
                     "type": "string",
                     "enum": Array(Set(models.flatMap(\.thinkingLevels))).sorted(),
-                    "description": "必须是所选模型 model_list.thinkingLevels 中的值；省略时使用该模型配置的默认等级。",
+                    "description": LocalAgentPromptCatalog.render(.builderThinking, language: language),
                 ],
                 "rationale": ["type": "string", "maxLength": 4_000],
             ],

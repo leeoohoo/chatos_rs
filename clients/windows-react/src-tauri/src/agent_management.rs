@@ -33,7 +33,7 @@ const MODEL_REASONING_CAPABILITIES: &str = include_str!(
     "../../../macos/Sources/ChatOSModelCapabilities/Resources/ModelReasoningCapabilities.json"
 );
 const DEFAULT_AGENT_ROLE_PROMPT: &str =
-    include_str!("../../../macos/Sources/ChatOSCore/Resources/AgentPrompt.Agent.DefaultRole.md");
+    include_str!("../../../macos/Sources/ChatOSCore/AgentPrompts/zh-CN/Shared/Agent.DefaultRole.md");
 
 pub(crate) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS local_agent_profiles (

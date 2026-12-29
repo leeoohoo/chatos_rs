@@ -120,14 +120,16 @@ public actor NativeLocalAgentTeamExecutor {
         resumeRequested: resumeRequested
       )
     } else {
+      let language = groupRun.checkpoint.agentPromptLanguage
       let metadata = try messageMetadata(
+        language: language,
         profile: profile,
         room: room,
         member: member,
         delivery: delivery,
         todo: todo
       )
-      var message = Self.initialPrompt(todo: todo, groupRun: groupRun)
+      var message = Self.initialPrompt(todo: todo, groupRun: groupRun, language: language)
       if let connector, todo.executionPlan.requiresExecution {
         let scope = AgentTaskToolScope(defaults: profile.draft.defaultPluginIDs,
           allowlist: member.draft.pluginAllowlist, selectedProjects: [])
@@ -372,6 +374,7 @@ public actor NativeLocalAgentTeamExecutor {
   }
 
   private func messageMetadata(
+    language: ChatOSLanguage,
     profile: LocalAgentProfile,
     room: ProjectAgentRoom,
     member: ProjectAgentRoomMember,
@@ -400,7 +403,7 @@ public actor NativeLocalAgentTeamExecutor {
       ])
     }
     return .object([
-      "prompt_language": .string(ChatOSLanguage.promptLanguage(for: profile.ownerUserID).rawValue),
+      "prompt_language": .string(language.rawValue),
       "source": .string("native_agent_team"),
       "agent_execution_context": .object([
         "schema_version": .number(2),
@@ -440,7 +443,8 @@ public actor NativeLocalAgentTeamExecutor {
 
   private static func initialPrompt(
     todo: LocalAgentTodo,
-    groupRun: LocalAgentGroupChatRun
+    groupRun: LocalAgentGroupChatRun,
+    language: ChatOSLanguage
   ) -> String {
     let hookContext = groupRun.checkpoint.messages.compactMap { message -> String? in
       guard message.role == .system,
@@ -448,14 +452,12 @@ public actor NativeLocalAgentTeamExecutor {
       else { return nil }
       return message.content
     }.joined(separator: "\n")
-    let suffix = hookContext.isEmpty ? "" : "\n\n[已批准 Plugin Hook 上下文]\n\(hookContext)"
-    return """
-    执行当前已绑定的团队 Todo：\(todo.title)
-
-    \(todo.detail)
-
-    先从 todo_get_context 核对原始诉求、范围和已做的工作。区分目标和之前建议的做法。某个脚本缺依赖时，按要完成的操作搜索已授权工具，改用能达到同一目标的方法。保留用户指定的实现和真实的安全要求。
-    用 todo_get_context 了解任务和已有进度。工具调用返回只代表收到了结果，结合命令退出码和实际产物判断。自行判断工作是否完成。最终答复会保存为任务结果，也可以用 todo_complete。确实无法继续时用 todo_block 说明原因。
-    """ + suffix
+    let prompt = LocalAgentPromptCatalog.render(.taskTeam, language: language, values: [
+      "title": todo.title, "detail": todo.detail,
+    ])
+    guard !hookContext.isEmpty else { return prompt }
+    return prompt + "\n\n" + LocalAgentPromptCatalog.render(
+      .taskHook, language: language, values: ["context": hookContext]
+    )
   }
 }

@@ -171,7 +171,7 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         XCTAssertTrue(system.contains("Lead with the conclusion"))
         let communicationSkill = try XCTUnwrap(run.checkpoint.instructionBundleItems.first)
         XCTAssertEqual(communicationSkill.name, "chatos-compact-communication")
-        XCTAssertEqual(communicationSkill.version, 3)
+        XCTAssertEqual(communicationSkill.version, LocalAgentCompactCommunicationSkill.version)
         XCTAssertEqual(communicationSkill.language, ChatOSLanguage.english.rawValue)
         XCTAssertEqual(communicationSkill.audience, "manager")
         XCTAssertEqual(communicationSkill.contentSHA256.count, 64)

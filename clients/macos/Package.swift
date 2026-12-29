@@ -79,6 +79,7 @@ let package = Package(
             dependencies: ["ChatOSLegacyKeychain", "ChatOSModelCapabilities"],
             resources: [
                 .process("Resources"),
+                .copy("AgentPrompts"),
                 .copy("AgentSkills/Skills"),
             ],
             linkerSettings: [

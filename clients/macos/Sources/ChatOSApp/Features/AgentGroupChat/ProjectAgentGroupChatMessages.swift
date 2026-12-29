@@ -71,7 +71,7 @@ extension ProjectAgentGroupChatView {
                             ownerUserID: message.ownerUserID,
                             roomID: message.roomID,
                             messageID: message.id,
-                            creatorName: displayName,
+                            creatorName: displayName, isAgent: message.senderKind == .agent,
                             attachments: message.attachmentItems,
                             thumbnailsByID: viewModel.attachmentThumbnailsByID,
                             service: model.agentGroupChatService

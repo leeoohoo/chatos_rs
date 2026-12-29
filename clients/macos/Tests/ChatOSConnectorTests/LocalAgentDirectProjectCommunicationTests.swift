@@ -65,7 +65,7 @@ final class LocalAgentDirectProjectCommunicationTests: XCTestCase {
         let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: provider, saved: visibility)
         let initialVisibility = try await disclosure.restore()
         XCTAssertEqual(Set(initialVisibility.names), [
-            "chat_read_inbox", "chat_send_message", "agent_cycle_complete", "agent_skill_activate",
+            "chat_read_inbox", "chat_send_message", "chat_media_create", "agent_cycle_complete", "agent_skill_activate",
         ])
         let activateHistory = AgentToolCall(id: "activate", name: "agent_skill_activate",
             arguments: #"{"skill_ref":"product-skill:chatos-relay-context","tool_names":["chat_read_messages"]}"#)

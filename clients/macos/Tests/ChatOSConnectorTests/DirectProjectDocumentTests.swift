@@ -73,6 +73,31 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(payload).localFileURL), Data(text.utf8))
         let inline = try await call("chat_document_create", #"{"name":"short","title":"独立说明","markdown":"补充说明"}"#)
         XCTAssertFalse(inline.isError, inline.content)
+        let page = "<!doctype html><p>Beta preview</p>"
+        let demo = root.appendingPathComponent("Beta/demo.html")
+        try page.write(to: demo, atomically: true, encoding: .utf8)
+        for invalid in [
+            #"{"format":"html","path":"demo.html"}"#,
+            #"{"format":"html","project_slot":1,"path":"../Beta/demo.html"}"#,
+            #"{"format":"html","project_slot":3,"path":"demo.html"}"#
+        ] {
+            let failure = try await call("chat_media_create", invalid)
+            XCTAssertTrue(failure.isError)
+        }
+        let media = try await call("chat_media_create", #"{"format":"html","project_slot":2,"path":"demo.html"}"#)
+        XCTAssertFalse(media.isError, media.content)
+        let preview = try JSONDecoder().decode(Prepared.self, from: Data(media.content.utf8))
+        try FileManager.default.removeItem(at: demo)
+        let delivered = try await call("chat_send_message", #"{"content":"Preview","document_refs":["\#(preview.document_ref)"]}"#)
+        XCTAssertFalse(delivered.isError, delivered.content)
+        let updated = try await store.listMessages(ownerUserID: owner, roomID: wake.roomID)
+        let previewMessage = try XCTUnwrap(updated.first { $0.content == "Preview" })
+        let html = try XCTUnwrap(previewMessage.attachmentItems.first)
+        XCTAssertEqual(html.mimeType, "text/html")
+        let archived = try await store.messageAttachment(
+            ownerUserID: owner, roomID: wake.roomID, messageID: previewMessage.id, attachmentID: html.id
+        )
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(archived).localFileURL), Data(page.utf8))
         let count = await host.creates
         XCTAssertEqual(count, 1)
     }

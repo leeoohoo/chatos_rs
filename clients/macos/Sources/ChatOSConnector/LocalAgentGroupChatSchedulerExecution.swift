@@ -444,7 +444,7 @@ extension LocalAgentGroupChatScheduler {
             )
         }
 
-        let productSkillSession = ProductToolSkillSession()
+        let productSkillSession = ProductToolSkillSession(promptLanguage: checkpoint.agentPromptLanguage)
         let relay = try await relayMCP.connect(
             context: context,
             progressiveCommunication: checkpoint.toolVisibility != nil,
@@ -521,9 +521,7 @@ extension LocalAgentGroupChatScheduler {
             checkpoint.toolVisibility = try await session.restore(
                 refreshHistory: run.events.last?.kind == "history_retry_authorized"
             )
-            productSkillRouter = await session.directory(
-                language: .init(promptLanguage: checkpoint.instructionBundles?.first?.language)
-            )
+            productSkillRouter = await session.directory()
             disclosure = session
         } else {
             productSkillRouter = await productSkillSession.routerMarkdown()

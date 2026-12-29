@@ -14,6 +14,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     public static let inboxToolName = "chat_read_inbox"
     public static let readMessagesToolName = "chat_read_messages"
     public static let readAttachmentToolName = "chat_read_attachment"
+    public static let createMediaToolName = "chat_media_create"
     public static let createDocumentToolName = "chat_document_create"
     public static let markReadToolName = "chat_mark_read"
     public static let proposeMemberToolName = "agent_propose_member"
@@ -59,7 +60,13 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     let productSkills: ProductToolSkillSession
     let managerInboxSession: LocalAgentManagerInboxSession
     let progressiveCommunication: Bool
-    var inboxToolForRun: String { progressiveCommunication ? Self.inboxToolName : Self.readAllUnreadToolName }
+
+    func prompt(_ key: LocalAgentPromptTemplate, values: [String: String] = [:]) -> String {
+        LocalAgentPromptCatalog.render(key, language: productSkills.promptLanguage, values: values)
+    }
+
+    static func inboxName(progressive: Bool) -> String { progressive ? inboxToolName : readAllUnreadToolName }
+    var inboxToolForRun: String { Self.inboxName(progressive: progressiveCommunication) }
 
     public init(
         store: any AgentGroupChatStore,
@@ -95,12 +102,12 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
 
     private var groupTools: Set<String> {
         [inboxToolForRun, Self.sendMessageToolName, Self.completeManagerCycleToolName, Self.readMessagesToolName,
-         Self.readAttachmentToolName, Self.listMembersToolName, Self.createDocumentToolName,
+         Self.readAttachmentToolName, Self.listMembersToolName, Self.createDocumentToolName, Self.createMediaToolName,
          Self.agentSkillActivateToolName, Self.agentSkillReadResourceToolName]
     }
 
     public func definitions() async throws -> [AgentToolDefinition] {
-        var definitions = Self.toolDefinitions
+        var definitions = Self.toolDefinitions(language: productSkills.promptLanguage)
         guard let delivery = try await store.delivery(
             ownerUserID: context.ownerUserID,
             deliveryID: context.deliveryID
@@ -125,25 +132,26 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             definitions.removeAll { [Self.completeHeartbeatToolName, Self.todoScheduleStateToolName].contains($0.name) }
             if let index = definitions.firstIndex(where: { $0.name == Self.readAllUnreadToolName }) {
                 definitions[index].name = Self.inboxToolName
-                definitions[index].description = "分页读取本轮待处理收件箱。wake_context 返回触发消息及当前会话范围内的近期历史和引用摘录；历史正文按原发送者和时间提供。分页读完后仍可通过 wake_context 查看本轮触发消息。"
+                definitions[index].description = prompt(.progressiveInbox)
             }
             if let index = definitions.firstIndex(where: { $0.name == Self.agentSkillActivateToolName }) {
-                definitions[index].description = "打开能力目录中指定的 Skill。提供 tool_names 来展开本次需要的工具。省略时读取 Skill 说明。"
+                definitions[index].description = prompt(.progressiveActivate)
                 definitions[index].schema = Data(#"{"type":"object","properties":{"skill_ref":{"type":"string","minLength":1,"maxLength":240},"tool_names":{"type":"array","items":{"type":"string","minLength":1,"maxLength":120}}},"required":["skill_ref"],"additionalProperties":false}"#.utf8)
             }
-            definitions.append(try Self.historyDefinition())
+            definitions.append(try historyDefinition())
         }
+        definitions.append(try mediaDefinition(canReadFiles: projectFiles != nil))
         if context.isGroupChat {
             definitions.removeAll { !groupTools.contains($0.name) }
             definitions.append(.init(
                 name: Self.listMembersToolName,
-                description: "查看本群成员姓名和用于 @ 的 agent_ref。",
+                description: prompt(.groupMembers),
                 schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
             ))
             return try await skillBoundDefinitions(definitions.map(groupDefinition))
         }
-        if projectFiles != nil, let index = definitions.firstIndex(where: { $0.name == Self.createDocumentToolName }) {
-            definitions[index] = try Self.projectDocumentDefinition(definitions[index])
+        if projectFiles != nil, context.selectedProjects?.isEmpty == false, let index = definitions.firstIndex(where: { $0.name == Self.createDocumentToolName }) {
+            definitions[index] = try projectDocumentDefinition(definitions[index])
         }
         let executorOnly: Set<String> = [
             Self.todoGetContextToolName,
@@ -264,6 +272,8 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             return try await readMessages(call)
         case Self.readAttachmentToolName:
             return try await readAttachment(call)
+        case Self.createMediaToolName:
+            return try await createMedia(call)
         case Self.createDocumentToolName:
             return try await createDocument(call)
         case Self.markReadToolName:
@@ -348,7 +358,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
                 "thinking_level": [
                     "type": "string",
                     "enum": LocalAgentThinkingLevelCatalog.allValues.sorted(),
-                    "description": "省略时继承当前 Agent 的思考等级；创建时会按实际模型能力重新校验。",
+                    "description": prompt(.memberThinking),
                 ],
                 "rationale": ["type": "string", "maxLength": 4_000],
             ],
@@ -357,7 +367,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         ]
         return .init(
             name: Self.proposeMemberToolName,
-            description: "使用已授予的人员管理权限直接创建新 Agent，同时保留已批准的审计记录，不再等待 Human 逐项确认。模型配置由客户端继承并透传，AI 不填写模型 ID；thinking_level 省略时继承当前 Agent。",
+            description: prompt(.memberProposal),
             schema: try JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]),
             effect: .write
         )
@@ -417,7 +427,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
              listMembersToolName, readUnreadToolName, readAllUnreadToolName, inboxToolName,
              readMessagesToolName, readAttachmentToolName:
             ProductToolSkillBindingID.relayContext
-        case createDocumentToolName, markReadToolName, sendMessageToolName,
+        case createDocumentToolName, createMediaToolName, markReadToolName, sendMessageToolName,
              completeHeartbeatToolName, completeManagerCycleToolName:
             ProductToolSkillBindingID.collaborationMessaging
         case proposeMemberToolName, proposeExistingMemberToolName,
@@ -443,11 +453,12 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     }
 
     public static func skillCoverageReport() -> ToolSkillCoverageReport {
-        ToolSkillCoverageCatalog.product.audit(Self.toolDefinitions.map {
+        let names = Self.toolDefinitions.map(\.name) + [Self.createMediaToolName]
+        return ToolSkillCoverageCatalog.product.audit(names.map {
             .init(
                 providerID: ProductToolProviderID.localAgentChat,
-                toolName: $0.name,
-                skillBindingID: skillBindingID(for: $0.name)
+                toolName: $0,
+                skillBindingID: skillBindingID(for: $0)
             )
         })
     }

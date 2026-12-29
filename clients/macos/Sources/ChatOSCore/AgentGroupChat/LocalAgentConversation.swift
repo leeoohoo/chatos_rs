@@ -226,7 +226,7 @@ public struct ProjectAgentMessageAttachmentDraft: Codable, Sendable, Equatable, 
             field: "attachment.mimeType",
             maximumLength: 255
         )
-        guard !data.isEmpty, data.count <= 20 * 1_024 * 1_024 else {
+        guard !data.isEmpty, data.count <= AgentChatMediaFormat.maximumMessageBytes else {
             throw AgentGroupChatError.invalidField("attachment.data")
         }
     }
@@ -405,7 +405,7 @@ public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
             try AgentGroupChatValidation.identifier(sendIdentity.signature, field: "sendIdentity.signature")
         }
         if content.isEmpty, !attachmentItems.isEmpty {
-            // An attachment-only Human message is valid and renders without placeholder text.
+            // An attachment-only message is valid and renders without placeholder text.
         } else {
             try AgentGroupChatValidation.text(content, field: "content", maximumLength: 64_000)
         }
@@ -426,7 +426,7 @@ public struct ProjectAgentMessageDraft: Codable, Sendable, Equatable {
             throw AgentGroupChatError.invalidField("hopCount")
         }
         guard attachmentItems.count <= 20,
-              attachmentItems.reduce(0, { $0 + $1.data.count }) <= 20 * 1_024 * 1_024,
+              attachmentItems.reduce(0, { $0 + $1.data.count }) <= AgentChatMediaFormat.maximumMessageBytes,
               Set(attachmentItems.map(\.id)).count == attachmentItems.count else {
             throw AgentGroupChatError.invalidField("attachments")
         }

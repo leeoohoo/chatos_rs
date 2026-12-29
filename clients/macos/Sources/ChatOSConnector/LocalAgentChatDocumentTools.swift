@@ -4,14 +4,13 @@ import CryptoKit
 import Foundation
 
 extension LocalAgentChatToolProvider {
-    /// Only a scoped private conversation with its own read provider can refer to project files.
+    /// Bind only the read provider issued for this delivery. Markdown file references remain private.
     func bindingProjectDocuments(in providers: inout [any AgentToolProvider]) -> Self {
-        guard progressiveCommunication, context.lane == .manager, !context.isGroupChat,
-              context.selectedProjects?.isEmpty == false else { return self }
+        guard progressiveCommunication, context.lane == .manager, context.selectedProjects != nil else { return self }
         for index in providers.indices {
             guard var files = providers[index] as? LocalAgentDirectProjectTools,
                   files.context == context else { continue }
-            files.documentReferences = references
+            if !context.isGroupChat, context.selectedProjects?.isEmpty == false { files.documentReferences = references }
             providers[index] = files
             var chat = self
             chat.projectFiles = files
@@ -20,18 +19,18 @@ extension LocalAgentChatToolProvider {
         return self
     }
 
-    static func projectDocumentDefinition(_ original: AgentToolDefinition) throws -> AgentToolDefinition {
+    func projectDocumentDefinition(_ original: AgentToolDefinition) throws -> AgentToolDefinition {
         var tool = original
         guard var schema = try JSONSerialization.jsonObject(with: tool.schema) as? [String: Any],
               var fields = schema["properties"] as? [String: Any] else {
             throw AgentGroupChatError.invalidField("document_schema")
         }
         fields["project_file_ref"] = ["type": "string", "minLength": 1, "maxLength": 8192,
-            "description": "原样附上本轮 read_file_range 返回的完整 Markdown 文件。仅发回当前私聊。"]
+            "description": prompt(.projectFileRef)]
         schema["properties"] = fields
         schema["required"] = ["name", "title"]
         tool.schema = try JSONSerialization.data(withJSONObject: schema, options: .sortedKeys)
-        tool.description = "创建 Markdown 附件，project_file_ref 和 markdown 二选一。交付已有项目成果时用原文件引用，无需重写正文。独立起草时用 markdown。创建后在本轮 chat_send_message 的 document_refs 中附加。"
+        tool.description = prompt(.projectDocument)
         return tool
     }
 
@@ -59,17 +58,17 @@ extension LocalAgentChatToolProvider {
         let markdown: String
         if let fileReference {
             guard arguments["markdown"] == nil, projectFiles != nil else {
-                return .failure("请仅使用本轮可用的项目文件引用或 Markdown 正文其中一项。")
+                return .failure(prompt(.feedbackDocumentSource))
             }
             do {
                 guard let original = try await projectMarkdown(fileReference) else {
-                    return .failure("原文件版本、权限或引用已变化。请用 read_file_range 重新核实交付物。")
+                    return .failure(prompt(.feedbackDocumentVersion))
                 }
                 markdown = original
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                return .failure("无法读取原文件，请用 read_file_range 在当前选定项目中核实文件。")
+                return .failure(prompt(.feedbackDocumentRead))
             }
         } else {
             markdown = try Self.requiredString(arguments, key: "markdown")
@@ -79,7 +78,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "invalid_document_name",
                 field: "name",
-                message: "文档名称不能为空；客户端会自动清洗路径字符并补充 .md 后缀。",
+                message: prompt(.feedbackDocumentName),
                 retryable: true,
                 nextTool: Self.createDocumentToolName
             )
@@ -92,7 +91,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "invalid_document_title",
                 field: "title",
-                message: "文档标题必须是 1～512 个字符，且不能包含控制字符或首尾空白。",
+                message: prompt(.feedbackDocumentTitle),
                 retryable: true,
                 nextTool: Self.createDocumentToolName
             )
@@ -102,7 +101,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "empty_document",
                 field: "markdown",
-                message: "Markdown 文档不能为空。",
+                message: prompt(.feedbackDocumentEmpty),
                 retryable: true,
                 nextTool: Self.createDocumentToolName
             )
@@ -123,7 +122,7 @@ extension LocalAgentChatToolProvider {
                 size: created.size,
                 mimeType: "text/markdown",
                 sha256: created.sha256,
-                instruction: "请在下一次发送消息时通过 document_refs 附加该文档。"
+                instruction: prompt(.feedbackDocumentAttach)
             ))
         } catch let failure as LocalAgentRunReferenceVault.DocumentCreateFailure {
             switch failure {
@@ -132,7 +131,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "empty_document",
                     field: "markdown",
-                    message: "Markdown 文档不能为空。",
+                    message: prompt(.feedbackDocumentEmpty),
                     retryable: true,
                     nextTool: Self.createDocumentToolName
                 )
@@ -141,7 +140,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "document_too_large",
                     field: "markdown",
-                    message: "单个文档超过 \(AgentCommunicationPolicy.standard.maximumDocumentBytes) 字节，请拆分为少量有意义的 Markdown 文档。",
+                    message: prompt(.feedbackDocumentSize, values: ["limit": String(AgentCommunicationPolicy.standard.maximumDocumentBytes)]),
                     retryable: true,
                     nextTool: Self.createDocumentToolName
                 )
@@ -150,7 +149,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "too_many_documents",
                     field: nil,
-                    message: "当前 Run 已达到最多 \(AgentCommunicationPolicy.standard.maximumDocumentsPerRun) 个文档。",
+                    message: prompt(.feedbackDocumentCount, values: ["limit": String(AgentCommunicationPolicy.standard.maximumDocumentsPerRun)]),
                     retryable: false
                 )
             case .runTooLarge:
@@ -158,7 +157,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "document_run_limit_exceeded",
                     field: "markdown",
-                    message: "当前 Run 创建的文档总量超过 \(AgentCommunicationPolicy.standard.maximumDocumentBytesPerRun) 字节。",
+                    message: prompt(.feedbackDocumentTotal, values: ["limit": String(AgentCommunicationPolicy.standard.maximumDocumentBytesPerRun)]),
                     retryable: false
                 )
             case .storage:
@@ -166,7 +165,7 @@ extension LocalAgentChatToolProvider {
                 return Self.structuredFailure(
                     code: "document_storage_failed",
                     field: nil,
-                    message: "客户端无法安全保存本地文档草稿。",
+                    message: prompt(.feedbackDocumentDraft),
                     retryable: true,
                     nextTool: Self.createDocumentToolName
                 )
@@ -182,7 +181,7 @@ extension LocalAgentChatToolProvider {
             return Self.structuredFailure(
                 code: "invalid_message_ref",
                 field: "through_message_ref",
-                message: "已读消息引用无效或已经过期，请重新读取当前会话未读。",
+                message: prompt(.feedbackReadRef),
                 retryable: true,
                 nextTool: Self.readUnreadToolName
             )

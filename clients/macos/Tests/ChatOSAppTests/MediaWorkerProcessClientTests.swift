@@ -3,6 +3,7 @@ import AVFoundation
 import ChatOSCore
 import ChatOSMediaWorkerClient
 import CoreVideo
+import CryptoKit
 import Darwin
 import Foundation
 import XCTest
@@ -554,8 +555,29 @@ final class MediaWorkerProcessClientTests: XCTestCase {
     }
 
     @MainActor
-    private func makeVideo(at url: URL) async throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    func testInlineVideoUsesExtensionlessVerifiedMessageFile() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for format in [AgentChatMediaFormat.mov, .mp4] {
+            let src = root.appendingPathComponent("source." + format.fileExtension)
+            try await makeVideo(at: src, fileType: format == .mp4 ? .mp4 : .mov)
+            let file = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.moveItem(at: src, to: file)
+            let bytes = try Data(contentsOf: file)
+            let attachment = ProjectAgentMessageAttachment(
+                id: "id", name: src.lastPathComponent, mimeType: format.rawValue, size: bytes.count,
+                kind: .file, origin: .file, sha256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            )
+            let asset = try await AgentChatMediaLoader.video(.init(attachment: attachment, localFileURL: file), format: format)
+            XCTAssertEqual(asset.referenceRestrictions, .forbidAll)
+            let frame = try await AVAssetImageGenerator(asset: asset).image(at: .zero)
+            XCTAssertEqual(frame.image.width, 64)
+        }
+    }
+
+    @MainActor
+    private func makeVideo(at url: URL, fileType: AVFileType = .mov) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
         let input = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: [

@@ -5,6 +5,21 @@ import Foundation
 import XCTest
 
 final class DirectTaskResultTests: XCTestCase {
+    private func makeRequest(
+        _ letter: String, source: LocalAgentChatRunContext, project: ProjectAgentMessageProject, original: String
+    ) -> LocalAgentDirectTaskRequest {
+        let hash = String(repeating: letter, count: 64)
+        return LocalAgentDirectTaskRequest(
+            graphID: "agent-direct-graph-" + hash, source: source, project: project,
+            computerFileReadWrite: false, signature: "fixture", command: .object([
+                "tasks": .array([.object([
+                    "task_id": .string("agent-direct-task-" + hash),
+                    "input": .object(["source_user_message": .string(original)])
+                ])])
+            ])
+        )
+    }
+
     func testResultSurvivesRestartReadsExactTaskAndCanFinishSilentlyOrReply() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("direct-result-\(UUID())")
         let suite = "direct-result-\(UUID())"
@@ -34,16 +49,7 @@ final class DirectTaskResultTests: XCTestCase {
             rootMessageID: original.message.id, runID: UUID().uuidString, hopCount: 0, selectedProjects: [project]
         )
         func request(_ letter: String) async throws -> LocalAgentDirectTaskRequest {
-            let hash = String(repeating: letter, count: 64)
-            let req = LocalAgentDirectTaskRequest(
-                graphID: "agent-direct-graph-" + hash, source: context, project: project,
-                computerFileReadWrite: false, signature: "fixture", command: .object([
-                    "tasks": .array([.object([
-                        "task_id": .string("agent-direct-task-" + hash),
-                        "input": .object(["source_user_message": .string(original.message.content)])
-                    ])])
-                ])
-            )
+            let req = makeRequest(letter, source: context, project: project, original: original.message.content)
             try await store.saveDirectTaskRequest(req)
             return req
         }
@@ -121,7 +127,7 @@ final class DirectTaskResultTests: XCTestCase {
         )
         let runs = try await scheduler.drainCommunications(ownerUserID: "alice", maximumRuns: 4)
         XCTAssertEqual(runs.count, 4)
-        for receipt in runs {
+        for (index, receipt) in runs.enumerated() {
             XCTAssertEqual(receipt.outcome, .completed, receipt.detail ?? "")
             XCTAssertEqual(receipt.agentID, agent.id)
             let delivery = try await store.delivery(ownerUserID: "alice", deliveryID: receipt.deliveryID)
@@ -139,6 +145,10 @@ final class DirectTaskResultTests: XCTestCase {
             let wake = try XCTUnwrap(inbox.wakeContext)
             XCTAssertEqual(wake.trigger.content, "Check Alpha")
             XCTAssertTrue(wake.recentHistory.contains { $0.content == "Please keep the report local" })
+            let prior = wake.recentHistory.filter { $0.priorReplyToRequest == true }
+            XCTAssertEqual(prior.map(\.content), index == 0 ? [] : ["Report saved locally"])
+            XCTAssertNil(wake.omittedPriorReplies)
+            XCTAssertFalse(wake.recentHistory.contains { $0.content.contains("result-") })
             let task = try XCTUnwrap(wake.taskResult)
             XCTAssertEqual(task.otherPending, 0)
             XCTAssertEqual(task.sameRequest, true)
@@ -160,6 +170,84 @@ final class DirectTaskResultTests: XCTestCase {
         let more = try await scheduler.drainCommunications(ownerUserID: "alice")
         XCTAssertEqual(Set(more.map(\.deliveryID)), Set((next.deliveries + unrelated.deliveries).map(\.id)))
     }
+
+    func testResultWakePreservesDecisionAndSignalsHiddenRepliesWithoutExposingThem() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("prior-reply-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = NativeAgentGroupChatService(databaseURL: folder.appendingPathComponent("chat.db"))
+        let store = try await service.store()
+        let agent = try await store.createAgent(
+            ownerUserID: "alice", draft: .init(name: "Agent", rolePrompt: "Review", modelConfigID: "test")
+        )
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let alpha = ProjectAgentMessageProject(id: "a", name: "Alpha")
+        let beta = ProjectAgentMessageProject(id: "b", name: "Beta")
+        let original = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Check changes", selectedProjects: [alpha]
+        ))
+        func claim() async throws -> LocalAgentChatRunContext {
+            let delivery = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 1)
+            return try LocalAgentChatRunContext(
+                ownerUserID: "alice", projectID: room.projectID, roomID: room.id, agentID: agent.id,
+                deliveryID: XCTUnwrap(delivery?.id), triggerMessageID: original.message.id,
+                rootMessageID: original.message.id, runID: UUID().uuidString, hopCount: 0, selectedProjects: [alpha]
+            )
+        }
+        let source = try await claim()
+        let request = makeRequest("a", source: source, project: alpha, original: original.message.content)
+        try await store.saveDirectTaskRequest(request)
+        let longText = "Checked the backup. " + String(repeating: "details ", count: 110) + "May I restart?"
+        func reply(_ text: String, project: ProjectAgentMessageProject) async throws {
+            _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .agent, senderID: agent.id, content: text, replyToMessageID: original.message.id,
+                sourceRunID: source.runID, causationID: source.deliveryID, rootMessageID: original.message.id,
+                selectedProjects: [project]
+            ))
+        }
+        try await reply(longText, project: alpha)
+        try await reply("Beta-only answer", project: beta)
+        _ = try await store.publishDirectTaskResult(
+            request, status: "succeeded", version: 1, content: "**Review · 已完成**\n\n" + longText
+        )
+        _ = try await store.completeManagerCycleDelivery(
+            ownerUserID: "alice", deliveryID: source.deliveryID, agentID: agent.id,
+            readThroughMessageIDsByRoom: [room.id: original.message.id], nowUnixMs: 2
+        )
+        let provider = try await LocalAgentRelayMCPServer(service: service).connect(
+            context: claim(), progressiveCommunication: true
+        )
+        await provider.managerInboxSession.useDeviceHistory()
+        func read(_ id: String) async throws -> LocalAgentChatToolProvider.InboxWakeContext {
+            let result = try await provider.execute(.init(id: id, name: "chat_read_inbox", arguments: "{}"))
+            XCTAssertFalse(result.isError, result.content)
+            XCTAssertFalse(result.content.contains("Beta-only"))
+            XCTAssertFalse(result.content.contains("withheld"))
+            let page = try JSONDecoder().decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(result.content.utf8))
+            XCTAssertEqual(page.messageCount, 0)
+            return try XCTUnwrap(page.wakeContext)
+        }
+        // Later messages must not crowd out the last answer or get acknowledged by this wake.
+        for index in 1...9 {
+            _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "Correction \(index)", selectedProjects: [alpha]
+            ))
+        }
+        let wake = try await read("read")
+        XCTAssertEqual(wake.recentHistory.last?.content, "Correction 9")
+        let previous = wake.recentHistory.filter { $0.priorReplyToRequest == true }
+        XCTAssertEqual(previous.count, 1)
+        let excerpt = try XCTUnwrap(previous.first?.content)
+        XCTAssertEqual(excerpt.count, 600)
+        XCTAssertTrue(excerpt.hasPrefix("Checked the backup."))
+        XCTAssertTrue(excerpt.hasSuffix("May I restart?"))
+        XCTAssertEqual(wake.taskResult?.detail?.count, 750)
+        XCTAssertTrue(wake.taskResult?.detail?.hasSuffix("May I restart?") == true)
+        XCTAssertNil(wake.omittedPriorReplies)
+        try await reply("withheld " + longText + " Bearer example", project: alpha)
+        let refreshed = try await read("refresh")
+        XCTAssertEqual(refreshed.omittedPriorReplies, 1)
+        XCTAssertFalse(refreshed.recentHistory.contains { $0.priorReplyToRequest == true })
+    }
 }
 
 private struct ResultServices: AgentServiceProviding {
@@ -179,7 +267,8 @@ private actor ResultModel: MemoryCapableTestModel {
         if !calls.contains(where: { $0.id == "reply" }),
            let output = messages.last(where: { $0.role == .tool }),
            let inbox = try? JSONDecoder().decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(output.content.utf8)),
-           inbox.wakeContext?.taskResult?.detail == "result-a" {
+           let wake = inbox.wakeContext, wake.taskResult != nil,
+           !wake.recentHistory.contains(where: { $0.priorReplyToRequest == true }) {
             return .init(role: .assistant, toolCalls: [.init(
                 id: "reply", name: "chat_send_message", arguments: #"{"content":"Report saved locally"}"#
             )])

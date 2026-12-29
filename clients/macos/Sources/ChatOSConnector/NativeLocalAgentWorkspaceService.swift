@@ -141,14 +141,16 @@ public actor NativeLocalAgentProjectConversationService: ProjectConversationPort
         )
     }
 
+    func existingConversationID(ownerUserID: String, binding: LocalAgentConversationResourceBinding) async throws -> String? {
+        guard self.ownerUserID == ownerUserID else { throw NativeLocalAgentWorkspaceError.notConfigured }
+        return try await workspace.listAll(ownerUserID: ownerUserID).first { $0.resource == binding }?.conversationID
+    }
+
     func ensureBoundConversation(
         ownerUserID: String, binding: LocalAgentConversationResourceBinding, name: String
     ) async throws -> String {
-        guard self.ownerUserID == ownerUserID else { throw NativeLocalAgentWorkspaceError.notConfigured }
-        if let existing = try await workspace.listAll(ownerUserID: ownerUserID).first(where: {
-            $0.resource == binding
-        }) {
-            return existing.conversationID
+        if let existing = try await existingConversationID(ownerUserID: ownerUserID, binding: binding) {
+            return existing
         }
         do {
             return try await client.create(

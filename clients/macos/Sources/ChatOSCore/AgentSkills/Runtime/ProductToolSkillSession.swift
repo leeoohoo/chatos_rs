@@ -37,6 +37,7 @@ public actor ProductToolSkillSession {
 
     public static let referencePrefix = "product-skill:"
 
+    public nonisolated let promptLanguage: ChatOSLanguage
     private let catalog: ToolSkillCoverageCatalog
     private var registeredBindingKeys: Set<String> = []
     private var documentsByReference: [String: BundledAgentSkillDocument] = [:]
@@ -44,7 +45,8 @@ public actor ProductToolSkillSession {
     private var systemRequiredReferences: Set<String> = []
     private var onDemandReferences: Set<String> = []
 
-    public init(catalog: ToolSkillCoverageCatalog = .product) {
+    public init(catalog: ToolSkillCoverageCatalog = .product, promptLanguage: ChatOSLanguage = .english) {
+        self.promptLanguage = promptLanguage
         self.catalog = catalog
     }
 

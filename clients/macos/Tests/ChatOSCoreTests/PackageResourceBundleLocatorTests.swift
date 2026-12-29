@@ -115,7 +115,7 @@ final class PackageResourceBundleLocatorTests: XCTestCase {
 
     func testActualResourcesLoadUnderCurrentBuildConfiguration() throws {
         let bundle = ChatOSCoreResourceBundle.bundle
-        XCTAssertNotNil(bundle.url(forResource: "AgentPrompt.Action.Default", withExtension: "md"))
+        XCTAssertNotNil(bundle.url(forResource: "AgentPrompts", withExtension: nil))
         let capabilities = try XCTUnwrap(ModelReasoningCapabilities.forModel("gpt-6.1-sol"))
         XCTAssertFalse(capabilities.levels.isEmpty)
         XCTAssertFalse(LocalAgentPromptCatalog.render(.agentDefaultRole).isEmpty)

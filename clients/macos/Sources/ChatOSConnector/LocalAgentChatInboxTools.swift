@@ -253,6 +253,7 @@ extension LocalAgentChatToolProvider {
         profiles: [String: LocalAgentProfile],
         history: LocalAgentHistoryEntry? = nil,
         contentLimit: Int? = nil,
+        priorReplyToRequest: Bool = false,
         automaticNotice: DirectTaskNotice? = nil
     ) async -> MessageResponse {
         let senderName: String
@@ -299,8 +300,11 @@ extension LocalAgentChatToolProvider {
             ),
             sender: senderName,
             senderAgentReference: senderAgentReference,
-            content: contentLimit.map { String(text.prefix($0)) } ?? text,
+            content: contentLimit.map {
+                priorReplyToRequest ? DirectTaskInboxItem.preview(text, limit: $0) : String(text.prefix($0))
+            } ?? text,
             replyToMessageReference: replyToReference,
+            priorReplyToRequest: priorReplyToRequest ? true : nil,
             attachments: attachments,
             createdAtUnixMs: message.createdAtUnixMs,
             historyConversation: history?.conversationName,
@@ -451,32 +455,61 @@ extension LocalAgentChatToolProvider {
         // reintroduce raw evidence excluded by the device Memory projection.
         let deviceHistory = await managerInboxSession.usesDeviceHistory
         let taskResult = isResultWake ? try await store.directTaskResult(context) : nil
-        let history = if taskResult != nil {
+        func isPriorReply(_ entry: LocalAgentHistoryEntry) -> Bool {
+            taskResult != nil && entry.message.senderKind == .agent && entry.message.senderID == context.agentID
+                && entry.message.replyToMessageID == trigger.id
+        }
+        let historyLimit = 8
+        let history: [LocalAgentHistoryEntry]
+        if taskResult != nil {
             // A result can arrive long after the original request. Read scoped
             // conversation only, without acknowledging any newer user deliveries.
-            try await store.agentHistory(
+            var entries = try await store.agentHistory(
                 context: context, roomID: trigger.roomID, includeUnassigned: includeUnassigned,
-                excludingTaskReceipts: true, limit: 8
-            ).filter { $0.message.id != trigger.id && !VoicePrivacy.sensitive($0.message.content) }
+                excludingTaskReceipts: true, limit: historyLimit
+            )
+            // Keep later corrections in the window even when an unrelated exchange
+            // has pushed our last answer to this request out of it.
+            if entries.count == historyLimit, !entries.contains(where: { $0.message.id == trigger.id || isPriorReply($0) }),
+               let oldest = entries.last?.message {
+                entries += try await store.agentHistory(
+                    context: context, roomID: trigger.roomID,
+                    before: .init(createdAtUnixMs: oldest.createdAtUnixMs, messageID: oldest.id),
+                    includeUnassigned: includeUnassigned, onlyOwnRepliesTo: trigger.id,
+                    excludingTaskReceipts: true, limit: 1
+                )
+            }
+            history = entries
         } else if deviceHistory {
-            [] as [LocalAgentHistoryEntry]
+            history = []
         } else {
-            try await store.agentHistory(
+            history = try await store.agentHistory(
                 context: context, roomID: trigger.roomID, before: before,
-                includeUnassigned: includeUnassigned, limit: 8
+                includeUnassigned: includeUnassigned, limit: historyLimit
             )
         }
         var recent: [MessageResponse] = []
+        var omittedPriorReplies = 0
         var quote: MessageResponse?
         var seenProgress = Set<String>()
         // History arrives newest first. Keep the most recent fact per task, and
         // preserve exact quotes and explicit history lookups for the user.
         for entry in history {
+            let priorReply = isPriorReply(entry)
+            if taskResult != nil {
+                if entry.message.id == trigger.id { continue }
+                if VoicePrivacy.sensitive(entry.message.content) {
+                    // Preserve only the fact of a prior answer, never its text or references.
+                    if priorReply { omittedPriorReplies += 1 }
+                    continue
+                }
+            }
             let quoted = entry.message.id == trigger.replyToMessageID
             let notice = quoted ? nil : DirectTaskNotice(entry.message)
             if let notice, !seenProgress.insert(notice.graphID).inserted, !notice.kind.isFinal { continue }
             let message = await messageResponse(
-                entry.message, profiles: profiles, history: entry, contentLimit: 600, automaticNotice: notice
+                entry.message, profiles: profiles, history: entry, contentLimit: 600,
+                priorReplyToRequest: priorReply, automaticNotice: notice
             )
             if entry.message.id == trigger.replyToMessageID {
                 quote = message
@@ -494,6 +527,7 @@ extension LocalAgentChatToolProvider {
         return .init(
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent.reversed(),
+            omittedPriorReplies: omittedPriorReplies > 0 ? omittedPriorReplies : nil,
             recentTasks: deviceHistory || taskResult != nil ? try await store.directTaskInbox(context) : nil,
             taskResult: taskResult,
             quotedMessage: quote,

@@ -195,7 +195,7 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             $0.providerID == ProductToolProviderID.localAgentChat
         }.flatMap(\.toolNames)
 
-        XCTAssertEqual(providerTools.count, 108)
+        XCTAssertEqual(providerTools.count, 109)
         XCTAssertEqual(Set(bindings.filter { $0.providerID == ProductToolProviderID.computerFiles }.flatMap(\.toolNames)), [
             "local_list_dir", "local_find_files", "local_search_text", "local_read_file_range"
         ])
@@ -212,10 +212,11 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             )
         }
         XCTAssertEqual(nativeBuiltinTools.count, 38)
-        XCTAssertEqual(localAgentChatTools.count, 40)
+        XCTAssertEqual(localAgentChatTools.count, 41)
         XCTAssertEqual(Set(localAgentChatTools).count, localAgentChatTools.count)
         for (tool, bindingID) in [
             ("chat_read_inbox", ProductToolSkillBindingID.relayContext),
+            ("chat_media_create", ProductToolSkillBindingID.collaborationMessaging),
             ("chat_read_messages", ProductToolSkillBindingID.relayContext),
             ("agent_project_start_task", ProductToolSkillBindingID.directProjectTask),
             ("agent_project_get_task", ProductToolSkillBindingID.directProjectTask),
