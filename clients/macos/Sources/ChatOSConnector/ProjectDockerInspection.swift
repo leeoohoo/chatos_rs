@@ -77,6 +77,11 @@ extension ProjectDockerAPI {
         let info = try object("/networks/\(id)")
         guard info["Id"] as? String == id, selectedBridge(info, rows: rows) else { throw Failure.denied }
         var result = info.filter { ["Id","Name","Scope","Driver","Internal","Created"].contains($0.key) }
+        if let ipam = info["IPAM"] as? Object, let pools = ipam["Config"] as? [Object] {
+            result["IPAM"] = ["Config": pools.map { pool in
+                pool.filter { ["Subnet", "Gateway", "IPRange"].contains($0.key) }
+            }]
+        }
         result["Labels"] = (info["Labels"] as? [String: String] ?? [:]).filter {
             ["com.docker.compose.project","com.docker.compose.network"].contains($0.key)
         }

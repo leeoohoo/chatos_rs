@@ -45,19 +45,4 @@ extension ProjectCompose {
         }
         return args + ["--pull=" + pull, "--", image] + Array(pending)
     }
-
-    func removeNetworkArguments(_ argv: [String], api: ProjectDockerAPI) throws -> [String] {
-        guard writable, api.writable, argv.count == 1, let id = argv.first,
-              id.wholeMatch(of: /^[a-f0-9]{64}$/) != nil else {
-            throw Rejected("Use the full ID of one empty project bridge for rollback.")
-        }
-        let info = try api.object("/networks/" + id)
-        guard info["Id"] as? String == id, api.managedBridge(info),
-              info["Internal"] as? Bool == true,
-              (info["Containers"] as? Object)?.isEmpty == true,
-              try api.selectedBridge(info, rows: api.inventory()) else {
-            throw Rejected("Only an empty internal bridge created by ChatOS for this project can be removed.")
-        }
-        return ["network", "rm", id]
-    }
 }

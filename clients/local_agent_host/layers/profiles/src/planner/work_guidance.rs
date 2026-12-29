@@ -48,12 +48,24 @@ pub(super) fn attach(
     prefix.push(item);
 }
 
-fn guidance(input: &Value, coordinator: bool) -> Value {
-    let chinese = input
+fn chinese(input: &Value) -> bool {
+    input
         .get("prompt_language")
         .or_else(|| input.pointer("/ui_message_metadata/prompt_language"))
         .and_then(Value::as_str)
-        == Some("zh-CN");
+        == Some("zh-CN")
+}
+
+pub(super) fn project_docker(input: &Value) -> &'static str {
+    if chinese(input) {
+        prompt!("Project.Docker", "zh-CN")
+    } else {
+        prompt!("Project.Docker", "en-US")
+    }
+}
+
+fn guidance(input: &Value, coordinator: bool) -> Value {
+    let chinese = chinese(input);
     let mut parts = vec![if chinese {
         prompt!("Autonomy", "zh-CN")
     } else {
@@ -101,4 +113,25 @@ fn language_and_recovery_are_run_scoped() {
         .as_str()
         .unwrap()
         .contains("用户"));
+}
+
+#[test]
+fn project_cleanup_uses_the_selected_language() {
+    let english = project_docker(&json!({}));
+    let chinese = project_docker(&json!({"prompt_language":"zh-CN"}));
+    assert!(english.contains("compound commands"));
+    assert!(chinese.contains("组合命令"));
+    for text in [english, chinese] {
+        for command in [
+            "docker rm",
+            "docker network rm",
+            "docker compose -p",
+            "docker volume rm",
+            "docker image rm",
+            "--remove-orphans",
+            "--subnet",
+        ] {
+            assert!(text.contains(command));
+        }
+    }
 }

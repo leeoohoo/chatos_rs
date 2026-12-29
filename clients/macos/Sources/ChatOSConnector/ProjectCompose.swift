@@ -11,6 +11,7 @@ struct ProjectCompose: Sendable {
     let cli: String
     let engine: String
     let writable: Bool
+    var cleanup = ProjectDockerCleanup()
 
     static let binaries = ["/Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose",
                            "/opt/homebrew/bin/docker-compose", "/usr/local/bin/docker-compose"]
@@ -67,14 +68,23 @@ struct ProjectCompose: Sendable {
                     continue
                 }
                 let driver = kind == "networks" ? "bridge" : "local"
-                guard Set(item.keys).isSubset(of: ["name", "ipam", "internal", "driver"]),
+                let fields: Set<String> = kind == "networks"
+                    ? ["name","ipam","internal","driver","enable_ipv6","enable_ipv4","attachable"] : ["name","driver"]
+                guard Set(item.keys).isSubset(of: fields),
                       (item["driver"] as? String ?? driver) == driver,
-                      (item["name"] as? String ?? name + "_" + id) == name + "_" + id,
-                      (item["ipam"] as? Object ?? [:]).isEmpty else {
+                      (item["name"] as? String ?? name + "_" + id) == name + "_" + id else {
                     throw Rejected("Use project-owned volumes and bridges, or an existing bridge of a selected project.")
                 }
-                definitions[id] = ["labels": marker]
-                if item["internal"] as? Bool == true { definitions[id]?["internal"] = true }
+                var labels = marker
+                if kind == "networks" { labels[ProjectDockerCleanup.creatorLabel] = cleanup.creator }
+                definitions[id] = ["labels": labels]
+                if let raw = item["ipam"] {
+                    let ipam = try Self.bridgeIPAM(raw)
+                    if !ipam.isEmpty { definitions[id]?["ipam"] = ipam }
+                }
+                for field in ["internal","enable_ipv6","enable_ipv4","attachable"] {
+                    if let value = item[field] as? Bool { definitions[id]?[field] = value }
+                }
             }
             output[kind] = definitions
         }
@@ -112,9 +122,6 @@ struct ProjectCompose: Sendable {
             }
             var labels = marker
             labels["com.chatos.compose-owner"] = Self.managedName(root: root, name: project)
-            if operation == "create", service["read_only"] as? Bool == true, service["volumes"] == nil {
-                labels["com.chatos.disposable"] = "true"
-            }
             if let build = service["build"] as? Object {
                 guard Set(build.keys).isSubset(of: ["context","dockerfile","args","target","network","no_cache","pull"]),
                       let context = build["context"] as? String, local(context, under: root),
@@ -172,17 +179,22 @@ struct ProjectCompose: Sendable {
                 }
             }
             service["security_opt"] = ["no-new-privileges:true"]
-            // A pre-existing service must never become force-removable just
-            // because it was updated via ChatOS, even if it is read-only.
-            if operation == "up", existing, service["read_only"] as? Bool == true,
-               (service["volumes"] as? [Object] ?? []).allSatisfy({
-                   $0["type"] as? String == "bind" && $0["read_only"] as? Bool == true
-               }), rows.allSatisfy({ row in
-                   let old = row["Labels"] as? [String: String] ?? [:]
-                   return old["com.docker.compose.project"] != project || old["com.docker.compose.service"] != id ||
-                       old["com.chatos.rollback"] == "true"
-               }) {
-                labels["com.chatos.rollback"] = "true"
+            // Compose hashes service labels. Preserve the original creator on
+            // subsequent up calls so a new task alone cannot cause a recreate.
+            // An empty value overrides any inherited Dockerfile LABEL.
+            let previous = rows.compactMap { $0["Labels"] as? [String: String] }.filter {
+                $0["com.docker.compose.project"] == project && $0["com.docker.compose.service"] == id
+            }
+            let creatorKey = ProjectDockerCleanup.creatorLabel
+            if let first = previous.first {
+                let original = first[creatorKey] ?? ""
+                labels[creatorKey] = previous.allSatisfy {
+                    $0["com.chatos.project-root"] == labels["com.chatos.project-root"] &&
+                    $0["com.chatos.compose-owner"] == labels["com.chatos.compose-owner"] &&
+                    $0[creatorKey] == original
+                } && original.wholeMatch(of: /^[a-f0-9]{16}$/) != nil ? original : ""
+            } else {
+                labels[creatorKey] = ["up","create"].contains(operation) ? cleanup.creator ?? "" : ""
             }
             service["labels"] = labels
             safe[id] = service

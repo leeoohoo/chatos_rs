@@ -12,7 +12,7 @@ extension ProjectCompose {
               services.keys.allSatisfy({ $0.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil })
         else { throw Rejected("Invalid Compose project or service name.") }
         let managed = Self.managedName(root: root, name: name)
-        let deploy = ["build","create","up","run"].contains(operation)
+        let deploy = ["build","pull","create","up","run"].contains(operation)
         let modifying = deploy || ["start","stop","restart"].contains(operation)
         let rows = try api.inventory()
         var groups: [String: [Object]] = [:]
@@ -54,7 +54,18 @@ extension ProjectCompose {
             let scoped = !targets.isEmpty
             if scoped {
                 selected = try select(services, targets: targets,
-                                      dependencies: !flags.contains("--no-deps") && operation != "build")
+                                      dependencies: operation == "pull" ? flags.contains("--include-deps") :
+                                        (operation == "build" ? flags.contains("--with-dependencies") : !flags.contains("--no-deps")))
+            }
+            if operation == "pull" {
+                var images: [String: Object] = [:]
+                for (key, service) in selected {
+                    if flags.contains("--ignore-buildable"), service["build"] != nil { continue }
+                    guard let image = service["image"] as? String, !image.isEmpty else { continue }
+                    images[key] = service.filter { ["image","platform","pull_policy"].contains($0.key) }
+                }
+                let input = try JSONSerialization.data(withJSONObject: ["name": project, "services": images] as Object)
+                return (project, input, directory)
             }
             if operation == "build" {
                 // Building an image does not start a container. Drop runtime
@@ -72,7 +83,7 @@ extension ProjectCompose {
                       let service = (row["Labels"] as? [String: String])?["com.docker.compose.service"] else {
                     throw Rejected("Missing Compose member metadata.")
                 }
-                if !scoped || selected[service] != nil { try api.authorizeLifecycle(api.inspectContainer(id)) }
+                if !scoped || selected[service] != nil { try api.authorizeLifecycle(api.inspectContainer(id), retiring: operation == "stop") }
             }
             if deploy {
                 // A consuming service may extend a build definition owned by a

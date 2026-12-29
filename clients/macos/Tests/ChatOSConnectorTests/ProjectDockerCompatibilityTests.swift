@@ -72,7 +72,7 @@ struct ProjectDockerCompatibilityTests {
     }
 
     @Test
-    func rollbackRequiresAnEmptyOwnedInternalBridgeByFullID() throws {
+    func cleanupRequiresAnEmptyOwnedBridge() throws {
         let id = String(repeating: "a", count: 64)
         func engine(owner: String, internalOnly: Bool = true, empty: Bool = true) throws -> ProjectDockerAPI {
             let labels = ["com.docker.compose.project": "demo", "com.docker.compose.network": "front",
@@ -82,16 +82,19 @@ struct ProjectDockerCompatibilityTests {
             let response = try JSONSerialization.data(withJSONObject: network)
             return ProjectDockerAPI(project: root, writable: true) { path in
                 if path == "/containers/json?all=1" { return Data("[]".utf8) }
+                if path == "/networks" { return Data("[".utf8) + response + Data("]".utf8) }
                 #expect(path == "/networks/" + id)
                 return response
             }
         }
         let good = try engine(owner: root.path)
+        let ordinary = try engine(owner: root.path, internalOnly: false)
+        #expect(try compose.removeNetworkArguments([id], api: ordinary) == ["network","rm",id])
         #expect(try compose.removeNetworkArguments([id], api: good) == ["network","rm",id])
-        #expect(throws: ProjectCompose.Rejected.self) {
-            try compose.removeNetworkArguments([String(id.prefix(12))], api: good)
+        for ref in [String(id.prefix(12)), "demo_front"] {
+            #expect(try compose.removeNetworkArguments([ref], api: good) == ["network","rm",id])
         }
-        for other in [try engine(owner: root.path + "-other"), try engine(owner: root.path, internalOnly: false),
+        for other in [try engine(owner: root.path + "-other"),
                       try engine(owner: root.path, empty: false)] {
             #expect(throws: ProjectCompose.Rejected.self) { try compose.removeNetworkArguments([id], api: other) }
         }

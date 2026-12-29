@@ -17,7 +17,7 @@
 | 项目和人员管理权限的说明 | [Permissions](../Sources/ChatOSCore/AgentPrompts/zh-CN/Permissions.md) | [Permissions](../Sources/ChatOSCore/AgentPrompts/en-US/Permissions.md) |
 | 实时通话、短期记忆、口播和通话摘要 | [Voice](../Sources/ChatOSCore/AgentPrompts/zh-CN/Voice.md) | [Voice](../Sources/ChatOSCore/AgentPrompts/en-US/Voice.md) |
 | 创建 Agent 和操作审批 | [Assistants](../Sources/ChatOSCore/AgentPrompts/zh-CN/Assistants.md) | [Assistants](../Sources/ChatOSCore/AgentPrompts/en-US/Assistants.md) |
-| 默认角色、自主工作、任务委派和恢复 | [Shared](../Sources/ChatOSCore/AgentPrompts/zh-CN/Shared/) | [Shared](../Sources/ChatOSCore/AgentPrompts/en-US/Shared/) |
+| 默认角色、自主工作、任务委派、恢复和项目 Docker 操作 | [Shared](../Sources/ChatOSCore/AgentPrompts/zh-CN/Shared/) | [Shared](../Sources/ChatOSCore/AgentPrompts/en-US/Shared/) |
 
 例如，要让 Agent 在讲解流程时更主动地画图，修改 Chat.md 中的 `VisualReply`。要调整媒体工具接收哪些参数的说明，修改 Media.md。格式识别、文件访问权限、大小限制和发送目标由程序校验。模板中的 `{{limit}}` 由调用方从实际限制传入。
 
@@ -34,7 +34,7 @@
 - [LocalAgentPromptCatalog](../Sources/ChatOSCore/LocalAgentPromptCatalog.swift) 定义模板键和必需占位符，统一读取、校验和缓存。每轮只组装所需的章节。加载时会校验两种语言。
 - 在“设置 → 常规与账号 → 语言 → AI 提示词语言”中按账号选择。默认英文。新轮次记录语言，恢复中的轮次沿用检查点。界面语言、用户消息和自定义角色文本各自保留。
 - [聊天调度器](../Sources/ChatOSConnector/LocalAgentGroupChatSchedulerPrompt.swift) 按会话场景、任务和权限选择模板。收件箱名称由当轮工具提供。工具返回的 `message_ref` 对应发送参数 `reply_to_message_ref`，`agent_ref` 对应 `target_agent_ref`。
-- [Rust 任务引擎](../../local_agent_host/layers/profiles/src/planner/work_guidance.rs) 直接嵌入 Shared 中的 Autonomy、Delegation 和 Recovery。[Windows](../../windows-react/src-tauri/src/agent_management.rs) 直接嵌入中文 Agent.DefaultRole。保留这四个文件的纯文本形式。英文 Discovery 由目录复用经过校验的能力发现 Skill，避免维护两份英文正文。
+- [Rust 任务引擎](../../local_agent_host/layers/profiles/src/planner/work_guidance.rs) 直接嵌入 Shared 中的 Autonomy、Delegation、Recovery 和 Project.Docker。项目 Docker 指引只在私聊绑定项目的后台执行时注入。[Windows](../../windows-react/src-tauri/src/agent_management.rs) 直接嵌入中文 Agent.DefaultRole。保留这五个文件的纯文本形式。英文 Discovery 由目录复用经过校验的能力发现 Skill，避免维护两份英文正文。
 - 其他 Skill 正文、第三方插件、服务端托管提示词、通用 MCP 工具及其他客户端有各自的维护入口。本目录管理 macOS 本地 Agent 的内置提示词及相关工具文案。
 
 ## 新增或移除

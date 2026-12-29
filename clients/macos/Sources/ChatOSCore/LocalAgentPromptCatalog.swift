@@ -7,6 +7,7 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
     case autonomy = "Autonomy"
     case delegation = "Delegation"
     case recovery = "Recovery"
+    case projectDocker = "Project.Docker"
 
     case group = "Chat.Group"
     case groupWake = "Chat.GroupWake"

@@ -13,6 +13,7 @@ struct ProjectDockerAPI: Sendable {
     }
     enum Failure: Error { case denied, unavailable, rejected(String) }
     let root: String
+    var ownershipDirectory: URL?
     let fetch: @Sendable (String) throws -> Data
     let writable: Bool
     let peers: [String]
@@ -34,6 +35,8 @@ struct ProjectDockerAPI: Sendable {
             guard let code = Int(String(decoding: status, as: UTF8.self)) else { throw Failure.unavailable }
             return code
         }, fetch: { path in try Self.request(engine, path, write: false) })
+        ownershipDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("ChatOSSwift/NativeConnector/DockerOwnership", isDirectory: true)
     }
 
     private static func request(_ engine: String, _ path: String, write: Bool) throws -> Data {

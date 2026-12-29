@@ -1,46 +1,110 @@
 import Foundation
 
 extension ProjectCompose {
-    /// The wrapper is untrusted. Parse argv again here, disallow global options,
-    /// remote contexts, arbitrary command execution and destructive subcommands.
-    func command(_ argv: [String]) throws -> [String] {
+    struct Option {
+        let name: String
+        let takesValue: Bool
+    }
+
+    // Discover operation-local options from the host-installed Compose, never
+    // from user shell output. Do not expose global file/context overrides,
+    // publishing, host credential forwarding, or host-side file watchers.
+    static func localOptions(_ help: String) -> [String: Option] {
+        let reserved: Set<String> = [
+            "--file","--env-file","--project-directory","--project-name","--context","--host",
+            "--config","--builder","--ssh","--push","--watch","--print","--build-arg",
+            "--secret","--output","--allow","--privileged","--profile","--progress"
+        ]
+        var options: [String: Option] = [:]
+        for line in help.split(separator: "\n") {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            guard let first = parts.first, first.hasPrefix("-") else { continue }
+            let short = first.hasSuffix(",") ? String(first.dropLast()) : nil
+            guard let word = parts.dropFirst(short == nil ? 0 : 1).first,
+                  word.wholeMatch(of: /^--[a-zA-Z][a-zA-Z0-9-]*$/) != nil,
+                  !reserved.contains(String(word)) else { continue }
+            let suffix = line[word.endIndex...]
+            let value = suffix.hasPrefix(" ") && !suffix.hasPrefix("  ")
+            let option = Option(name: String(word), takesValue: value)
+            options[option.name] = option
+            if let short { options[short] = option }
+        }
+        return options
+    }
+
+    func command(_ argv: [String], socket: Int32? = nil) throws -> [String] {
         if argv.first == "run" { return try runArguments(Array(argv.dropFirst())) }
         if argv.first == "exec", writable { return argv }
         if argv.first == "port" { return try portArguments(argv.dropFirst()) }
-        let options: [String: Set<String>] = [
-            "build": ["--no-cache","--pull","--quiet","-q"],
-            "up": ["-d","--detach","--wait","--build","--no-build","--no-recreate","--no-deps","--no-start","--force-recreate"],
-            "create": ["--build","--no-build","--no-recreate","--force-recreate"],
-            "ps": ["--all","-a","-q","--quiet","--services","--format=json"],
-            "logs": ["--no-color","--timestamps","-t"],
-            "stop": [], "start": [], "restart": ["--no-deps"]
-        ]
-        guard let operation = argv.first, writable || operation == "ps" || operation == "logs" else {
+        guard let operation = argv.first, writable || ["ps","logs","images","volumes","stats"].contains(operation) else {
             throw Rejected("Project Compose requires project write access to build or change services.")
         }
-        guard let flags = options[operation] else { throw Rejected("Unsupported project Compose operation.") }
+        // These operations have additional host-side semantics, including a
+        // full preflight for deletion. Other local flags are negotiated below.
+        let builtins: [String: Set<String>] = [
+            "build": ["--with-dependencies","--pull"],
+            "pull": ["--ignore-buildable","--include-deps","--dry-run"],
+            "down": ["--remove-orphans","-v","--volumes","--dry-run"],
+            "rm": ["-f","--force","-s","--stop","-v","--volumes","--dry-run"],
+            "up": ["-d","--detach","--build","--no-build","--no-deps","--no-start","--remove-orphans"],
+            "create": ["--build","--no-build","--remove-orphans"],
+            "ps": [], "logs": [], "images": [], "volumes": [], "stats": [],
+            "stop": [], "start": [], "restart": ["--no-deps"]
+        ]
+        guard let flags = builtins[operation] else { throw Rejected("Unsupported project Compose operation.") }
+        var available: [String: Option]?
         var result = [operation]
-        var pending = Array(argv.dropFirst())
-        while let argument = pending.first {
-            pending.removeFirst()
-            if operation == "logs" && argument == "--tail", let count = pending.first, UInt16(count) != nil {
-                result += ["--tail", count]
-                pending.removeFirst()
-            } else if operation == "ps" && (argument == "--format" || argument.hasPrefix("--format=")) {
-                let format = argument == "--format" ? (pending.isEmpty ? "" : pending.removeFirst()) : String(argument.dropFirst(9))
-                guard (1...1000).contains(format.count) else { throw Rejected("Missing or oversized ps format.") }
-                result.append("--format=" + format)
-            } else if ["up","create"].contains(operation) && (argument == "--pull" || argument.hasPrefix("--pull=")) {
-                let policy = argument == "--pull" ? (pending.isEmpty ? "" : pending.removeFirst()) : String(argument.dropFirst(7))
+        var pending = argv.dropFirst()
+        while let argument = pending.popFirst() {
+            let pair = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(pair[0])
+            func value() throws -> String {
+                guard let value = pair.count == 2 ? String(pair[1]) : pending.popFirst(), !value.isEmpty else {
+                    throw Rejected("Missing value for " + key)
+                }
+                return value
+            }
+            if flags.contains(argument) || argument.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil {
+                result.append(argument)
+            } else if operation == "rm", argument.wholeMatch(of: /^-[fsv]+$/) != nil {
+                result += argument.dropFirst().map { "-" + String($0) }
+            } else if operation == "pull" && key == "--policy" {
+                let policy = try value()
+                guard ["missing","always"].contains(policy) else { throw Rejected("Invalid pull policy.") }
+                result.append("--policy=" + policy)
+            } else if operation == "down" && key == "--rmi" {
+                let policy = try value()
+                guard ["local","all"].contains(policy) else { throw Rejected("Use --rmi local or all.") }
+                result.append("--rmi=" + policy)
+            } else if operation == "down" && ["-t","--timeout"].contains(key) {
+                guard let seconds = UInt32(try value()) else { throw Rejected("Use a nonnegative timeout.") }
+                result.append("--timeout=\(seconds)")
+            } else if ["up","create"].contains(operation), key == "--pull" {
+                let policy = try value()
                 guard ["always","missing","never"].contains(policy) else { throw Rejected("Invalid image pull policy.") }
                 result.append("--pull=" + policy)
-            } else if operation == "logs", argument.hasPrefix("--tail="), UInt16(argument.dropFirst(7)) != nil {
-                result.append(argument)
-            } else if flags.contains(argument) || argument.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil {
-                result.append(argument)
-            } else { throw Rejected("Unsupported option for docker compose \(operation): \(argument.prefix(while: { $0 != "=" }).prefix(64))") }
+            } else {
+                if available == nil, let socket, !["down","rm"].contains(operation) {
+                    let help = try runCLI(["compose",operation,"--help"], stdin: Data(), socket: socket)
+                    if help.status == 0 { available = Self.localOptions(String(decoding: help.output, as: UTF8.self)) }
+                }
+                guard let option = available?[key] else {
+                    throw Rejected("Unsupported option for docker compose \(operation): \(key.prefix(64))")
+                }
+                if option.takesValue {
+                    // Bind values to their own flag. A string starting with a
+                    // dash must never be reinterpreted as another CLI option.
+                    result.append(option.name + "=" + (try value()))
+                } else if pair.count == 1 || pair[1] == "true" {
+                    result.append(option.name)
+                } else if pair[1] != "false" {
+                    throw Rejected("Invalid boolean option " + key)
+                }
+            }
         }
-        if operation == "up", !result.contains("--no-start"), !result.contains("-d"), !result.contains("--detach") { result.append("-d") }
+        if operation == "up", !result.contains("--no-start"), !result.contains("-d"), !result.contains("--detach") {
+            result.append("-d")
+        }
         return result
     }
 
@@ -76,9 +140,14 @@ extension ProjectCompose {
         if [[ "${1:-}" == container && ("${2:-}" == exec || "${2:-}" == rm || "${2:-}" == run) ]]; then shift; fi
         case "${1:-}" in
           compose|exec|run|rm) mode="$1"; shift;;
-          network)
-            [[ "${2:-}" == rm ]] || exec '\#(cli)' "$@"
-            mode=network-rm; shift 2;;
+          rmi) mode=image-rm; shift;;
+          network|image|volume)
+            case "$1:${2:-}" in
+              network:create) mode=network-create;;
+              network:rm|network:remove|volume:rm|volume:remove|image:rm|image:remove) mode="$1-rm";;
+              *) exec '\#(cli)' "$@";;
+            esac
+            shift 2;;
           *) exec '\#(cli)' "$@";;
         esac
         config=""
@@ -89,22 +158,51 @@ extension ProjectCompose {
           [[ -n "$compose" ]] || { echo "Local Docker Compose plugin unavailable" >&2; exit 2; }
           typeset -a opts
           opts=()
+          project=""
+          sourceFile=""
+          searchDir="$PWD"
           while (( $# )); do
             case "$1" in
-              -p|--project-name) explicit=1; opts+=("$1" "$2"); shift 2;;
-              --project-name=*) explicit=1; opts+=("$1"); shift;;
-              -f|--file|--env-file|--project-directory|--profile) opts+=("$1" "$2"); shift 2;;
-              --file=*|--env-file=*|--project-directory=*|--profile=*) opts+=("$1"); shift;;
+              -p|--project-name) explicit=1; project="$2"; opts+=("$1" "$2"); shift 2;;
+              --project-name=*) explicit=1; project="${1#*=}"; opts+=("$1"); shift;;
+              -f|--file) sourceFile="$2"; opts+=("$1" "$2"); shift 2;;
+              --file=*) sourceFile="${1#*=}"; opts+=("$1"); shift;;
+              --project-directory) searchDir="$2"; opts+=("$1" "$2"); shift 2;;
+              --project-directory=*) searchDir="${1#*=}"; opts+=("$1"); shift;;
+              --env-file|--profile) opts+=("$1" "$2"); shift 2;;
+              --env-file=*|--profile=*) opts+=("$1"); shift;;
               *) break;;
             esac
           done
           case "$1" in
             version|config) exec "$compose" "${opts[@]}" "$@";;
             exec|run) capture=1;;
-            build|up|create|ps|port|logs|start|stop|restart) ;;
-            *) echo "Project Compose: version config build create up ps port logs start stop restart exec run" >&2; exit 2;;
+            build|pull|up|create|ps|port|logs|images|volumes|stats|start|stop|restart|down|rm) ;;
+            *) echo "Project Compose: version config build pull create up ps port logs images volumes stats start stop restart down rm exec run" >&2; exit 2;;
           esac
-          config=$("$compose" "${opts[@]}" config --format json) || exit $?
+          if ! config=$("$compose" "${opts[@]}" config --format json 2>"$TMPDIR/compose-error.$$"); then
+            # A deleted temporary model need not prevent cleanup. Never
+            # substitute a full-stack plan for a malformed existing file.
+            if [[ -z "$sourceFile" ]]; then
+              sourceFile="${COMPOSE_FILE:-}"
+              searchDir="${searchDir:A}"
+              while [[ -z "$sourceFile" && "$searchDir" != / ]]; do
+                for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+                  if [[ -e "$searchDir/$file" ]]; then sourceFile="$searchDir/$file"; break; fi
+                done
+                searchDir="${searchDir:h}"
+              done
+            fi
+            if [[ ( "$1" == down || "$1" == rm ) && "$project" == [a-z0-9]* && "$sourceFile" != - && ! -e "$sourceFile" ]]; then
+              mode=compose-existing
+              config="$project"
+            else
+              /bin/cat "$TMPDIR/compose-error.$$" >&2
+              exit 2
+            fi
+          else
+            /bin/cat "$TMPDIR/compose-error.$$" >&2
+          fi
         elif [[ "$mode" == exec || "$mode" == run ]]; then
           capture=1
         fi

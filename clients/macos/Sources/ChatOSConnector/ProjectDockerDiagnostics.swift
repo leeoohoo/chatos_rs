@@ -59,7 +59,8 @@ extension ProjectDockerAPI {
         }
         if parts == ["volumes"] || parts == ["networks"] || (parts.count == 2 && parts.first == "volumes") {
             let volumes = parts.first == "volumes"
-            let rows = try inventory().filter { row in
+            let all = try inventory()
+            let rows = all.filter { row in
                 let labels = row["Labels"] as? [String: String] ?? [:]
                 return volumes ? belongsToProject(labels) : selectedOwner(labels)
             }
@@ -70,7 +71,8 @@ extension ProjectDockerAPI {
             })
             if volumes && parts.count == 2 {
                 let name = parts[1]
-                guard names.contains(name), let item = try self.volumes().first(where: { $0["Name"] as? String == name }) else {
+                guard let item = try self.volumes().first(where: { $0["Name"] as? String == name }),
+                      names.contains(name) || ownsVolume(item, rows: all) else {
                     return Self.error("No such volume in this project.", status: "404 Not Found")
                 }
                 var detail = item.filter { ["Name","Driver","Scope","CreatedAt"].contains($0.key) }
@@ -84,7 +86,7 @@ extension ProjectDockerAPI {
             if volumes { records = try object(path)["Volumes"] as? [Object] ?? [] }
             else { records = try JSONSerialization.jsonObject(with: fetch(path)) as? [Object] ?? [] }
             let visible = records.filter {
-                names.contains($0["Name"] as? String ?? "") || (!volumes && managedBridge($0))
+                names.contains($0["Name"] as? String ?? "") || (volumes ? ownsVolume($0, rows: all) : ownsBridge($0, rows: all))
             }.map { item in
                 item.filter { ["Id","Name","Driver","Scope","Created","CreatedAt"].contains($0.key) }
             }

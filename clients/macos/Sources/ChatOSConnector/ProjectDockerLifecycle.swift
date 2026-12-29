@@ -30,7 +30,7 @@ extension ProjectDockerAPI {
 
     // Resolve names and short IDs once. The write always uses the full ID
     // inspected here, even if a service is replaced or renamed concurrently.
-    func authorizeLifecycle(_ container: Container) throws {
+    func authorizeLifecycle(_ container: Container, retiring: Bool = false) throws {
         guard writable else {
             throw Failure.rejected("This task was dispatched without project_write. For already authorized service changes, delegate the remaining step with project_write and terminal.")
         }
@@ -68,9 +68,17 @@ extension ProjectDockerAPI {
                 let local = projectPath(path)
                 let peer = mount["RW"] as? Bool == false && peers.contains { path.hasPrefix($0 + "/") }
                 var info = stat()
-                guard local != nil || (peer && NativePluginSandboxProfile.canonicalPath(path) == path),
-                      lstat(local ?? path, &info) == 0,
-                      info.st_mode & S_IFMT == S_IFREG || (local != nil && info.st_mode & S_IFMT == S_IFDIR)
+                guard local != nil || (peer && NativePluginSandboxProfile.canonicalPath(path) == path) else {
+                    throw Failure.rejected("Container bind mount is outside the selected project scope.")
+                }
+                // Stopping/removing does not open a bind source. Temporary
+                // inputs may already be gone. Start, restart and exec still
+                // require a live, verified source.
+                if lstat(local ?? path, &info) != 0 {
+                    if retiring && errno == ENOENT { continue }
+                    throw Failure.rejected("Container bind mount is missing or inaccessible.")
+                }
+                guard info.st_mode & S_IFMT == S_IFREG || (local != nil && info.st_mode & S_IFMT == S_IFDIR)
                 else { throw Failure.rejected("Container bind mount is missing or outside the selected project scope.") }
             default: throw Failure.rejected("Unsupported container mount type.")
             }
@@ -91,7 +99,7 @@ extension ProjectDockerAPI {
             suffix = "?t=\(seconds)"
         }
         let target = try resolveContainer(parts[1])
-        try authorizeLifecycle(target)
+        try authorizeLifecycle(target, retiring: action == "stop")
         return try changeState(id: target.id, action: action, suffix: suffix)
     }
 

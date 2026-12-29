@@ -40,6 +40,7 @@ extension ProjectDockerAPI {
     }
 
     func selectedBridge(_ network: Object, rows: [Object]) -> Bool {
+        if ownsBridge(network, rows: rows) { return true }
         guard Self.safeBridge(network), let name = network["Name"] as? String,
               let id = network["Id"] as? String, id.wholeMatch(of: /^[a-f0-9]{64}$/) != nil,
               let labels = network["Labels"] as? [String: String],
@@ -79,7 +80,8 @@ extension ProjectDockerAPI {
                 let labels = item["Labels"] as? [String: String] ?? [:]
                 let keyLabel = isNetwork ? "com.docker.compose.network" : "com.docker.compose.volume"
                 guard labels["com.docker.compose.project"] == project, labels[keyLabel] == key,
-                      existing || labels["com.chatos.project-root"] == ProjectCompose.rootKey(root),
+                      labels["com.chatos.project-root"].map({ $0 == ProjectCompose.rootKey(root) }) != false,
+                      existing || owns(isNetwork ? .network : .volume, item, rows: rows),
                       isNetwork ? Self.safeBridge(item) : Self.safeVolume(item) else {
                     throw Failure.rejected("Cannot reuse an unverified Docker resource: \(name.prefix(128)).")
                 }
@@ -96,10 +98,7 @@ extension ProjectDockerAPI {
 
     func localImages(tagged image: String) throws -> [Object] {
         let tag = image.split(separator: "/").last?.contains(":") == true ? image : image + ":latest"
-        guard let images = try JSONSerialization.jsonObject(with: fetch("/images/json?all=1")) as? [Object] else {
-            throw Failure.unavailable
-        }
-        return images.filter { ($0["RepoTags"] as? [String])?.contains(tag) == true }
+        return try images().filter { ($0["RepoTags"] as? [String])?.contains(tag) == true }
     }
 
     func checkBuildTag(_ tag: String, project: String, service: String, existing: Bool) throws {

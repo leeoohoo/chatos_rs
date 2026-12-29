@@ -180,8 +180,8 @@ extension ProjectDockerDeploymentTests {
             try compose.execArguments(["--env","HOME","id","true"], project: nil, api: api)
         }
         #expect(throws: ProjectCompose.Rejected.self) { try compose.removeArguments(["-f","id"], api: api) }
-        #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["up","--remove-orphans"]) }
-        #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["down","-v"]) }
+        #expect(try compose.command(["up","--remove-orphans"]) == ["up","--remove-orphans","-d"])
+        #expect(try compose.command(["down","-v"]) == ["down","-v"])
     }
 
     @Test

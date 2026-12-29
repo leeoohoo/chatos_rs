@@ -59,7 +59,10 @@ actor NativeMCPTerminalStore {
         let error = Pipe()
         var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
         let scratchDirectory: URL?
-        let docker = restrictToWorkspace && projectDocker ? ProjectDockerSession.local(project: projectRoot, writable: !readOnlyProject, peers: composeReadRoots) : nil
+        let docker = restrictToWorkspace && projectDocker ? ProjectDockerSession.local(
+            project: projectRoot, writable: !readOnlyProject, peers: composeReadRoots,
+            cleanup: .init(runID: ownerRunID ?? id)
+        ) : nil
         if readOnlyProject || restrictToWorkspace {
             let launch = try NativeTerminalSandbox.launch(
                 command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: restrictToWorkspace,

@@ -45,7 +45,7 @@ final class LocalAgentPromptCatalogTests: XCTestCase {
         let root = try XCTUnwrap(ChatOSCoreResourceBundle.bundle.url(forResource: "AgentPrompts", withExtension: nil))
         for language in ChatOSLanguage.allCases {
             let shared = root.appendingPathComponent(language.rawValue).appendingPathComponent("Shared")
-            for template in [LocalAgentPromptTemplate.autonomy, .delegation, .recovery, .agentDefaultRole] {
+            for template in [LocalAgentPromptTemplate.autonomy, .delegation, .recovery, .agentDefaultRole, .projectDocker] {
                 let source = try String(contentsOf: shared.appendingPathComponent(template.rawValue + ".md"), encoding: .utf8)
                 XCTAssertEqual(source.trimmingCharacters(in: .whitespacesAndNewlines),
                                LocalAgentPromptCatalog.render(template, language: language))
