@@ -4,6 +4,64 @@ import XCTest
 
 @MainActor
 final class MarkdownMermaidTests: XCTestCase {
+    func testEnlargeExceedsInlineBoundsEvenWhenFittingWouldShrink() {
+        let viewport = CGSize(width: 520, height: 590)
+        for size in [CGSize(width: 450, height: 1000), CGSize(width: 1500, height: 640),
+                     CGSize(width: 280, height: 160)] {
+            let attachment = MarkdownDiagramAttachment()
+            attachment.bounds = NSRect(origin: .zero, size: size)
+            let inline = attachment.attachmentBounds(
+                for: nil, proposedLineFragment: NSRect(x: 0, y: 0, width: 1600, height: 2000),
+                glyphPosition: .zero, characterIndex: 0
+            )
+            let enlarged = MarkdownMermaidZoom.enlarged.scale(image: size, viewport: viewport)
+            XCTAssertGreaterThan(size.width * enlarged, inline.width)
+            XCTAssertGreaterThan(size.height * enlarged, inline.height)
+            let fit = MarkdownMermaidZoom.fit.scale(image: size, viewport: viewport)
+            XCTAssertLessThanOrEqual(size.width * fit, viewport.width + 0.01)
+            XCTAssertLessThanOrEqual(size.height * fit, viewport.height + 0.01)
+        }
+    }
+
+    func testFitTracksResizingAndManualZoomStaysFixed() {
+        let image = CGSize(width: 400, height: 1000)
+        let small = CGSize(width: 700, height: 500)
+        let large = CGSize(width: 1600, height: 1400)
+        XCTAssertEqual(MarkdownMermaidZoom.fit.scale(image: image, viewport: small), 0.5)
+        XCTAssertEqual(MarkdownMermaidZoom.fit.scale(image: image, viewport: large), 1.4)
+        for viewport in [small, large] {
+            XCTAssertEqual(MarkdownMermaidZoom.manual(2).scale(image: image, viewport: viewport), 2)
+        }
+    }
+
+    func testPreviewUsesResizableFullScreenWindowAndReleasesItOnClose() throws {
+        let presenter = MarkdownMermaidWindow()
+        let image = NSImage(size: CGSize(width: 450, height: 1000))
+        let diagram = MarkdownDiagram(image, source: "flowchart TD\nA-->B", dark: false)
+        let window = presenter.window(for: diagram, locale: Locale(identifier: "zh_CN"))
+        defer { presenter.window?.close() }
+        XCTAssertTrue(window.collectionBehavior.contains(.fullScreenPrimary))
+        XCTAssertTrue(window.styleMask.contains(.resizable))
+        XCTAssertNil(window.sheetParent)
+        let content = try XCTUnwrap(window.contentView)
+        window.setContentSize(NSSize(width: 1000, height: 800))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.frame.width, 1000, accuracy: 1)
+        window.close()
+        XCTAssertNil(presenter.window)
+    }
+
+    func testScalablePreviewKeepsInlineSnapshotAndDimensions() async throws {
+        let renderer = MarkdownMermaidRenderer.shared
+        let source = "flowchart TD\nA[检查权限] --> B{有效吗？}\nB -->|是| C[继续]\nB -->|否| D[结束]"
+        let inline = try await renderer.render(source, dark: false).get()
+        let vector = try await renderer.render(source, dark: false, vector: true).get()
+        XCTAssertTrue(vector.representations.contains { $0 is NSPDFImageRep })
+        XCTAssertEqual(vector.size, inline.size)
+        let cachedInline = try await renderer.render(source, dark: false).get()
+        XCTAssertTrue(cachedInline === inline)
+    }
+
     func testOnlyClosedDiagramFencesAreRendered() {
         let partial = "```MerMaiD\nflowchart LR\nA-->B"
         XCTAssertEqual(MarkdownBlockParser.parse(partial), [.code(language: "MerMaiD", content: "flowchart LR\nA-->B")])

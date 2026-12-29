@@ -21,7 +21,8 @@ struct MarkdownDocumentView: View {
     private let viewport: MarkdownViewport
 
     @State private var loadedDocument: LoadedDocument?
-    @State private var preview: MarkdownDiagram?
+    @Environment(\.locale) private var locale
+    @State private var preview: MarkdownMermaidWindow?
 
     init(
         markdown: String,
@@ -65,7 +66,7 @@ struct MarkdownDocumentView: View {
                     MarkdownNativeScrollView(
                         source: loadedDocument.source,
                         blocks: loadedDocument.blocks,
-                        showDiagram: { preview = $0 },
+                        showDiagram: showDiagram,
                         allowsTextSelection: allowsTextSelection,
                         widthBehavior: widthBehavior,
                         viewport: viewport
@@ -79,7 +80,7 @@ struct MarkdownDocumentView: View {
                     MarkdownNativeTextView(
                         source: loadedDocument.source,
                         blocks: loadedDocument.blocks,
-                        showDiagram: { preview = $0 },
+                        showDiagram: showDiagram,
                         allowsTextSelection: allowsTextSelection,
                         widthBehavior: widthBehavior
                     )
@@ -92,7 +93,7 @@ struct MarkdownDocumentView: View {
                 markdownLoadingPlaceholder
             }
         }
-        .sheet(item: $preview) { MarkdownMermaidPreview(diagram: $0) }
+        .onDisappear { preview?.window?.close() }
         .task(id: markdown) {
             guard loadedDocument?.source != markdown else { return }
             let source = markdown
@@ -121,6 +122,12 @@ struct MarkdownDocumentView: View {
             guard !Task.isCancelled, source == markdown else { return }
             loadedDocument = LoadedDocument(source: source, blocks: parsed)
         }
+    }
+
+    private func showDiagram(_ diagram: MarkdownDiagram) {
+        let presenter = preview ?? MarkdownMermaidWindow()
+        preview = presenter
+        presenter.window(for: diagram, locale: locale).makeKeyAndOrderFront(nil)
     }
 
     @ViewBuilder
@@ -480,7 +487,7 @@ final class MarkdownLayoutTextView: NSTextView {
                     guard !Task.isCancelled, let self, source == nextSource else { return }
                     replacePlaceholders(
                         key: MarkdownAttributedRenderer.mermaidSource, value: text,
-                        with: MarkdownAttributedRenderer.diagram(output, source: text, language: language)
+                        with: MarkdownAttributedRenderer.diagram(output, source: text, dark: dark, language: language)
                     )
                 }
             }

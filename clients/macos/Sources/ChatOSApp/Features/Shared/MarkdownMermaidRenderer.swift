@@ -29,8 +29,9 @@ final class MarkdownMermaidRenderer: NSObject, WKNavigationDelegate {
         let id: UUID
         let source: String
         let dark: Bool
+        let vector: Bool
         let continuation: CheckedContinuation<Output, Never>
-        var key: NSString { ((dark ? "D" : "L") + source) as NSString }
+        var key: NSString { ((vector ? "V" : "B") + (dark ? "D" : "L") + source) as NSString }
     }
 
     private static let script: String? = {
@@ -56,13 +57,13 @@ final class MarkdownMermaidRenderer: NSObject, WKNavigationDelegate {
         return cache
     }()
 
-    func render(_ source: String, dark: Bool) async -> Output {
+    func render(_ source: String, dark: Bool, vector: Bool = false) async -> Output {
         guard !Task.isCancelled else { return .failure(.unavailable) }
         guard source.utf8.count <= Self.maximumBytes else { return .failure(.tooLarge) }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                queue.append(Request(id: id, source: source, dark: dark, continuation: continuation))
+                queue.append(Request(id: id, source: source, dark: dark, vector: vector, continuation: continuation))
                 startNext()
             }
         } onCancel: {
@@ -160,8 +161,24 @@ final class MarkdownMermaidRenderer: NSObject, WKNavigationDelegate {
                   size.allSatisfy({ (1...1600).contains($0) }) else {
                 return self.finish(id, .failure(.tooLarge))
             }
+            let rect = CGRect(x: 0, y: 0, width: size[0], height: size[1])
+            if request.vector {
+                // Only an opened preview needs scalable text and paths. Retain the
+                // static image boundary: no web view or interactive links in the UI.
+                let config = WKPDFConfiguration()
+                config.rect = rect
+                webView.createPDF(configuration: config) { [weak self] result in
+                    guard case let .success(data) = result, let image = NSImage(data: data) else {
+                        self?.finish(id, .failure(.unavailable))
+                        return
+                    }
+                    image.cacheMode = .never
+                    self?.finish(id, .success(image))
+                }
+                return
+            }
             let snapshot = WKSnapshotConfiguration()
-            snapshot.rect = CGRect(x: 0, y: 0, width: size[0], height: size[1])
+            snapshot.rect = rect
             webView.takeSnapshot(with: snapshot) { [weak self] image, _ in
                 guard let image else { self?.finish(id, .failure(.unavailable)); return }
                 self?.finish(id, .success(image))
