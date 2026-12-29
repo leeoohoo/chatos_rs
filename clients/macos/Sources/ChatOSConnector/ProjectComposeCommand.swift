@@ -46,6 +46,12 @@ extension ProjectCompose {
         "stop": [], "start": [], "restart": ["--no-deps"]
     ]
 
+    static let globalValueOptions = ["--ansi", "--progress", "--parallel"]
+
+    static func globalOption(_ word: String) -> Bool {
+        globalValueOptions.contains { word.hasPrefix($0 + "=") }
+    }
+
     static let existingOperations = Set(builtins.keys).subtracting(["build","pull","create","up","scale"])
         .union(["port","exec"])
 
@@ -53,10 +59,7 @@ extension ProjectCompose {
         if argv.first == "run" { return try runArguments(Array(argv.dropFirst())) }
         if argv.first == "exec" { return argv }
         if argv.first == "port" { return try portArguments(argv.dropFirst()) }
-        guard let operation = argv.first, writable || ["ps","logs","images","volumes","stats"].contains(operation) else {
-            throw Rejected("Project Compose requires project write access to build or change services.")
-        }
-        guard let flags = Self.builtins[operation] else { throw Rejected("Unsupported project Compose operation.") }
+        guard let operation = argv.first, let flags = Self.builtins[operation] else { throw Rejected("Unsupported project Compose operation.") }
         var available: [String: Option]?
         var result = [operation]
         var pending = argv.dropFirst()
@@ -69,7 +72,13 @@ extension ProjectCompose {
                 }
                 return value
             }
-            if operation == "scale", !argument.hasPrefix("-") {
+            if key == "--dry-run" {
+                guard argument != "--dry-run=false" else { result.removeAll { $0 == key }; continue }
+                guard argument == key || argument == "--dry-run=true" else { throw Rejected("Invalid --dry-run flag.") }
+                if !result.contains(key) { result.append(key) }
+            } else if Self.globalValueOptions.contains(key) {
+                result.append(key + "=" + (try value()))
+            } else if operation == "scale", !argument.hasPrefix("-") {
                 guard argument.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*=[0-9]+$/) != nil else {
                     throw Rejected("Use docker compose scale SERVICE=COUNT.")
                 }
@@ -89,7 +98,7 @@ extension ProjectCompose {
                 guard ["local","all"].contains(policy) else { throw Rejected("Use --rmi local or all.") }
                 result.append("--rmi=" + policy)
             } else if operation == "down" && ["-t","--timeout"].contains(key) {
-                guard let seconds = UInt32(try value()) else { throw Rejected("Use a nonnegative timeout.") }
+                guard let seconds = Int(try value()), seconds >= -1 else { throw Rejected("Invalid stop timeout.") }
                 result.append("--timeout=\(seconds)")
             } else if ["up","create"].contains(operation), key == "--pull" {
                 let policy = try value()
@@ -97,7 +106,7 @@ extension ProjectCompose {
                 result.append("--pull=" + policy)
             } else {
                 if available == nil, let socket, !["down","rm"].contains(operation) {
-                    let help = try runCLI(["compose",operation,"--help"], stdin: Data(), socket: socket, captureHelp: true)
+                    let help = try runCLI(["compose",operation,"--help"], stdin: Data(), socket: socket, capture: true)
                     if help.status == 0 { available = Self.localOptions(String(decoding: help.output, as: UTF8.self)) }
                 }
                 guard let option = available?[key] else {
@@ -114,7 +123,15 @@ extension ProjectCompose {
                 }
             }
         }
+        guard writable || Self.preview(result) || ["ps","logs","images","volumes","stats"].contains(operation) else {
+            throw Rejected("Project Compose requires project write access to build or change services.")
+        }
         return result
+    }
+
+    // Never interpret a service command or its arguments as Compose flags.
+    static func preview(_ args: [String]) -> Bool {
+        args.first != "exec" && args.prefix { $0 != "--" }.contains("--dry-run")
     }
 
     private func portArguments(_ arguments: ArraySlice<String>) throws -> [String] {
@@ -145,19 +162,21 @@ extension ProjectCompose {
         let script = #"""
         #!/bin/zsh -f
         set -eu
+        unsetopt BG_NICE
         unset DOCKER_CONTEXT
         export DOCKER_HOST='unix://\#(socket)'
-        if [[ "${1:-}" == container && ("${2:-}" == exec || "${2:-}" == rm || "${2:-}" == run) ]]; then shift; fi
+        if [[ "${1:-}" == container && "${2:-}" == (exec|rm|run|stats) ]]; then shift; fi
+        if [[ "${1:-}" == (image|builder|buildx) && "${2:-}" == build ]]; then shift; fi
         if [[ "${2:-}" == --help || "${3:-}" == --help && "${1:-}" == (image|volume|network|container) ]]; then
           if [[ "${1:-}" != compose ]]; then exec '\#(cli)' "$@"; fi
         fi
         case "${1:-}" in
           stats) export DOCKER_CUSTOM_HEADERS='X-Chatos-View=project'; exec '\#(cli)' "$@";;
-          compose|exec|run|rm) mode="$1"; shift;;
+          compose|exec|run|rm|build) mode="$1"; shift;;
           rmi) mode=image-rm; shift;;
           network|image|volume)
             case "$1:${2:-}" in
-              network:create) mode=network-create;;
+              network:create|volume:create) mode="$1-create";;
               network:rm|network:remove|volume:rm|volume:remove|image:rm|image:remove) mode="$1-rm";;
               *) exec '\#(cli)' "$@";;
             esac
@@ -170,93 +189,99 @@ extension ProjectCompose {
         if [[ "$mode" == compose ]]; then
           compose='\#(compose ?? "")'
           [[ -n "$compose" ]] || { echo "Local Docker Compose plugin unavailable" >&2; exit 2; }
-          typeset -a opts
+          typeset -a opts globals
           opts=()
+          globals=()
           preview=0
           project=""
-          sourceFile=""
+          configured=0
+          if [[ -n "${COMPOSE_FILE:-}" || -n "${COMPOSE_ENV_FILES:-}" ]]; then configured=1; fi
           searchDir="$PWD"
           while (( $# )); do
             case "$1" in
               --dry-run|--dry-run=true) preview=1; shift;;
-              --dry-run=false) shift;;
+              --dry-run=false) preview=0; shift;;
               -p|--project-name) explicit=1; project="$2"; opts+=("$1" "$2"); shift 2;;
-              --project-name=*) explicit=1; project="${1#*=}"; opts+=("$1"); shift;;
-              -f|--file) sourceFile="$2"; opts+=("$1" "$2"); shift 2;;
-              --file=*) sourceFile="${1#*=}"; opts+=("$1"); shift;;
-              --project-directory) searchDir="$2"; opts+=("$1" "$2"); shift 2;;
-              --project-directory=*) searchDir="${1#*=}"; opts+=("$1"); shift;;
-              --env-file|--profile) opts+=("$1" "$2"); shift 2;;
-              --env-file=*|--profile=*) opts+=("$1"); shift;;
+              --project-name=*|-p=*) explicit=1; project="${1#*=}"; opts+=("-p" "$project"); shift;;
+              -p?*) explicit=1; project="${1#-p}"; opts+=("-p" "$project"); shift;;
+              -f|--file|--project-directory|--env-file|--profile) configured=1; opts+=("$1" "$2"); shift 2;;
+              -f?*|--file=*|--project-directory=*|--env-file=*|--profile=*) configured=1; opts+=("$1"); shift;;
+              \#(globalValueOptions.joined(separator: "|"))) globals+=("$1=$2"); shift 2;;
+              \#(globalValueOptions.map { $0 + "=*" }.joined(separator: "|"))) globals+=("$1"); shift;;
               *) break;;
             esac
           done
           if [[ -z "${1:-}" || "$1" == --help || "$1" == help || "${2:-}" == --help ]]; then
-            exec "$compose" "${opts[@]}" "$@"
+            exec "$compose" "${opts[@]}" "${globals[@]}" "$@"
           fi
           if (( preview )); then
-            [[ "$1" != exec ]] || { echo 'Cannot preview an exec' >&2; exit 2; }
             commandName="$1"; shift; set -- "$commandName" --dry-run "$@"
           fi
           case "$1" in
-            ls|top) export DOCKER_CUSTOM_HEADERS='X-Chatos-View=project'; exec "$compose" "${opts[@]}" "$@";;
-            version|config) exec "$compose" "${opts[@]}" "$@";;
+            ls|top) export DOCKER_CUSTOM_HEADERS='X-Chatos-View=project'; exec "$compose" "${opts[@]}" "${globals[@]}" "$@";;
+            version|config) exec "$compose" "${opts[@]}" "${globals[@]}" "$@";;
             exec|run) capture=1;;
             \#(operations.joined(separator: "|"))) ;;
             *) echo "Project Compose: version config \#(operations.joined(separator: " ")) exec run" >&2; exit 2;;
           esac
-          if ! config=$("$compose" "${opts[@]}" config --format json 2>"$TMPDIR/compose-error.$$"); then
-            # A deleted temporary model need not prevent cleanup. Never
-            # substitute a full-stack plan for a malformed existing file.
-            if [[ -z "$sourceFile" ]]; then
-              sourceFile="${COMPOSE_FILE:-}"
-              searchDir="${searchDir:A}"
-              while [[ -z "$sourceFile" && "$searchDir" != / ]]; do
-                for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
-                  if [[ -e "$searchDir/$file" ]]; then sourceFile="$searchDir/$file"; break; fi
-                done
-                searchDir="${searchDir:h}"
+          # Only a bare -p can select an existing stack without a model.
+          # Decide before invoking Compose. A parse failure must never turn
+          # into a broader plan, even if the last of several overlays is absent.
+          if [[ "$1" == (\#(existingOperations.sorted().joined(separator: "|"))) && "$project" == [a-z0-9]* ]]; then
+            while (( !configured )) && [[ "$searchDir" != / ]]; do
+              for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml .env; do
+                if [[ -e "$searchDir/$file" || -L "$searchDir/$file" ]]; then configured=1; break; fi
               done
-            fi
-            if [[ "$1" == (\#(existingOperations.sorted().joined(separator: "|"))) && "$project" == [a-z0-9]* && "$sourceFile" != - && ! -e "$sourceFile" ]]; then
-              mode=compose-existing
-              config="$project"
-            else
-              /bin/cat "$TMPDIR/compose-error.$$" >&2
-              exit 2
-            fi
-          else
-            /bin/cat "$TMPDIR/compose-error.$$" >&2
+              searchDir="${searchDir:h}"
+            done
+            if (( !configured )); then mode=compose-existing; fi
           fi
+          if [[ "$mode" == compose-existing ]]; then
+            config="$project"
+          else
+            config=$("$compose" "${opts[@]}" "${globals[@]}" config --format json)
+          fi
+          set -- "${globals[@]}" "$@"
         elif [[ "$mode" == exec || "$mode" == run ]]; then
           capture=1
         fi
-        if [[ "$mode" == run ]]; then config="$PWD"; fi
+        if [[ "$mode" == (run|build) ]]; then config="$PWD"; fi
         request=$(/usr/bin/mktemp "$TMPDIR/docker-request.XXXXXXXX")
-        trap '/bin/rm -f "$request"' EXIT
-        {
-          printf '%s\0' "$mode" "$explicit" "$#" "$@" "$config"
-          if (( capture )); then
-            zmodload zsh/stat
-            zstat -H source -f 0
-            if [[ "${source[inode]}" != "${CHATOS_TERMINAL_INPUT:-}" ]]; then /bin/cat; fi
-          fi
-        } > "$request"
-        # Length-framed binary output preserves both pipes and delivers each
-        # chunk immediately. Only a final status frame signals completion.
+        feed=""
+        trap '[[ -z "${feed:-}" ]] || kill "$feed" 2>/dev/null || true; /bin/rm -f "$request" "$request.in"' EXIT
+        printf '%s\0' "$mode" "$explicit" "$#" "$@" "$config" > "$request"
+        # Only the checked argv and model precede the handshake. Stream
+        # stdin independently so both redirected and live input work.
         zmodload zsh/system
-        /usr/bin/curl -qNsS --noproxy '*' --unix-socket '\#(socket)' -X POST -T "$request" -H 'Expect:' http://localhost/chatos/project-cli | {
-          while IFS=' ' read -r channel bytes; do
-            [[ "$channel" == [012] && "$bytes" == <-> ]] || break
-            if [[ "$channel" == 0 ]]; then exit "$bytes"; fi
-            while (( bytes )); do
-              sysread -s "$bytes" -c count -o "$channel" || exit 2
-              bytes=$((bytes-count))
-            done
+        if (( capture )); then
+          unsetopt MULTIOS
+          /usr/bin/mkfifo "$request.in"
+          coproc /usr/bin/nc -U '\#(socket)' < "$request.in"
+          exec {writer}>"$request.in" {reply}<&p
+          printf 'POST /chatos/project-cli HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: chatos-stdio\r\nContent-Length: %d\r\n\r\n' "$(/usr/bin/stat -f %z "$request")" >&$writer
+          /bin/cat "$request" >&$writer
+          IFS= read -r -u$reply line
+          [[ "$line" == 'HTTP/1.1 101 '* ]] || exit 2
+          while IFS= read -r -u$reply line && [[ "$line" != $'\r' ]]; do :; done
+          exec {source}<&0
+          /bin/cat <&$source >&$writer &
+          feed=$!
+          exec {writer}>&-
+        else
+          exec {reply}< <(/usr/bin/curl -qNsS --noproxy '*' --unix-socket '\#(socket)' -X POST -T "$request" -H 'Expect:' http://localhost/chatos/project-cli)
+        fi
+        # Length-framed binary output preserves both pipes. Only a final
+        # status frame signals completion.
+        while IFS=' ' read -r -u$reply channel bytes; do
+          [[ "$channel" == [012] && "$bytes" == <-> ]] || break
+          if [[ "$channel" == 0 ]]; then exit "$bytes"; fi
+          while (( bytes )); do
+            sysread -i "$reply" -s "$bytes" -c count -o "$channel" || exit 2
+            bytes=$((bytes-count))
           done
-          echo 'Project Docker connection closed before completion' >&2
-          exit 2
-        }
+        done
+        echo 'Project Docker connection closed before completion' >&2
+        exit 2
         """#
         try Data(script.utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)

@@ -26,7 +26,7 @@ extension ProjectCompose {
         }
 
         func value(_ args: inout ArraySlice<String>) throws -> String {
-            guard let value = inline ?? args.popFirst(), !value.isEmpty, !value.hasPrefix("-") else {
+            guard let value = inline ?? args.popFirst(), (!value.isEmpty || key == "--entrypoint"), !value.hasPrefix("-") else {
                 throw Rejected("Missing value for " + key)
             }
             return value
@@ -40,10 +40,19 @@ extension ProjectCompose {
         var pending = argv[...]
         var flags: [String] = []
         var index = 1
+        var detached = false
+        var interactive = project != nil
         while let flag = pending.first, flag.hasPrefix("-") {
             pending.removeFirst()
             if flag == "--" { break }
-            if ["-T", "--no-tty", "-i", "--interactive"].contains(flag) { continue }
+            if ["-T", "--no-tty"].contains(flag) { continue }
+            if ["-i","--interactive","--interactive=true"].contains(flag) { interactive = true; continue }
+            if flag == "--interactive=false" { interactive = false; continue }
+            if flag == "--detach" || flag == "--detach=true" || flag.wholeMatch(of: /^-[diT]*d[diT]*$/) != nil {
+                detached = true
+                continue
+            }
+            if flag == "--detach=false" { detached = false; continue }
             let option = Argument(flag)
             switch option.key {
             case "--index" where project != nil:
@@ -81,6 +90,7 @@ extension ProjectCompose {
             throw Rejected("Container is not running. Start the existing service before exec.")
         }
         if !writable || !api.writable {
+            guard !detached else { throw Rejected("Detached exec requires project_write for the live container.") }
             // No command text can establish that an exec is read-only. Use a
             // separate namespace and the immutable image, never the live PID,
             // network, environment or writable container layer.
@@ -91,7 +101,9 @@ extension ProjectCompose {
                     "--cap-drop=ALL","--security-opt=no-new-privileges","--volumes-from",container.id + ":ro",
                     "--entrypoint=" + entrypoint] + flags + ["--", image] + Array(pending)
         }
-        return ["exec","-i"] + flags + ["--", container.id] + Array(pending)
+        if detached { flags.append("--detach") }
+        else if interactive { flags.append("-i") }
+        return ["exec"] + flags + ["--", container.id] + Array(pending)
     }
 
     func removeArguments(_ argv: [String], api: ProjectDockerAPI) throws -> [String] {
@@ -119,7 +131,6 @@ extension ProjectCompose {
 
     /// Keep host paths and privileges in the validated service model.
     func runArguments(_ argv: [String]) throws -> [String] {
-        guard writable else { throw Rejected("A one-off service needs project_write and terminal.") }
         var pending = argv[...]
         var args = ["run", "-T"]
         while let flag = pending.first, flag.hasPrefix("-") {
@@ -131,6 +142,8 @@ extension ProjectCompose {
             default:
                 let option = Argument(flag)
                 switch option.key {
+                case let key where Self.globalValueOptions.contains(key):
+                    args.append(key + "=" + (try option.value(&pending)))
                 case "--entrypoint","--name","-e","--env","-w","--workdir","-u","--user","--pull":
                     let value = try option.value(&pending)
                     if ["-e","--env"].contains(option.key) { _ = try Self.assignment(value) }
@@ -142,6 +155,7 @@ extension ProjectCompose {
         guard let service = pending.popFirst(), service.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil else {
             throw Rejected("Specify a Compose service for run.")
         }
+        guard writable || Self.preview(args) else { throw Rejected("A one-off service needs project_write and terminal.") }
         return args + ["--",service] + Array(pending)
     }
 }

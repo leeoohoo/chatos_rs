@@ -57,5 +57,13 @@ swift build
 swift test
 ```
 
+项目终端的 Docker 集成测试需要启动本机 Docker Desktop，预先准备 `nginx:1.30-alpine` 和 `redis:7-alpine`，并确保 `10.248.189.0/26` 不与本机已有 Docker 网络重叠。在 `clients/macos` 下执行
+
+```bash
+python3 scripts/test-project-docker.py
+```
+
+脚本创建随机命名的临时项目，验证实时输入、文件传输、只读预演、同端口服务替换、镜像标签和数据卷清理。退出时按测试项目名回收资源。如果清理失败，脚本会列出需要核查的项目名。
+
 设计、页面逻辑矩阵、聊天历史专项方案和实现路线位于 [`docs`](./docs)。
 后端 `2.0.14` 协议变更见 [`docs/11-backend-protocol-2.0.14.md`](./docs/11-backend-protocol-2.0.14.md)。

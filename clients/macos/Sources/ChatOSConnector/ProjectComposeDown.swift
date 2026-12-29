@@ -10,6 +10,7 @@ extension ProjectCompose {
         var networks: [String] = []
         var volumes: [String] = []
         var images: [String] = []
+        var imageIDs: [String: String] = [:]
         var notices: [String] = []
         var timeout: String?
         var removeAnonymous = false
@@ -17,7 +18,7 @@ extension ProjectCompose {
     }
 
     func downPlan(_ data: Data?, project: String, api: ProjectDockerAPI, args: [String] = ["down"]) throws -> DownPlan {
-        guard writable, api.writable, root == api.root, root != "/",
+        guard (writable && api.writable) || Self.preview(args), root == api.root, root != "/",
               project.wholeMatch(of: /^[a-z0-9][a-z0-9_-]*$/) != nil else {
             throw Rejected("Compose cleanup needs a writable project and an exact project name.")
         }
@@ -32,7 +33,7 @@ extension ProjectCompose {
         var plan = DownPlan()
         plan.timeout = args.last { $0.hasPrefix("--timeout=") }
         plan.removeAnonymous = !onlyOrphans && (args.contains("--volumes") || args.contains("-v"))
-        plan.dryRun = args.contains("--dry-run")
+        plan.dryRun = Self.preview(args)
         let rmi = args.last { $0.hasPrefix("--rmi=") }
         let rows = try api.inventory()
         var matched = Set<String>()
@@ -64,12 +65,18 @@ extension ProjectCompose {
                 plan.notices.append("Preserved running service " + service)
                 continue
             }
-            try checkRemoval(container, api: api, stopping: stop)
+            try checkRemoval(container, api: api, stopping: stop, preview: plan.dryRun)
             if running { plan.running.append(id) }
             plan.containers.append(id)
-            if let rmi, let image = container.info["Image"] as? String,
-               rmi == "--rmi=all" || services[service]?["image"] == nil {
-                if !plan.images.contains(image) { plan.images.append(image) }
+            if let rmi, let id = container.info["Image"] as? String {
+                let generated = project + "-" + service
+                let ref = (container.info["Config"] as? Object)?["Image"] as? String
+                    ?? services[service]?["image"] as? String ?? id
+                if rmi == "--rmi=local" && ProjectDockerAPI.canonicalImage(ref) != generated + ":latest" { continue }
+                if let previous = plan.imageIDs[ref], previous != id {
+                    throw Rejected("Multiple container versions use the same image tag. Verify the image before removal.")
+                }
+                if plan.imageIDs.updateValue(id, forKey: ref) == nil { plan.images.append(ref) }
             }
         }
         if !onlyOrphans && !targets.isSubset(of: matched.union(services.keys)) {
@@ -95,7 +102,7 @@ extension ProjectCompose {
                     throw Rejected("Compose network identity changed. Recheck the stack.")
                 }
                 do {
-                    try checkBridgeRemoval(network, id: id, api: api, rows: rows, removing: removing)
+                    try checkBridgeRemoval(network, id: id, api: api, rows: rows, removing: removing, preview: plan.dryRun)
                     plan.networks.append(id)
                 } catch is BridgeInUse { plan.notices.append("Preserved shared network " + key) }
             }
@@ -112,13 +119,14 @@ extension ProjectCompose {
                         let expected = declaredName == nil || declaredName == original ? project + "_" + key : declaredName
                         guard name == expected else { continue }
                     }
-                    _ = try resourceRemoval(.volume, refs: [name], api: api, removing: removing)
+                    _ = try resourceRemoval(.volume, refs: [name], api: api, removing: removing, preview: plan.dryRun)
                     plan.volumes.append(name)
                 }
             }
         }
         if !plan.images.isEmpty {
-            _ = try resourceRemoval(.image, refs: plan.images, api: api, removing: removing)
+            _ = try resourceRemoval(.image, refs: plan.images, api: api, removing: removing,
+                                    preview: plan.dryRun, expectedImages: plan.imageIDs)
         }
         return plan
     }
@@ -127,6 +135,7 @@ extension ProjectCompose {
         var result = CommandResult(status: 0)
         for notice in plan.notices { result.output.append(Data((notice + "\n").utf8)) }
         if !plan.dryRun {
+            guard writable && api.writable else { throw Rejected("Compose cleanup requires project_write.") }
             try api.rememberResources(beforeRemoving: plan.containers.map(api.inspectContainer))
         }
         let stop = ["stop"] + (plan.timeout.map { [$0] } ?? [])
@@ -144,7 +153,7 @@ extension ProjectCompose {
                 let step: CommandResult
                 do {
                     if let kind = ProjectDockerAPI.Resource(rawValue: command[0]) {
-                        step = try removeResources(kind, refs: [id], api: api, socket: socket)
+                        step = try removeResources(kind, refs: [id], api: api, socket: socket, expectedImages: plan.imageIDs)
                     } else {
                         step = try runCLI(args, stdin: Data(), socket: socket)
                     }

@@ -72,8 +72,8 @@ extension ProjectDockerAPI {
                     throw Failure.rejected("Missing or ambiguous Docker resource: \(name.prefix(128)).")
                 }
                 if external {
-                    guard isNetwork, selectedBridge(item, rows: rows) else {
-                        throw Failure.rejected("An external network must be a local Compose bridge owned by a selected project.")
+                    guard isNetwork ? selectedBridge(item, rows: rows) : ownsVolume(item, rows: rows) else {
+                        throw Failure.rejected("Use a verified project volume or a local bridge owned by a selected project.")
                     }
                     continue
                 }
@@ -96,27 +96,36 @@ extension ProjectDockerAPI {
         }
     }
 
-    func localImages(tagged image: String) throws -> [Object] {
-        // Docker Hub aliases can refer to the same local tag. Check every
-        // spelling before allowing a build to replace an image.
-        func canonical(_ image: String) -> String {
-            var tag = image.split(separator: "/").last?.contains(":") == true ? image : image + ":latest"
-            for prefix in ["index.docker.io/", "docker.io/"] where tag.hasPrefix(prefix) {
-                tag.removeFirst(prefix.count)
-                break
-            }
-            if tag.hasPrefix("library/"), tag.filter({ $0 == "/" }).count == 1 {
-                tag.removeFirst("library/".count)
-            }
-            return tag
+    // Use one identity for build, inspect, receipt tracking and removal.
+    // Keep the actual engine tag for removal so sibling tags survive.
+    static func canonicalImage(_ value: String) -> String {
+        var tag = value.split(separator: "/").last?.contains(":") == true ? value : value + ":latest"
+        for prefix in ["index.docker.io/", "docker.io/"] where tag.hasPrefix(prefix) {
+            tag.removeFirst(prefix.count)
+            break
         }
-        let expected = canonical(image)
+        if tag.hasPrefix("library/"), tag.filter({ $0 == "/" }).count == 1 {
+            tag.removeFirst("library/".count)
+        }
+        return tag
+    }
+
+    static func imageReference(_ ref: String, in item: Object) -> String? {
+        guard !ref.isEmpty, let id = item["Id"] as? String else { return nil }
+        let tags = (item["RepoTags"] as? [String] ?? []) + (item["RepoDigests"] as? [String] ?? [])
+        let expected = canonicalImage(ref)
+        if let tag = tags.first(where: { canonicalImage($0) == expected }) { return tag }
+        return id == ref || String(id.dropFirst("sha256:".count)).hasPrefix(ref) ? id : nil
+    }
+
+    func localImages(tagged image: String) throws -> [Object] {
+        let expected = Self.canonicalImage(image)
         return try images().filter { image in
-            (image["RepoTags"] as? [String] ?? []).contains { canonical($0) == expected }
+            (image["RepoTags"] as? [String] ?? []).contains { Self.canonicalImage($0) == expected }
         }
     }
 
-    func checkBuildTag(_ tag: String, project: String, service: String, existing: Bool) throws {
+    func checkBuildTag(_ tag: String, project: String? = nil, service: String? = nil, existing: Bool = false) throws {
         let tag = tag.split(separator: "/").last?.contains(":") == true ? tag : tag + ":latest"
         guard tag.wholeMatch(of: /^(?:[a-z0-9][a-z0-9_.-]*(?::[0-9]+)?\/)*[a-z0-9][a-z0-9_.-]*:[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) != nil else {
             throw Failure.rejected("Use a local image name for a project build.")

@@ -209,6 +209,8 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
             if matches!(
                 name.as_str(),
                 "execute_command"
+                    | "process_list"
+                    | "get_recent_logs"
                     | "process_poll"
                     | "process_log"
                     | "process_wait"

@@ -19,9 +19,9 @@ struct ProjectDockerCleanup: Sendable {
 
 extension ProjectCompose {
     func checkRemoval(_ container: ProjectDockerAPI.Container, api: ProjectDockerAPI,
-                      stopping: Bool = false, force: Bool = false) throws {
-        try api.authorizeLifecycle(container, retiring: true)
-        guard writable, root == api.root, root != "/",
+                      stopping: Bool = false, force: Bool = false, preview: Bool = false) throws {
+        try api.validateContainer(container, retiring: true)
+        guard (writable && api.writable) || preview, root == api.root, root != "/",
               let running = (container.info["State"] as? Object)?["Running"] as? Bool else {
             throw Rejected("Cannot verify the project container state.")
         }
@@ -33,8 +33,8 @@ extension ProjectCompose {
     struct BridgeInUse: Error {}
 
     func checkBridgeRemoval(_ network: Object, id: String, api: ProjectDockerAPI,
-                            rows: [Object], removing: Set<String> = []) throws {
-        guard writable, api.writable, root == api.root, root != "/", network["Id"] as? String == id,
+                            rows: [Object], removing: Set<String> = [], preview: Bool = false) throws {
+        guard (writable && api.writable) || preview, root == api.root, root != "/", network["Id"] as? String == id,
               let name = network["Name"] as? String,
               api.ownsBridge(network, rows: rows) else {
             throw Rejected("This bridge cannot be attributed to the selected project.")

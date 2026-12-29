@@ -84,11 +84,6 @@ actor NativeMCPTerminalStore {
                     environment["CHATOS_COMPOSE_READ_ROOT_\(index + 1)"] = root
                 }
                 if let docker {
-                    // A redirected pipe can start producing data at any time.
-                    var info = stat()
-                    if background, fstat(input.fileHandleForReading.fileDescriptor, &info) == 0 {
-                        environment["CHATOS_TERMINAL_INPUT"] = String(info.st_ino)
-                    }
                     try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
                                                compose: docker.composePath, socket: docker.socketPath)
                     environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
@@ -295,14 +290,14 @@ actor NativeMCPTerminalStore {
                 projectRoot: projectRoot,
                 perTerminalLimit: clamp(arguments.terminalInteger("per_terminal_limit") ?? 10, 1, 50),
                 terminalLimit: clamp(arguments.terminalInteger("terminal_limit") ?? 20, 1, 20),
-                ownerRunID: ownerRunID
+                ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
             )
         case "process_list":
             return processList(
                 projectRoot: projectRoot,
                 includeExited: arguments.terminalBool("include_exited") ?? false,
                 limit: clamp(arguments.terminalInteger("limit") ?? 20, 1, 100),
-                ownerRunID: ownerRunID
+                ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
             )
         case "process_poll":
             return try poll(
@@ -348,14 +343,15 @@ actor NativeMCPTerminalStore {
                 allowsTaskInspection: allowsTaskInspection
             )
         case "process_write":
-            guard let data = arguments.terminalString("data") else {
-                throw NativeMCPTerminalError.invalidArguments("缺少参数：data")
-            }
+            let closeInput = arguments.terminalBool("close_stdin") ?? false
+            let data = arguments.terminalString("data")
+            guard data != nil || closeInput else { throw NativeMCPTerminalError.invalidArguments("缺少参数：data") }
             return try write(
                 id: requiredID(arguments),
                 projectRoot: projectRoot,
-                data: data,
-                submit: arguments.terminalBool("submit") ?? false
+                data: data ?? "",
+                submit: arguments.terminalBool("submit") ?? false,
+                closeInput: closeInput
             )
         case "process_kill":
             return try await kill(id: requiredID(arguments), projectRoot: projectRoot)
@@ -363,7 +359,7 @@ actor NativeMCPTerminalStore {
             return try await compatibilityCall(
                 arguments: arguments,
                 projectRoot: projectRoot,
-                ownerRunID: ownerRunID
+                ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
             )
         default:
             throw NativeMCPTerminalError.unsupportedTool(name)
@@ -395,7 +391,8 @@ actor NativeMCPTerminalStore {
     private func compatibilityCall(
         arguments: [String: NativeJSONValue],
         projectRoot: URL,
-        ownerRunID: String?
+        ownerRunID: String?,
+        restrictToWorkspace: Bool
     ) async throws -> NativeJSONValue {
         guard let action = arguments.terminalString("action")?.lowercased() else {
             throw NativeMCPTerminalError.invalidArguments("缺少参数：action")
@@ -407,7 +404,7 @@ actor NativeMCPTerminalStore {
                 projectRoot: projectRoot,
                 includeExited: arguments.terminalBool("include_exited") ?? false,
                 limit: clamp(arguments.terminalInteger("limit") ?? 20, 1, 100),
-                ownerRunID: ownerRunID
+                ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
             )
         case "poll":
             result = try poll(id: requiredID(arguments), projectRoot: projectRoot, offset: arguments.terminalInteger("offset"), limit: clamp(arguments.terminalInteger("limit") ?? 80, 1, 200))
@@ -423,8 +420,9 @@ actor NativeMCPTerminalStore {
         case "kill":
             result = try await kill(id: requiredID(arguments), projectRoot: projectRoot)
         case "write", "submit", "close":
-            let data = action == "close" ? "\u{4}" : (arguments.terminalString("data") ?? "")
-            result = try write(id: requiredID(arguments), projectRoot: projectRoot, data: data, submit: action == "submit")
+            result = try write(id: requiredID(arguments), projectRoot: projectRoot,
+                               data: action == "close" ? "" : (arguments.terminalString("data") ?? ""),
+                               submit: action == "submit", closeInput: action == "close")
         default:
             throw NativeMCPTerminalError.invalidArguments("不支持的进程操作：\(action)")
         }
@@ -437,12 +435,13 @@ actor NativeMCPTerminalStore {
         projectRoot: URL,
         perTerminalLimit: Int,
         terminalLimit: Int,
-        ownerRunID: String? = nil
+        ownerRunID: String?,
+        restrictToWorkspace: Bool
     ) -> NativeJSONValue {
         let matching = matchingProcesses(
             projectRoot: projectRoot,
             includeExited: true,
-            ownerRunID: ownerRunID
+            ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
         )
         let terminals = matching.prefix(terminalLimit).map { process in
             let logs = Array(process.logs.suffix(perTerminalLimit))
@@ -481,12 +480,13 @@ actor NativeMCPTerminalStore {
         projectRoot: URL,
         includeExited: Bool,
         limit: Int,
-        ownerRunID: String? = nil
+        ownerRunID: String?,
+        restrictToWorkspace: Bool
     ) -> NativeJSONValue {
         let matching = Array(matchingProcesses(
             projectRoot: projectRoot,
             includeExited: includeExited,
-            ownerRunID: ownerRunID
+            ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
         ).prefix(limit))
         let entries = matching.map(snapshot)
         return .object([
@@ -543,13 +543,15 @@ actor NativeMCPTerminalStore {
         id: String,
         projectRoot: URL,
         data: String,
-        submit: Bool
+        submit: Bool,
+        closeInput: Bool
     ) throws -> NativeJSONValue {
         let process = try requireProcess(id: id, projectRoot: projectRoot)
         guard process.status != "exited" else { throw NativeMCPTerminalError.processExited }
         let content = data + (submit ? "\n" : "")
         do {
-            try process.input.write(contentsOf: Data(content.utf8))
+            if !content.isEmpty { try process.input.write(contentsOf: Data(content.utf8)) }
+            if closeInput { try process.input.close() }
         } catch {
             throw NativeMCPTerminalError.writeFailed(error.localizedDescription)
         }
@@ -559,6 +561,7 @@ actor NativeMCPTerminalStore {
             "terminal_id": .string(id),
             "bytes_written": .number(Double(content.utf8.count)),
             "submit": .bool(submit),
+            "stdin_closed": .bool(closeInput),
         ])
     }
 
@@ -781,10 +784,12 @@ actor NativeMCPTerminalStore {
     private func matchingProcesses(
         projectRoot: URL,
         includeExited: Bool,
-        ownerRunID: String? = nil
+        ownerRunID: String?,
+        restrictToWorkspace: Bool
     ) -> [ManagedTerminalProcess] {
         processes.values.filter { process in
             sameRoot(process.projectRoot, projectRoot)
+                && (!restrictToWorkspace || process.restrictedToWorkspace)
                 && (includeExited || process.status != "exited")
                 && (ownerRunID == nil || process.ownerRunID == ownerRunID)
         }.sorted { $0.sequence > $1.sequence }

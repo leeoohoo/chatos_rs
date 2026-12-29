@@ -146,11 +146,20 @@ final class ProjectDockerSession: Sendable {
             let lengths = headers.filter { $0.hasPrefix("content-length:") }
             guard lengths.count == 1, let size = Int(lengths[0].dropFirst(15).trimmingCharacters(in: .whitespaces)),
                   size > 0, !headers.contains(where: { $0.hasPrefix("transfer-encoding:") }) else { return }
-            guard let body = try? readRequest(fd, size: size, initial: request[split.upperBound...]),
-                  send(Data("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".utf8), to: fd) else { return }
+            guard let body = try? readRequest(fd, size: size, initial: request[split.upperBound...]) else { return }
+            let live = headers.contains("upgrade: chatos-stdio")
+            if live {
+                // The client waits for this handshake before forwarding any
+                // stdin. Its write half can close independently of stdout.
+                timeout.tv_sec = 0
+                guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+                      send(Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: chatos-stdio\r\n\r\n".utf8), to: fd) else { return }
+            } else {
+                guard send(Data("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".utf8), to: fd) else { return }
+            }
             let reply: ProjectCompose.CommandResult
             do {
-                reply = try compose.execute(body, socket: fd, api: api)
+                reply = try compose.execute(body, socket: fd, api: api, liveInput: live)
             } catch let error as ProjectCompose.Rejected {
                 reply = .failure(error.message)
             } catch ProjectDockerAPI.Failure.rejected(let reason) {

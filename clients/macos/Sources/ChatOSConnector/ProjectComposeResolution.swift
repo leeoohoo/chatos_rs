@@ -82,7 +82,7 @@ extension ProjectCompose {
         let directory = directories.count == 1 ? (directories.first ?? root) : root
         var selected = services
         if modifying {
-            guard writable && api.writable else { throw Rejected("This task needs project_write to change services.") }
+            guard (writable && api.writable) || Self.preview(args) else { throw Rejected("This task needs project_write to change services.") }
             if !deploy && members.isEmpty {
                 throw Rejected("No existing services for this project. Check docker ps -a before creating a stack.")
             }
@@ -126,7 +126,9 @@ extension ProjectCompose {
                       let service = (row["Labels"] as? [String: String])?["com.docker.compose.service"] else {
                     throw Rejected("Missing Compose member metadata.")
                 }
-                if !scoped || selected[service] != nil { try api.authorizeLifecycle(api.inspectContainer(id), retiring: ["stop","kill"].contains(operation)) }
+                if !scoped || selected[service] != nil {
+                    try api.validateContainer(api.inspectContainer(id), retiring: ["stop","kill"].contains(operation))
+                }
             }
             if deploy {
                 // A consuming service may extend a build definition owned by a

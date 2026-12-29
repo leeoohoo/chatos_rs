@@ -171,13 +171,11 @@ extension ProjectDockerDeploymentTests {
             Issue.record("Unexpected Docker access")
             throw ProjectDockerAPI.Failure.denied
         }
-        for flag in ["--privileged","--env-file","--detach","--context","--host","-v","-p"] {
+        for flag in ["--privileged","--env-file","--context","--host","-v","-p"] {
             #expect(throws: ProjectCompose.Rejected.self) {
                 try compose.execArguments([flag,"file","id","true"], project: nil, api: api)
             }
-            if flag != "--detach" {
-                #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["run",flag,"file","service"]) }
-            }
+            #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["run",flag,"file","service"]) }
         }
         #expect(throws: ProjectCompose.Rejected.self) {
             try compose.execArguments(["--env","HOME","id","true"], project: nil, api: api)

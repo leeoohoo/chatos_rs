@@ -39,7 +39,7 @@ public enum NativeLocalAgentPlatformToolCatalog {
     "search_files", "project_git_snapshot", "project_git_diff",
   ]
   private static let terminalReadOnlyToolNames = [
-    "process_poll", "process_log", "process_wait",
+    "process_poll", "process_log", "process_wait", "process_list", "get_recent_logs",
   ]
   static let remoteConnectionToolPrefix = "remote_connection_controller_"
   static let taskExecutionRemoteReadOnlyToolNames: Set<String> = Set(
@@ -51,10 +51,9 @@ public enum NativeLocalAgentPlatformToolCatalog {
   )
   private static let pluginReadOnlyToolNames =
     NativeAgentCapabilityBrokerToolCatalog.readOnlyToolNames.sorted()
-  static let taskExecutionTerminalToolNames: Set<String> = [
-    "execute_command", "process_poll", "process_log", "process_wait", "process_write",
-    "process_kill",
-  ]
+  // Expose individually authorized operations, not the mixed "process" alias.
+  static let taskExecutionTerminalToolNames = Set(terminalReadOnlyToolNames)
+    .union(["execute_command", "process_write", "process_kill"])
 
   public static let readOnlyToolNames =
     [attachmentReadToolName]

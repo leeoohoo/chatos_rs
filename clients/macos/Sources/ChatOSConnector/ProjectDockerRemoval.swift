@@ -4,9 +4,10 @@ extension ProjectCompose {
     /// Only matching local resources can be removed. Inspect the entire request
     /// before any write and let Docker perform its own final in-use check too.
     func resourceRemoval(_ kind: ProjectDockerAPI.Resource, refs: [String], api: ProjectDockerAPI,
-                         removing: Set<String> = [], verified: (Object) -> Void = { _ in }) throws -> [String] {
+                         removing: Set<String> = [], preview: Bool = false,
+                         expectedImages: [String: String] = [:], verified: (Object) -> Void = { _ in }) throws -> [String] {
         if kind == .network { return try removeNetworkArguments(refs, api: api, verified: verified) }
-        guard writable, api.writable, root != "/", root == api.root, !refs.isEmpty,
+        guard (writable && api.writable) || preview, root != "/", root == api.root, !refs.isEmpty,
               kind == .volume || kind == .image else { throw Rejected("Specify project resources in a writable project.") }
         let rows = try api.inventory()
         let remaining = rows.filter { !removing.contains($0["Id"] as? String ?? "") }
@@ -16,9 +17,7 @@ extension ProjectCompose {
             guard !ref.isEmpty, !ref.hasPrefix("-") else { throw Rejected("Specify resource names or IDs.") }
             let matches = list.filter { item in
                 if kind == .volume { return item["Name"] as? String == ref }
-                guard let id = item["Id"] as? String else { return false }
-                let tags = (item["RepoTags"] as? [String] ?? []) + (item["RepoDigests"] as? [String] ?? [])
-                return id == ref || String(id.dropFirst(7)).hasPrefix(ref) || tags.contains(ref) || tags.contains(ref + ":latest")
+                return ProjectDockerAPI.imageReference(ref, in: item) != nil
             }
             guard matches.count == 1, let item = matches.first, api.owns(kind, item, rows: rows) else {
                 throw Rejected("Missing, ambiguous or unverified project " + kind.rawValue + ": " + String(ref.prefix(120)))
@@ -35,7 +34,13 @@ extension ProjectCompose {
                       !remaining.contains(where: { $0["ImageID"] as? String == id }) else {
                     throw Rejected("Image is still referenced by another container.")
                 }
-                target = id
+                if let expected = expectedImages[ref], expected != id {
+                    throw Rejected("The image tag changed since the container was created.")
+                }
+                guard let reference = ProjectDockerAPI.imageReference(ref, in: item), !reference.hasPrefix("-") else {
+                    throw Rejected("Cannot verify the image reference.")
+                }
+                target = reference
             }
             if !targets.contains(target) {
                 verified(item)
@@ -46,14 +51,18 @@ extension ProjectCompose {
     }
 
     func removeResources(_ kind: ProjectDockerAPI.Resource, refs: [String],
-                         api: ProjectDockerAPI, socket: Int32) throws -> CommandResult {
-        var records = [URL]()
-        let args = try resourceRemoval(kind, refs: refs, api: api) { item in
-            if let file = api.receipt(kind, item) { records.append(file) }
+                         api: ProjectDockerAPI, socket: Int32, expectedImages: [String: String] = [:]) throws -> CommandResult {
+        var records = [(URL, String?)]()
+        let args = try resourceRemoval(kind, refs: refs, api: api, expectedImages: expectedImages) { item in
+            if let file = api.receipt(kind, item) { records.append((file, item["Id"] as? String)) }
         }
         let result = try runCLI(args, stdin: Data(), socket: socket)
         if result.status == 0 {
-            for file in records { try? FileManager.default.removeItem(at: file) }
+            // Untagging may leave an image with other project tags.
+            let remaining = kind == .image ? Set(try api.images().compactMap { $0["Id"] as? String }) : []
+            for (file, id) in records where !remaining.contains(id ?? "") {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
         return result
     }

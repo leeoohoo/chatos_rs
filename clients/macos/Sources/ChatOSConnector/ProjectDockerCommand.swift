@@ -12,7 +12,7 @@ extension ProjectCompose {
         }
     }
 
-    func execute(_ request: Data, socket: Int32, api: ProjectDockerAPI) throws -> CommandResult {
+    func execute(_ request: Data, socket: Int32, api: ProjectDockerAPI, liveInput: Bool = false) throws -> CommandResult {
         // argv + config are NUL-delimited. The final field is raw stdin, which
         // may contain NULs. Never evaluate strings in a shell outside the task.
         var body = request[...]
@@ -27,7 +27,7 @@ extension ProjectCompose {
         }
         let mode = try field()
         let explicit = try field() == "1"
-        guard let count = try Int(field()), count > 0, count <= body.count else { throw Rejected("Invalid Docker command size.") }
+        guard let count = try Int(field()), count >= 0, count <= body.count, count > 0 || mode == "volume-create" else { throw Rejected("Invalid Docker command size.") }
         var argv = [String]()
         let argumentBudget = sysconf(_SC_ARG_MAX)
         let start = body.startIndex
@@ -43,11 +43,18 @@ extension ProjectCompose {
                     + "Live processes, network and writable layer are unavailable.\n"
                 try ProjectDockerSession.frame(2, Data(notice.utf8), to: socket)
             }
-            return try runCLI(exec, stdin: body, socket: socket)
+            return try runCLI(exec, stdin: body, socket: socket, liveInput: liveInput)
         }
         if mode == "exec" { return try runExec(argv, project: nil) }
         if mode == "rm" {
             return try runCLI(removeArguments(argv, api: api), stdin: Data(), socket: socket)
+        }
+        if mode == "build" {
+            let args = try buildArguments(argv, cwd: String(decoding: json, as: UTF8.self), api: api)
+            return try runCLI(args, stdin: Data(), socket: socket)
+        }
+        if mode == "volume-create" {
+            return try runCLI(createVolumeArguments(argv, api: api), stdin: Data(), socket: socket)
         }
         if mode == "network-create" {
             return try runCLI(createBridgeArguments(argv, api: api), stdin: Data(), socket: socket)
@@ -56,10 +63,28 @@ extension ProjectCompose {
             return try removeResources(kind, refs: argv, api: api, socket: socket)
         }
         if mode == "run" {
-            return try runCLI(containerRunArguments(argv, api: api, cwd: String(decoding: json, as: UTF8.self)), stdin: body, socket: socket)
+            return try runCLI(containerRunArguments(argv, api: api, cwd: String(decoding: json, as: UTF8.self)), stdin: body, socket: socket, liveInput: liveInput)
         }
         guard mode == "compose" || mode == "compose-existing" else { throw Rejected("Unknown project Docker operation.") }
+        var globals: [String] = []
+        while let flag = argv.first, flag.hasPrefix("-") {
+            // Keep each option bound to its value. Docker checks supported
+            // output formats and concurrency for the installed version.
+            guard Self.globalOption(flag) else {
+                throw Rejected("Unsupported Compose global option.")
+            }
+            globals.append(argv.removeFirst())
+        }
         let args = try command(argv, socket: socket)
+        let preview = Self.preview(args)
+        // Compose versions differ on accepting globals after the command.
+        // Normalize them before the verb and preserve literal service argv.
+        let end = args[0] == "exec" ? 0 : (args.firstIndex(of: "--") ?? args.endIndex)
+        var hostCommand = [String]()
+        for (i, arg) in args.enumerated() {
+            if i < end && (arg == "--dry-run" || Self.globalOption(arg)) { globals.append(arg) }
+            else { hostCommand.append(arg) }
+        }
         if mode == "compose-existing" {
             guard explicit, Self.existingOperations.contains(args[0]), let name = String(data: json, encoding: .utf8) else {
                 throw Rejected("Specify the existing Compose project with -p.")
@@ -76,10 +101,22 @@ extension ProjectCompose {
             return try runDown(plan, api: api, socket: socket)
         }
         if args[0] == "exec" {
+            // Compose cannot attach to a simulated exec. Resolve and validate
+            // the exact target but do not start a command or echo its secrets.
+            if args.dropFirst().first == "--dry-run" {
+                _ = try execArguments(Array(args.dropFirst(2)), project: project, api: api)
+                return .init(status: 0, output: Data("Dry run: verified the exec target. No command was started.\n".utf8))
+            }
             return try runExec(Array(args.dropFirst()), project: project)
         }
-        let base = ["compose","--project-directory",directory,"--env-file","/dev/null","-p",project,"-f"]
+        let base = ["compose"] + globals + ["--project-directory",directory,"--env-file","/dev/null","-p",project,"-f"]
         if args[0] == "run" {
+            // Native Compose cannot attach to a simulated container. Preview
+            // its creation in detached mode without changing an actual run.
+            if preview && hostCommand.prefix(while: { $0 != "--" }).allSatisfy({ $0 != "-d" && $0 != "--detach" }) {
+                hostCommand.insert("--detach", at: 1)
+                try ProjectDockerSession.frame(2, Data("Dry run: previewing creation without attaching stdin.\n".utf8), to: socket)
+            }
             // Compose reads -f - from stdin. A private file keeps the service's
             // stdin separate, outside both the build context and the shell.
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chatos-run-" + UUID().uuidString)
@@ -88,40 +125,34 @@ extension ProjectCompose {
             defer { try? FileManager.default.removeItem(at: dir) }
             let file = dir.appendingPathComponent("compose.json")
             try config.write(to: file, options: .withoutOverwriting)
-            return try runCLI(base + [file.path] + args, stdin: body, socket: socket)
+            return try runCLI(base + [file.path] + hostCommand, stdin: body, socket: socket, liveInput: liveInput)
         }
         // Orphan detection uses the full model, not the subset projected for
         // up --no-deps. Never forward --remove-orphans to the host CLI.
         let orphans = args.contains("--remove-orphans")
             ? try downPlan(json, project: project, api: api, args: args) : nil
-        let trackImages = ["up","create","pull"].contains(args[0]) && !args.contains("--dry-run")
+        let trackImages = ["up","create","pull"].contains(args[0]) && !preview
         let previous = trackImages ? Set(try api.images().compactMap { $0["Id"] as? String }) : []
-        let hostArgs = base + ["-"] + args.filter { $0 != "--remove-orphans" }
-        // Attached up may never return. Preflight the requested deployment
-        // before retiring the verified orphans that could occupy its ports.
-        let attached = args[0] == "up" && Set(args).isDisjoint(with: ["-d","--detach","--wait","--no-start"])
-        if attached, let orphans, !orphans.containers.isEmpty {
+        let hostArgs = base + ["-"] + hostCommand.filter { $0 != "--remove-orphans" }
+        // All up modes, including --detach and --wait, need the old ports
+        // released before start. Check the deployment before removing any IDs.
+        if let orphans, !orphans.containers.isEmpty {
             if !orphans.dryRun {
-                let preview = try runCLI(hostArgs + ["--dry-run"], stdin: config, socket: socket, captureHelp: true)
-                guard preview.status == 0 else { return .failure("Compose preflight failed. Check docker compose --dry-run up.") }
+                let check = try runCLI(hostArgs + ["--dry-run"], stdin: config, socket: socket, capture: true)
+                guard check.status == 0 else { return check }
             }
             let removed = try runDown(orphans, api: api, socket: socket)
             guard removed.status == 0 else { return removed }
             try ProjectDockerSession.frame(1, removed.output, to: socket)
         }
-        var result = try runCLI(hostArgs, stdin: config, socket: socket)
+        let result = try runCLI(hostArgs, stdin: config, socket: socket)
         if trackImages, result.status == 0 {
             try api.rememberPulledImages(in: config, previous: previous)
-        }
-        if !attached, let orphans, result.status == 0, !orphans.containers.isEmpty {
-            let removed = try runDown(orphans, api: api, socket: socket)
-            result = CommandResult(status: removed.status, output: result.output + removed.output,
-                                   errors: result.errors + removed.errors)
         }
         return result
     }
 
-    func runCLI(_ args: [String], stdin: Data, socket: Int32, captureHelp: Bool = false) throws -> CommandResult {
+    func runCLI(_ args: [String], stdin: Data, socket: Int32, liveInput: Bool = false, capture: Bool = false) throws -> CommandResult {
         let process = Process()
         let input = Pipe(), output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: cli)
@@ -130,25 +161,32 @@ extension ProjectCompose {
         process.environment = ["PATH": (cli as NSString).deletingLastPathComponent + ":/usr/bin:/bin",
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path, "DOCKER_HOST": "unix://" + engine,
             "COMPOSE_DISABLE_ENV_FILE": "1", "BUILDKIT_PROGRESS": "plain"]
-        process.standardInput = input
+        if liveInput {
+            process.standardInput = FileHandle(fileDescriptor: socket, closeOnDealloc: false)
+        } else {
+            process.standardInput = input
+        }
         process.standardOutput = output
         process.standardError = errors
         try process.run()
         defer { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().async {
-            defer { try? input.fileHandleForWriting.close() }
-            try? input.fileHandleForWriting.write(contentsOf: stdin)
+        if !liveInput {
+            DispatchQueue.global().async {
+                defer { try? input.fileHandleForWriting.close() }
+                try? input.fileHandleForWriting.write(contentsOf: stdin)
+            }
         }
-        var help = Data()
+        var captured = CommandResult(status: 0)
         try Self.pump([output, errors], socket: socket) { index, data in
-            if captureHelp {
-                if index == 0 { help.append(data) }
+            if capture {
+                if index == 0 { captured.output.append(data) }
+                else { captured.errors.append(data) }
             } else {
                 try ProjectDockerSession.frame(index + 1, data, to: socket)
             }
         }
         process.waitUntilExit()
-        return .init(status: process.terminationStatus, output: help)
+        return .init(status: process.terminationStatus, output: captured.output, errors: captured.errors)
     }
 
     static func pump(_ pipes: [Pipe], socket: Int32, consume: (Int, Data) throws -> Void) throws {
@@ -158,7 +196,15 @@ extension ProjectCompose {
         while descriptors.dropLast().contains(where: { $0.fd >= 0 }) {
             let count = poll(&descriptors, nfds_t(pipes.count + 1), 500)
             if count < 0 && errno == EINTR { continue }
-            guard count >= 0, descriptors[pipes.count].revents == 0 else { throw Rejected("Docker client disconnected.") }
+            guard count >= 0 else { throw Rejected("Cannot poll Docker output.") }
+            // Darwin signals POLLHUP for a half-close as well. Stdin EOF
+            // must not cancel a command that can still send its result.
+            if descriptors[pipes.count].fd < 0 || descriptors[pipes.count].revents != 0 {
+                if Darwin.send(socket, nil, 0, MSG_DONTWAIT) < 0 && errno != EAGAIN && errno != EINTR {
+                    throw Rejected("Docker client disconnected.")
+                }
+                descriptors[pipes.count].fd = -1
+            }
             for i in pipes.indices where descriptors[i].revents != 0 {
                 let n = read(descriptors[i].fd, &chunk, chunk.count)
                 if n < 0, errno == EINTR { continue }

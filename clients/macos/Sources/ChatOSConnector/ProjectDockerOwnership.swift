@@ -104,11 +104,11 @@ extension ProjectDockerAPI {
               let services = model["services"] as? [String: Object] else { return }
         let names = Set(services.values.compactMap { service -> String? in
             guard let image = service["image"] as? String else { return nil }
-            return image.split(separator: "/").last?.contains(":") == true ? image : image + ":latest"
+            return Self.canonicalImage(image)
         })
         for item in try images() {
             guard let id = item["Id"] as? String, !previous.contains(id),
-                  !names.isDisjoint(with: item["RepoTags"] as? [String] ?? []) else { continue }
+                  !names.isDisjoint(with: (item["RepoTags"] as? [String] ?? []).map(Self.canonicalImage)) else { continue }
             try remember(.image, item)
         }
     }

@@ -176,7 +176,10 @@ extension ProjectDockerCleanupTests {
             return ProjectDockerAPI(project: root, writable: true) { path in try #require(replies[path]) }
         }
         let own = try fixture(rootKey, attached: false)
-        #expect(try host.resourceRemoval(.image, refs: ["demo"], api: own) == ["image","rm",imageID])
+        #expect(try host.resourceRemoval(.image, refs: ["demo"], api: own) == ["image","rm","demo:latest"])
+        #expect(throws: ProjectCompose.Rejected.self) {
+            try host.resourceRemoval(.image, refs: ["demo"], api: own, expectedImages: ["demo":"sha256:" + network])
+        }
         #expect(try host.resourceRemoval(.volume, refs: ["data"], api: own) == ["volume","rm","data"])
         for api in [try fixture("foreign", attached: false), try fixture(rootKey, attached: true)] {
             #expect(throws: ProjectCompose.Rejected.self) { try host.resourceRemoval(.volume, refs: ["data"], api: api) }

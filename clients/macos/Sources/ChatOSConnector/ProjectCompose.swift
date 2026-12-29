@@ -73,12 +73,12 @@ struct ProjectCompose: Sendable {
                 guard id.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil else {
                     throw Rejected("Invalid Compose resource identifier.")
                 }
-                if kind == "networks", item["external"] as? Bool == true {
+                if item["external"] as? Bool == true {
                     guard api != nil, Set(item.keys).isSubset(of: ["name","external","ipam"]),
                           (item["ipam"] as? Object ?? [:]).isEmpty,
                           let external = item["name"] as? String,
                           external.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil else {
-                        throw Rejected("Use a selected project's existing local bridge by name.")
+                        throw Rejected("Use an existing project resource by name.")
                     }
                     definitions[id] = ["external": true, "name": external]
                     continue

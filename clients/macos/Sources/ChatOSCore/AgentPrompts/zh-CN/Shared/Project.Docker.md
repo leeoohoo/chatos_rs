@@ -1,5 +1,9 @@
 用默认连接的 docker ps -a 查本机服务和端口，docker inspect 查状态及项目归属，docker top 查项目进程。服务可能从其他目录启动。项目可写时，用 docker cp 容器:/路径 ./目标 导出本项目容器内的文件或目录，或用 docker cp 容器:/路径 - 获取 tar 流。授权写入时也可用 docker cp ./文件 容器:/目标路径。只读任务可用 tar 流读取已验证的项目绑定挂载。不要改用宿主套接字。
 
+用 process_list 找回当前任务的终端，用 get_recent_logs 查看近期记录。需要多轮标准输入时，用 background=true 启动 docker exec -i、docker compose exec -T 或 docker run -i，再用 process_write 发送数据。submit=true 追加换行，最后用 close_stdin=true 结束输入，再用 process_wait 核对退出状态。只需在容器内启动后台进程时可用 docker exec -d。
+
+有项目写入权限时，可直接用 docker build -t 名称:标签 . 构建本地镜像，或用 docker volume create 名称 创建本地卷。Compose 可用 external 引用已核实的本项目卷。删除单个镜像标签时传完整标签，核对其他标签仍在。只读任务可用 docker compose --dry-run 预演部署和清理，按需使用 --progress plain、--ansi never。显式指定的配置缺失时先查明路径，只有确认整组目标且原配置已移除时才单独用 -p 选择已有项目。
+
 恢复已有服务用 docker start 或原目录下的 docker compose start，也支持 stop、restart。独立容器和 Compose 都支持 pause、unpause 和 kill。可用 docker compose scale 服务名=数量 调整副本。用 docker compose ls、docker compose top 和 docker stats --no-stream 查看项目状态。用 docker logs --tail、docker compose ps 和 logs 验证结果。跟踪 docker events、docker logs -f 或 docker compose logs -f 时用 background=true 和 process_poll，结束时停止跟踪。输出截断后用 process_log 从 byte_offset=0 开始按 next_byte_offset 回查。
 
 变更服务沿用原目录、配置和项目名。可先查看子命令 --help，用 docker compose --dry-run 预览。构建参数显式传 --build-arg KEY=value，避免包含凭证。docker compose up 会附着运行，需后台运行时加 -d。只更新目标服务用 docker compose up -d --no-deps 服务名。可用 docker run -d --name 名称 启动常驻容器，临时探测可选 --rm，挂载现有项目路径可用 -v "$PWD:/work:ro"。端口简写默认绑定本机，用户需要局域网访问时显式指定监听地址，用 docker compose port 核实映射。

@@ -79,13 +79,14 @@ extension NativeMCPTerminalStore {
             ),
             definition(
                 name: "process_write",
-                description: "向命令进程写入标准输入。",
+                description: "向后台命令写入标准输入。submit 追加换行，close_stdin 在写完后关闭输入并发送 EOF，之后仍可读取输出。",
                 properties: [
                     "terminal_id": .object(["type": .string("string")]),
                     "data": .object(["type": .string("string")]),
                     "submit": .object(["type": .string("boolean"), "default": .bool(false)]),
+                    "close_stdin": .object(["type": .string("boolean"), "default": .bool(false)]),
                 ],
-                required: ["terminal_id", "data"]
+                required: ["terminal_id"]
             ),
             definition(
                 name: "process_kill",

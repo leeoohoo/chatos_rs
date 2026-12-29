@@ -45,11 +45,8 @@ extension ProjectDockerAPI {
             }
             if list { return try json(images) }
             let matches = Set(images.compactMap { image -> String? in
-                let id = image["Id"] as? String ?? ""
-                let tags = (image["RepoTags"] as? [String] ?? []) + (image["RepoDigests"] as? [String] ?? [])
-                if tags.contains(ref) || tags.contains(ref + ":latest") ||
-                    id.hasPrefix(ref) || String(id.dropFirst("sha256:".count)).hasPrefix(ref) { return id }
-                return nil
+                guard Self.imageReference(ref, in: image) != nil else { return nil }
+                return image["Id"] as? String
             })
             guard !ref.isEmpty, matches.count == 1, let id = matches.first,
                   id.wholeMatch(of: /^sha256:[a-f0-9]{64}$/) != nil else {

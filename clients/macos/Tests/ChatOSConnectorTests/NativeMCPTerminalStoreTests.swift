@@ -380,6 +380,26 @@ struct NativeMCPTerminalStoreTests {
         #expect(try observed.bool("busy"))
     }
 
+    @Test(arguments: [true, false])
+    func closingStdinSendsEOFWithoutWritingAnExtraCharacter(legacy: Bool) async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let response = try await store.execute(command: "cat; printf done", cwd: fixture.root,
+                                               projectRoot: fixture.root, background: true)
+        let id = NativeJSONValue.string(try response.string("terminal_id"))
+        _ = try await store.call(name: "process_write", arguments: ["terminal_id":id, "data":.string("part")],
+                                 projectRoot: fixture.root)
+        let closed = try await store.call(name: legacy ? "process" : "process_write",
+            arguments: legacy ? ["action":.string("close"), "terminal_id":id] : ["close_stdin":.bool(true), "terminal_id":id],
+            projectRoot: fixture.root)
+        #expect(try closed.bool("stdin_closed"))
+        let result = try await store.call(name: "process_wait", arguments: ["terminal_id":id, "timeout_ms":.number(3000)],
+                                          projectRoot: fixture.root)
+        #expect(try result.string("output") == "partdone")
+        #expect(try result.bool("exited"))
+    }
+
     @Test
     func stdinCanBeWrittenToRunningProcess() async throws {
         let fixture = try TerminalFixture()
