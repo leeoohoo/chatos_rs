@@ -1,4 +1,5 @@
 import ChatOSCore
+import Darwin
 import Foundation
 
 enum NativeTaskProcessWaitResult: String, Sendable {
@@ -17,8 +18,6 @@ actor NativeMCPTerminalStore {
     private static let defaultMaximumRetainedExitedLogBytes = 32 * 1_024 * 1_024
     static let maximumOutputCharacters = 512 * 1_024
     static let maximumWaitMilliseconds = 2 * 60 * 60 * 1_000
-    private static let defaultForegroundTimeoutMilliseconds = 5 * 60 * 1_000
-    static let maximumForegroundTimeoutMilliseconds = 15 * 60 * 1_000
     static let minimumForegroundTimeoutMilliseconds = 1_000
 
     private(set) var processes: [String: ManagedTerminalProcess] = [:]
@@ -78,15 +77,20 @@ actor NativeMCPTerminalStore {
             environment["TMPPREFIX"] = launch.scratchDirectory.appendingPathComponent("zsh").path
             if restrictToWorkspace {
                 environment["PATH"] = Self.projectSearchPath(environment["PATH"])
-                environment["HOME"] = launch.scratchDirectory.path
+                environment["HOME"] = launch.home.path
                 environment["ZDOTDIR"] = launch.scratchDirectory.path
                 docker?.configure(&environment)
                 for (index, root) in composeReadRoots.enumerated() {
                     environment["CHATOS_COMPOSE_READ_ROOT_\(index + 1)"] = root
                 }
                 if let docker {
+                    // A redirected pipe can start producing data at any time.
+                    var info = stat()
+                    if background, fstat(input.fileHandleForReading.fileDescriptor, &info) == 0 {
+                        environment["CHATOS_TERMINAL_INPUT"] = String(info.st_ino)
+                    }
                     try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
-                                               compose: docker.composePath, socket: docker.socketPath, background: background)
+                                               compose: docker.composePath, socket: docker.socketPath)
                     environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
                 }
             }
@@ -134,6 +138,7 @@ actor NativeMCPTerminalStore {
         NativeProcessPipeReader.install(
             on: output.fileHandleForReading,
             onData: { [weak self] data in
+                managed.archive.append(data)
                 guard managed.stdoutPending.append(data) else { return }
                 Task { await self?.flushPendingOutput(kind: "stdout", id: id) }
             },
@@ -142,6 +147,7 @@ actor NativeMCPTerminalStore {
         NativeProcessPipeReader.install(
             on: error.fileHandleForReading,
             onData: { [weak self] data in
+                managed.archive.append(data)
                 guard managed.stderrPending.append(data) else { return }
                 Task { await self?.flushPendingOutput(kind: "stderr", id: id) }
             },
@@ -182,22 +188,21 @@ actor NativeMCPTerminalStore {
         // Foreground tasks cannot receive terminal input. Give docker and its
         // children EOF unless the shell actually redirected their stdin.
         if docker != nil { try? input.fileHandleForWriting.close() }
-        let foregroundTimeoutMilliseconds = clamp(
-            timeoutMilliseconds ?? Self.defaultForegroundTimeoutMilliseconds,
-            Self.minimumForegroundTimeoutMilliseconds,
-            Self.maximumForegroundTimeoutMilliseconds
-        )
-        let timedOut: Bool
+        let foregroundTimeoutMilliseconds = timeoutMilliseconds.map {
+            max(Self.minimumForegroundTimeoutMilliseconds, $0)
+        }
+        let elapsed: Bool
         do {
-            timedOut = try await waitForExit(
+            elapsed = try await waitForExit(
                 id: id,
-                timeoutMilliseconds: foregroundTimeoutMilliseconds
+                timeout: foregroundTimeoutMilliseconds.map { .milliseconds($0) } ?? taskReviewInterval
             )
         } catch is CancellationError {
             cancelProcess(id: id, reason: "terminal cancelled with executor run")
             throw CancellationError()
         }
-        if timedOut {
+        let timedOut = elapsed && foregroundTimeoutMilliseconds != nil
+        if timedOut, let foregroundTimeoutMilliseconds {
             cancelProcess(
                 id: id,
                 reason: "foreground terminal timed out after \(foregroundTimeoutMilliseconds) ms"
@@ -208,8 +213,9 @@ actor NativeMCPTerminalStore {
         let stdout = combinedOutput(completed, kinds: ["stdout"])
         let stderr = combinedOutput(completed, kinds: ["stderr"])
         let combined = combinedOutput(completed, kinds: ["stdout", "stderr"])
+        let continued = elapsed && !timedOut && completed.status != "exited"
         let timeoutDescription = timedOut
-            ? "前台命令在 \(foregroundTimeoutMilliseconds / 1_000) 秒内未结束，已终止。预计运行更久的命令请使用 background=true，并通过 process_poll 或 process_wait 跟踪。"
+            ? "前台命令超过指定的超时时间，已终止。长任务可使用 background=true，再用 process_poll 或 process_wait 跟踪。"
             : nil
         return .object([
             "project_root": .string("."),
@@ -218,17 +224,17 @@ actor NativeMCPTerminalStore {
             "terminal_reused": .bool(false),
             "path": .string(displayPath(cwd, relativeTo: projectRoot)),
             "common": .string(command),
-            "background": .bool(false),
+            "background": .bool(continued),
             "busy": .bool(completed.status != "exited"),
-            "success": .bool(!timedOut && completed.exitCode == 0),
+            "success": continued ? .null : .bool(!timedOut && completed.exitCode == 0),
             "timed_out": .bool(timedOut),
-            "timeout_ms": .number(Double(foregroundTimeoutMilliseconds)),
+            "timeout_ms": foregroundTimeoutMilliseconds.map { .number(Double($0)) } ?? .null,
             "stdout": .string(stdout.text),
             "stderr": .string(stderr.text),
             "output": .string(combined.text),
             "output_chars": .number(Double(combined.characters)),
             "truncated": .bool(combined.truncated),
-            "finished_by": .string(timedOut ? "timeout" : "exit"),
+            "finished_by": .string(continued ? "background" : (timedOut ? "timeout" : "exit")),
             "error": timeoutDescription.map(NativeJSONValue.string) ?? .null,
             "exit_code": completed.exitCode.map { .number(Double($0)) } ?? .null,
         ])
@@ -306,6 +312,11 @@ actor NativeMCPTerminalStore {
                 limit: clamp(arguments.terminalInteger("limit") ?? 80, 1, 200)
             )
         case "process_log":
+            if let offset = arguments.terminalInteger("byte_offset") {
+                let process = try requireProcess(id: requiredID(arguments), projectRoot: projectRoot)
+                return try process.archive.page(id: process.id, status: process.status, offset: offset,
+                                                limit: clamp(arguments.terminalInteger("byte_limit") ?? 16_384, 4, Self.maximumOutputCharacters))
+            }
             let offset = arguments.terminalInteger("offset")
             let limit = clamp(arguments.terminalInteger("limit") ?? 200, 1, 200)
             let polled = try poll(
@@ -347,7 +358,7 @@ actor NativeMCPTerminalStore {
                 submit: arguments.terminalBool("submit") ?? false
             )
         case "process_kill":
-            return try kill(id: requiredID(arguments), projectRoot: projectRoot)
+            return try await kill(id: requiredID(arguments), projectRoot: projectRoot)
         case "process":
             return try await compatibilityCall(
                 arguments: arguments,
@@ -410,7 +421,7 @@ actor NativeMCPTerminalStore {
                 allowsTaskInspection: false
             )
         case "kill":
-            result = try kill(id: requiredID(arguments), projectRoot: projectRoot)
+            result = try await kill(id: requiredID(arguments), projectRoot: projectRoot)
         case "write", "submit", "close":
             let data = action == "close" ? "\u{4}" : (arguments.terminalString("data") ?? "")
             result = try write(id: requiredID(arguments), projectRoot: projectRoot, data: data, submit: action == "submit")
@@ -551,19 +562,51 @@ actor NativeMCPTerminalStore {
         ])
     }
 
-    private func kill(id: String, projectRoot: URL) throws -> NativeJSONValue {
-        _ = try requireProcess(id: id, projectRoot: projectRoot)
-        cancelProcess(id: id, reason: "terminal killed")
-        return .object(["ok": .bool(true), "terminal_id": .string(id), "killed": .bool(true)])
+    private func kill(id: String, projectRoot: URL) async throws -> NativeJSONValue {
+        let process = try requireProcess(id: id, projectRoot: projectRoot)
+        let running = process.process.isRunning
+        if running { cancelProcess(id: id, reason: "terminal stop requested") }
+        if process.status != "exited" { _ = try await waitForExit(id: id, timeoutMilliseconds: 3_000) }
+        let exited = !process.process.isRunning && process.status == "exited"
+        return .object([
+            "ok": .bool(exited), "is_error": .bool(!exited), "terminal_id": .string(id),
+            "killed": .bool(running && exited && process.process.terminationReason == .uncaughtSignal),
+            "status": .string(process.status), "busy": .bool(!exited),
+            "exit_code": process.exitCode.map { .number(Double($0)) } ?? .null,
+        ])
     }
 
     private func cancelProcess(id: String, reason: String) {
         guard let process = processes[id], process.status != "exited" else { return }
-        if process.process.isRunning { process.process.terminate() }
+        if process.process.isRunning {
+            let child = process.process
+            let pid = child.processIdentifier
+            let grouped = pid > 1 && getpgid(pid) == pid
+            if grouped { _ = Darwin.kill(-pid, SIGTERM) } else { child.terminate() }
+            // A program may handle or ignore TERM. Escalate only while this
+            // terminal still owns the process or is draining its children.
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                await self?.forceStop(id: id, pid: pid, grouped: grouped)
+            }
+        }
         append(kind: "system", content: "[\(reason)]\n", to: id)
     }
 
+    private func forceStop(id: String, pid: pid_t, grouped: Bool) {
+        guard pid > 1, let process = processes[id], process.process.processIdentifier == pid,
+              process.status != "exited" else { return }
+        let group = getpgid(pid)
+        if grouped, group == pid || (group == -1 && errno == ESRCH) {
+            _ = Darwin.kill(-pid, SIGKILL)
+        } else if process.process.isRunning { _ = Darwin.kill(pid, SIGKILL) }
+    }
+
     func waitForExit(id: String, timeoutMilliseconds: Int) async throws -> Bool {
+        try await waitForExit(id: id, timeout: .milliseconds(timeoutMilliseconds))
+    }
+
+    private func waitForExit(id: String, timeout: Duration) async throws -> Bool {
         let changes = try exitChanges(id: id)
         let timedOut = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -572,7 +615,7 @@ actor NativeMCPTerminalStore {
             }
             group.addTask {
                 do {
-                    try await Task.sleep(for: .milliseconds(timeoutMilliseconds))
+                    try await Task.sleep(for: timeout)
                     return true
                 } catch {
                     return false
@@ -622,6 +665,7 @@ actor NativeMCPTerminalStore {
             // incomplete.
             process.logsWereTruncated = true
             process.outputBytesWereTruncated = true
+            process.archive.markIncomplete()
             process.output.fileHandleForReading.readabilityHandler = nil
             process.error.fileHandleForReading.readabilityHandler = nil
         }

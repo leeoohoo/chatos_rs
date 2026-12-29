@@ -10,7 +10,7 @@ extension NativeMCPTerminalStore {
         [
             definition(
                 name: "execute_command",
-                description: "在当前项目中执行 command 指定的完整 shell 命令。可以用 purpose 简述本次运行目的，供进度和审批界面展示。不要在 purpose 中重复粘贴命令。前台默认最多等待 300 秒；长时间运行的命令应使用 background=true，再通过 process_poll 或 process_wait 跟踪。",
+                description: "在当前项目中执行 command 指定的完整 shell 命令。可以用 purpose 简述本次运行目的，供进度和审批界面展示。不要在 purpose 中重复粘贴命令。未设置超时时，长命令会转入后台，使用返回的 terminal_id 继续 process_poll 或 process_wait。显式超时会终止前台命令。",
                 properties: [
                     "path": .object(["type": .string("string")]),
                     "purpose": .object([
@@ -25,11 +25,11 @@ extension NativeMCPTerminalStore {
                     "background": .object(["type": .string("boolean"), "default": .bool(false)]),
                     "timeout_ms": integerSchema(
                         minimum: Self.minimumForegroundTimeoutMilliseconds,
-                        maximum: Self.maximumForegroundTimeoutMilliseconds
+                        maximum: nil
                     ),
                     "timeout": integerSchema(
                         minimum: Self.minimumForegroundTimeoutMilliseconds / 1_000,
-                        maximum: Self.maximumForegroundTimeoutMilliseconds / 1_000
+                        maximum: nil
                     ),
                 ],
                 required: ["command"]
@@ -60,8 +60,11 @@ extension NativeMCPTerminalStore {
             ),
             definition(
                 name: "process_log",
-                description: "分页读取命令进程日志。",
-                properties: processReadProperties(defaultLimit: 200),
+                description: "按 offset 读取近期日志。回溯完整输出时用 byte_offset=0 开始，按 next_byte_offset 继续读取标准输出和错误输出。",
+                properties: processReadProperties(defaultLimit: 200).merging([
+                    "byte_offset": integerSchema(minimum: 0, maximum: nil),
+                    "byte_limit": integerSchema(minimum: 4, maximum: Self.maximumOutputCharacters),
+                ]) { _, value in value },
                 required: ["terminal_id"]
             ),
             definition(

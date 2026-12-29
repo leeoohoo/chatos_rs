@@ -34,10 +34,16 @@ extension ProjectDockerAPI {
         guard writable else {
             throw Failure.rejected("This task was dispatched without project_write. For already authorized service changes, delegate the remaining step with project_write and terminal.")
         }
-        guard belongsToProject(container.labels),
-              container.labels["com.docker.compose.project"]?.isEmpty == false,
-              container.labels["com.docker.compose.service"]?.isEmpty == false else {
-            throw Failure.rejected("This container is not a Compose service of the selected project.")
+        try validateContainer(container, retiring: retiring)
+    }
+
+    func validateContainer(_ container: Container, retiring: Bool = false) throws {
+        let labels = container.labels
+        guard belongsToProject(labels),
+              labels["com.chatos.run-owner"] == ProjectCompose.rootKey(root) ||
+              (labels["com.docker.compose.project"]?.isEmpty == false &&
+               labels["com.docker.compose.service"]?.isEmpty == false) else {
+            throw Failure.rejected("This container does not belong to the selected project.")
         }
         guard let host = container.info["HostConfig"] as? Object, host["Privileged"] as? Bool == false,
               ["PidMode","IpcMode","NetworkMode","UTSMode"].allSatisfy({ key in
@@ -57,10 +63,16 @@ extension ProjectDockerAPI {
                 guard let name = mount["Name"] as? String,
                       let item = try volumes().first(where: { $0["Name"] as? String == name }),
                       Self.safeVolume(item),
-                      (item["Labels"] as? [String: String])?["com.docker.compose.project"].map({
-                          $0 == container.labels["com.docker.compose.project"]
+                      (item["Labels"] as? [String: String])?["com.chatos.project-root"].map({
+                          $0 == ProjectCompose.rootKey(root)
                       }) ?? true else {
                     throw Failure.rejected("Host-backed and custom-driver volumes are outside project container control.")
+                }
+                if let stack = (item["Labels"] as? [String: String])?["com.docker.compose.project"],
+                   stack != labels["com.docker.compose.project"] {
+                    guard labels["com.chatos.run-owner"] != nil, try ownsVolume(item, rows: inventory()) else {
+                        throw Failure.rejected("This volume belongs to another project.")
+                    }
                 }
             case "bind":
                 guard var path = mount["Source"] as? String else { throw Failure.denied }
@@ -86,20 +98,29 @@ extension ProjectDockerAPI {
     }
 
     func lifecycle(_ parts: [String], query: [URLQueryItem]) throws -> Response {
-        guard parts.count == 3, parts[0] == "containers", ["start","stop","restart"].contains(parts[2]) else {
-            throw Failure.rejected("Unsupported Docker write. Use start, stop or restart on existing project containers.")
+        guard parts.count == 3, parts[0] == "containers",
+              ["start","stop","restart","pause","unpause","kill"].contains(parts[2]) else {
+            throw Failure.rejected("Unsupported project container action.")
         }
         let action = parts[2]
-        var suffix = ""
-        if !query.isEmpty {
-            guard action != "start", query.count == 1, query[0].name == "t",
-                  let raw = query[0].value, let seconds = UInt8(raw), seconds <= 60 else {
-                throw Failure.rejected("Unsupported container option. Stop and restart accept a timeout of 0–60 seconds.")
+        var params = URLComponents()
+        var options = [URLQueryItem]()
+        for item in query {
+            guard !options.contains(where: { $0.name == item.name }), let value = item.value else { throw Failure.denied }
+            switch item.name {
+            case "t" where ["stop","restart"].contains(action):
+                guard let seconds = Int(value), seconds >= -1 else { throw Failure.rejected("Invalid stop timeout.") }
+                options.append(.init(name: "t", value: String(seconds)))
+            case "signal" where ["stop","restart","kill"].contains(action):
+                guard value.wholeMatch(of: /^[a-zA-Z0-9+_-]+$/) != nil else { throw Failure.denied }
+                options.append(item)
+            default: throw Failure.denied
             }
-            suffix = "?t=\(seconds)"
         }
+        if !options.isEmpty { params.queryItems = options }
+        let suffix = params.string?.replacingOccurrences(of: "+", with: "%2B") ?? ""
         let target = try resolveContainer(parts[1])
-        try authorizeLifecycle(target, retiring: action == "stop")
+        try authorizeLifecycle(target, retiring: ["stop","kill"].contains(action))
         return try changeState(id: target.id, action: action, suffix: suffix)
     }
 

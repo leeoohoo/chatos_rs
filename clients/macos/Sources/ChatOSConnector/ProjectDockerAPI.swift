@@ -9,7 +9,9 @@ struct ProjectDockerAPI: Sendable {
         var body: Data
         var contentType = "application/json"
         var apiVersion: String?
-        var fileStat: String?
+        var stream: String?
+        var eventStream: String?
+        var upload: String?
     }
     enum Failure: Error { case denied, unavailable, rejected(String) }
     let root: String
@@ -46,7 +48,7 @@ struct ProjectDockerAPI: Sendable {
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         let options = write ? ["--request", "POST", "--output", "/dev/null", "--write-out", "%{http_code}"] : ["--fail"]
         process.arguments = ["-q", "--silent", "--globoff", "--noproxy", "*",
-                             "--max-time", write ? "75" : "8", "--max-filesize", "17825792",
+                             "--max-time", write ? "0" : "8", "--max-filesize", "17825792",
                              "--unix-socket", engine] + options + ["http://localhost" + path]
         let output = Pipe()
         process.standardOutput = output
@@ -67,13 +69,16 @@ struct ProjectDockerAPI: Sendable {
         return data
     }
 
-    func respond(method: String, target: String) -> Response {
+    func respond(method: String, target: String, projectOnly: Bool = false) -> Response {
         do {
             guard root != "/", target.hasPrefix("/"),
                   !target.hasPrefix("//"), let url = URLComponents(string: target),
                   url.host == nil, url.fragment == nil else { throw Failure.denied }
             var parts = url.percentEncodedPath.split(separator: "/").map(String.init)
             if parts.first?.wholeMatch(of: /^v[0-9]+\.[0-9]+$/) != nil { parts.removeFirst() }
+            if method == "PUT", parts.count == 3, parts[0] == "containers", parts[2] == "archive" {
+                return try uploadArchive(to: parts[1], query: url.queryItems ?? [])
+            }
             if method == "POST" { return try lifecycle(parts, query: url.queryItems ?? []) }
             guard method == "GET" || method == "HEAD" else {
                 throw Failure.rejected("Use the project docker CLI for supported service operations.")
@@ -90,21 +95,27 @@ struct ProjectDockerAPI: Sendable {
                                                   "GitCommit", "GoVersion", "BuildTime"].contains($0.key) })
             }
             if parts == ["containers", "json"], method == "GET" {
-                return try json(containers(query: url.queryItems ?? []))
+                return try json(containers(query: url.queryItems ?? [], projectOnly: projectOnly))
             }
-            guard parts.count == 3, parts[0] == "containers", ["json", "top", "archive", "logs"].contains(parts[2])
+            guard parts.count == 3, parts[0] == "containers", ["json", "top", "archive", "logs", "stats"].contains(parts[2])
             else { throw Failure.rejected("Unsupported Docker API operation in this project terminal.") }
             let (id, info, labels) = try resolveContainer(parts[1])
             let inProject = belongsToProject(labels)
             let mounts = inProject ? (info["Mounts"] as? [Object] ?? []) : []
             let visible = mounts.compactMap(projectMount)
             switch parts[2] {
+            case "stats":
+                guard inProject else { throw Failure.denied }
+                let options = url.queryItems ?? []
+                guard options.allSatisfy({ ["stream","one-shot"].contains($0.name) &&
+                    ["true","false","1","0"].contains($0.value) }) else { throw Failure.denied }
+                return .init(body: Data(), stream: try endpoint("/containers/\(id)/stats", options))
             case "logs":
                 guard inProject else { throw Failure.rejected("Container logs belong to a different project.") }
                 return try logs(id: id, query: url.queryItems ?? [])
             case "archive":
                 guard inProject, let path = url.queryItems?.first(where: { $0.name == "path" })?.value else { throw Failure.denied }
-                return try archive(id: id, path: path, mounts: mounts)
+                return try archive((id, info, labels), path: path, mounts: mounts)
             case "top":
                 guard inProject else { throw Failure.denied }
                 return try top(id: id, mounts: visible)
@@ -124,11 +135,11 @@ struct ProjectDockerAPI: Sendable {
         .init(status: status, body: (try? JSONEncoder().encode(["message": message])) ?? Data())
     }
 
-    private func containers(query: [URLQueryItem]) throws -> [Object] {
+    private func containers(query: [URLQueryItem], projectOnly: Bool) throws -> [Object] {
         // Restrict filter keys before asking Docker. Label predicates on arbitrary
         // metadata could otherwise disclose hidden values through a match.
         var args = [URLQueryItem]()
-        var filterVolumes = false, filterSelected = false
+        var filterVolumes = false, filterSelected = false, composeList = false
         // Public list fields may be filtered directly. Restrict filters on
         // service details to the same scope as the corresponding inspect data.
         let publicFilters: Set<String> = ["label","name","id","status","publish","expose","ancestor","before","since","exited"]
@@ -137,6 +148,8 @@ struct ProjectDockerAPI: Sendable {
         for item in query {
             if item.name == "all", ["1", "true"].contains(item.value) {
                 args.append(.init(name: "all", value: "1"))
+            } else if item.name == "limit", let value = item.value, let limit = UInt(value) {
+                args.append(.init(name: "limit", value: String(limit)))
             } else if item.name == "filters", let value = item.value {
                 guard let filters = try? JSONDecoder().decode([String: [String: Bool]].self, from: Data(value.utf8)),
                       Set(filters.keys).isSubset(of: supported),
@@ -146,8 +159,12 @@ struct ProjectDockerAPI: Sendable {
                           }
                       }),
                       filters["label"]?.keys.allSatisfy({ label in
-                          Self.labelNames.contains(String(label.prefix { $0 != "=" }))
+                          label == "com.docker.compose.config-hash" || Self.labelNames.contains(String(label.prefix { $0 != "=" }))
                       }) != false else { throw Failure.denied }
+                if let labels = filters["label"] {
+                    composeList = composeList || labels["com.docker.compose.project"] == true ||
+                        labels["com.docker.compose.config-hash"] == true
+                }
                 filterVolumes = filterVolumes || filters["volume"] != nil
                 filterSelected = filterSelected || !selectedFilters.isDisjoint(with: filters.keys)
                 args.append(.init(name: "filters", value: String(decoding: try JSONEncoder().encode(filters), as: UTF8.self)))
@@ -163,7 +180,7 @@ struct ProjectDockerAPI: Sendable {
             let directory = composeDirectory(labels)
             let owned = directory != nil
             // Do not let resource predicates reveal other projects' attachments.
-            if filterVolumes && !owned { return nil }
+            if (projectOnly || composeList || filterVolumes) && !owned { return nil }
             let selected = owned || selectedOwner(labels)
             if filterSelected && !selected { return nil }
             var result = row.filter { ["Id", "Names", "Image", "ImageID", "Created", "State", "Status", "Ports"].contains($0.key) }
@@ -173,7 +190,11 @@ struct ProjectDockerAPI: Sendable {
                     endpoint.filter { $0.key == "NetworkID" }
                 }]
             }
-            result["Labels"] = Self.serviceLabels(labels, directory: directory)
+            var tags = Self.serviceLabels(labels, directory: directory)
+            if (projectOnly || composeList), owned, labels["com.docker.compose.project"]?.isEmpty == false {
+                tags["com.docker.compose.project.config_files"] = "-"
+            }
+            result["Labels"] = tags
             result["Mounts"] = owned ? (row["Mounts"] as? [Object] ?? []).compactMap {
                 projectMount($0) ?? Self.volumeMount($0)
             } : []
@@ -197,11 +218,25 @@ struct ProjectDockerAPI: Sendable {
     /// Only return a canonical in-project path after checking the entire
     /// Compose identity. A read-only task can verify it without service control.
     func composeDirectory(_ labels: [String: String]) -> String? {
+        guard root != "/" else { return nil }
+        let key = ProjectCompose.rootKey(root)
+        if let marker = labels["com.chatos.project-root"], marker != key { return nil }
+        if let owner = labels["com.chatos.run-owner"], !owner.isEmpty {
+            guard owner == key, labels["com.chatos.project-root"] == key,
+                  (labels["com.docker.compose.project"] ?? "").isEmpty else { return nil }
+            return root
+        }
+        if let owner = labels["com.chatos.compose-owner"],
+           owner != ProjectCompose.managedName(root: root, name: labels["com.docker.compose.project"] ?? "") { return nil }
         guard let working = labels["com.docker.compose.project.working_dir"], let directory = projectPath(working),
               let files = labels["com.docker.compose.project.config_files"], !files.isEmpty else { return nil }
         // ProjectCompose supplies the validated model via stdin. Docker records
         // "-" for this case, including for projects created by earlier versions.
-        if files == "-" {
+        // compose run also starts regular dependencies from a temporary
+        // model. Verify the owner, root and working directory for both.
+        let temporaryModel = files.wholeMatch(of: /^.*\/chatos-run-[a-fA-F0-9-]{36}\/compose\.json$/) != nil
+        if files == "-" || ((temporaryModel || labels["com.docker.compose.oneoff"]?.lowercased() == "true") &&
+                            labels["com.chatos.compose-owner"] != nil && labels["com.chatos.project-root"] == key) {
             guard let name = labels["com.docker.compose.project"],
                   !name.isEmpty else { return nil }
             if labels["com.chatos.compose-owner"] == ProjectCompose.managedName(root: root, name: name),

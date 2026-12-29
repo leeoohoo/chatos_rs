@@ -80,7 +80,8 @@ extension ProjectDockerAPI {
 
     func rememberResources(beforeRemoving containers: [Container]) throws {
         guard ownershipDirectory != nil, !containers.isEmpty else { return }
-        let projects = Set(containers.compactMap { $0.labels["com.docker.compose.project"] })
+        let projects = Set(containers.compactMap { $0.labels["com.docker.compose.project"] }.filter { !$0.isEmpty })
+        guard !projects.isEmpty else { return }
         let rows = try inventory()
         for kind in [Resource.network, .volume, .image] {
             let items: [Object]

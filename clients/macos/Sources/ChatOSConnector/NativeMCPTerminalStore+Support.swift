@@ -41,7 +41,7 @@ extension NativeMCPTerminalStore {
         let characters = full.count
         let maximum = maximum ?? Self.maximumOutputCharacters
         guard characters > maximum else {
-            return (full, characters, process.outputBytesWereTruncated)
+            return (full, characters, process.logsWereTruncated)
         }
         return (String(full.suffix(maximum)), characters, true)
     }
@@ -71,7 +71,7 @@ extension NativeMCPTerminalStore {
             return clamp(milliseconds, 1_000, Self.maximumWaitMilliseconds)
         }
         if let seconds = values.terminalInteger("timeout") {
-            return clamp(seconds * 1_000, 1_000, Self.maximumWaitMilliseconds)
+            return clamp(seconds, 1, Self.maximumWaitMilliseconds / 1_000) * 1_000
         }
         return 30_000
     }
@@ -156,6 +156,7 @@ final class ManagedTerminalProcess: @unchecked Sendable {
     var logsWereTruncated: Bool
     var outputBytesWereTruncated: Bool
     var exitContinuations: [UUID: AsyncStream<Void>.Continuation]
+    let archive = NativeTerminalOutputArchive()
     let stdoutPending = NativeCoalescingProcessOutput(
         maximumBytes: NativeMCPTerminalStore.maximumPendingOutputBytes
     )
@@ -386,7 +387,7 @@ extension Dictionary where Key == String, Value == NativeJSONValue {
 
     func terminalInteger(_ key: String) -> Int? {
         guard case let .number(value)? = self[key] else { return nil }
-        return Int(value)
+        return Int(exactly: value.rounded(.towardZero))
     }
 
     func terminalArray(_ key: String) -> [NativeJSONValue] {

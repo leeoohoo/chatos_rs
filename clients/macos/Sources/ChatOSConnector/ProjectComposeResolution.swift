@@ -1,21 +1,14 @@
 import Foundation
 
 extension ProjectCompose {
-    /// Only normalized CLI arguments reach this method. Establish ownership of
-    /// the entire stack before narrowing the operation to particular services.
-    func resolve(_ data: Data, args: [String], api: ProjectDockerAPI,
-                 explicitName: Bool = false) throws -> (project: String, config: Data, directory: String) {
-        guard let operation = args.first,
-              let model = try JSONSerialization.jsonObject(with: data) as? Object,
-              let name = model["name"] as? String, name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]{0,62}$/) != nil,
-              let services = model["services"] as? [String: Object], !services.isEmpty,
-              services.keys.allSatisfy({ $0.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil })
-        else { throw Rejected("Invalid Compose project or service name.") }
+    // Compose config has resolved name, -p, COMPOSE_PROJECT_NAME and the
+    // working directory. Preserve it for new stacks. Recognize older hashed
+    // names only after checking the complete live membership.
+    func stack(named name: String, rows: [Object], api: ProjectDockerAPI,
+               model: Object = [:]) throws -> (String, [Object]) {
+        guard name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]*$/) != nil else { throw Rejected("Invalid project name.") }
         let managed = Self.managedName(root: root, name: name)
-        let deploy = ["build","pull","create","up","run"].contains(operation)
-        let modifying = deploy || ["start","stop","restart"].contains(operation)
-        let rows = try api.inventory()
-        var groups: [String: [Object]] = [:]
+        var groups = [String: [Object]]()
         var outside = Set<String>()
         for row in rows {
             guard let labels = row["Labels"] as? [String: String],
@@ -24,15 +17,61 @@ extension ProjectCompose {
                 groups[stack, default: []].append(row)
             } else { outside.insert(stack) }
         }
-        guard !outside.contains(managed), groups.keys.allSatisfy({ !outside.contains($0) }) else {
-            throw Rejected("Compose project name also belongs to containers outside this project.")
+        guard groups.count <= 1 else { throw Rejected("Multiple matching Compose stacks. Select the exact stack by ID.") }
+        // A normal down leaves named volumes behind. Recover the old stack
+        // only from resources declared by this model and verified for this
+        // root. Prefer an exact name, and data volumes over empty networks.
+        if groups.isEmpty, !outside.contains(managed) {
+            for kind in [ProjectDockerAPI.Resource.volume, .network] {
+                guard let entries = model[kind.rawValue + "s"] as? [String: Object], !entries.isEmpty else { continue }
+                let items = kind == .volume ? try api.volumes() : try api.networks()
+                var matches = Set<String>()
+                for item in items {
+                    guard let labels = item["Labels"] as? [String: String],
+                          let stack = labels["com.docker.compose.project"], stack == name || stack == managed,
+                          let key = labels["com.docker.compose." + kind.rawValue], let entry = entries[key],
+                          entry["external"] as? Bool != true,
+                          (entry["name"] as? String ?? name + "_" + key) == name + "_" + key,
+                          item["Name"] as? String == stack + "_" + key,
+                          kind == .volume ? api.ownsVolume(item, rows: rows) : api.ownsBridge(item, rows: rows)
+                    else { continue }
+                    matches.insert(stack)
+                }
+                if matches.contains(name) { break }
+                if matches.contains(managed) { return (managed, []) }
+            }
         }
-        guard groups.count <= 1 else {
-            throw Rejected("Multiple matching Compose stacks. Select a container by ID with docker ps -a.")
-        }
-        let project = groups.keys.first ?? (explicitName ? name : managed)
+        let project = groups.keys.first ?? name
         guard !outside.contains(project) else { throw Rejected("That Compose name belongs to another project.") }
-        let members = groups[project] ?? []
+        return (project, groups[project] ?? [])
+    }
+
+    /// Resolve operations on an existing stack without reading a missing file
+    /// or reconstructing any build, environment or host mount configuration.
+    func existingModel(project: String, members: [Object]) throws -> Data {
+        var services = [String: Object]()
+        for member in members {
+            if let service = (member["Labels"] as? [String: String])?["com.docker.compose.service"] {
+                services[service] = ["image": "scratch"]
+            }
+        }
+        guard !services.isEmpty else { throw Rejected("No existing containers for this project.") }
+        return try JSONSerialization.data(withJSONObject: ["name":project,"services":services] as Object)
+    }
+
+    /// Only normalized CLI arguments reach this method. Establish ownership of
+    /// the entire stack before narrowing the operation to particular services.
+    func resolve(_ data: Data, args: [String], api: ProjectDockerAPI) throws -> (project: String, config: Data, directory: String) {
+        guard let operation = args.first,
+              let model = try JSONSerialization.jsonObject(with: data) as? Object,
+              let name = model["name"] as? String, name.wholeMatch(of: /^[a-z0-9][a-z0-9_-]*$/) != nil,
+              let services = model["services"] as? [String: Object], !services.isEmpty,
+              services.keys.allSatisfy({ $0.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil })
+        else { throw Rejected("Invalid Compose project or service name.") }
+        let deploy = ["build","pull","create","up","run","scale"].contains(operation)
+        let modifying = deploy || ["start","stop","restart","pause","unpause","kill"].contains(operation)
+        let rows = try api.inventory()
+        let (project, members) = try stack(named: name, rows: rows, api: api, model: model)
         // Older ChatOS versions always wrote the project root. Prefer the
         // original Compose directory while native members still attest it.
         let labels = members.compactMap { $0["Labels"] as? [String: String] }
@@ -49,8 +88,12 @@ extension ProjectCompose {
             }
             let flags = args.dropFirst().prefix { $0 != "--" }
             // For run, only the token immediately following -- is a service.
-            let targets = operation == "run" ? Array(args.drop(while: { $0 != "--" }).dropFirst().prefix(1))
-                                             : flags.filter { !$0.hasPrefix("-") }
+            let targets: [String]
+            switch operation {
+            case "run": targets = Array(args.drop(while: { $0 != "--" }).dropFirst().prefix(1))
+            case "scale": targets = flags.filter { !$0.hasPrefix("-") }.map { String($0.prefix { $0 != "=" }) }
+            default: targets = flags.filter { !$0.hasPrefix("-") }
+            }
             let scoped = !targets.isEmpty
             if scoped {
                 selected = try select(services, targets: targets,
@@ -83,7 +126,7 @@ extension ProjectCompose {
                       let service = (row["Labels"] as? [String: String])?["com.docker.compose.service"] else {
                     throw Rejected("Missing Compose member metadata.")
                 }
-                if !scoped || selected[service] != nil { try api.authorizeLifecycle(api.inspectContainer(id), retiring: operation == "stop") }
+                if !scoped || selected[service] != nil { try api.authorizeLifecycle(api.inspectContainer(id), retiring: ["stop","kill"].contains(operation)) }
             }
             if deploy {
                 // A consuming service may extend a build definition owned by a

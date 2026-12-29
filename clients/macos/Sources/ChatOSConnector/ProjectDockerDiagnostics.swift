@@ -3,7 +3,7 @@ import Foundation
 extension ProjectDockerAPI {
     // Only construct fixed engine routes. Do not forward CLI paths, arbitrary
     // label predicates, registry credentials, host directories or container env.
-    private func endpoint(_ path: String, _ items: [URLQueryItem]) throws -> String {
+    func endpoint(_ path: String, _ items: [URLQueryItem]) throws -> String {
         var url = URLComponents()
         url.path = path
         if !items.isEmpty { url.queryItems = items }
@@ -104,49 +104,43 @@ extension ProjectDockerAPI {
             guard let value = item.value, let time = Double(value), time.isFinite, time >= 0,
                   times.updateValue(time, forKey: item.name) == nil else { throw Failure.denied }
         }
-        let now = Date().timeIntervalSince1970
-        guard let start = times["since"], let end = times["until"], end <= now, end > start else {
-            throw Failure.rejected("Project events require --since and --until for a past interval.")
-        }
         items += query.filter { $0.name == "since" || $0.name == "until" }
-        let ids = Set(try inventory().compactMap { row in
-            belongsToProject(row["Labels"] as? [String: String] ?? [:]) ? row["Id"] as? String : nil
-        })
-        let events = try fetch(endpoint("/events", items))
-        var output = Data()
-        for line in events.split(separator: 10) {
-            guard let row = try JSONSerialization.jsonObject(with: Data(line)) as? Object,
-                  row["Type"] as? String == "container", let actor = row["Actor"] as? Object,
-                  let id = actor["ID"] as? String, ids.contains(id) else { continue }
-            var visible = row.filter { ["Type","Action","time","timeNano","scope"].contains($0.key) }
-            visible["Actor"] = ["ID": id]
-            output.append(try JSONSerialization.data(withJSONObject: visible))
-            output.append(10)
+        return .init(body: Data(), eventStream: try endpoint("/events", items))
+    }
+
+    // A container event includes the labels as they existed at event time.
+    // This also handles new and already removed containers without exporting
+    // arbitrary labels, command arguments or the rest of the engine's feed.
+    func visibleEvent(_ line: Data) throws -> Data? {
+        guard let row = try JSONSerialization.jsonObject(with: line) as? Object,
+              row["Type"] as? String == "container", let actor = row["Actor"] as? Object,
+              let id = actor["ID"] as? String, let labels = actor["Attributes"] as? [String: String],
+              belongsToProject(labels) else { return nil }
+        var visible = row.filter { ["Type","Action","time","timeNano","scope","status","id"].contains($0.key) }
+        // Exec events include the command line after a colon.
+        for field in ["Action","status"] {
+            if let value = visible[field] as? String {
+                visible[field] = String(value.prefix { $0 != ":" })
+            }
         }
-        return .init(body: output)
+        var attributes = Self.serviceLabels(labels)
+        attributes["name"] = labels["name"]
+        visible["Actor"] = ["ID": id, "Attributes": attributes] as Object
+        return try JSONSerialization.data(withJSONObject: visible) + Data([10])
     }
 
     func logs(id: String, query: [URLQueryItem]) throws -> Response {
-        var args = [URLQueryItem]()
-        var tail = 200
         for item in query {
             switch item.name {
             case "tail":
-                if item.value != "all" {
-                    guard let value = item.value, let n = UInt16(value) else { throw Failure.denied }
-                    tail = min(Int(n), 2000)
-                }
-            case "stdout","stderr","timestamps":
+                guard let value = item.value, value == "all" || UInt(value) != nil else { throw Failure.denied }
+            case "stdout","stderr","timestamps","follow":
                 guard ["1","0","true","false"].contains(item.value) else { throw Failure.denied }
-                args.append(item)
             case "since","until":
                 guard let value = item.value, let time = Double(value), time.isFinite else { throw Failure.denied }
-                args.append(item)
-            default: throw Failure.rejected("Use a bounded docker logs query without --follow or --details.")
+            default: throw Failure.rejected("Unsupported Docker logs option. Omit credential-bearing details.")
             }
         }
-        args.append(.init(name: "tail", value: String(tail)))
-        let data = try fetch(endpoint("/containers/\(id)/logs", args))
-        return .init(body: data, contentType: "application/vnd.docker.raw-stream")
+        return .init(body: Data(), stream: try endpoint("/containers/\(id)/logs", query))
     }
 }

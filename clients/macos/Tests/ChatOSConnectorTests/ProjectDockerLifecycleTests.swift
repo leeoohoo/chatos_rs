@@ -59,7 +59,7 @@ extension ProjectDockerLifecycleTests {
 
     private func adapter(
         writable: Bool = true, project: String = "demo", config: String = root + "/compose.yaml",
-        bind: String = root, privileged: Bool = false, mixed: Bool = false, allowPost: Bool = false
+        bind: String = root, privileged: Bool = false, mixed: Bool = false, allowPost: Bool = false, expected: String = "start"
     ) -> ProjectDockerAPI {
         let id = Self.id
         let labels = [
@@ -70,7 +70,7 @@ extension ProjectDockerLifecycleTests {
         let other = String(repeating: "b", count: 64)
         return ProjectDockerAPI(project: URL(fileURLWithPath: Self.root), writable: writable, post: { path in
             if !allowPost { Issue.record("Unexpected Docker write") }
-            #expect(path == "/containers/\(id)/start")
+            #expect(path == "/containers/\(id)/\(expected)")
             return 204
         }) { path in
             let data: Any
@@ -109,8 +109,15 @@ extension ProjectDockerLifecycleTests {
                          adapter(config: Self.root + "/compose.yaml,/etc/other.yaml")] {
             #expect(rejected.respond(method: "POST", target: "/containers/demo/start").status == "403 Forbidden")
         }
-        for target in ["/containers/demo/start?checkpoint=x","/containers/demo/exec","/containers/demo/kill",
-                       "/containers/demo/stop?t=-1","/containers/demo/restart?signal=KILL","/containers/create"] {
+        for action in ["pause","unpause","kill","kill?signal=USR1","stop?t=-1","stop?t=90","restart?signal=KILL"] {
+            let route = "/containers/demo/" + action
+            #expect(adapter(allowPost: true, expected: action).respond(method: "POST", target: route).status == "204 No Content")
+            for denied in [adapter(writable: false), adapter(config: "/other/compose.yaml"), adapter(privileged: true)] {
+                #expect(denied.respond(method: "POST", target: route).status == "403 Forbidden")
+            }
+        }
+        for target in ["/containers/demo/start?checkpoint=x","/containers/demo/exec","/containers/demo/kill?signal=x%26t=3",
+                       "/containers/demo/stop?t=-2","/containers/demo/pause?signal=KILL","/containers/create"] {
             let reply = adapter().respond(method: "POST", target: target)
             #expect(reply.status == "403 Forbidden")
             #expect(!String(decoding: reply.body, as: UTF8.self).contains("read-only"))

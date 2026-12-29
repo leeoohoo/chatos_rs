@@ -119,9 +119,13 @@ struct ProjectDockerFirstUseTests {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        let home = try NativeTerminalSandbox.projectHome(workspace: root.path, readOnly: false)
+        defer { try? FileManager.default.removeItem(at: home) }
         let result = try await NativeMCPTerminalStore().execute(
             command: """
-            export PATH="$HOME/bin:\(NativeMCPTerminalStore.projectSearchPath("/usr/bin:/bin:/usr/sbin:/sbin"))"
+            # Keep the session wrapper in front of the Finder tool search path.
+            [[ "$(command -v docker)" == "$TMPDIR/bin/docker" ]] || echo failure-docker
+            export PATH="${PATH%%:*}:\(NativeMCPTerminalStore.projectSearchPath("/usr/bin:/bin:/usr/sbin:/sbin"))"
             echo 'class Demo { public static void main(String[] args) { System.out.println("jvm-ok"); } }' >Demo.java
             echo 'package main; func main(){}' >test.go
             echo 'events {} http { access_log off; }' >test.conf

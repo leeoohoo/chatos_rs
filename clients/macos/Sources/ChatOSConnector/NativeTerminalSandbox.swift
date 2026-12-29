@@ -3,10 +3,26 @@ import Foundation
 /// Limit the shell and its children at filesystem access time, including absolute
 /// paths and symlinks. A working directory alone cannot constrain a shell.
 enum NativeTerminalSandbox {
+    // Do not share shell configuration between projects or let an inspection
+    // task install startup files for a later writable task.
+    static func projectHome(workspace: String, readOnly: Bool) throws -> URL {
+        let manager = FileManager.default
+        let parent = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                     appropriateFor: nil, create: true)
+            .appendingPathComponent("ChatOSSwift/NativeConnector/TerminalHomes", isDirectory: true)
+        let key = ProjectCompose.rootKey(workspace) + (readOnly ? "-read" : "")
+        let home = parent.appendingPathComponent(key, isDirectory: true)
+        try manager.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard NativePluginSandboxProfile.canonicalPath(home.path) == home.path else {
+            throw NativeMCPTerminalError.invalidArguments("项目工具目录无效")
+        }
+        return home
+    }
+
     static func launch(
         command: String, root: URL, readOnly: Bool, restrictToWorkspace: Bool,
         docker: ProjectDockerSession? = nil
-    ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL) {
+    ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL, home: URL) {
         let executable = NativePluginSandboxProfile.executableURL
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw NativeMCPTerminalError.invalidArguments("当前 macOS 无法提供终端文件隔离")
@@ -18,6 +34,7 @@ enum NativeTerminalSandbox {
         }
         let scratch = URL(fileURLWithPath: temp, isDirectory: true)
             .appendingPathComponent("chatos-terminal-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let home = restrictToWorkspace ? try projectHome(workspace: workspace, readOnly: readOnly) : scratch
         do {
             try FileManager.default.createDirectory(
                 at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
@@ -34,10 +51,13 @@ enum NativeTerminalSandbox {
         }
         var args = ["-D", "WORKSPACE=" + workspace, "-D", "SCRATCH=" + scratch.path]
         if restrictToWorkspace {
+            args += ["-D", "PROJECT_HOME=" + home.path]
+            let listenAddress = readOnly ? "localhost:*" : "*:*"
+            profile += "\n(allow network-bind network-inbound (local ip \"\(listenAddress)\"))"
             // Git and toolchain launchers stat each component of an absolute path.
             // Allow that walk without allowing directory listings or sibling files.
             var ancestors = Set<String>()
-            for path in [workspace, scratch.path] {
+            for path in [workspace, scratch.path, home.path] {
                 var current = path
                 while current != "/" {
                     current = (current as NSString).deletingLastPathComponent
@@ -61,7 +81,7 @@ enum NativeTerminalSandbox {
         }
         args += ["-p", profile, "/bin/zsh", "-o", "PIPE_FAIL"]
         args += [restrictToWorkspace ? "-fc" : "-lc", command]
-        return (executable, args, scratch)
+        return (executable, args, scratch, home)
     }
 
     private static let readOnlyProfile = """
@@ -83,7 +103,6 @@ enum NativeTerminalSandbox {
                               (literal "/private/var/select/sh"))
     (allow signal (target same-sandbox))
     (allow network-outbound (remote ip "*:*"))
-    (allow network-bind network-inbound (local ip "localhost:*"))
     (allow file-read* (literal "/private/etc/ssl/openssl.cnf") (literal "/private/etc/ssl/cert.pem"))
     (allow mach-lookup (global-name "com.apple.system.logger")
                        (global-name "com.apple.system.opendirectoryd.libinfo"))
@@ -95,6 +114,7 @@ enum NativeTerminalSandbox {
         (subpath "/usr/local/bin") (subpath "/usr/local/Cellar") (subpath "/usr/local/opt")
         (subpath "/opt/homebrew/bin") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt")
         (subpath (param "WORKSPACE")) (subpath (param "SCRATCH")))
+    (allow file-read* file-write* process-exec (subpath (param "PROJECT_HOME")))
     (allow file-read* file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))
     (allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
     """

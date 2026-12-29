@@ -123,7 +123,15 @@ fn project_cleanup_uses_the_selected_language() {
     assert!(chinese.contains("组合命令"));
     for text in [english, chinese] {
         for command in [
-            "docker rm",
+            "docker rm -f",
+            "docker logs -f",
+            "docker events",
+            "docker stats --no-stream",
+            "docker compose --dry-run",
+            "--build-arg",
+            "docker cp",
+            "docker run -d",
+            "byte_offset",
             "docker network rm",
             "docker compose -p",
             "docker volume rm",

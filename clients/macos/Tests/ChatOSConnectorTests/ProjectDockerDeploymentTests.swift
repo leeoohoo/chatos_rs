@@ -52,8 +52,9 @@ struct ProjectDockerDeploymentTests {
             [[ "$(docker inspect "$new" -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" == "$PWD" ]]
             """)
         try await run(origin, """
-            if docker exec \(db) true; then exit 61; fi
-            if docker compose exec -T db true; then exit 62; fi
+            docker exec \(db) true
+            docker compose exec -T db true
+            if docker exec \(db) touch /data/readonly-test; then exit 61; fi
             if docker compose create db; then exit 63; fi
             if docker compose up -d --no-deps edge; then exit 64; fi
             if docker run --rm --pull=never redis:7-alpine true; then exit 65; fi
@@ -131,7 +132,7 @@ struct ProjectDockerDeploymentTests {
             docker start "$check"
             [[ "$(docker inspect "$check" -f '{{json .HostConfig.Mounts}}')" == "$before" ]]
             [[ "$(docker inspect "$check" -f '{{len .Mounts}}')" == 2 ]]
-            if docker cp "$check":/srv/peer-file - >/dev/null; then exit 80; fi
+            docker cp "$check":/srv/peer-file - | tar -tf - | grep -x peer-file
             [[ "$(docker inspect "$check" -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" == "$PWD" ]]
             [[ "$(docker inspect "$check" -f '{{.HostConfig.ReadonlyRootfs}}')" == true ]]
             [[ "$(docker inspect "$check" -f '{{index .Config.Entrypoint 4}}')" == /etc/nginx/probe.conf ]]
@@ -140,7 +141,7 @@ struct ProjectDockerDeploymentTests {
             pid=$(docker network inspect "$probe" -f '{{.Id}}')
             rid=$(docker network inspect "$relay" -f '{{.Id}}')
             if docker network rm "$pid"; then exit 81; fi
-            if docker rm --force "$gateway"; then exit 82; fi
+            docker inspect "$gateway" >/dev/null
             image=$(docker image inspect nginx:1.30-alpine -f '{{.Id}}')
             printf 'GET / HTTP/1.0\\r\\nHost: probe-target\\r\\n\\r\\n' | docker run --rm -i --pull=never --network "$probe" --read-only --cap-drop=ALL --user 101:101 --security-opt no-new-privileges --entrypoint nc "$image" -w 5 probe-target 8080 >response
             grep -F 'scoped-probe' response
@@ -174,13 +175,15 @@ extension ProjectDockerDeploymentTests {
             #expect(throws: ProjectCompose.Rejected.self) {
                 try compose.execArguments([flag,"file","id","true"], project: nil, api: api)
             }
-            #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["run",flag,"file","service"]) }
+            if flag != "--detach" {
+                #expect(throws: ProjectCompose.Rejected.self) { try compose.command(["run",flag,"file","service"]) }
+            }
         }
         #expect(throws: ProjectCompose.Rejected.self) {
             try compose.execArguments(["--env","HOME","id","true"], project: nil, api: api)
         }
-        #expect(throws: ProjectCompose.Rejected.self) { try compose.removeArguments(["-f","id"], api: api) }
-        #expect(try compose.command(["up","--remove-orphans"]) == ["up","--remove-orphans","-d"])
+        #expect(throws: ProjectCompose.Rejected.self) { try compose.removeArguments(["-f","--privileged","id"], api: api) }
+        #expect(try compose.command(["up","--remove-orphans"]) == ["up","--remove-orphans"])
         #expect(try compose.command(["down","-v"]) == ["down","-v"])
     }
 

@@ -40,7 +40,7 @@ struct ProjectDockerTests {
     }
 
     @Test
-    func composeUsesOnlyLocalResourcesAndLoopbackPorts() throws {
+    func composeUsesOnlyProjectPathsAndRespectsForegroundMode() throws {
         let parent = NativePluginSandboxProfile.canonicalPath(FileManager.default.temporaryDirectory.path)
         let root = URL(fileURLWithPath: parent).appendingPathComponent(UUID().uuidString)
         let manager = FileManager.default
@@ -51,16 +51,16 @@ struct ProjectDockerTests {
         let readOnly = ProjectCompose(root: root.path, peers: [], cli: "", engine: "", writable: false)
         #expect(throws: ProjectCompose.Rejected.self) { try readOnly.command(["up", "-d"]) }
         #expect(throws: ProjectCompose.Rejected.self) { try writable.command(["build", "--ssh", "default"]) }
-        #expect(try writable.command(["up", "--build"]) == ["up", "--build", "-d"])
+        #expect(try writable.command(["up", "--build"]) == ["up", "--build"])
         func model(_ fields: [String: Any]) throws -> Data {
             try JSONSerialization.data(withJSONObject: ["name": "demo", "services": ["web": fields]])
         }
         let valid = try model(["build": ["context": root.path, "dockerfile": "Dockerfile"],
                                "ports": [["host_ip": "127.0.0.1", "target": 80]]])
         let (name, _) = try writable.checked(valid)
-        #expect(name.hasPrefix("chatos-"))
+        #expect(name == "demo")
         for fields: [String: Any] in [
-            ["image": "app", "privileged": true], ["image": "app", "ports": [["target": 80]]],
+            ["image": "app", "privileged": true], ["image": "app", "ports": [["target": 80, "host_ip": "invalid"]]],
             ["image": "app", "volumes": [["type":"bind", "source":"/", "target":"/host"]]],
             ["build": ["context": root.path + "/escape", "dockerfile": "Dockerfile"]],
             ["build": ["context": root.path, "dockerfile": "../Dockerfile"]]

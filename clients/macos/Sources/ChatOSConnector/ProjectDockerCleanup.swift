@@ -2,7 +2,7 @@ import Foundation
 
 /// The project terminal has already passed command approval. Authorize the
 /// expanded Docker arguments against the engine, independently of shell syntax.
-/// Creator identity is only used for automatic force rollback.
+/// Creator identity is diagnostic metadata, never a grant of access.
 struct ProjectDockerCleanup: Sendable {
     static let creatorLabel = "com.chatos.creator-run"
     let creator: String?
@@ -21,31 +21,13 @@ extension ProjectCompose {
     func checkRemoval(_ container: ProjectDockerAPI.Container, api: ProjectDockerAPI,
                       stopping: Bool = false, force: Bool = false) throws {
         try api.authorizeLifecycle(container, retiring: true)
-        let labels = container.labels
         guard writable, root == api.root, root != "/",
-              let project = labels["com.docker.compose.project"],
-              let host = container.info["HostConfig"] as? Object,
-              let mounts = container.info["Mounts"] as? [Object],
-              let running = (container.info["State"] as? Object)?["Running"] as? Bool,
-              host["AutoRemove"] as? Bool == false else {
-            throw Rejected("Cannot safely remove this container. Verify its state, owner and auto-remove setting.")
+              let running = (container.info["State"] as? Object)?["Running"] as? Bool else {
+            throw Rejected("Cannot verify the project container state.")
         }
-        let owner = labels["com.chatos.compose-owner"]
-        let key = labels["com.chatos.project-root"]
-        guard owner == nil || owner == Self.managedName(root: root, name: project),
-              key == nil || key == Self.rootKey(root) else {
-            throw Rejected("The container has conflicting project ownership labels.")
+        guard !running || stopping || force else {
+            throw Rejected("Stop the project container first or use docker rm -f for authorized force removal.")
         }
-        let created = owner != nil && key != nil && cleanup.createdHere(labels)
-        if force {
-            guard created, host["ReadonlyRootfs"] as? Bool == true,
-                  mounts.allSatisfy({ $0["Type"] as? String == "tmpfs" ||
-                    ($0["Type"] as? String == "bind" && $0["RW"] as? Bool == false) }) else {
-                throw Rejected("Force removal is only for this run’s new read-only service without writable binds or volumes. Stop it first for ordinary removal.")
-            }
-            return
-        }
-        guard !running || stopping else { throw Rejected("Stop the verified project container before removing it.") }
     }
 
     struct BridgeInUse: Error {}

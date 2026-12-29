@@ -610,6 +610,97 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test
+    func outputArchiveReplaysBeyondThePreviewAndPreservesUTF8() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let result = try await store.execute(
+            command: "printf '一二三'; /usr/bin/head -c 3145728 /dev/zero | tr '\\000' x; printf 'tail'",
+            cwd: fixture.root, projectRoot: fixture.root, background: false, ownerRunID: "owner")
+        let id = try result.string("terminal_id")
+        var arguments: [String: NativeJSONValue] = ["terminal_id": .string(id), "byte_offset": .number(0), "byte_limit": .number(4)]
+        await #expect(throws: NativeMCPTerminalError.self) {
+            try await store.call(name: "process_log", arguments: arguments, projectRoot: fixture.root, ownerRunID: "other")
+        }
+        var all = ""
+        repeat {
+            let page = try await store.call(name: "process_log", arguments: arguments, projectRoot: fixture.root, ownerRunID: "owner")
+            if all.isEmpty { #expect(try page.string("output") == "一") }
+            all += try page.string("output")
+            arguments["byte_offset"] = .number(Double(try page.number("next_byte_offset")))
+            arguments["byte_limit"] = .number(128 * 1024)
+            if try !page.bool("has_more") { break }
+        } while true
+        #expect(all.hasPrefix("一二三") && all.hasSuffix("tail"))
+        #expect(all.utf8.count == 3145728 + 13)
+    }
+
+    @Test
+    func killWaitsForTheExitOfATermIgnoringProcess() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let started = try await store.execute(command: "trap '' TERM; echo ready; sleep 4; echo late > unexpected",
+                                              cwd: fixture.root, projectRoot: fixture.root, background: true)
+        let args: [String: NativeJSONValue] = ["terminal_id": .string(try started.string("terminal_id"))]
+        var ready = false
+        for _ in 0..<100 {
+            let output = try await store.call(name: "process_log", arguments: args, projectRoot: fixture.root)
+            if try output.string("output").contains("\nready\n") { ready = true; break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(ready)
+        let reply = try await store.call(name: "process_kill", arguments: args, projectRoot: fixture.root)
+        #expect(try reply.bool("killed"))
+        #expect(try reply.string("status") == "exited")
+        #expect(try !reply.bool("busy"))
+        let second = try await store.call(name: "process_kill", arguments: args, projectRoot: fixture.root)
+        #expect(try !second.bool("killed"))
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("unexpected").path))
+    }
+
+    @Test
+    func defaultForegroundReviewKeepsProcessAndExplicitTimeoutIsUncapped() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(taskReviewInterval: .milliseconds(30))
+        let result = try await store.execute(command: "sleep 0.3; echo complete", cwd: fixture.root,
+                                             projectRoot: fixture.root, background: false)
+        #expect(try result.bool("background"))
+        #expect(try !result.bool("timed_out"))
+        let wait = try await store.call(name: "process_wait", arguments: ["terminal_id": .string(try result.string("terminal_id"))],
+                                        projectRoot: fixture.root)
+        #expect(try wait.string("output") == "complete\n")
+        let explicit = try await store.execute(command: "true", cwd: fixture.root, projectRoot: fixture.root,
+                                               background: false, timeoutMilliseconds: 3_600_000)
+        #expect(try explicit.number("timeout_ms") == 3_600_000)
+    }
+
+    @Test
+    func projectHomeIsReusableAndIsolatedAndWritableTerminalsCanBind() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let other = try TerminalFixture()
+        defer { other.dispose() }
+        let store = NativeMCPTerminalStore()
+        func run(_ command: String, root: URL, readOnly: Bool = false) async throws -> String {
+            let result = try await store.execute(command: command, cwd: root, projectRoot: root, background: false,
+                                                 readOnlyProject: readOnly, restrictToWorkspace: true)
+            let stderr = try result.string("stderr")
+            #expect(try result.bool("success"), "\(stderr)")
+            return try result.string("stdout")
+        }
+        let home = try await run(#"echo cached > "$HOME/token"; printf %s "$HOME""#, root: fixture.root)
+        #expect(home != FileManager.default.homeDirectoryForCurrentUser.path)
+        #expect(try await run(#"cat "$HOME/token""#, root: fixture.root) == "cached\n")
+        let check = "test ! -e \"$HOME/token\" && ! cat " + shellQuote(home + "/token")
+        #expect(try await run(check, root: other.root).isEmpty)
+        #expect(try await run(check, root: fixture.root, readOnly: true).isEmpty)
+        let bind = #"/usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"0.0.0.0", LocalPort=>0, Listen=>1) or die "$!"; print "bound"'"#
+        #expect(try await run(bind, root: fixture.root) == "bound")
+    }
+
+    @Test
     func exitedProcessHistoryIsBounded() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }
@@ -682,7 +773,14 @@ private struct TerminalFixture {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    func dispose() { try? FileManager.default.removeItem(at: root) }
+    func dispose() {
+        for readOnly in [true,false] {
+            if let home = try? NativeTerminalSandbox.projectHome(workspace: root.resolvingSymlinksInPath().path, readOnly: readOnly) {
+                try? FileManager.default.removeItem(at: home)
+            }
+        }
+        try? FileManager.default.removeItem(at: root)
+    }
 }
 
 private extension NativeJSONValue {

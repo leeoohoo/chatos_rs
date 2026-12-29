@@ -65,7 +65,7 @@ extension ProjectDockerAPI {
             let list = isNetwork ? try networks() : try volumes()
             for (key, entry) in definitions {
                 let external = entry["external"] as? Bool == true
-                let name = external ? entry["name"] as? String ?? "" : project + "_" + key
+                let name = entry["name"] as? String ?? project + "_" + key
                 let matches = list.filter { $0["Name"] as? String == name }
                 if !external && matches.isEmpty { continue }
                 guard matches.count == 1, let item = matches.first else {
@@ -97,20 +97,35 @@ extension ProjectDockerAPI {
     }
 
     func localImages(tagged image: String) throws -> [Object] {
-        let tag = image.split(separator: "/").last?.contains(":") == true ? image : image + ":latest"
-        return try images().filter { ($0["RepoTags"] as? [String])?.contains(tag) == true }
+        // Docker Hub aliases can refer to the same local tag. Check every
+        // spelling before allowing a build to replace an image.
+        func canonical(_ image: String) -> String {
+            var tag = image.split(separator: "/").last?.contains(":") == true ? image : image + ":latest"
+            for prefix in ["index.docker.io/", "docker.io/"] where tag.hasPrefix(prefix) {
+                tag.removeFirst(prefix.count)
+                break
+            }
+            if tag.hasPrefix("library/"), tag.filter({ $0 == "/" }).count == 1 {
+                tag.removeFirst("library/".count)
+            }
+            return tag
+        }
+        let expected = canonical(image)
+        return try images().filter { image in
+            (image["RepoTags"] as? [String] ?? []).contains { canonical($0) == expected }
+        }
     }
 
     func checkBuildTag(_ tag: String, project: String, service: String, existing: Bool) throws {
-        let tag = tag.contains(":") ? tag : tag + ":latest"
-        guard tag.wholeMatch(of: /^[a-z0-9][a-z0-9_.-]*:[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) != nil else {
+        let tag = tag.split(separator: "/").last?.contains(":") == true ? tag : tag + ":latest"
+        guard tag.wholeMatch(of: /^(?:[a-z0-9][a-z0-9_.-]*(?::[0-9]+)?\/)*[a-z0-9][a-z0-9_.-]*:[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) != nil else {
             throw Failure.rejected("Use a local image name for a project build.")
         }
         for image in try localImages(tagged: tag) {
             let labels = image["Labels"] as? [String: String] ?? [:]
             guard labels["com.docker.compose.project"] == project,
                   labels["com.docker.compose.service"] == service,
-                  existing || labels["com.chatos.project-root"] == ProjectCompose.rootKey(root) else {
+                  labels["com.chatos.project-root"].map({ $0 == ProjectCompose.rootKey(root) }) ?? existing else {
                 throw Failure.rejected("The build tag already belongs to another image. Choose a project-local tag.")
             }
         }

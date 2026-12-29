@@ -688,8 +688,9 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             Self.string(arguments["path"]) ?? ".",
             projectRoot: root, allowComputerFiles: context.directFileScope == .computer
         )
-        let timeout = Self.number(arguments["timeout_ms"]).map(Int.init)
-            ?? Self.number(arguments["timeout"]).map { Int($0 * 1_000) }
+        let duration = Self.number(arguments["timeout_ms"]) ?? Self.number(arguments["timeout"]).map { $0 * 1_000 }
+        let timeout = duration.flatMap { Int(exactly: $0.rounded(.towardZero)) }
+        if duration != nil && timeout == nil { throw NativeLocalAgentPlatformToolError.invalidField("timeout_ms") }
         return try await terminalStore.execute(
             command: command,
             cwd: cwd,

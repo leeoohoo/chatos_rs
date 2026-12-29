@@ -66,7 +66,7 @@ struct ProjectDockerCleanupTests {
     }
 
     @Test
-    func laterUpPreservesCreatorAndDoesNotAcquireCleanupRights() throws {
+    func laterUpPreservesOriginalCreatorMetadata() throws {
         let original = compose(run: "original")
         let later = compose(run: "later")
         var prior = labels()
@@ -90,29 +90,33 @@ struct ProjectDockerCleanupTests {
         let single = compose()
         #expect(try single.removeArguments([id], api: stopped) == ["rm", id])
         #expect(try single.removeArguments([id], api: withData) == ["rm", id])
-        #expect(throws: ProjectCompose.Rejected.self) { try single.removeArguments(["-f",id], api: stopped) }
+        #expect(try single.removeArguments(["-f","demo-probe-1"], api: stopped) == ["rm","--force",id])
         #expect(try single.removeArguments(["-v",id], api: withData) == ["rm","--volumes",id])
         #expect(throws: ProjectCompose.Rejected.self) { try single.removeArguments([id], api: engine(labels(), running: true)) }
         #expect(throws: (any Error).self) { try single.removeArguments([id], api: engine(labels("/other"))) }
         #expect(throws: (any Error).self) { try single.removeArguments([id], api: engine(labels(), writable: false)) }
-        #expect(throws: ProjectCompose.Rejected.self) { try single.removeArguments([id], api: engine(labels(), autoRemove: true)) }
+        #expect(try single.removeArguments([id], api: engine(labels(), autoRemove: true)) == ["rm",id])
         var native = labels()
         native["com.docker.compose.project.config_files"] = root.appendingPathComponent("compose.yaml").path
         native["com.chatos.compose-owner"] = nil
         native["com.chatos.project-root"] = nil
         #expect(try single.removeArguments([id], api: engine(native)) == ["rm",id])
         native["com.chatos.project-root"] = "another-project"
-        #expect(throws: ProjectCompose.Rejected.self) { try single.removeArguments([id], api: engine(native)) }
+        #expect(throws: ProjectDockerAPI.Failure.self) { try single.removeArguments([id], api: engine(native)) }
     }
 
     @Test
-    func automaticCleanupIsRunScopedAndForceIsNarrower() throws {
+    func forceRemovalChecksOwnershipInsteadOfCreatorOrStorageType() throws {
         var tags = labels()
         let host = compose()
         tags[ProjectDockerCleanup.creatorLabel] = host.cleanup.creator
         let withData = try engine(tags, volume: true, readOnly: false)
         #expect(try host.removeArguments([id], api: withData) == ["rm",id])
-        #expect(throws: ProjectCompose.Rejected.self) { try host.removeArguments(["-f",id], api: withData) }
+        #expect(try compose(run: "other").removeArguments(["-f",id], api: withData) == ["rm","--force",id])
+        #expect(try host.removeArguments(["-fv",String(id.prefix(12))], api: withData) == ["rm","--force","--volumes",id])
+        for denied in [try engine(labels("/outside")), try engine(labels(), writable: false)] {
+            #expect(throws: (any Error).self) { try host.removeArguments(["--force",id], api: denied) }
+        }
         #expect(try compose(run: "other").removeArguments(["demo-probe-1"], api: withData) == ["rm",id])
         let temporary = try engine(tags, running: true)
         #expect(try host.removeArguments(["-f",id], api: temporary) == ["rm","--force",id])

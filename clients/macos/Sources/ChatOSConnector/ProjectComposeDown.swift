@@ -106,6 +106,12 @@ extension ProjectCompose {
                           labels["com.docker.compose.project"] == project,
                           let key = labels["com.docker.compose.volume"], let name = item["Name"] as? String,
                           data == nil || declared[key] != nil, declared[key]?["external"] as? Bool != true else { continue }
+                    if data != nil {
+                        let declaredName = declared[key]?["name"] as? String
+                        let original = (model?["name"] as? String ?? project) + "_" + key
+                        let expected = declaredName == nil || declaredName == original ? project + "_" + key : declaredName
+                        guard name == expected else { continue }
+                    }
                     _ = try resourceRemoval(.volume, refs: [name], api: api, removing: removing)
                     plan.volumes.append(name)
                 }

@@ -64,7 +64,7 @@ struct ProjectDockerCompatibilityTests {
         #expect(throws: ProjectCompose.Rejected.self) { try readOnly.containerRunArguments(["image"], api: api) }
         for args in [["-v","/tmp:/tmp"], ["--mount","type=bind"], ["--privileged"], ["--env-file","file"],
                      ["--network=host"], ["--network","container:id"], ["--network","foreign"],
-                     ["--security-opt=seccomp=unconfined"], ["--cap-add=SYS_ADMIN"], ["--pid=host"], ["-p","80:80"]] {
+                     ["--security-opt=seccomp=unconfined"], ["--cap-add=SYS_ADMIN"], ["--pid=host"], ["--label","com.chatos.run-owner=fake"], ["--label","com.docker.compose.project=foreign"]] {
             #expect(throws: ProjectCompose.Rejected.self) { try compose.containerRunArguments(args + ["image"], api: api) }
         }
         let argv = try compose.containerRunArguments(["--rm","-i","--network=none","image","--privileged"], api: api)

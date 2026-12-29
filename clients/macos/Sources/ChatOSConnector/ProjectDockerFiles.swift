@@ -18,47 +18,52 @@ extension ProjectDockerAPI {
         return try json(["Titles": ["PID", "COMMAND", "PROJECT_PATHS"], "Processes": scoped] as Object)
     }
 
-    // Only return a single regular file when it matches a file already readable
-    // inside this project. Never allow directory copies, symlink traversal, other
-    // mounts hidden below a project mount, or unrestricted container archives.
-    func archive(id: String, path: String, mounts: [Object]) throws -> Response {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+    /// The engine supplies the actual container bytes, including generated
+    /// files. A read-only inspection can only export verified project binds.
+    /// The destination and tar extraction stay inside the project sandbox.
+    func archive(_ container: Container, path: String, mounts: [Object]) throws -> Response {
         guard path.hasPrefix("/"), !path.utf8.contains(0),
-              components.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-              let name = components.last, name.utf8.count <= 99 else { throw Failure.denied }
-        let covering = mounts.compactMap { mount -> (String, Object)? in
-            guard let dest = mount["Destination"] as? String, dest == path || path.hasPrefix(dest + "/") else { return nil }
-            return (dest, mount)
+              !path.split(separator: "/").contains("..") else { throw Failure.denied }
+        try validateContainer(container)
+        if !writable {
+            let normalized = "/" + path.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
+            let covering = mounts.compactMap { mount -> (String, Object)? in
+                guard let dest = mount["Destination"] as? String,
+                      dest == normalized || normalized.hasPrefix(dest + "/") else { return nil }
+                return (dest, mount)
+            }
+            guard let (dest, mount) = covering.max(by: { $0.0.count < $1.0.count }),
+                  let source = projectMount(mount)?["Source"] as? String,
+                  let local = projectPath(source + normalized.dropFirst(dest.count)),
+                  !mounts.contains(where: { ($0["Destination"] as? String)?.hasPrefix(normalized + "/") == true })
+            else { throw Failure.denied }
+            var info = stat()
+            guard lstat(local, &info) == 0, [S_IFREG,S_IFDIR].contains(info.st_mode & S_IFMT) else {
+                throw Failure.denied
+            }
         }
-        guard let (dest, mount) = covering.max(by: { $0.0.count < $1.0.count }),
-              let source = projectMount(mount)?["Source"] as? String,
-              let local = projectPath(source + path.dropFirst(dest.count)) else { throw Failure.denied }
-        let fd = open(local, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw Failure.denied }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? file.close() }
-        var stat = stat()
-        guard fstat(fd, &stat) == 0, stat.st_mode & S_IFMT == S_IFREG,
-              stat.st_size <= 16 * 1024 * 1024 else { throw Failure.denied }
-        let size = Int(stat.st_size)
         var url = URLComponents()
-        url.path = "/containers/\(id)/archive"
+        url.path = "/containers/\(container.id)/archive"
         url.queryItems = [.init(name: "path", value: path)]
-        guard let target = url.string else { throw Failure.denied }
-        let tar = try fetch(target)
-        guard tar.count >= 512 + size + 1024, tar[156] == 48,
-              tar[0..<100].prefix(while: { $0 != 0 }).elementsEqual(name.utf8),
-              tar[345..<500].allSatisfy({ $0 == 0 }),
-              Int(String(decoding: tar[124..<136].prefix { $0 != 0 }, as: UTF8.self), radix: 8) == size,
-              tar[(512 + size)...].allSatisfy({ $0 == 0 }) else { throw Failure.denied }
-        let localData = try file.read(upToCount: size + 1) ?? Data()
-        guard tar[512..<(512 + size)].elementsEqual(localData) else {
-            return .init(status: "409 Conflict", body: Data(#"{"message":"Container bytes differ from the project bind mount."}"#.utf8))
+        guard let endpoint = url.string else { throw Failure.denied }
+        return .init(body: Data(), stream: endpoint)
+    }
+
+    // Docker CLI opens and archives the source file in the sandbox. The host
+    // never sees a local source filename or extracts the submitted archive.
+    func uploadArchive(to ref: String, query: [URLQueryItem]) throws -> Response {
+        guard writable else {
+            throw Failure.rejected("Copying into a container requires project_write. This task is read-only.")
         }
-        let modified = Date(timeIntervalSince1970: TimeInterval(stat.st_mtimespec.tv_sec))
-        let metadata: Object = ["name": String(name), "size": size, "mode": Int(stat.st_mode & 0o777),
-                                "mtime": ISO8601DateFormatter().string(from: modified), "linkTarget": ""]
-        let header = try JSONSerialization.data(withJSONObject: metadata).base64EncodedString()
-        return .init(body: tar, contentType: "application/x-tar", fileStat: header)
+        guard Set(query.map(\.name)).count == query.count,
+              let path = query.first(where: { $0.name == "path" })?.value, path.hasPrefix("/"),
+              !path.utf8.contains(0), !path.split(separator: "/").contains("..") else { throw Failure.denied }
+        for item in query where item.name != "path" {
+            guard ["noOverwriteDirNonDir","copyUIDGID"].contains(item.name),
+                  ["true","false","1","0"].contains(item.value) else { throw Failure.denied }
+        }
+        let target = try resolveContainer(ref)
+        try authorizeLifecycle(target)
+        return .init(body: Data(), upload: try endpoint("/containers/\(target.id)/archive", query))
     }
 }
