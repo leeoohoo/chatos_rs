@@ -579,6 +579,7 @@ struct AgentManagementView<Chat: View>: View {
         switch item.summary.status {
         case .running: return "正在处理"
         case .paused, .needsReview, .limitReached: return "等待处理"
+        case .superseded: return model.localized("已由新消息接替", english: "Replaced by a new message")
         case .completed: return "处理完成"
         case .failed: return "未能完成"
         case .ready: return "等待开始"
@@ -656,7 +657,7 @@ struct AgentManagementView<Chat: View>: View {
         return switch item.summary.status {
         case .paused, .needsReview, .limitReached:
             true
-        case .ready, .running, .completed, .failed:
+        case .ready, .running, .completed, .failed, .superseded:
             false
         }
     }
@@ -678,6 +679,7 @@ struct AgentManagementView<Chat: View>: View {
         case .paused: "已暂停"
         case .needsReview: "运行中断"
         case .limitReached: "达到限制"
+        case .superseded: model.localized("已由新消息接替", english: "Replaced by a new message")
         case .completed: "已完成"
         case .failed: "失败"
         }
@@ -689,7 +691,7 @@ struct AgentManagementView<Chat: View>: View {
         case .running: .accentColor
         case .paused, .needsReview, .limitReached: .orange
         case .failed: .red
-        case .ready: .secondary
+        case .ready, .superseded: .secondary
         }
     }
 

@@ -99,7 +99,7 @@ extension StoryAgentRun {
         case .running: .running
         case .paused: .paused
         case .completed: .completed
-        case .failed: .failed
+        case .failed, .superseded: .failed
         case .needsReview: .needsReview
         case .limitReached: .limitReached
         }

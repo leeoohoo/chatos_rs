@@ -78,6 +78,9 @@ extension PostgresAgentGroupChatStore {
             if let identity = draft.sendIdentity, let replay = try replayAgentSend(ownerUserID: ownerUserID, identity: identity) {
                 return replay
             }
+            if draft.senderKind == .agent, let source = draft.causationID, draft.sourceRunID != nil {
+                try checkReplyAuthority(owner: ownerUserID, delivery: source)
+            }
             guard let room = try AgentConversationRepository.room(
                 database, ownerUserID: ownerUserID, roomID: roomID, forHumanPost: draft.senderKind == .human,
                 preparedStatement: recordPreparedStatement
@@ -254,6 +257,13 @@ extension PostgresAgentGroupChatStore {
                     deliveries: deliveries,
                     preparedStatement: recordPreparedStatement
                 )
+                if room.conversationKind == .humanAgentDirect, draft.senderKind == .human,
+                   let projects = draft.selectedProjects, voiceRoute == nil,
+                   draft.causationID?.hasPrefix("voice-task-") != true {
+                    for next in deliveries {
+                        try supersedeDirectReplies(with: next, projects: projects)
+                    }
+                }
             }
             if let identity = draft.sendIdentity {
                 let deliveriesJSON = String(decoding: try JSONEncoder().encode(deliveries), as: UTF8.self)

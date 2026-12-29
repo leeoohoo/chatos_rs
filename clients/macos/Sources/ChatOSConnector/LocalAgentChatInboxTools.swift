@@ -349,7 +349,8 @@ extension LocalAgentChatToolProvider {
                       let trigger, trigger.selectedProjects == context.selectedProjects else {
                     throw AgentGroupChatError.conflict
                 }
-                conversations = [.init(room: room, messages: [trigger])]
+                let previous = await managerInboxSession.previousInputs
+                conversations = [.init(room: room, messages: previous + [trigger])]
             }
         } else {
             isResultWake = false
@@ -503,6 +504,8 @@ extension LocalAgentChatToolProvider {
 }
 
 actor LocalAgentManagerInboxSession {
+    private(set) var previousInputs: [ProjectAgentMessage] = []
+    func bindPreviousInputs(_ inputs: [ProjectAgentMessage]) { previousInputs = inputs }
     private(set) var usesDeviceHistory = false
     func useDeviceHistory() { usesDeviceHistory = true }
     private var didReadAllUnread = false

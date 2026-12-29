@@ -89,7 +89,7 @@ extension PostgresAgentGroupChatStore {
         case .running: return .running
         case .completed: return .completed
         case .failed: return .failed
-        case .cancelled: return .cancelled
+        case .cancelled, .superseded: return .cancelled
         }
     }
 }

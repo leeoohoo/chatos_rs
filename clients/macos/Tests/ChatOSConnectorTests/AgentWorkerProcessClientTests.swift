@@ -6,6 +6,50 @@ import XCTest
 @testable import ChatOSConnector
 
 @MainActor final class AgentWorkerProcessClientTests: XCTestCase {
+    func testInterruptSilentWorkerAndPartialToolThroughBothTransports() async throws {
+        let executable = try workerExecutable()
+        let partial = #"""
+        data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","call_id":"private","name":"chat_document_create","arguments":""}}
+
+        data: {"type":"response.function_call_arguments.delta","output_index":2,"delta":"{\"markdown\":\"未写完的正文"}
+
+        """# + "\n"
+        for (provider, stream) in [(nil as String?, nil as String?), (nil, partial), ("openai_responses", partial)] {
+            if provider != nil, ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] == nil { continue }
+            let probe = AgentWorkerHTTPRequestProbe()
+            let gate = AgentWorkerHTTPResponseGate()
+            let server = try AgentWorkerHTTPFixture(probe: probe, responseGate: gate, partialStream: stream)
+            defer { Task { await gate.release() }; server.close() }
+            let configuration = AgentWorkerModelTransportConfiguration.responses(try .init(
+                baseURL: server.baseURL, model: "worker-model", apiKey: "worker-secret", thinking: nil,
+                maximumOutputTokens: 1024, temperature: nil, provider: provider,
+                capability: .init(revision: "test-rev", contextWindowTokens: 200000, outputReserveTokens: 10000,
+                                  protocolOverheadEstimatorID: "responses-json-v1", tokenizerID: nil)
+            ))
+            let control = AgentReplyControl()
+            let run = Task {
+                try await AgentReplyControl.$current.withValue(control) {
+                    try await Self.runIsolatedWorker(
+                        client: .init(executableURL: executable, shutdownGraceSeconds: 5), scope: "silent",
+                        model: AgentWorkerDirectModel(configuration: configuration, probe: .init()),
+                        execute: { _ in XCTFail("Unvalidated call"); return .failure("unexpected") }
+                    )
+                }
+            }
+            let requests = await probe.waitForCount(1)
+            XCTAssertEqual(requests.count, 1)
+            if stream != nil { try await Task.sleep(for: .milliseconds(250)) }
+            let start = Date()
+            control.interrupt()
+            let result = try await run.value
+            XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+            XCTAssertEqual(result.status, .superseded)
+            XCTAssertTrue(result.pendingCalls.isEmpty)
+            XCTAssertTrue(result.receipts.isEmpty)
+            XCTAssertEqual(control.draft.text, stream == nil ? "" : "未写完的正文", provider ?? "direct")
+        }
+    }
+
     func testSequentialRunsReleaseParentFileDescriptors() async throws {
         let executable = try workerExecutable()
         let client = AgentWorkerProcessClient(

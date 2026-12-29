@@ -11,7 +11,7 @@ public enum LocalAgentRunLane: String, Codable, Sendable {
 }
 
 public enum ProjectAgentDeliveryStatus: String, Codable, Sendable {
-    case pending, running, completed, failed, cancelled
+    case pending, running, completed, failed, cancelled, superseded
 }
 
 public struct ProjectAgentDelivery: Codable, Sendable, Equatable, Identifiable {

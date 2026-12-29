@@ -306,6 +306,9 @@ impl Decoder {
         match kind {
             "content_block_start" if self.block.is_none() => {
                 Self::emit(&e["content_block"], out, cb);
+                if e["content_block"]["type"] == "tool_use" {
+                    cb.tool_delta(self.index, e["content_block"]["name"].as_str(), None);
+                }
                 self.block = Some(e["content_block"].clone());
             }
             "content_block_delta" => {
@@ -327,9 +330,11 @@ impl Decoder {
                             .ok_or("missing Claude compaction delta")?
                             .clone();
                     }
-                    ("tool_use", "input_json_delta") => self
-                        .args
-                        .push_str(d["partial_json"].as_str().ok_or("missing partial_json")?),
+                    ("tool_use", "input_json_delta") => {
+                        let piece = d["partial_json"].as_str().ok_or("missing partial_json")?;
+                        self.args.push_str(piece);
+                        cb.tool_delta(self.index, None, Some(piece));
+                    }
                     _ => return Err("invalid Claude content delta".into()),
                 }
             }

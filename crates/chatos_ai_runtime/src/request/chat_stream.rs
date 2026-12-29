@@ -104,6 +104,11 @@ impl State {
                 if let Some(piece) = call["function"]["arguments"].as_str() {
                     tool.arguments.push_str(piece);
                 }
+                callbacks.tool_delta(
+                    index,
+                    Some(&tool.name),
+                    call["function"]["arguments"].as_str(),
+                );
             }
         }
         if let Some(reason) = choice["finish_reason"].as_str().filter(|s| !s.is_empty()) {

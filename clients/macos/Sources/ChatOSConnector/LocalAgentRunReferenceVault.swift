@@ -430,6 +430,24 @@ actor LocalAgentRunReferenceVault {
         openedReference(reference, prefix: "project_file_", kind: "project_file", as: ProjectFileAuthority.self)
     }
 
+    struct UnsentDraft: Sendable {
+        let name: String
+        let title: String
+        let data: Data
+    }
+
+    // Only locally composed text may cross this boundary. A project file must
+    // be read and authorized again. A reservation may already have been sent.
+    func unsentDrafts() -> [UnsentDraft] {
+        documents.keys.sorted().compactMap { key in
+            guard let draft = documents[key], !draft.consumed, draft.reservedByCallID == nil,
+                  draft.sourceRoomID == nil,
+                  let data = try? NativeBoundedFileReader.read(draft.localFileURL, maximumBytes: draft.size),
+                  data.count == draft.size, Self.sha256(data) == draft.sha256 else { return nil }
+            return UnsentDraft(name: draft.name, title: draft.title, data: data)
+        }
+    }
+
     func createDocument(name: String, title: String, data: Data, sourceRoomID: String? = nil) throws -> (
         reference: String,
         size: Int,

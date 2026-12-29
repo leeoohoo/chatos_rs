@@ -85,7 +85,47 @@ private actor AgentWorkerPeer {
         }
     }
 
+    // Only one reader may touch stdin. An interrupt must be consumed even while
+    // the provider is silent and no callback is waiting for a response.
+    private var listening = false
+    private var queued: [AgentWorkerMessage] = []
+    private var waiting: CheckedContinuation<AgentWorkerMessage, Error>?
+    private var closed = false
+
+    func listen(runID: UUID, control: AgentReplyControl) {
+        listening = true
+        Task {
+            do {
+                while true {
+                    let message = try await readNext()
+                    if case let .interruptReply(id) = message {
+                        guard id == runID else { throw AgentRuntimeError.invalidResponse }
+                        control.interrupt()
+                    } else if let continuation = waiting {
+                        waiting = nil
+                        continuation.resume(returning: message)
+                    } else {
+                        guard queued.count < 1024 else { throw AgentRuntimeError.invalidResponse }
+                        queued.append(message)
+                    }
+                }
+            } catch {
+                closed = true
+                waiting?.resume(throwing: error)
+                waiting = nil
+                control.interrupt()
+            }
+        }
+    }
+
     func receive() async throws -> AgentWorkerMessage {
+        guard listening else { return try await readNext() }
+        if !queued.isEmpty { return queued.removeFirst() }
+        guard waiting == nil, !closed else { throw AgentRuntimeError.invalidResponse }
+        return try await withCheckedThrowingContinuation { waiting = $0 }
+    }
+
+    private func readNext() async throws -> AgentWorkerMessage {
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             Self.blockingIOQueue.async {
                 do {
@@ -291,7 +331,7 @@ do {
     }
     let workerInstanceID = UUID()
     try await peer.send(.helloResponse(.init(
-        selectedProtocolVersion: ChatOSAgentWorkerProtocol.maximumVersion,
+        selectedProtocolVersion: min(hello.protocolMaxVersion, ChatOSAgentWorkerProtocol.maximumVersion),
         workerInstanceID: workerInstanceID,
         runID: hello.runID,
         nonce: hello.nonce
@@ -331,81 +371,87 @@ do {
     }
 
     let pause = WorkerPause()
-    let final = try await AgentRuntime().run(
-        checkpoint: start.checkpoint,
-        scope: start.scope,
-        policy: start.policy,
-        model: model,
-        tools: start.tools,
-        execute: { call in
-            let request = AgentWorkerToolRequest(id: UUID(), call: call)
-            try await peer.send(.toolRequest(request))
-            guard case let .toolResponse(response) = try await peer.receive(),
-                  response.requestID == request.id else {
-                throw AgentRuntimeError.invalidResponse
-            }
-            if let failure = response.failure {
-                throw AgentRemoteCallbackError(
-                    detail: failure.detail,
-                    transient: failure.transient
+    let control = start.interruptible == true ? AgentReplyControl(proxyInWorker: start.modelTransportConfiguration == nil) : nil
+    if let control { await peer.listen(runID: hello.runID, control: control) }
+    let final = try await AgentReplyControl.$current.withValue(control) {
+        try await AgentRuntime().run(
+            checkpoint: start.checkpoint,
+            scope: start.scope,
+            policy: start.policy,
+            model: model,
+            tools: start.tools,
+            execute: { call in
+                let request = AgentWorkerToolRequest(id: UUID(), call: call)
+                try await peer.send(.toolRequest(request))
+                guard case let .toolResponse(response) = try await peer.receive(),
+                      response.requestID == request.id else {
+                    throw AgentRuntimeError.invalidResponse
+                }
+                if let failure = response.failure {
+                    throw AgentRemoteCallbackError(
+                        detail: failure.detail,
+                        transient: failure.transient
+                    )
+                }
+                guard let outcome = response.outcome else { throw AgentRuntimeError.invalidResponse }
+                return outcome
+            },
+            completionCheck: {
+                let request = AgentWorkerCompletionRequest(id: UUID())
+                try await peer.send(.completionRequest(request))
+                guard case let .completionResponse(response) = try await peer.receive(),
+                      response.requestID == request.id else {
+                    throw AgentRuntimeError.invalidResponse
+                }
+                if let failure = response.failure {
+                    throw AgentRemoteCallbackError(
+                        detail: failure.detail,
+                        transient: failure.transient
+                    )
+                }
+                return response.result
+            },
+            incompletionReminder: {
+                let request = AgentWorkerIncompletionReminderRequest(id: UUID())
+                try await peer.send(.incompletionReminderRequest(request))
+                guard case let .incompletionReminderResponse(response) = try await peer.receive(),
+                      response.requestID == request.id else {
+                    throw AgentRuntimeError.invalidResponse
+                }
+                if let failure = response.failure {
+                    throw AgentRemoteCallbackError(
+                        detail: failure.detail,
+                        transient: failure.transient
+                    )
+                }
+                return response.reminder
+            },
+            contextProvider: contextProvider,
+            shouldPause: { await pause.requested },
+            record: { checkpoint, event in
+                let request = AgentWorkerRecordRequest(
+                    id: UUID(),
+                    checkpoint: checkpoint,
+                    event: event
                 )
+                try await peer.send(.recordRequest(request))
+                guard case let .recordResponse(response) = try await peer.receive(),
+                      response.requestID == request.id else {
+                    throw AgentRuntimeError.invalidResponse
+                }
+                if response.pause == true { await pause.request() }
+                if let failure = response.failure {
+                    throw AgentRemoteCallbackError(
+                        detail: failure.detail,
+                        transient: failure.transient
+                    )
+                }
             }
-            guard let outcome = response.outcome else { throw AgentRuntimeError.invalidResponse }
-            return outcome
-        },
-        completionCheck: {
-            let request = AgentWorkerCompletionRequest(id: UUID())
-            try await peer.send(.completionRequest(request))
-            guard case let .completionResponse(response) = try await peer.receive(),
-                  response.requestID == request.id else {
-                throw AgentRuntimeError.invalidResponse
-            }
-            if let failure = response.failure {
-                throw AgentRemoteCallbackError(
-                    detail: failure.detail,
-                    transient: failure.transient
-                )
-            }
-            return response.result
-        },
-        incompletionReminder: {
-            let request = AgentWorkerIncompletionReminderRequest(id: UUID())
-            try await peer.send(.incompletionReminderRequest(request))
-            guard case let .incompletionReminderResponse(response) = try await peer.receive(),
-                  response.requestID == request.id else {
-                throw AgentRuntimeError.invalidResponse
-            }
-            if let failure = response.failure {
-                throw AgentRemoteCallbackError(
-                    detail: failure.detail,
-                    transient: failure.transient
-                )
-            }
-            return response.reminder
-        },
-        contextProvider: contextProvider,
-        shouldPause: { await pause.requested },
-        record: { checkpoint, event in
-            let request = AgentWorkerRecordRequest(
-                id: UUID(),
-                checkpoint: checkpoint,
-                event: event
-            )
-            try await peer.send(.recordRequest(request))
-            guard case let .recordResponse(response) = try await peer.receive(),
-                  response.requestID == request.id else {
-                throw AgentRuntimeError.invalidResponse
-            }
-            if response.pause == true { await pause.request() }
-            if let failure = response.failure {
-                throw AgentRemoteCallbackError(
-                    detail: failure.detail,
-                    transient: failure.transient
-                )
-            }
-        }
-    )
-    try await peer.send(.finished(.init(checkpoint: final)))
+        )
+    }
+    var finished = AgentWorkerFinished(checkpoint: final)
+    if let control, control.isInterrupted { finished.draft = control.draft }
+    try await peer.send(.finished(finished))
     parentMonitor.cancel()
     Darwin._exit(EXIT_SUCCESS)
 } catch is CancellationError {

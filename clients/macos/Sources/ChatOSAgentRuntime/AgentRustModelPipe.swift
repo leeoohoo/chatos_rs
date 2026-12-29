@@ -30,6 +30,7 @@ struct AgentRustModelPipe: Sendable {
         let window: Int
         let reserve: Int
         let estimator: String
+        let tool_deltas: Bool
         let timeout_ms: Int
     }
 
@@ -50,6 +51,7 @@ struct AgentRustModelPipe: Sendable {
                             thinking: thinking, threshold: threshold, revision: capability.revision,
                             window: capability.contextWindowTokens, reserve: capability.outputReserveTokens,
                             estimator: capability.protocolOverheadEstimatorID,
+                            tool_deltas: AgentReplyControl.current != nil,
                             timeout_ms: max(1, Int(min(timeout, 7200) * 1000)))
         let credentials = try JSONEncoder().encode(header)
         let process = Process()
@@ -103,6 +105,10 @@ struct AgentRustModelPipe: Sendable {
                     await onEvent(.activity(bytes: object["bytes"] as? Int ?? 0))
                 }
                 if let delta = object["delta"] as? String { await onEvent(.textDelta(delta)) }
+                if let delta = object["tool_delta"] as? [String: Any], let index = delta["index"] as? Int {
+                    await onEvent(.toolCallDelta(index: index, id: nil, name: delta["name"] as? String,
+                                                 argumentsDelta: delta["arguments"] as? String ?? ""))
+                }
                 if object["status"] as? String == "completed" { return data }
             }
             try Task.checkCancellation()

@@ -636,7 +636,11 @@ extension LocalAgentGroupChatScheduler {
                 await work.executionPermit.releaseAndWait()
                 return nil
             }
-            await store.finishClaimRegistration(work.delivery.id)
+            // A direct reply transfers this claim to the interruption registry
+            // in one store turn, so a post cannot fall between the two owners.
+            if work.room.conversationKind != .humanAgentDirect || work.delivery.lane != .manager {
+                await store.finishClaimRegistration(work.delivery.id)
+            }
             if let todoID, let handle {
                 await executorTaskRegistry.register(todoID: todoID, handle: handle)
             }
@@ -676,6 +680,9 @@ extension LocalAgentGroupChatScheduler {
         }
         prepared.cancellationHandle?.install { task.cancel() }
         let completed = await task.value
+        if work.room.conversationKind == .humanAgentDirect, work.delivery.lane == .manager {
+            await store.finishClaimRegistration(work.delivery.id)
+        }
         await activeDeliveryRegistry.unregister(deliveryID: completed.receipt.deliveryID)
         if let todoID = prepared.todoID,
            let handle = prepared.cancellationHandle {

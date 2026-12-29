@@ -3,7 +3,7 @@ import Foundation
 
 public enum ChatOSAgentWorkerProtocol {
     public static let minimumVersion = 4
-    public static let maximumVersion = 4
+    public static let maximumVersion = 5
     public static let maximumInlineBytes = 64 * 1_024 * 1_024
 }
 
@@ -51,6 +51,7 @@ public struct AgentWorkerStartRequest: Codable, Equatable, Sendable {
     public let modelUsesServerSideCompaction: Bool
     public let modelCapabilitySnapshot: AgentModelCapabilitySnapshot?
     public let modelTransportConfiguration: AgentWorkerModelTransportConfiguration?
+    public let interruptible: Bool?
 
     public init(
         checkpoint: AgentRunCheckpoint,
@@ -60,7 +61,8 @@ public struct AgentWorkerStartRequest: Codable, Equatable, Sendable {
         hasContextProvider: Bool,
         modelUsesServerSideCompaction: Bool,
         modelCapabilitySnapshot: AgentModelCapabilitySnapshot?,
-        modelTransportConfiguration: AgentWorkerModelTransportConfiguration?
+        modelTransportConfiguration: AgentWorkerModelTransportConfiguration?,
+        interruptible: Bool? = nil
     ) {
         self.checkpoint = checkpoint
         self.scope = scope
@@ -70,6 +72,7 @@ public struct AgentWorkerStartRequest: Codable, Equatable, Sendable {
         self.modelUsesServerSideCompaction = modelUsesServerSideCompaction
         self.modelCapabilitySnapshot = modelCapabilitySnapshot
         self.modelTransportConfiguration = modelTransportConfiguration
+        self.interruptible = interruptible
     }
 }
 
@@ -243,10 +246,12 @@ public struct AgentWorkerRecordResponse: Codable, Equatable, Sendable {
 
 public struct AgentWorkerFinished: Codable, Equatable, Sendable {
     public let checkpoint: AgentRunCheckpoint
+    package var draft: AgentReplyDraft?
     public init(checkpoint: AgentRunCheckpoint) { self.checkpoint = checkpoint }
 }
 
 public enum AgentWorkerMessage: Codable, Equatable, Sendable {
+    case interruptReply(UUID)
     case hello(AgentWorkerHelloRequest)
     case helloResponse(AgentWorkerHelloResponse)
     case start(AgentWorkerStartRequest)

@@ -28,6 +28,7 @@ public struct AgentMessageAttachment: Codable, Equatable, Sendable {
 }
 
 public struct AgentMessage: Codable, Equatable, Sendable {
+    package static let previousTurnMarker = "[ChatOS previous_turn_facts]\n"
     /// Mirror Rust memory_response_output. Opaque native state and compacted
     /// input are local to the task, never a second copy of the transcript.
     public static func memoryResponseOutput(_ data: Data) throws -> Data {
@@ -328,7 +329,7 @@ public struct AgentInstructionBundleCheckpoint: Codable, Equatable, Sendable {
 }
 
 public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
-    public enum Status: String, Codable, Sendable { case ready, running, paused, completed, failed, needsReview, limitReached }
+    public enum Status: String, Codable, Sendable { case ready, running, paused, completed, failed, needsReview, limitReached, superseded }
     public var id = UUID()
     public var scope: String
     public var messages: [AgentMessage]

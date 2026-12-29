@@ -100,6 +100,27 @@ where
             }
             let terminal_seen = state.terminal_event_seen;
             let payload = apply_responses_stream_event(&mut state, &event);
+            if callbacks.on_tool_delta.is_some() {
+                let index = event["output_index"].as_u64().unwrap_or_default();
+                match event_type {
+                    "response.output_item.added" if event["item"]["type"] == "function_call" => {
+                        let item = &event["item"];
+                        callbacks.tool_delta(
+                            index,
+                            item["name"].as_str(),
+                            item["arguments"].as_str(),
+                        );
+                    }
+                    "response.function_call_arguments.delta" | "response.function_call.delta" => {
+                        callbacks.tool_delta(
+                            index,
+                            event["name"].as_str(),
+                            event["delta"].as_str(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
             if !received_output
                 && (!state.full_content.is_empty() || !state.tool_calls_map.is_empty())
             {

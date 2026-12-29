@@ -3,7 +3,7 @@ import Foundation
 
 public struct AgentRuntime: Sendable {
     public static let runtimeStateMarker = "<!-- chatos-runtime-state -->"
-    private static let toolResultReadToolName = "tool_result_read"
+    package static let toolResultReadToolName = "tool_result_read"
     private static let inlineToolResultMaximumCharacters = 160_000
     private static let inlineToolResultBatchMaximumCharacters = 800_000
     private static let toolResultReadMaximumCharacters = 8_000
@@ -55,8 +55,9 @@ public struct AgentRuntime: Sendable {
         if let inFlight = initial.inFlightCallID, !initial.pendingCalls.contains(where: { $0.id == inFlight }) {
             throw AgentRuntimeError.invalidResponse
         }
+        let reply = AgentReplyControl.current
         var state = initial
-        if state.status == .completed { return state }
+        if state.status == .completed || state.status == .superseded { return state }
         let started = Date()
         let elapsedBefore = state.elapsedSeconds
         let registry = Dictionary(uniqueKeysWithValues: registeredTools.map { ($0.name, $0) })
@@ -108,6 +109,7 @@ public struct AgentRuntime: Sendable {
         try await emit("started", "Agent 运行开始 / 恢复")
         do {
             while true {
+                if reply?.isInterrupted == true { throw CancellationError() }
                 try Task.checkCancellation()
                 // Flush every newly appended user/assistant/tool message before
                 // handling another tool or taking any normal early-exit path.
@@ -178,6 +180,7 @@ public struct AgentRuntime: Sendable {
                         }
                         state.inFlightCallID = call.id
                         try await emit("tool_started", call.name) // Durable before execution.
+                        if reply?.isInterrupted == true { throw CancellationError() }
                         do {
                             if call.name == Self.toolResultReadToolName {
                                 outcome = Self.readToolResult(call: call, receipts: state.receipts)
@@ -329,14 +332,16 @@ public struct AgentRuntime: Sendable {
                     let requestMessages = messages
                     let inactivityTimeout = min(Double(policy.requestTimeoutSeconds), remainingTime())
                     let telemetry = AgentModelAttemptTelemetry()
+                    let attemptID = try reply?.beginAttempt()
                     do {
-                        response = try await withAgentTimeout(seconds: remainingTime()) {
+                        response = try await withAgentTimeout(seconds: remainingTime(), interrupt: reply?.proxyInWorker == true ? nil : reply) {
                             try await withAgentInactivityTimeout(seconds: inactivityTimeout) { markActivity in
                                 try await model.stream(
                                     messages: requestMessages,
                                     tools: modelTools,
                                     timeout: inactivityTimeout,
                                     onEvent: { event in
+                                        if let attemptID, reply?.receive(event, attempt: attemptID) == false { return }
                                         telemetry.record(event)
                                         markActivity()
                                         await onModelStreamEvent(event)
@@ -344,9 +349,12 @@ public struct AgentRuntime: Sendable {
                                 )
                             }
                         }
+                        if reply?.isInterrupted == true { throw CancellationError() }
                         try await emit("model_stream_completed", telemetry.detail)
                         break
                     } catch {
+                        if reply?.isInterrupted == true { throw CancellationError() }
+                        reply?.closeAttempt()
                         let telemetryDetail = telemetry.detail
                         let transient = AgentRuntimeError.isTransient(error)
                         let retryUnknownStreamError: Bool
@@ -375,9 +383,16 @@ public struct AgentRuntime: Sendable {
                             "model_retry",
                             "\(reason)（\(telemetryDetail)）；第 \(retryNumber) / \(policy.maximumRequestRetries) 次重试将在 \(delaySeconds) 秒后开始"
                         )
-                        try await retrySleeper(.seconds(delaySeconds))
+                        if let reply {
+                            try await withAgentTimeout(seconds: remainingTime(), interrupt: reply) {
+                                try await retrySleeper(.seconds(delaySeconds))
+                            }
+                        } else {
+                            try await retrySleeper(.seconds(delaySeconds))
+                        }
                     }
                 }
+                if reply?.isInterrupted == true { throw CancellationError() }
                 guard let response else { continue }
                 guard response.role == .assistant, response.toolCalls.count <= 32,
                       Set(response.toolCalls.map(\.id)).count == response.toolCalls.count,
@@ -386,7 +401,18 @@ public struct AgentRuntime: Sendable {
                 var accumulatedUsage = state.usage ?? AgentUsage()
                 accumulatedUsage.add(response.usage)
                 state.usage = accumulatedUsage
-                state.messages.append(response)
+                // A provider may echo the entire projected input in its compaction
+                // envelope. Retain it for this loop's next request, never for Memory
+                // or restart. Normal responses keep the original append path.
+                if reply != nil, activeModelMessages != nil,
+                   messages.contains(where: { $0.role == .system && $0.content.hasPrefix(AgentMessage.previousTurnMarker) }),
+                   let sanitized = try response.withoutTemporaryCompaction() {
+                    activeModelMessages!.append(response)
+                    state.messages.append(sanitized)
+                    activeCheckpointMessageCount = state.messages.count
+                } else {
+                    state.messages.append(response)
+                }
                 if response.toolCalls.isEmpty, state.acceptsFinalReply == true {
                     state.completionResult = response.content
                 } else if response.toolCalls.isEmpty {
@@ -407,9 +433,15 @@ public struct AgentRuntime: Sendable {
                     state.pendingCalls = response.toolCalls
                     state.pendingToolNames = state.toolVisibility.map { _ in modelTools.map(\.name) }
                 }
+                reply?.closeAttempt()
                 try await emit("model_response", "收到 \(response.toolCalls.count) 个工具调用")
             }
         } catch {
+            if reply?.isInterrupted == true {
+                state.status = .superseded
+                state.stopReason = nil
+                return snapshot(state)
+            }
             if let failure = error as? AgentContextPreparationFailure {
                 state = failure.checkpoint; state.status = .paused
                 state.stopReason = failure.reason
@@ -712,13 +744,23 @@ public func withAgentTimeout<T: Sendable>(
     seconds: Double,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
+    try await withAgentTimeout(seconds: seconds, interrupt: nil, operation: operation)
+}
+
+package func withAgentTimeout<T: Sendable>(
+    seconds: Double, interrupt: AgentReplyControl?,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
     guard seconds > 0 else { throw AgentRuntimeError.timeout }
     let race = AgentTimeoutRace<T>()
+    let token = interrupt?.onInterrupt { race.resolve(.failure(CancellationError())) }
+    defer { if let token { interrupt?.remove(token) } }
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
             race.install(continuation)
             let operationTask = Task {
                 do {
+                    if interrupt?.isInterrupted == true { throw CancellationError() }
                     race.resolve(.success(try await operation()))
                 } catch {
                     race.resolve(.failure(error))

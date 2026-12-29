@@ -45,11 +45,14 @@ struct LocalAgentDirectTaskPublication: Sendable {
 extension PostgresAgentGroupChatStore {
     func saveDirectTaskRequest(_ request: LocalAgentDirectTaskRequest) throws {
         let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
-        try execute("""
-            INSERT INTO local_agent_direct_task_dispatches(owner_user_id, graph_id, request_json)
-            VALUES (?, ?, ?)
-            ON CONFLICT DO NOTHING
-            """, [.text(request.source.ownerUserID), .text(request.graphID), .text(json)])
+        try transaction {
+            try checkReplyAuthority(owner: request.source.ownerUserID, delivery: request.source.deliveryID)
+            try execute("""
+                INSERT INTO local_agent_direct_task_dispatches(owner_user_id, graph_id, request_json)
+                VALUES (?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """, [.text(request.source.ownerUserID), .text(request.graphID), .text(json)])
+        }
     }
 
     func directTaskRequest(ownerUserID: String, graphID: String) throws -> LocalAgentDirectTaskRequest? {

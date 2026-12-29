@@ -69,6 +69,7 @@ final class AgentGroupChatViewModel: ObservableObject {
             case .paused: "已暂停"
             case .needsReview: "需要检查副作用"
             case .limitReached: "达到运行限制"
+            case .superseded: "已由新消息接替"
             case .completed: "已完成"
             case .failed: "失败"
             }

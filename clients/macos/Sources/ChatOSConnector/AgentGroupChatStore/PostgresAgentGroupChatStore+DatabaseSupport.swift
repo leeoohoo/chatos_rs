@@ -26,11 +26,22 @@ extension PostgresAgentGroupChatStore {
     }
 
     func transaction<T>(_ body: () throws -> T) throws -> T {
-        try AgentGroupChatDatabase.transaction(
-            database,
-            preparedStatement: recordPreparedStatement,
-            body: body
-        )
+        let start = pendingInterrupts.count
+        do {
+            let result = try AgentGroupChatDatabase.transaction(
+                database, preparedStatement: recordPreparedStatement, body: body
+            )
+            // A nested post only released a savepoint. Never interrupt on rollback.
+            if !pendingInterrupts.isEmpty, !database.inTransaction {
+                let committed = pendingInterrupts
+                pendingInterrupts.removeAll()
+                for id in committed { activeReplies[id]?.interrupt() }
+            }
+            return result
+        } catch {
+            pendingInterrupts.removeSubrange(start...)
+            throw error
+        }
     }
 
     func recordPreparedStatement() {

@@ -288,6 +288,8 @@ impl ModelRequest {
 pub struct RuntimeCallbacks {
     /// Body chunk sizes only. Tool arguments may be streaming without any text deltas.
     pub on_model_stream_activity: Option<std::sync::Arc<dyn Fn(usize) + Send + Sync>>,
+    /// Transient semantic deltas, never a validated call or an execution event.
+    pub on_model_tool_delta: Option<std::sync::Arc<dyn Fn(Value) + Send + Sync>>,
     pub on_chunk: Option<std::sync::Arc<dyn Fn(String) + Send + Sync>>,
     pub on_thinking: Option<std::sync::Arc<dyn Fn(String) + Send + Sync>>,
     pub on_tools_start: Option<std::sync::Arc<dyn Fn(Value) + Send + Sync>>,

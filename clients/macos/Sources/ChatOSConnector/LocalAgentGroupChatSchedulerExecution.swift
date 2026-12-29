@@ -13,6 +13,40 @@ extension LocalAgentGroupChatScheduler {
         savedRun: LocalAgentGroupChatRun? = nil,
         resumeNativeRun: Bool = false
     ) async throws -> DeliveryAttemptReceipt {
+        let control = room.conversationKind == .humanAgentDirect && delivery.lane == .manager
+            ? try await store.registerDirectReply(delivery) : nil
+        let retired = DeliveryAttemptReceipt(deliveryID: delivery.id, agentID: delivery.targetAgentID,
+                                             outcome: .completed, detail: nil)
+        if let control, control.isInterrupted {
+            await store.unregisterDirectReply(delivery, control: control)
+            return retired
+        }
+        do {
+            let receipt = try await AgentReplyControl.$current.withValue(control) {
+                try await runRegisteredDelivery(
+                    store: store, ownerUserID: ownerUserID, projectID: projectID, room: room,
+                    member: member, delivery: delivery, savedRun: savedRun, resumeNativeRun: resumeNativeRun
+                )
+            }
+            if let control { await store.unregisterDirectReply(delivery, control: control) }
+            return control?.isInterrupted == true ? retired : receipt
+        } catch {
+            if let control { await store.unregisterDirectReply(delivery, control: control) }
+            if control?.isInterrupted == true { return retired }
+            throw error
+        }
+    }
+
+    private func runRegisteredDelivery(
+        store: PostgresAgentGroupChatStore,
+        ownerUserID: String,
+        projectID: String,
+        room: ProjectAgentRoom,
+        member: ProjectAgentRoomMember,
+        delivery: ProjectAgentDelivery,
+        savedRun: LocalAgentGroupChatRun? = nil,
+        resumeNativeRun: Bool = false
+    ) async throws -> DeliveryAttemptReceipt {
         guard room.ownerUserID == ownerUserID,
               room.projectID == projectID,
               room.id == delivery.roomID,
@@ -65,7 +99,7 @@ extension LocalAgentGroupChatScheduler {
                   savedRun.context.rootMessageID == delivery.rootMessageID,
                   savedRun.context.lane == delivery.lane,
                   savedRun.context.selectedProjects == selectedProjects,
-                  savedRun.checkpoint.status != .completed else {
+                  ![.completed, .superseded].contains(savedRun.checkpoint.status) else {
                 throw AgentGroupChatError.conflict
             }
             run = savedRun
@@ -432,12 +466,6 @@ extension LocalAgentGroupChatScheduler {
         if context.lane == .manager, savedRun != nil {
             try await chatProvider.restoreManagerInbox(from: checkpoint)
         }
-        if context.lane == .manager, let base = memoryProvider {
-            memoryProvider = LocalAgentManagerContextProvider(
-                base: base, store: store, context: context, inboxSession: chatProvider.managerInboxSession,
-                readToolName: chatProvider.inboxToolForRun
-            )
-        }
         // Only a Human's scoped direct message can open plugins in the communication lane.
         // Reuse the verified catalog already loaded for this delivery.
         if !room.isGroupChat, checkpoint.toolVisibility != nil, scopedDirectMessage?.senderKind == .human,
@@ -453,6 +481,33 @@ extension LocalAgentGroupChatScheduler {
         let toolRegistry = try await AgentToolProviderRegistry(
             providers: [chatProvider] + extraProviders
         )
+        if context.lane == .manager, let base = memoryProvider {
+            var handoff: LocalAgentReplyHandoff?
+            if AgentReplyControl.current != nil {
+                var snapshot = try await store.replyHandoff(run: run, catalog: toolRegistry.definitions)
+                if !snapshot.sourceIDs.isEmpty, let trigger = scopedDirectMessage {
+                    await snapshot.bindDrafts(to: chatProvider.references, room: room.id)
+                    let previous = try await store.replyInputs(context)
+                    await chatProvider.managerInboxSession.bindPreviousInputs(previous)
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                    for input in previous + [trigger] {
+                        let message = await chatProvider.messageResponse(input, profiles: [:])
+                        snapshot.users.append(.init(role: .user, content: String(decoding: try encoder.encode(message), as: UTF8.self)))
+                    }
+                    if savedRun == nil, checkpoint.toolVisibility != nil,
+                       let visibility = snapshot.visibility {
+                        // restore() below revalidates skills and tools against the new registry.
+                        checkpoint.toolVisibility = visibility
+                    }
+                }
+                handoff = snapshot
+            }
+            memoryProvider = LocalAgentManagerContextProvider(
+                base: base, store: store, context: context, inboxSession: chatProvider.managerInboxSession,
+                readToolName: chatProvider.inboxToolForRun, handoff: handoff, catalog: toolRegistry.definitions
+            )
+        }
         let disclosure: LocalAgentCommunicationToolDisclosure?
         let productSkillRouter: String
         if let savedVisibility = checkpoint.toolVisibility {
@@ -490,6 +545,7 @@ extension LocalAgentGroupChatScheduler {
             thinkingLevel: profile.draft.thinkingLevel
         )
         checkpoint.acceptsFinalReply = context.lane == .executor ? true : nil
+        let reply = AgentReplyControl.current
         var finalCheckpoint = try await runtime.executeRun(
             checkpoint: checkpoint,
             scope: scope,
@@ -509,8 +565,15 @@ extension LocalAgentGroupChatScheduler {
                         )
                     }
                 }
-                if let disclosure { return try await disclosure.execute(call) }
-                return try await toolRegistry.execute(call)
+                let perform: @Sendable () async throws -> AgentToolOutcome = {
+                    if let disclosure { return try await disclosure.execute(call) }
+                    return try await toolRegistry.execute(call)
+                }
+                guard let reply else { return try await perform() }
+                return try await store.performReplyTool(
+                    call, context: context, control: reply, timeout: Double(policy.runTimeoutSeconds),
+                    perform: perform
+                )
             },
             completionCheck: {
                 guard let current = try await store.delivery(
@@ -552,6 +615,10 @@ extension LocalAgentGroupChatScheduler {
             ownerUserID: ownerUserID,
             deliveryID: delivery.id
         )
+        if currentDelivery?.status == .superseded {
+            await store.retainDrafts(chatProvider.references.unsentDrafts(), for: delivery.id)
+            return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .completed, detail: nil)
+        }
         if context.lane == .executor, currentDelivery?.status == .running,
            finalCheckpoint.status == .completed {
             try await chatProvider.finishFinalReply(finalCheckpoint.result ?? "")
@@ -596,7 +663,7 @@ extension LocalAgentGroupChatScheduler {
         }
 
         switch finalCheckpoint.status {
-        case .completed:
+        case .completed, .superseded:
             return .init(
                 deliveryID: delivery.id,
                 agentID: delivery.targetAgentID,

@@ -11,6 +11,9 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
     let inboxSession: LocalAgentManagerInboxSession
     var readToolName = LocalAgentChatToolProvider.readAllUnreadToolName
 
+    var handoff: LocalAgentReplyHandoff?
+    var catalog: [AgentToolDefinition] = []
+
     var scope: AgentMemoryScope { base.scope }
 
     func prepare(
@@ -43,10 +46,15 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
             Latest Agent-wide inbox snapshot. If true or unavailable, call \(readToolName) before continuing. If false, do not poll again. For earlier discussion use chat_read_messages, not the unread inbox. Reading does not confirm processing.
             """))
         }
-        return try await base.prepare(
+        let prepared = try await base.prepare(
             checkpoint: checkpoint, tools: tools, modelCapability: modelCapability,
             deadline: deadline, synchronizeOnly: synchronizeOnly, shouldPause: shouldPause, record: record
         )
+        guard !synchronizeOnly, let handoff else { return prepared }
+        let projected = try handoff.project(prepared, tools: tools, model: modelCapability)
+        await store.rememberReplyProjection(prepared, context: context, model: modelCapability,
+                                            catalog: catalog, handoff: handoff, projected: projected)
+        return .init(checkpoint: prepared.checkpoint, messages: projected)
     }
 
     func finalizeMemory() async throws { try await base.finalizeMemory() }

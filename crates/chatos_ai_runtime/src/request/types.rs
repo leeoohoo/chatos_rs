@@ -54,11 +54,20 @@ pub struct AiResponse {
 pub struct StreamCallbacks {
     /// Received body bytes, independent of visible text or reasoning deltas.
     pub on_activity: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    pub on_tool_delta: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     pub on_chunk: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub on_thinking: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl StreamCallbacks {
+    pub(super) fn tool_delta(&self, index: u64, name: Option<&str>, piece: Option<&str>) {
+        if let Some(cb) = &self.on_tool_delta {
+            cb(
+                serde_json::json!({"index": index, "name": name, "arguments": piece.unwrap_or_default()}),
+            );
+        }
+    }
+
     pub(super) fn body_stream(
         &self,
         response: reqwest::Response,

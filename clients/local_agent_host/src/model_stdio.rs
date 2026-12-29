@@ -26,6 +26,8 @@ struct Config {
     threshold: Option<usize>,
     thinking: Option<String>,
     timeout_ms: u64,
+    #[serde(default)]
+    tool_deltas: bool,
 }
 fn emit(event: Value) {
     let mut out = io::stdout().lock();
@@ -73,6 +75,11 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         options.callbacks.on_model_stream_activity = Some(Arc::new(|bytes| {
             emit(json!({"activity":true,"bytes":bytes}));
         }));
+        if conf.tool_deltas {
+            options.callbacks.on_model_tool_delta = Some(Arc::new(|delta| {
+                emit(json!({"tool_delta": delta}));
+            }));
+        }
         options.callbacks.on_chunk = Some(Arc::new(|text| emit(json!({"delta":text}))));
     }
     let request = cfg.to_model_request(

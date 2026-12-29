@@ -119,7 +119,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
         if let rust {
             let data = try await rust.send(prepared, timeout: timeout, onEvent: onEvent)
             let message = try Self.decodeResponse(data).message
-            for (index, call) in message.toolCalls.enumerated() {
+            for (index, call) in message.toolCalls.enumerated() where AgentReplyControl.current == nil {
                 await onEvent(.toolCallDelta(index: index, id: call.id, name: call.name, argumentsDelta: call.arguments))
             }
             await onEvent(.completed)
@@ -164,7 +164,8 @@ public actor AgentResponsesModelClient: AgentModelClient {
         var sources: [AgentModelRequestBodyFileWriter.Source] = []
         var payload: [String: Any] = [
             "model": model,
-            "input": try Self.inputItems(messages, sources: &sources),
+            "input": try Self.inputItems(messages, sources: &sources,
+                                         hoistsSystem: rust?.provider == "anthropic_messages" || rust?.provider == "gemini_generate_content"),
             "stream": stream,
             "store": false,
         ]
@@ -205,7 +206,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
 
     private static func inputItems(
         _ messages: [AgentMessage],
-        sources: inout [AgentModelRequestBodyFileWriter.Source]
+        sources: inout [AgentModelRequestBodyFileWriter.Source], hoistsSystem: Bool
     ) throws -> [[String: Any]] {
         // Stop at the newest compaction before reading older text attachments or
         // registering binary sources whose placeholders would be discarded.
@@ -214,7 +215,10 @@ public actor AgentResponsesModelClient: AgentModelClient {
             switch message.role {
             case .system, .user:
                 if message.attachmentItems.isEmpty {
-                    items.append(["role": message.role.rawValue, "content": message.content])
+                    // These native transports merge system messages at the front.
+                    // Keep per-turn facts at the tail without changing static instructions.
+                    let tail = hoistsSystem && message.role == .system && message.content.hasPrefix(AgentMessage.previousTurnMarker)
+                    items.append(["role": tail ? "user" : message.role.rawValue, "content": message.content])
                 } else {
                     items.append([
                         "role": message.role.rawValue,

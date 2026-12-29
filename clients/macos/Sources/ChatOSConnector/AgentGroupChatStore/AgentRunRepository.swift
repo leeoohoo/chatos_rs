@@ -153,7 +153,7 @@ enum AgentRunRepository {
             """
             SELECT run_json FROM local_agent_group_chat_runs
             WHERE owner_user_id = ? AND project_id = ?
-              AND status NOT IN ('completed', 'failed')
+              AND status NOT IN ('completed', 'failed', 'superseded')
             ORDER BY updated_at_unix_ms DESC, id DESC LIMIT ?
             """,
             [.text(ownerUserID), .text(projectID), .integer(Int64(limit))]

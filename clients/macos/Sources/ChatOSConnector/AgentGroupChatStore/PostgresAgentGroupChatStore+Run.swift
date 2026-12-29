@@ -5,7 +5,13 @@ import Foundation
 
 extension PostgresAgentGroupChatStore {
     public func saveRun(_ run: LocalAgentGroupChatRun) throws {
+        // Only the retirement transaction and late-receipt reconciler may write a retired run.
+        guard run.checkpoint.status != .superseded else { throw AgentGroupChatError.conflict }
         try transaction { try saveRunInTransaction(run) }
+        if run.events.last?.kind == "model_request", run.checkpoint.status == .running {
+            replySnapshots[run.context.deliveryID]?.requestCount = run.checkpoint.messages.count
+            replySnapshots[run.context.deliveryID]?.visibility = run.checkpoint.toolVisibility
+        }
     }
 
     func saveRunInTransaction(_ run: LocalAgentGroupChatRun) throws {
@@ -14,7 +20,8 @@ extension PostgresAgentGroupChatStore {
         guard let delivery = try readDelivery(
             ownerUserID: context.ownerUserID,
             deliveryID: context.deliveryID
-        ), delivery.roomID == context.roomID,
+        ), delivery.status != .superseded || run.checkpoint.status == .superseded,
+           delivery.roomID == context.roomID,
            delivery.targetAgentID == context.agentID,
            delivery.messageID == context.triggerMessageID,
            delivery.rootMessageID == context.rootMessageID else {

@@ -66,7 +66,8 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
         probe: AgentWorkerHTTPRequestProbe,
         responseGate: AgentWorkerHTTPResponseGate? = nil,
         disconnectCountBeforeResponse: Int = 0,
-        html: String? = nil
+        html: String? = nil,
+        partialStream: String? = nil
     ) throws {
         guard disconnectCountBeforeResponse >= 0 else {
             throw AgentWorkerProcessClientError.launchFailed
@@ -116,7 +117,7 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
                 descriptor: descriptor,
                 probe: probe,
                 responseGate: responseGate,
-                disconnectCountBeforeResponse: disconnectCountBeforeResponse, html: html
+                disconnectCountBeforeResponse: disconnectCountBeforeResponse, html: html, partialStream: partialStream
             )
         }
     }
@@ -130,7 +131,7 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
         descriptor: Int32,
         probe: AgentWorkerHTTPRequestProbe,
         responseGate: AgentWorkerHTTPResponseGate?,
-        disconnectCountBeforeResponse: Int, html: String?
+        disconnectCountBeforeResponse: Int, html: String?, partialStream: String?
     ) async {
         for attempt in 0...(disconnectCountBeforeResponse + (html == nil ? 0 : 1)) {
             let client = await acceptClient(descriptor)
@@ -145,6 +146,13 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
                 _ = shutdown(client, SHUT_RDWR)
                 Darwin.close(client)
                 continue
+            }
+            if let partialStream {
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 90000\r\n\r\n"
+                await writeResponse(Data((headers + partialStream).utf8), descriptor: client)
+                await responseGate?.wait()
+                Darwin.close(client)
+                return
             }
             await responseGate?.wait()
             let body = Data((html ?? """
@@ -204,7 +212,7 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
             data.append(contentsOf: buffer.prefix(count))
             guard let headerEnd = data.range(of: Data("\r\n\r\n".utf8)) else { continue }
             let header = String(decoding: data[..<headerEnd.lowerBound], as: UTF8.self)
-            let contentLength = header.split(separator: "\n").first { line in
+            let contentLength = header.components(separatedBy: "\r\n").first { line in
                 line.lowercased().hasPrefix("content-length:")
             }.flatMap { Int($0.split(separator: ":", maxSplits: 1)[1]
                 .trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0

@@ -27,6 +27,10 @@ public struct ProjectAgentArtifactWriteJob: Sendable, Equatable {
 /// queue remain usable without the network, Memory Engine, Plugin Management or Codex CLI.
 public actor PostgresAgentGroupChatStore: AgentGroupChatStore, LocalAgentGroupChatRunStoring {
     let database: DesktopPostgres
+    var completedReplyTools: [String: (AgentToolCall, AgentToolOutcome)] = [:]
+    var replySnapshots: [String: LocalAgentReplySnapshot] = [:]
+    var activeReplies: [String: AgentReplyControl] = [:]
+    var pendingInterrupts: [String] = []
     var claimsBeingRegistered: [String: DirectRoomKey] = [:]
     var voiceTaskRoutes: [String: VoiceTaskRoute] = [:]
     let attachmentsRootURL: URL

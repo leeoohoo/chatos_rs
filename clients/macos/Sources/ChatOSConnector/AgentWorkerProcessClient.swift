@@ -235,11 +235,13 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
             nonce: nonce
         )))
         guard case let .helloResponse(hello) = try await controller.receive(),
-              hello.selectedProtocolVersion == ChatOSAgentWorkerProtocol.maximumVersion,
+              (ChatOSAgentWorkerProtocol.minimumVersion...ChatOSAgentWorkerProtocol.maximumVersion).contains(hello.selectedProtocolVersion),
               hello.runID == checkpoint.id,
               hello.nonce == nonce else {
             throw AgentWorkerProcessClientError.incompatibleProtocol
         }
+        let reply = AgentReplyControl.current
+        let interruptible = reply != nil && hello.selectedProtocolVersion >= 5
         try await controller.send(.start(.init(
             checkpoint: checkpoint,
             scope: scope,
@@ -248,8 +250,16 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
             hasContextProvider: contextProvider != nil,
             modelUsesServerSideCompaction: model.usesServerSideCompaction,
             modelCapabilitySnapshot: model.memoryCapabilitySnapshot,
-            modelTransportConfiguration: modelTransportConfiguration
+            modelTransportConfiguration: modelTransportConfiguration,
+            interruptible: interruptible ? true : nil
         )))
+        let token = interruptible ? reply?.onInterrupt {
+            Task {
+                do { try await controller.send(.interruptReply(checkpoint.id)) }
+                catch { controller.terminate() }
+            }
+        } : nil
+        defer { if let token { reply?.remove(token) } }
 
         while true {
             try Task.checkCancellation()
@@ -263,12 +273,22 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
                         controller: controller,
                         requestID: request.id
                     )
-                    let message = try await model.stream(
-                        messages: request.messages,
-                        tools: request.tools,
-                        timeout: request.timeout,
-                        onEvent: { event in await forwarder.forward(event) }
-                    )
+                    let stream: @Sendable () async throws -> AgentMessage = {
+                        try await model.stream(
+                            messages: request.messages,
+                            tools: request.tools,
+                            timeout: request.timeout,
+                            onEvent: { event in
+                                guard reply?.isInterrupted != true else { return }
+                                await forwarder.forward(event)
+                            }
+                        )
+                    }
+                    let message = if let reply {
+                        try await withAgentTimeout(seconds: Double(policy.runTimeoutSeconds), interrupt: reply, operation: stream)
+                    } else {
+                        try await stream()
+                    }
                     try await forwarder.finish()
                     try await controller.send(.modelResponse(.init(
                         requestID: request.id,
@@ -396,6 +416,7 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
                 // very fast `_exit` under repeated/concurrent launches and hold an already
                 // completed Run until its outer timeout. The controller's deinit still
                 // terminates a malformed Worker that sends `finished` but remains alive.
+                if let draft = finished.draft, reply?.isInterrupted == true { reply?.accept(draft) }
                 return finished.checkpoint
             case let .failed(failure):
                 throw AgentWorkerProcessClientError.workerFailed(failure.detail)
