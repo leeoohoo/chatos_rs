@@ -14,6 +14,7 @@ struct VoiceTaskRoute: Sendable {
     let replies: AsyncStream<ProjectAgentMessage>.Continuation
     var reference: String?
     var liveContext: String?
+    var durableReplies = false
 }
 
 extension PostgresAgentGroupChatStore {
@@ -35,15 +36,19 @@ extension PostgresAgentGroupChatStore {
               let route = voiceTaskRoutes[key], route.owner == owner, route.room == room,
               isRequest ? draft.senderID == owner : (draft.senderKind == .agent && draft.senderID == route.agent)
         else { return nil }
-        if draft.selectedProjects == route.projects { return route }
-        // A task delegated from a multi-project turn publishes with its single
-        // bound project. Verify its persisted request before accepting a subset.
-        guard !isRequest, let key = draft.causationID, key.hasPrefix("agent-direct-graph-"),
-              let request = try? directTaskRequest(ownerUserID: owner, graphID: key.split(separator: "-").prefix(4).joined(separator: "-")),
+        guard !isRequest, let key = draft.causationID, key.hasPrefix("agent-direct-graph-") else {
+            return draft.selectedProjects == route.projects ? route : nil
+        }
+        // A graph receipt must match its persisted dispatch even when both
+        // selections are empty. Multi-project receipts carry one bound slot.
+        let graph = key.split(separator: "-").prefix(4).joined(separator: "-")
+        guard let request = try? directTaskRequest(ownerUserID: owner, graphID: graph),
+              request.graphID == graph, request.matchesSelection, request.source.ownerUserID == owner,
               request.source.runID == draft.sourceRunID, request.source.triggerMessageID == draft.rootMessageID,
+              request.source.triggerMessageID == draft.replyToMessageID,
               request.source.roomID == room, request.source.agentID == route.agent,
-              request.source.selectedProjects == route.projects, let project = request.project,
-              route.projects.contains(project), draft.selectedProjects == [project] else { return nil }
+              request.source.selectedProjects == route.projects,
+              draft.selectedProjects == (request.project.map { [$0] } ?? []) else { return nil }
         return route
     }
 
@@ -56,13 +61,45 @@ extension PostgresAgentGroupChatStore {
         // The actor performs registration and commit without a suspension point.
         voiceTaskRoutes[key] = route
         defer { voiceTaskRoutes[key] = nil }
-        let post = try postMessageIdempotently(
-            ownerUserID: route.owner, roomID: route.room,
-            draft: .init(senderKind: .human, senderID: route.owner, content: text,
-                         causationID: key, selectedProjects: route.projects)
-        )
+        let post: AgentGroupChatIdempotentPostResult
+        do {
+            post = try postMessageIdempotently(
+                ownerUserID: route.owner, roomID: route.room,
+                draft: .init(senderKind: .human, senderID: route.owner, content: text,
+                             causationID: key, selectedProjects: route.projects)
+            )
+        } catch {
+            // A lost commit acknowledgement is not permission to create a
+            // second request. Recover only this exact persisted operation.
+            if route.durableReplies, let found = try? recoverVoiceTask(key, text: text, route: route) { return found }
+            throw error
+        }
+        if route.durableReplies && (post.deduplicated || post.deliveries.isEmpty) {
+            return try recoverVoiceTask(key, text: text, route: route)
+        }
         if !post.deduplicated { voiceTaskRoutes[post.message.id] = route }
         return post
+    }
+
+    private func recoverVoiceTask(_ key: String, text: String, route: VoiceTaskRoute) throws -> AgentGroupChatIdempotentPostResult {
+        let rows = try query("""
+            SELECT m.id, d.id, m.voice_task_reference FROM project_agent_messages m
+            JOIN project_agent_deliveries d ON d.owner_user_id = m.owner_user_id
+                AND d.room_id = m.room_id AND d.message_id = m.id AND d.root_message_id = m.id
+            WHERE m.owner_user_id = ? AND m.room_id = ? AND m.voice_call_id = ?
+              AND m.causation_id = ? AND d.target_agent_id = ?
+            """, [.text(route.owner), .text(route.room), .text(route.id.uuidString), .text(key), .text(route.agent)]) {
+                (Self.string($0, 0), Self.string($0, 1), Self.optionalString($0, 2))
+            }
+        guard rows.count == 1, let (root, id, reference) = rows.first, reference == route.reference,
+              let message = try readMessage(ownerUserID: route.owner, messageID: root),
+              message.senderKind == .human, message.senderID == route.owner,
+              message.content == text, message.selectedProjects == route.projects,
+              let item = try delivery(ownerUserID: route.owner, deliveryID: id) else {
+            throw AgentGroupChatError.conflict
+        }
+        voiceTaskRoutes[root] = route
+        return .init(message: message, deliveries: [item], deduplicated: true)
     }
 
     func closeVoiceRoute(_ route: VoiceTaskRoute) {
@@ -104,32 +141,53 @@ extension LocalAgentGroupChatScheduler {
         try await direct.flush()
         let history = try await direct.recall(model: model, query: "语音通话", fixed: [])
         try Task.checkCancellation()
+        let access = try await VoiceToolAccess(
+            owner: owner, room: room, profile: profile, projects: projects, store: store,
+            connector: directPluginConnector, projectService: voiceProjects, notepad: voiceNotepad,
+            plugins: directPluginConnector == nil ? [] : (try? await todoPluginCatalogProvider(owner)) ?? []
+        )
         return LocalAgentVoiceSession(service: service, store: store, profile: profile, room: room,
                                       projects: projects, model: model, policy: policy, directTasks: directProjectTasks,
-                                      memory: direct, initialMemoryCount: history.count)
+                                      memory: direct, initialMemoryCount: history.count, access: access)
     }
 }
 
 /// Voice shares the Agent’s device Memory. Only a finished summary is exported.
 public actor LocalAgentVoiceSession {
     public nonisolated let replies: AsyncStream<ProjectAgentMessage>
-    private let route: VoiceTaskRoute
+    let access: VoiceToolAccess?
+    let route: VoiceTaskRoute
     private let service: NativeAgentGroupChatService
-    private let store: PostgresAgentGroupChatStore
-    private let profile: LocalAgentProfile
-    private let model: any AgentModelClient
-    private let policy: AgentRunPolicy
-    private let directTasks: NativeLocalAgentDirectProjectTasks?
-    private let memory: DirectChatMemory?
+    let store: PostgresAgentGroupChatStore
+    let profile: LocalAgentProfile
+    let model: any AgentModelClient
+    let policy: AgentRunPolicy
+    let directTasks: NativeLocalAgentDirectProjectTasks?
+    let memory: DirectChatMemory?
     public nonisolated let initialMemoryCount: Int
-    private var closed = false
+    private(set) var closed = false
     private var saved: ProjectAgentMessage?
+    // Numeric only. Keep main-turn and background-analysis cache accounting
+    // separate because their instructions and available tools differ.
+    package private(set) var dialogueUsage = AgentUsage()
+    package private(set) var analysisUsage = AgentUsage()
+
+    func account(_ usage: AgentUsage?, analysis: Bool) {
+        guard let usage else { return }
+        var total = analysis ? analysisUsage : dialogueUsage
+        total.inputTokens += usage.inputTokens
+        total.cachedTokens += usage.cachedTokens
+        total.outputTokens += usage.outputTokens
+        total.requests += 1
+        if analysis { analysisUsage = total } else { dialogueUsage = total }
+    }
     public var hasSavedSummary: Bool { saved != nil }
 
     init(service: NativeAgentGroupChatService, store: PostgresAgentGroupChatStore, profile: LocalAgentProfile,
          room: String, projects: [ProjectAgentMessageProject], model: any AgentModelClient, policy: AgentRunPolicy,
          directTasks: NativeLocalAgentDirectProjectTasks? = nil, memory: DirectChatMemory? = nil,
-         initialMemoryCount: Int = 0) {
+         initialMemoryCount: Int = 0, access: VoiceToolAccess? = nil) {
+        self.access = access
         self.service = service
         self.store = store
         self.profile = profile
@@ -144,7 +202,7 @@ public actor LocalAgentVoiceSession {
                                projects: projects, replies: channel.continuation)
     }
 
-    private func authorize() async throws {
+    func authorize() async throws {
         try Task.checkCancellation()
         try await model.validateWorkerTransportAuthorization()
         let current = try await store.activeDirectProfile(owner: route.owner, room: route.room, agent: route.agent)
@@ -153,12 +211,13 @@ public actor LocalAgentVoiceSession {
     }
 
     public func submitTask(
-        _ text: String, utterance: UUID, reference: String? = nil, liveContext: String? = nil
+        _ text: String, utterance: UUID, reference: String? = nil, liveContext: String? = nil, durableReplies: Bool = false
     ) async throws -> AgentGroupChatIdempotentPostResult {
         try await authorize()
         guard !closed else { throw CancellationError() }
         var task = route
-        task.reference = reference.map { String($0.prefix(400)) }
+        task.durableReplies = durableReplies
+        task.reference = reference.map { String($0.prefix(durableReplies ? 12_000 : 400)) }
         task.liveContext = liveContext.map { String($0.prefix(400)) }
         return try await store.submitVoiceTask(text, utterance: utterance, route: task,
                                                modelID: profile.draft.modelConfigID)
@@ -175,15 +234,15 @@ public actor LocalAgentVoiceSession {
         guard !closed else { throw CancellationError() }
         let state = try await store.voiceTaskStatus(delivery, route: route, modelID: profile.draft.modelConfigID,
                                                     cancelPending: cancelPending)
-        guard !route.projects.isEmpty, state == .completed || state == .running else { return state }
-        let active = try await store.activeVoiceProjects(delivery, route: route)
+        guard state == .completed || state == .running else { return state }
+        let active = try await store.voicePublications(delivery, route: route, activeOnly: true)
         guard !active.isEmpty else { return state }
         // Only an explicit, reviewed cancellation may stop a delegated project.
         // An interruption, query correction or ambiguous "算了" never does so.
         if cancelPending, cancelProject, active.count == 1, let directTasks {
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
-            return try await directTasks.cancelVoiceProject(active[0])
+            return try await directTasks.cancelVoiceProject(active[0].request)
         }
         return .running
     }
@@ -194,7 +253,7 @@ public actor LocalAgentVoiceSession {
         let work: String
     }
 
-    private var language: ChatOSLanguage { .promptLanguage(for: profile.ownerUserID) }
+    var language: ChatOSLanguage { .promptLanguage(for: profile.ownerUserID) }
 
     public func answer(_ turns: [AgentMessage], digest: String = "", work: String = "",
                        onText: @escaping @Sendable (String) async -> Void) async throws -> String? {

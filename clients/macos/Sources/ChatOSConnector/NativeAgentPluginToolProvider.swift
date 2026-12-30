@@ -236,7 +236,11 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         }
     }
 
-    private func executeBrokerCall(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+    func executeVoiceRead(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        try await executeBrokerCall(call, readOnly: true)
+    }
+
+    private func executeBrokerCall(_ call: AgentToolCall, readOnly: Bool = false) async throws -> AgentToolOutcome {
         switch call.name {
         case Self.searchToolName:
             let arguments = try decode(SearchArguments.self, from: call.arguments)
@@ -463,6 +467,9 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                 $0.name == toolName
             }) else {
                 return .failure("能力工具定义已经失效，请重新查看该能力。")
+            }
+            if readOnly, definition.effect != .readOnly {
+                return .failure("Voice assistance only allows read-only, non-billable operations.")
             }
             let argumentData = Data(arguments.arguments.canonicalJSONString.utf8)
             let missing = try await missingSkills(

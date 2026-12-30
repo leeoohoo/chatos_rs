@@ -66,6 +66,10 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
 
     public func definitions() async throws -> [AgentToolDefinition] {
         guard let grants = try await store.directMessageGrants(context) else { return [] }
+        return try await definitions(grants: grants)
+    }
+
+    func definitions(grants: [String]) async throws -> [AgentToolDefinition] {
         try await productSkills.register(providerID: Self.provider, skillBindingID: Self.binding)
         let connected = await service.agentClient(owner: context.ownerUserID) != nil
         return try Operation.allCases.map { op in
@@ -87,9 +91,13 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
     }
 
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
+        guard let grants = try await store.directMessageGrants(context) else { return .failure("permission_required") }
+        return try await execute(call, grants: grants)
+    }
+
+    func execute(_ call: AgentToolCall, grants: [String], operation: UUID? = nil) async throws -> AgentToolOutcome {
         let owner = context.ownerUserID
-        guard let op = Operation(rawValue: call.name),
-              let grants = try await store.directMessageGrants(context), op.allowed(grants) else {
+        guard let op = Operation(rawValue: call.name), op.allowed(grants) else {
             return .failure("permission_required: Check the active private chat and this Agent’s Notepad permissions.")
         }
         guard try await productSkills.missingSkills(providerID: Self.provider, skillBindingID: Self.binding).isEmpty
@@ -98,7 +106,8 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
             return .failure("temporarily_unavailable: Notepad is disconnected for this account.")
         }
         do {
-            return try await perform(op, call: call, owner: owner, client: client)
+            try Task.checkCancellation()
+            return try await perform(op, call: call, owner: owner, client: client, operation: operation)
         } catch let NativeLocalAgentHostError.hostError(code, _, _) where code == "conflict" {
             return .failure("conflict: The note changed. Read the current version before reconciling changes.")
         } catch let NativeLocalAgentHostError.hostError(code, _, _) where ["invalid_request", "not_found"].contains(code) {
@@ -113,7 +122,7 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
     }
 
     private func perform(_ op: Operation, call: AgentToolCall, owner: String,
-                         client: NativeLocalAgentNotepadClient) async throws -> AgentToolOutcome {
+                         client: NativeLocalAgentNotepadClient, operation: UUID?) async throws -> AgentToolOutcome {
         let args = try Codec.arguments(call)
         func string(_ key: String) throws -> String { try Codec.requiredString(args, key: key) }
         func metadata(_ note: LocalNotepadNoteRecord) throws -> [String: Any] {
@@ -137,14 +146,14 @@ public struct LocalAgentDirectNotepadTools: AgentToolProvider {
         case .create:
             let draft = try NotepadNoteDraft(folder: Codec.optionalString(args, key: "folder") ?? "",
                                              title: string("title"), content: string("content"))
-            let detail = try await client.createNote(ownerUserID: owner, draft: draft)
+            let detail = try await client.createNote(ownerUserID: owner, draft: draft, operation: operation)
             result = ["created": try metadata(detail.note)]
         case .update:
             guard let version = try Codec.optionalInteger(args, key: "version"), version > 0 else {
                 return .failure("Read the note and supply its current version.")
             }
             let detail = try await client.updateNote(ownerUserID: owner, noteID: string("id"),
-                expectedVersion: UInt64(version), update: .init(content: string("content")))
+                expectedVersion: UInt64(version), update: .init(content: string("content")), operation: operation)
             result = ["updated": try metadata(detail.note)]
         }
         if op.writes { await service.agentDidWrite(owner: owner) }

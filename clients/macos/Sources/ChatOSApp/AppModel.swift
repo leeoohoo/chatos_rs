@@ -379,6 +379,7 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             services: agentServices,
             runtime: AgentWorkerProcessClient(),
             nativeExecutor: localAgentTeamExecutor,
+            voiceProjects: localProjectsService, voiceNotepad: notepadService,
             directPluginConnector: localConnectorService,
             directProjectTasks: directProjectTasks,
             progressiveCommunication: true,

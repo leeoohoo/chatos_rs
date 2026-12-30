@@ -175,7 +175,9 @@ actor LocalAgentRunReferenceVault {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: documentDraftDirectoryURL)
+        if FileManager.default.fileExists(atPath: documentDraftDirectoryURL.path) {
+            try? FileManager.default.removeItem(at: documentDraftDirectoryURL)
+        }
     }
 
     func conversationReference(roomID: String) -> String {

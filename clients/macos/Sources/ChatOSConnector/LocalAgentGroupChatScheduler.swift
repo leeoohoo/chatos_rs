@@ -326,6 +326,8 @@ public struct LocalAgentGroupChatScheduler: Sendable {
     let settings: AgentSettingsStore
     let runtime: any AgentRuntimeExecuting
     let nativeExecutor: NativeLocalAgentTeamExecutor?
+    let voiceProjects: NativeLocalProjectsService?
+    let voiceNotepad: NativeLocalAgentNotepadService?
     let directPluginConnector: NativeLocalConnectorService?
     let directProjectTasks: NativeLocalAgentDirectProjectTasks?
     let progressiveCommunication: Bool
@@ -346,6 +348,8 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         settings: AgentSettingsStore = .init(),
         runtime: any AgentRuntimeExecuting = AgentRuntime(),
         nativeExecutor: NativeLocalAgentTeamExecutor? = nil,
+        voiceProjects: NativeLocalProjectsService? = nil,
+        voiceNotepad: NativeLocalAgentNotepadService? = nil,
         directPluginConnector: NativeLocalConnectorService? = nil,
         directProjectTasks: NativeLocalAgentDirectProjectTasks? = nil,
         progressiveCommunication: Bool = false,
@@ -365,6 +369,8 @@ public struct LocalAgentGroupChatScheduler: Sendable {
         self.settings = settings
         self.runtime = runtime
         self.nativeExecutor = nativeExecutor
+        self.voiceProjects = voiceProjects
+        self.voiceNotepad = voiceNotepad
         self.directPluginConnector = directPluginConnector
         self.directProjectTasks = directProjectTasks
         self.progressiveCommunication = progressiveCommunication

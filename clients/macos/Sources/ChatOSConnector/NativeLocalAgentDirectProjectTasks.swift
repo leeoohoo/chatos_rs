@@ -415,7 +415,7 @@ public actor NativeLocalAgentDirectProjectTasks {
 
     /// Revalidate source message, project, agent and graph. Never create work
     /// during cancellation, or cancel a different version after a retry.
-    func cancelVoiceProject(_ request: LocalAgentDirectTaskRequest) async throws -> VoiceTaskStatus {
+    func cancelVoiceProject(_ request: LocalAgentDirectTaskRequest, expectedVersion: UInt64? = nil) async throws -> VoiceTaskStatus {
         let graph = try await ensureGraph(request, createIfMissing: false)
         let task = graph.tasks[0]
         switch task.status {
@@ -426,6 +426,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         default: break
         }
         try Task.checkCancellation()
+        if let expectedVersion, expectedVersion != task.version { throw AgentGroupChatError.conflict }
         let changed = try await client.cancel(ownerUserID: request.source.ownerUserID, taskID: task.taskID,
                                               expectedVersion: task.version, reason: "user_cancelled_voice_task")
         guard changed.ownerUserID == graph.ownerUserID, changed.graphID == graph.graphID,

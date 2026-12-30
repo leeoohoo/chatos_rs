@@ -6,6 +6,9 @@ import Foundation
 /// Owns one call. Interrupting playback never cancels an admitted delivery.
 @MainActor
 final class VoiceConversation {
+    enum Mode { case live, legacy }
+    private let live: VoiceLiveDialogue?
+
     enum Event: Equatable {
         case speech(String)
         case caption(String)
@@ -43,20 +46,24 @@ final class VoiceConversation {
     private var earlyResults = [ProjectAgentMessage]()
 
     init(session: LocalAgentVoiceSession, owner: String, room: String, agent: String,
+         mode: Mode = .live, prepare: @escaping (String) -> Void = { _ in },
          schedule: @escaping () -> Void, emit: @escaping (Event) -> Void) {
         self.session = session
         self.schedule = schedule
         self.emit = emit
         gate = VoiceReplyGate(owner: owner, room: room, agent: agent)
+        live = mode == .live ? VoiceLiveDialogue(session: session, gate: gate, schedule: schedule,
+                                                 prepare: prepare, emit: emit) : nil
         listener = Task { [weak self] in
             for await reply in session.replies {
                 guard let self, !self.closed else { return }
-                self.receive(reply)
+                if let live = self.live { live.receive(reply) } else { self.receive(reply) }
             }
         }
     }
 
     func submit(_ text: String, id: UUID) {
+        if let live { return live.submit(text, id: id) }
         guard !closed else { return }
         interrupt()
         userSpeaking = false
@@ -272,20 +279,23 @@ final class VoiceConversation {
     /// Called only by the audio device's dataPlayedBack completion, not when
     /// text arrives or a speech synthesizer finishes producing samples.
     func didPlay() {
+        if let live { return live.didPlay() }
         guard let item = playing, !closed else { return }
         playing = nil
         if !item.notice { memory.played(item.text, reply: item.reply) }
         pump()
     }
 
-    func beginInput() { userSpeaking = true }
+    func beginInput() { if let live { live.beginInput() } else { userSpeaking = true } }
 
     func endInput() {
+        if let live { return live.endInput() }
         userSpeaking = false
         pump()
     }
 
-    func interrupt() {
+    func interrupt(invalidateActions: Bool = true) {
+        if let live { return live.interrupt(invalidateActions: invalidateActions) }
         generation = UUID()
         if let response {
             response.cancel()
@@ -384,10 +394,15 @@ final class VoiceConversation {
         }
     }
 
-    var hasTurns: Bool { !memory.turns.isEmpty }
+    var hasTurns: Bool { !(live?.memory.turns ?? memory.turns).isEmpty }
     var hasSavedSummary: Bool { get async { await session.hasSavedSummary } }
 
     func finish() async throws {
+        if let live {
+            closed = true
+            defer { listener?.cancel(); listener = nil }
+            return try await live.finish()
+        }
         if !closed {
             closed = true
             interrupt()

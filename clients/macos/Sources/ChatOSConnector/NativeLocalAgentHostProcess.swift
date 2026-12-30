@@ -452,13 +452,22 @@ final class ManagedLocalAgentHostProcess: @unchecked Sendable {
 
     func roundTripAsync(
         _ payload: Data,
-        timeoutMilliseconds: Int? = nil
+        timeoutMilliseconds: Int? = nil,
+        retainReceipt: Bool = false
     ) async throws -> Data {
         guard LocalAgentHostFrameCodec.isValidMessage(payload) else {
             throw NativeLocalAgentHostError.messageTooLarge
         }
         let commandID = try Self.commandID(in: payload)
         let timeout = timeoutMilliseconds ?? requestTimeoutMilliseconds
+        if retainReceipt {
+            // Check cancellation at admission. Removing a registered write
+            // from pendingResponses cannot undo it and would lose its ACK.
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                register(continuation: continuation, commandID: commandID, payload: payload, timeoutMilliseconds: timeout)
+            }
+        }
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in

@@ -152,7 +152,8 @@ extension PostgresAgentGroupChatStore {
                     .optionalText(draft.replyToMessageID), .optionalText(draft.sourceRunID),
                     .optionalText(draft.causationID), .text(rootMessageID),
                     .integer(Int64(draft.hopCount)), .integer(now), .optionalText(selectionJSON),
-                    .optionalText(draft.attachmentItems.isEmpty ? voiceRoute?.id.uuidString : nil),
+                    .optionalText(draft.attachmentItems.isEmpty && !(draft.senderKind == .agent && voiceRoute?.durableReplies == true)
+                        ? voiceRoute?.id.uuidString : nil),
                     .optionalText(draft.senderKind == .human ? voiceRoute?.reference : nil),
                 ]
             )

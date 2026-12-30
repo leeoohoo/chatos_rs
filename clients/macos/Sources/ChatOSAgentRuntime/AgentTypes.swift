@@ -28,6 +28,7 @@ public struct AgentMessageAttachment: Codable, Equatable, Sendable {
 }
 
 public struct AgentMessage: Codable, Equatable, Sendable {
+    package static let voiceFactsMarker = "[ChatOS voice_facts]\n"
     package static let previousTurnMarker = "[ChatOS previous_turn_facts]\n"
     /// Mirror Rust memory_response_output. Opaque native state and compacted
     /// input are local to the task, never a second copy of the transcript.

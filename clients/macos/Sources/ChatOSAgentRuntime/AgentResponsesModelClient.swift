@@ -217,7 +217,8 @@ public actor AgentResponsesModelClient: AgentModelClient {
                 if message.attachmentItems.isEmpty {
                     // These native transports merge system messages at the front.
                     // Keep per-turn facts at the tail without changing static instructions.
-                    let tail = hoistsSystem && message.role == .system && message.content.hasPrefix(AgentMessage.previousTurnMarker)
+                    let tail = hoistsSystem && message.role == .system && (message.content.hasPrefix(AgentMessage.previousTurnMarker)
+                        || message.content.hasPrefix(AgentMessage.voiceFactsMarker))
                     items.append(["role": tail ? "user" : message.role.rawValue, "content": message.content])
                 } else {
                     items.append([

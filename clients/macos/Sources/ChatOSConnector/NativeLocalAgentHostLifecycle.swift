@@ -8,7 +8,13 @@ enum NativeLocalAgentHostProtocol {
     static let version = 54
 }
 
-public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
+/// Only callers with a stable operation identity may replay an ambiguous
+/// write. The host checks the entire original command, including the owner.
+protocol LocalAgentReplayableHost: LocalAgentHostClientServicing {
+    func request(command: Data, operation: UUID) async throws -> Data
+}
+
+public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing, LocalAgentReplayableHost {
     private struct LaunchIntent: Sendable, Equatable {
         let ownerUserID: String
         let credentialFingerprint: Data
@@ -442,13 +448,21 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
     }
 
     public func request(command: Data) async throws -> Data {
+        try await send(command, operation: nil)
+    }
+
+    func request(command: Data, operation: UUID) async throws -> Data {
+        try await send(command, operation: operation)
+    }
+
+    private func send(_ command: Data, operation: UUID?) async throws -> Data {
         let commandValue = try JSONSerialization.jsonObject(with: command)
         guard let commandObject = commandValue as? [String: Any],
               commandObject["type"] is String else {
             throw NativeLocalAgentHostError.invalidCommand
         }
         let commandOwner = commandObject["owner_user_id"] as? String ?? commandObject["tenant_id"] as? String
-        let commandID = "native-command-\(UUID().uuidString.lowercased())"
+        let commandID = "native-command-\((operation ?? UUID()).uuidString.lowercased())"
         let envelope: [String: Any] = [
             "protocol_version": NativeLocalAgentHostProtocol.version,
             "command_id": commandID,
@@ -458,7 +472,7 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
         let process = try await waitForRunningProcess(commandOwner: commandOwner)
         let responseData: Data
         do {
-            responseData = try await process.roundTripAsync(request)
+            responseData = try await process.roundTripAsync(request, retainReceipt: operation != nil)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as NativeLocalAgentHostError where error == .requestTimedOut {
@@ -473,6 +487,9 @@ public actor NativeLocalAgentHostLifecycle: LocalAgentHostClientServicing {
             throw error
         } catch let error as NativeLocalAgentHostError where error == .notRunning {
             await invalidateAfterTransportFailure(process)
+            // The voice session revalidates permissions before replaying
+            // an ambiguous write. Never replay it inside reconnect.
+            if operation != nil { throw error }
             let recovered = try await waitForRunningProcess(commandOwner: commandOwner)
             do {
                 responseData = try await recovered.roundTripAsync(request)

@@ -36,7 +36,7 @@ final class VoiceConversationTests: XCTestCase {
         let scheduler = LocalAgentGroupChatScheduler(service: service, services: model)
         let session = try await scheduler.openVoiceSession(owner: "user", room: room.id, agent: agent.id, projects: [])
         let log = Log()
-        let call = VoiceConversation(session: session, owner: "user", room: room.id, agent: agent.id,
+        let call = VoiceConversation(session: session, owner: "user", room: room.id, agent: agent.id, mode: .legacy,
                                      schedule: { log.scheduled += 1 }, emit: { event in
             log.events.append(event)
             if case .speech = event { log.playback?.didPlay() }
@@ -119,7 +119,7 @@ final class VoiceConversationTests: XCTestCase {
         )
         XCTAssertEqual(call.initialMemoryCount, 3)
         let log = Log()
-        let conversation = VoiceConversation(session: call, owner: "user", room: f.room.id, agent: f.agent.id,
+        let conversation = VoiceConversation(session: call, owner: "user", room: f.room.id, agent: f.agent.id, mode: .legacy,
                                              schedule: { log.scheduled += 1 }, emit: { log.events.append($0) })
         conversation.submit("我们上次说好的英语课呢？", id: UUID())
         try await waitFor { log.events.last == .thinking(false) }

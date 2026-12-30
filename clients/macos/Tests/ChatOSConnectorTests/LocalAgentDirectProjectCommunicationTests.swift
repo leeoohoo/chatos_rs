@@ -745,15 +745,27 @@ extension LocalAgentDirectProjectCommunicationTests {
                                                         readThroughMessageIDsByRoom: [room.id: post.message.id], nowUnixMs: 200)
         let status = try await session.taskStatus(delivery, cancelPending: true)
         XCTAssertEqual(status, .running, "Query corrections cannot stop a project")
+        try await live.drain(ownerUserID: "alice")
+        let progress = try await session.progress(delivery)
+        let first = try XCTUnwrap(progress.attempts.first)
+        do {
+            _ = try await session.withdrawForRevision(delivery, expected: [first.graph: first.version + 1], projectSlot: 2)
+            XCTFail("A stale version replaced a newer task")
+        } catch AgentGroupChatError.conflict {}
+        do {
+            _ = try await session.withdrawForRevision(delivery, expected: [first.graph: first.version], projectSlot: 1)
+            XCTFail("A revised instruction crossed project scopes")
+        } catch AgentGroupChatError.conflict {}
+        let proof = try await session.withdrawForRevision(delivery, expected: [first.graph: first.version], projectSlot: 2)
+        XCTAssertTrue(proof.contains(first.graph))
         let stopped = try await session.taskStatus(delivery, cancelPending: true, cancelProject: true)
         XCTAssertEqual(stopped, .cancelled)
         try await live.drain(ownerUserID: "alice")
         await session.close()
         var results: [ProjectAgentMessage] = []
         for await message in session.replies { results.append(message) }
-        XCTAssertEqual(results.count, 1)
-        XCTAssertTrue(results.first?.content.contains("已取消") == true)
-        XCTAssertEqual(results.first?.selectedProjects, [projects[1]])
+        XCTAssertEqual(results.filter { $0.content.contains("已取消") }.count, 1)
+        XCTAssertEqual(results.last?.selectedProjects, [projects[1]])
         let history = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
         XCTAssertTrue(history.isEmpty)
     }
@@ -785,5 +797,22 @@ extension LocalAgentDirectProjectCommunicationTests {
         let result = String(decoding: try JSONEncoder().encode(read), as: UTF8.self)
         XCTAssertTrue(result.contains(projectName))
         XCTAssertFalse(result.contains(projectName == "Alpha" ? "Beta" : "Alpha"))
+    }
+}
+
+extension LocalAgentDirectProjectCommunicationTests {
+    func testCancelledRunRequiresCompleteInvocationReceiptsForRevision() throws {
+        var check = VoiceOperationEvidence()
+        try check.append(type: "tool_invocation_claimed", payload: .object(["invocation_id": .string("a")]))
+        XCTAssertThrowsError(try check.summary())
+        let result = LocalAgentJSONValue.object(["invocation_id": .string("a"), "status": .string("succeeded"),
+                                                 "tool_name": .string("inspect")])
+        try check.append(type: "tool_invocation_completed", payload: result)
+        XCTAssertThrowsError(try check.summary())
+        try check.append(type: "tool_batch_completed", payload: .object(["invocations": .array([result])]))
+        XCTAssertTrue(try check.summary().contains("inspect"))
+        XCTAssertThrowsError(try check.append(type: "tool_invocation_completed", payload: .object([
+            "invocation_id": .string("b"), "status": .string("failed")
+        ])))
     }
 }

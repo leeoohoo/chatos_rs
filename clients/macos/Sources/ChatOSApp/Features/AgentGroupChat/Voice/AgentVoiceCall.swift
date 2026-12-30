@@ -35,6 +35,10 @@ final class AgentVoiceCall: ObservableObject {
     private var listeningID: UInt64 = 0
     private var playbackID: UInt64 = 0
     private var queue: [String] = []
+    private var nextText: String?
+    private var renderedID: UInt64?
+    private var prefetchID: UInt64?
+    private var prepared = Data()
     private var projects: Set<String>?
     private var pendingID: UUID?
     private var continuation: Task<Void, Never>?
@@ -104,6 +108,8 @@ final class AgentVoiceCall: ObservableObject {
                 self.initialMemoryCount = voiceSession.initialMemoryCount
                 self.conversation = VoiceConversation(
                     session: voiceSession, owner: chat.ownerUserID, room: chat.conversationID, agent: agent,
+                    mode: UserDefaults.standard.bool(forKey: "chatos.voice.legacy") ? .legacy : .live,
+                    prepare: { [weak self] text in self?.prepareNext(text) },
                     schedule: { chat.scheduleVoiceTask() }
                 ) { [weak self] event in
                     guard let self, self.session == token else { return }
@@ -195,13 +201,10 @@ final class AgentVoiceCall: ObservableObject {
                 if event.kind == "final" { accept(caption) }
             }
         case "pcm":
-            guard speaking, event.id == playbackID, let data = Data(base64Encoded: event.value) else { return }
-            audio?.play(data)
-        case "end":
-            guard speaking, event.id == playbackID else { return }
-            audio?.play(Data(count: 128)) { [weak self] in self?.finished(event.id) }
+            if let data = Data(base64Encoded: event.value) { rendered(data, id: event.id) }
+        case "end": rendered(nil, id: event.id)
         case "failed":
-            if event.id == playbackID { fail(VoiceError.disconnected) }
+            if event.id == playbackID || event.id == prefetchID { fail(VoiceError.disconnected) }
         case "disconnected": fail(processingReference && phase == .preparing ? VoiceError.invalidAudio : VoiceError.disconnected)
         default: break
         }
@@ -221,8 +224,8 @@ final class AgentVoiceCall: ObservableObject {
             discard()
             return
         }
-        interrupt()
-        if VoiceTurnPolicy.stopPlayback(text) { discard(); return }
+        if VoiceTurnPolicy.stopPlayback(text) { interrupt(); discard(); return }
+        interrupt(invalidateActions: true)
         if !immediate, VoiceTurnPolicy.needsContinuation(text) {
             fragment = text
             continuation = Task { [weak self] in
@@ -289,6 +292,7 @@ final class AgentVoiceCall: ObservableObject {
     private func playNext() {
         guard !speaking, projects == nil, !queue.isEmpty, audio != nil else { return }
         let text = queue.removeFirst()
+        if prefetchID != nil, nextText != text { discardLookahead() }
         playbackID &+= 1
         let id = playbackID
         speaking = true
@@ -296,10 +300,48 @@ final class AgentVoiceCall: ObservableObject {
             resetInput()
             level = 0
         }
+        nextText = nil
+        if id == prefetchID {
+            prefetchID = nil
+            if !prepared.isEmpty { audio?.play(prepared) }
+            prepared = Data()
+            if renderedID == id { rendered(nil, id: id) }
+        } else {
+            render(text, id: id)
+        }
+    }
+
+    // The clone worker supersedes its previous id on speak. Start exactly
+    // one lookahead only after end, while the device still plays that id.
+    private func prepareNext(_ text: String) {
+        nextText = text
+        guard speaking, projects == nil, renderedID == playbackID, prefetchID == nil else { return }
+        let id = playbackID &+ 1
+        prefetchID = id
+        render(text, id: id)
+    }
+
+    private func render(_ text: String, id: UInt64) {
         if usingClone {
             worker?.command("speak", id: id, value: text)
         } else {
-            audio?.speakSystem(text, choice: activeVoice) { [weak self] in self?.finished(id) }
+            audio?.renderSystem(text, choice: activeVoice) { [weak self] data in self?.rendered(data, id: id) }
+        }
+    }
+
+    private func rendered(_ bytes: Data?, id: UInt64) {
+        guard speaking else { return }
+        if id == prefetchID {
+            if let bytes { prepared.append(bytes) } else { renderedID = id }
+            return
+        }
+        guard id == playbackID else { return }
+        if let bytes {
+            audio?.play(bytes)
+        } else {
+            renderedID = id
+            audio?.play(Data(count: 128)) { [weak self] in self?.finished(id) }
+            if let nextText { prepareNext(nextText) }
         }
     }
 
@@ -313,12 +355,34 @@ final class AgentVoiceCall: ObservableObject {
         } else {
             conversation?.didPlay()
             playNext()
+            // The dialogue may have kept the next sentence as an unheard
+            // draft. Retire the prefetch ID before another sentence can use it.
+            if !speaking { discardLookahead() }
         }
     }
 
-    func interrupt() {
-        conversation?.interrupt()
-        playbackID &+= 1
+    private func discardLookahead() {
+        nextText = nil
+        guard let id = prefetchID else { return }
+        playbackID = id &+ 1
+        prefetchID = nil
+        prepared = Data()
+        if renderedID != id {
+            if usingClone { worker?.command("stop") }
+            else { audio?.stopPlaying() }
+        }
+        renderedID = nil
+    }
+
+    func interrupt() { interrupt(invalidateActions: false) }
+
+    private func interrupt(invalidateActions: Bool) {
+        conversation?.interrupt(invalidateActions: invalidateActions)
+        playbackID &+= 2
+        nextText = nil
+        prefetchID = nil
+        renderedID = nil
+        prepared = Data()
         queue.removeAll()
         if speaking || interruptedAssistant {
             if speaking { worker?.command("stop") }

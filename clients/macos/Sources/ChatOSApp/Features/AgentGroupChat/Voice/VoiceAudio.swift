@@ -91,7 +91,9 @@ final class SystemSpeechRenderer: @unchecked Sendable {
     func receive(_ buffer: AVAudioBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
+        // macOS voices use either an empty buffer or a one-frame
+        // sentinel to end write(_:toBufferCallback:).
+        guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 1 else {
             DispatchQueue.main.async { self.deliver(nil) }
             return
         }
@@ -251,18 +253,14 @@ final class VoiceAudio {
         return line
     }
 
-    func speakSystem(_ text: String, choice: VoiceChoice, finished: @escaping @MainActor @Sendable () -> Void) {
+    func renderSystem(_ text: String, choice: VoiceChoice, output: @escaping @MainActor @Sendable (Data?) -> Void) {
         let token = UUID()
         generation = token
         let utterance = Self.utterance(text, choice: choice)
         let renderer = SystemSpeechRenderer { [weak self] bytes in
             guard let self, self.generation == token else { return }
-            if let bytes {
-                self.play(bytes)
-            } else {
-                self.generation = UUID()
-                self.play(Data(count: 128), finished: finished)
-            }
+            if bytes == nil { self.generation = UUID() }
+            output(bytes)
         }
         speech.write(utterance, toBufferCallback: renderer.receive)
     }

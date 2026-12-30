@@ -313,6 +313,7 @@ extension AgentDirectReplyInterruptionTests {
         let prefix: [AgentMessage] = [.init(role: .system, content: "STABLE"),
                                       .init(role: .user, content: "original")]
         let tail: [AgentMessage] = [.init(role: .system, content: AgentMessage.previousTurnMarker + "{}"),
+                                    .init(role: .system, content: AgentMessage.voiceFactsMarker + "{}"),
                                     .init(role: .assistant, content: "incomplete"),
                                     .init(role: .user, content: "latest-message")]
         for provider in providers {
@@ -343,6 +344,7 @@ extension AgentDirectReplyInterruptionTests {
             let after = try XCTUnwrap(current[key] as? [NSDictionary])
             XCTAssertTrue(after.last?.description.contains("latest-message") == true)
             XCTAssertTrue(after.contains { $0.description.contains("previous_turn_facts") })
+            XCTAssertTrue(after.contains { $0.description.contains("voice_facts") })
             if provider == "anthropic_messages" || provider == "gemini_generate_content" {
                 // Native transports group adjacent user blocks under one role.
                 let content = key == "contents" ? "parts" : "content"

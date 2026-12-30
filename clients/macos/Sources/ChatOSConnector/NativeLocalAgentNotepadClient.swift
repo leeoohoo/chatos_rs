@@ -117,18 +117,28 @@ struct NativeLocalAgentNotepadClient: Sendable {
         return response.notes
     }
 
+    private func write<Command: Encodable & Sendable>(_ command: Command, operation: UUID?) async throws -> NoteResult {
+        guard let operation else { return try await host.request(command) }
+        guard let replayable = host as? any LocalAgentReplayableHost else { throw AgentGroupChatError.permissionDenied }
+        let data = try JSONEncoder().encode(command)
+        try Task.checkCancellation()
+        let bytes = try await replayable.request(command: data, operation: operation)
+        return try JSONDecoder().decode(NoteResult.self, from: bytes)
+    }
+
     func createNote(
         ownerUserID: String,
-        draft: NotepadNoteDraft
+        draft: NotepadNoteDraft,
+        operation: UUID? = nil
     ) async throws -> LocalNotepadNoteDetailRecord {
-        let response: NoteResult = try await host.request(CreateNoteCommand(
+        let response: NoteResult = try await write(CreateNoteCommand(
             type: "create_notepad_note",
             ownerUserID: ownerUserID,
             folder: draft.folder,
             title: draft.title,
             content: draft.content,
             tags: draft.tags
-        ))
+        ), operation: operation)
         try require(response.type, expected: "notepad_note")
         return response.detail
     }
@@ -147,9 +157,10 @@ struct NativeLocalAgentNotepadClient: Sendable {
         ownerUserID: String,
         noteID: String,
         expectedVersion: UInt64,
-        update: NotepadNoteUpdate
+        update: NotepadNoteUpdate,
+        operation: UUID? = nil
     ) async throws -> LocalNotepadNoteDetailRecord {
-        let response: NoteResult = try await host.request(UpdateNoteCommand(
+        let response: NoteResult = try await write(UpdateNoteCommand(
             type: "update_notepad_note",
             ownerUserID: ownerUserID,
             noteID: noteID,
@@ -158,7 +169,7 @@ struct NativeLocalAgentNotepadClient: Sendable {
             content: update.content,
             folder: update.folder,
             tags: update.tags
-        ))
+        ), operation: operation)
         try require(response.type, expected: "notepad_note")
         return response.detail
     }

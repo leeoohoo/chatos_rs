@@ -24,6 +24,8 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
     case discovery = "Discovery"
 
     case voice = "Voice"
+    case voiceLive = "Voice.Live"
+    case voiceAnalysis = "Voice.Analysis"
     case voiceDigest = "Voice.Digest"
     case voiceResult = "Voice.Result"
     case voiceSummary = "Voice.Summary"
@@ -209,7 +211,7 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
 
     var requiredPlaceholders: Set<String> {
         switch self {
-        case .directIdentity, .voice: ["agent_name", "role_prompt"]
+        case .directIdentity, .voice, .voiceLive: ["agent_name", "role_prompt"]
         case .directProjects: ["projects"]
         case .group, .direct, .directResult, .directory, .inboxUpdate, .feedbackReadInbox: ["inbox_tool"]
         case .projectTaskStart: ["get_task"]
