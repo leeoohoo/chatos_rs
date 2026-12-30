@@ -311,6 +311,15 @@ extension PostgresAgentGroupChatStore {
         )
     }
 
+    /// A crash after COMMIT but before the composer was cleared must not offer a duplicate send.
+    public func hasPostedDraft(ownerUserID: String, roomID: String, causationID: String) throws -> Bool {
+        try scalarInt64("""
+            SELECT 1 FROM project_agent_messages
+            WHERE owner_user_id = ? AND room_id = ? AND sender_kind = 'human' AND causation_id = ?
+            LIMIT 1
+            """, [.text(ownerUserID), .text(roomID), .text(causationID)]) == 1
+    }
+
     /// Walk back to the previous high-water mark. The caller owns a separate cursor
     /// for scrolling into history, which can advance while this read is in flight.
     public func recentTimelinePage(

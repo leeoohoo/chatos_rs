@@ -3,52 +3,6 @@ import ChatOSCore
 import Combine
 import Foundation
 
-struct AgentSchedulerIssue: Equatable {
-    let deliveryID: String
-    let outcome: LocalAgentGroupChatScheduler.DeliveryAttemptOutcome
-    let message: String
-    let automaticallyRetrying: Bool
-
-    init(_ receipt: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt) {
-        deliveryID = receipt.deliveryID
-        outcome = receipt.outcome
-        automaticallyRetrying = receipt.automaticallyRetrying
-        let fallback = switch receipt.outcome {
-        case .failed: "Agent 运行失败。"
-        case .suspended: "Agent 已暂停，运行检查点已保存。"
-        case .completed: ""
-        }
-        message = receipt.detail ?? fallback
-    }
-}
-
-enum AgentSchedulerIssueReducer {
-    /// Account draining is intentionally global so Relay deliveries continue in conversations
-    /// that are not visible. Presentation is local: only results for the visible room may change
-    /// its issue, and a later completion clears the issue for that same delivery.
-    static func reconcile(
-        current: AgentSchedulerIssue?,
-        receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
-        roomIDByDeliveryID: [String: String],
-        roomID: String
-    ) -> AgentSchedulerIssue? {
-        var issues: [String: (order: Int, issue: AgentSchedulerIssue)] = [:]
-        if let current {
-            issues[current.deliveryID] = (-1, current)
-        }
-        for (order, receipt) in receipts.enumerated()
-        where roomIDByDeliveryID[receipt.deliveryID] == roomID {
-            switch receipt.outcome {
-            case .completed:
-                issues.removeValue(forKey: receipt.deliveryID)
-            case .failed, .suspended:
-                issues[receipt.deliveryID] = (order, AgentSchedulerIssue(receipt))
-            }
-        }
-        return issues.values.max(by: { $0.order < $1.order })?.issue
-    }
-}
-
 @MainActor
 final class AgentGroupChatViewModel: ObservableObject {
     struct MemberPresentation: Identifiable {
@@ -77,7 +31,9 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     @Published var availableProjects: [LocalProjectRecord] = []
-    @Published var selectedProjectIDs: Set<String> = []
+    @Published var selectedProjectIDs: Set<String> = [] {
+        didSet { composerState.projects = selectedProjectIDs }
+    }
     var projectSelectionKey: String { "agent-group-selection.\(ownerUserID).\(projectID)" }
     let projectID: String
     let scope: AgentTeamScope
@@ -111,7 +67,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var recentRunHistorySummaries: [LocalAgentRunHistorySummary] = []
     @Published var todoRunPresentationsByTodoID: [String: TeamTodoRunPresentation] = [:]
     @Published private(set) var isLoadingRunHistory = false
-    let composerState = AgentChatComposerState()
+    private(set) var composerState = AgentChatComposerState()
     @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
     @Published var isLoading = false
     @Published var isLoadingModels = false
@@ -207,7 +163,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     var presentedErrorMessage: String? {
-        errorMessage ?? schedulerIssue?.message
+        errorMessage ?? (schedulerIssue?.modelFailureID == nil ? schedulerIssue?.message : nil)
     }
 
     func dismissPresentedError() {
@@ -246,19 +202,6 @@ final class AgentGroupChatViewModel: ObservableObject {
             roomIDByDeliveryID: roomIDByDeliveryID,
             roomID: roomID
         )
-    }
-
-    nonisolated static func loadSchedulerRoomIDs(
-        receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
-        ownerUserID: String,
-        service: NativeAgentGroupChatService
-    ) async throws -> [String: String] {
-        guard !receipts.isEmpty else { return [:] }
-        let store = try await service.store()
-        return try await store.deliveries(
-            ownerUserID: ownerUserID,
-            deliveryIDs: receipts.map(\.deliveryID)
-        ).mapValues(\.roomID)
     }
 
     func displayName(senderID: String, kind: ProjectAgentMessageSenderKind) -> String {
@@ -328,6 +271,15 @@ final class AgentGroupChatViewModel: ObservableObject {
             }
             publishIfChanged(agents, at: \.agents)
             if !isSameRoom {
+                if let room {
+                    composerState = await AgentChatComposerState.open(
+                        root: service.composerDraftsURL, owner: ownerUserID, room: room.id,
+                        projects: selectedProjectIDs, store: store
+                    )
+                    if selectedProjectIDs != composerState.projects { selectedProjectIDs = composerState.projects }
+                } else {
+                    composerState = AgentChatComposerState()
+                }
                 hasLoadedRunHistory = false
                 publishIfChanged([], at: \.recentRunHistorySummaries)
             }
@@ -345,10 +297,8 @@ final class AgentGroupChatViewModel: ObservableObject {
                 if activity.canStop { activity = .init() }
             }
             publishIfChanged(teams, at: \.teams)
-            let validMentionIDs = selectedMentionAgentIDs.intersection(members.map(\.agentID))
-            if validMentionIDs != selectedMentionAgentIDs {
-                selectedMentionAgentIDs = validMentionIDs
-            }
+            // Preserve removed recipients until explicitly dismissed. An empty
+            // recipient list would otherwise turn a targeted draft into a broadcast.
             if let room { await refreshActivity(roomID: room.id) }
             try await reconcilePersistedSchedulerIssue(store: store, roomID: room?.id)
             guard !reloadRequested else { return }
@@ -372,18 +322,23 @@ final class AgentGroupChatViewModel: ObservableObject {
         roomID: String?
     ) async throws {
         guard let issue = schedulerIssue else { return }
-        guard let delivery = try await store.delivery(
-            ownerUserID: ownerUserID,
-            deliveryID: issue.deliveryID
-        ), delivery.roomID == roomID else {
-            schedulerIssue = nil
-            return
-        }
-        guard let run = try await store.run(
-                ownerUserID: ownerUserID,
-                deliveryID: issue.deliveryID
-              ), run.checkpoint.status == .completed else { return }
-        schedulerIssue = nil
+        let result = try await AgentSchedulerIssueReducer.refreshed(issue, store: store, owner: ownerUserID, room: roomID)
+        if schedulerIssue == issue, issue != result { schedulerIssue = result }
+    }
+
+    func retryModel(_ issue: AgentSchedulerIssue) async {
+        guard let id = issue.modelFailureID, schedulerIssue == issue, !isStoppingAgents,
+              let roomID = room?.id, runActionDeliveryIDs.insert(issue.deliveryID).inserted else { return }
+        defer { runActionDeliveryIDs.remove(issue.deliveryID) }
+        do {
+            let receipt = try await scheduler.retryInterruptedDelivery(
+                ownerUserID: ownerUserID, projectID: projectID,
+                deliveryID: issue.deliveryID, expectedModelFailureID: id
+            )
+            applySchedulerResults([receipt], roomIDByDeliveryID: [receipt.deliveryID: roomID], roomID: roomID)
+            if receipt.outcome == .completed { startScheduler() }
+        } catch { errorMessage = error.localizedDescription }
+        await load()
     }
 
     private func startSupplementaryLoad(

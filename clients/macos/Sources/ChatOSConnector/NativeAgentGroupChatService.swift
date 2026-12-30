@@ -14,6 +14,7 @@ public struct NativeAgentGroupChatChange: Sendable, Equatable {
     public let agentID: String?
     public let runID: UUID?
     public let kind: Kind
+    public let modelFailure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt?
     public fileprivate(set) var requiresFullRefresh = false
 
     public init(
@@ -21,13 +22,15 @@ public struct NativeAgentGroupChatChange: Sendable, Equatable {
         roomID: String,
         agentID: String? = nil,
         runID: UUID? = nil,
-        kind: Kind
+        kind: Kind,
+        modelFailure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt? = nil
     ) {
         self.ownerUserID = ownerUserID
         self.roomID = roomID
         self.agentID = agentID
         self.runID = runID
         self.kind = kind
+        self.modelFailure = modelFailure
     }
 }
 
@@ -44,6 +47,7 @@ public actor NativeAgentGroupChatService {
     }
 
     private let databaseURL: URL
+    public nonisolated let composerDraftsURL: URL
     private let agentArtifactStore: (any AgentArtifactServing)?
     private let codeReadWorker: any CodeReadWorkerExecuting
     private var openedStore: PostgresAgentGroupChatStore?
@@ -55,6 +59,7 @@ public actor NativeAgentGroupChatService {
         codeReadWorker: any CodeReadWorkerExecuting = CodeReadWorkerProcessClient.shared
     ) {
         self.databaseURL = databaseURL
+        composerDraftsURL = databaseURL.appendingPathExtension("drafts")
         self.agentArtifactStore = agentArtifactStore
         self.codeReadWorker = codeReadWorker
     }

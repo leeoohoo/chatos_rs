@@ -546,6 +546,187 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         XCTAssertEqual(profiles.count, 3, "Failed membership must roll back profile creation")
     }
 
+    func testSwitchAndRestartKeepScopedDraftsAndOnlyUncommittedSubmissions() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let root = fixture.groupChatService.composerDraftsURL
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "A", rolePrompt: "Test", modelConfigID: "model"))
+        let direct = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Group", agentIDs: [agent.id])
+        func makeGroup() -> AgentGroupChatViewModel {
+            AgentGroupChatViewModel(projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+                scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService)
+        }
+        let attachment = ConversationAttachmentDraft(name: "a", mimeType: "text/plain", kind: .file, origin: .file, data: Data([3]))
+        var team: AgentGroupChatViewModel? = makeGroup()
+        await team?.load()
+        team?.selectedProjectIDs = ["p"]
+        team?.draftMessage = "first"
+        team?.attachments = [attachment]
+        team?.selectMention(agentID: agent.id)
+        let outgoing = try XCTUnwrap(team?.composerState.beginSubmission(projects: ["p"]))
+        team?.draftMessage = "next"
+        team?.composerState.recover(outgoing, currentProjects: ["p"])
+        var switched: AgentGroupChatViewModel? = makeGroup()
+        await switched?.load()
+        XCTAssertTrue(team?.composerState === switched?.composerState)
+        XCTAssertEqual(switched?.draftMessage, "next")
+        XCTAssertTrue(AgentChatComposerState.hasPendingWrites)
+        await AgentChatComposerState.flushAll()
+        let path = AgentChatDraftStorage.directory(root: root, owner: "alice", room: group.id)
+        let stored = try await AgentChatDraftStorage.shared.read(path)
+        XCTAssertEqual(stored?.current?.text, "next")
+        XCTAssertEqual(stored?.unsent.first?.attachments, [attachment])
+        let other = await AgentChatComposerState.open(root: root, owner: "bob", room: group.id, projects: [], store: store)
+        XCTAssertTrue(other.canRestore && other.unsent.isEmpty)
+        team = nil
+        switched = nil
+        let restored = makeGroup()
+        await restored.load()
+        XCTAssertEqual(restored.draftMessage, "next")
+        XCTAssertEqual(restored.selectedProjectIDs, ["p"])
+        XCTAssertNil(restored.composerState.restoreNext())
+        restored.draftMessage = ""
+        XCTAssertEqual(restored.composerState.restoreNext(), ["p"])
+        XCTAssertEqual(restored.draftMessage, "first")
+        XCTAssertEqual(restored.selectedMentionAgentIDs, [agent.id])
+        XCTAssertEqual(restored.attachments, [attachment])
+        await restored.composerState.flush()
+        try await AgentChatComposerState.discard(root: root, owner: "alice", room: group.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+
+        // Simulate termination before and after the store commits the same human post.
+        let directPath = AgentChatDraftStorage.directory(root: root, owner: "alice", room: direct.id)
+        let pending = AgentChatComposerState.Submission(text: "hello", attachments: [], mentions: [], projects: [])
+        for committed in [false, true] {
+            if committed {
+                _ = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
+                    senderKind: .human, senderID: "alice", content: "hello", causationID: pending.causationID))
+            }
+            try await AgentChatDraftStorage.shared.save(.init(current: nil, pending: pending, unsent: []), to: directPath)
+            let chat = AgentDirectChatViewModel(ownerUserID: "alice", conversationID: direct.id,
+                service: fixture.groupChatService, scheduler: fixture.scheduler, builderService: fixture.builderService,
+                projectsService: fixture.projectsService)
+            await chat.load()
+            XCTAssertTrue(chat.draftMessage.isEmpty)
+            XCTAssertEqual(chat.composerState.unsent.map(\.text), committed ? [] : ["hello"])
+            await chat.composerState.flush()
+            try await AgentChatComposerState.discard(root: root, owner: "alice", room: direct.id)
+        }
+    }
+
+    func testMissingCachedFileKeepsTextAndBlocksPartialSendAfterRestart() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let root = fixture.groupChatService.composerDraftsURL
+        let path = AgentChatDraftStorage.directory(root: root, owner: "alice", room: "missing-file")
+        let attachment = ConversationAttachmentDraft(name: "a", mimeType: "text/plain", kind: .file, origin: .file, data: Data([1]))
+        let submission = AgentChatComposerState.Submission(text: "text", attachments: [attachment], mentions: [], projects: [])
+        try await AgentChatDraftStorage.shared.save(.init(current: submission, pending: nil, unsent: []), to: path)
+        let files = try FileManager.default.contentsOfDirectory(at: path, includingPropertiesForKeys: nil)
+        let blob = try XCTUnwrap(files.first { $0.lastPathComponent != "draft.plist" })
+        try FileManager.default.removeItem(at: blob)
+        let composer = await AgentChatComposerState.open(root: root, owner: "alice", room: "missing-file",
+                                                         projects: [], store: store)
+        XCTAssertEqual(composer.draftMessage, "text")
+        XCTAssertFalse(composer.readyForSubmission)
+        XCTAssertNotNil(composer.attachmentError)
+        composer.dismissImportError()
+        XCTAssertTrue(composer.readyForSubmission)
+        await composer.flush()
+    }
+
+    func testImportsBlockSendingAndRetryOnlyUnreadFiles() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "A", rolePrompt: "Test", modelConfigID: "model"))
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Group", agentIDs: [agent.id])
+        let team = AgentGroupChatViewModel(projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService)
+        await team.load()
+        let first = fixture.rootURL.appendingPathComponent("first.txt")
+        let second = fixture.rootURL.appendingPathComponent("second.txt")
+        try FileManager.default.createDirectory(at: fixture.rootURL, withIntermediateDirectories: true)
+        try Data("first".utf8).write(to: first)
+        team.draftMessage = "draft"
+        let job = team.composerState.importFiles([first, second])
+        XCTAssertTrue(team.composerState.isImporting)
+        await team.sendMessage()
+        XCTAssertEqual(team.draftMessage, "draft")
+        await job?.value
+        XCTAssertEqual(team.attachments.map(\.name), ["first.txt"])
+        XCTAssertEqual(team.composerState.failedImports, [second])
+        let path = AgentChatDraftStorage.directory(root: fixture.groupChatService.composerDraftsURL, owner: "alice", room: group.id)
+        let snapshot = try await AgentChatDraftStorage.shared.read(path)
+        XCTAssertEqual(snapshot?.current?.checkAttachments, true)
+        await team.sendMessage()
+        XCTAssertEqual(team.draftMessage, "draft")
+        try Data("second".utf8).write(to: second)
+        await team.composerState.retryImports()?.value
+        XCTAssertEqual(team.attachments.map(\.name), ["first.txt", "second.txt"])
+        XCTAssertTrue(team.composerState.readyForSubmission)
+        await team.sendMessage()
+        await team.communicationSchedulerTask?.value
+        let messages = try await store.listMessages(ownerUserID: "alice", roomID: group.id)
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages.first?.attachmentItems.count, 2)
+        let directory = AgentChatDraftStorage.directory(root: fixture.groupChatService.composerDraftsURL,
+                                                         owner: "alice", room: group.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testRemovingRecipientCannotTurnTargetedMessageIntoBroadcast() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        func agent(_ name: String) async throws -> LocalAgentProfile {
+            try await store.createAgent(ownerUserID: "alice", draft: .init(name: name, rolePrompt: "Role", modelConfigID: "m"))
+        }
+        let a = try await agent("产品")
+        let b = try await agent("产品-经理")
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Group", agentIDs: [a.id, b.id])
+        let team = AgentGroupChatViewModel(projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService)
+        await team.load()
+        XCTAssertEqual(team.resolvedMentionAgentIDs(in: "@产品-经理 处理"), [b.id])
+        team.draftMessage = "check"
+        team.selectMention(agentID: b.id)
+        _ = try await store.archiveAgent(ownerUserID: "alice", agentID: b.id, nowUnixMs: group.createdAtUnixMs + 100)
+        await team.load()
+        XCTAssertEqual(team.selectedMentionAgentIDs, [b.id])
+        await team.sendMessage()
+        XCTAssertNotNil(team.errorMessage)
+        XCTAssertEqual(team.draftMessage, "check")
+        let messages = try await store.listMessages(ownerUserID: "alice", roomID: group.id)
+        XCTAssertTrue(messages.isEmpty)
+        team.toggleMention(agentID: b.id)
+        XCTAssertEqual(team.resolvedMentionAgentIDs(in: "check"), [])
+        await team.composerState.flush()
+    }
+
+    func testIncrementalHistoryKeepsOrderTiesAndIncomingChanges() {
+        func message(_ index: Int, _ content: String = "m") -> ProjectAgentMessage {
+            .init(id: String(format: "%06d", index), ownerUserID: "alice", roomID: "room",
+                  draft: .init(senderKind: .human, senderID: "alice", content: content),
+                  rootMessageID: "root", createdAtUnixMs: Int64(index / 3))
+        }
+        let history = (100..<10_100).map { message($0) }
+        let page = [message(10_080, "updated"), message(10_099), message(10_100)]
+        let merged = AgentChatHistory.merge(history, with: page)
+        XCTAssertEqual(merged.count, 10_001)
+        XCTAssertEqual(merged[9_980].content, "updated")
+        XCTAssertEqual(merged.last?.id, message(10_100).id)
+        XCTAssertEqual(AgentChatHistory.merge(merged, with: [message(98), message(99)]).first, message(98))
+        XCTAssertEqual(AgentChatHistory.merge(merged, with: [message(10_101)]).count, 10_002)
+        XCTAssertEqual(AgentChatHistory.merge([message(2), message(4)], with: [message(1), message(3)]),
+                       [message(1), message(2), message(3), message(4)])
+    }
+
     private func makeFixture() throws -> Fixture {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-error-presentation-\(UUID().uuidString)")

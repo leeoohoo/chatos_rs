@@ -47,7 +47,11 @@ struct AgentDirectChatView: View {
             } else {
                 transcript
             }
-            if let errorMessage = viewModel.presentedErrorMessage {
+            if let issue = viewModel.schedulerIssue, issue.modelFailureID != nil,
+               viewModel.errorMessage == nil, viewModel.executionState == .active, !viewModel.changingPause {
+                AgentModelFailureBanner(issue: issue, retry: { await viewModel.retryModel(issue) },
+                                        dismiss: viewModel.dismissError)
+            } else if let errorMessage = viewModel.presentedErrorMessage {
                 Divider()
                 errorBanner(errorMessage)
             } else if viewModel.isRetryingHistory {

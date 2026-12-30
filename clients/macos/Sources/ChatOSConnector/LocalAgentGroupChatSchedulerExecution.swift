@@ -695,7 +695,8 @@ extension LocalAgentGroupChatScheduler {
                 deliveryID: delivery.id,
                 agentID: delivery.targetAgentID,
                 outcome: .failed,
-                detail: detail
+                detail: detail,
+                modelFailureID: finishedRun.canRetryUnavailableModel ? finishedRun.events.last?.id : nil
             )
         }
     }

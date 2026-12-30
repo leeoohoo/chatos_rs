@@ -80,6 +80,60 @@ extension LocalAgentGroupChatSchedulerTests {
         } catch AgentGroupChatError.conflict {}
     }
 
+    func testTimedOutManagerOnlyRetriesTheDisplayedFailureAndKeepsCompletedTools() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-timeout-\(UUID())")
+        let suite = "manager-timeout-\(UUID())"
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let (service, _, _, direct) = try await managerFixture(folder)
+        let store = try await service.store()
+        let post = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Hello"))
+        let delivery = try XCTUnwrap(post.deliveries.first)
+        let worker = LocalAgentGroupChatScheduler(service: service,
+            services: UnavailableManagerServices(model: .init(failure: .timeout)), settings: .init(suiteName: suite),
+            runtime: AgentRuntime(retrySleeper: { _ in }))
+        let changes = await service.changes(ownerUserID: "alice", roomID: direct.id)
+        let initial = try await worker.drainCommunication(ownerUserID: "alice", roomID: direct.id, maximumRuns: 1)
+        let event = try XCTUnwrap(initial.first?.modelFailureID)
+        let persisted = try await store.run(ownerUserID: "alice", deliveryID: delivery.id)
+        let saved = try XCTUnwrap(persisted)
+        XCTAssertEqual(saved.events.suffix(2).map(\.kind), ["model_request_timeout", "stopped"])
+        XCTAssertTrue(saved.canRetryUnavailableModel)
+        XCTAssertEqual(saved.events.last?.id, event)
+        let sentinel = UUID()
+        await service.publishChange(.init(ownerUserID: "alice", roomID: direct.id, runID: sentinel, kind: .roomUpdated))
+        var failure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt?
+        for await change in changes where change.kind == .roomUpdated {
+            if change.runID == sentinel { break }
+            if let receipt = change.modelFailure { failure = receipt }
+        }
+        XCTAssertEqual(failure?.modelFailureID, event)
+        do {
+            _ = try await worker.retryInterruptedDelivery(ownerUserID: "alice", projectID: direct.projectID,
+                deliveryID: delivery.id, expectedModelFailureID: UUID())
+            XCTFail("A stale retry must not restart the delivery")
+        } catch AgentGroupChatError.conflict {}
+        let retryChanges = await service.changes(ownerUserID: "alice", roomID: direct.id)
+        let resumed = try await worker.retryInterruptedDelivery(ownerUserID: "alice", projectID: direct.projectID,
+            deliveryID: delivery.id, expectedModelFailureID: event)
+        XCTAssertEqual(resumed.outcome, .completed, resumed.detail ?? "")
+        await service.publishChange(.init(ownerUserID: "alice", roomID: direct.id, runID: sentinel, kind: .roomUpdated))
+        var sawClaim = false
+        for await change in retryChanges {
+            if change.runID == sentinel { break }
+            if change.kind == .deliveryClaimed, change.runID == saved.id { sawClaim = true }
+        }
+        XCTAssertTrue(sawClaim)
+        let completed = try await store.run(ownerUserID: "alice", deliveryID: delivery.id)
+        XCTAssertEqual(completed?.id, saved.id)
+        XCTAssertEqual(completed?.checkpoint.receipts["read-once"], saved.checkpoint.receipts["read-once"])
+        XCTAssertEqual(completed?.events.filter { $0.kind == "tool_started" &&
+            $0.detail == LocalAgentChatToolProvider.readAllUnreadToolName }.count, 1)
+    }
+
     func testPausingMidReplyKeepsDirectMessagesOutOfTeamInboxAndResumesSameRun() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-pause-\(UUID())")
         let suite = "manager-pause-\(UUID())"
@@ -432,7 +486,8 @@ private actor PausingManagerServices: AgentServiceProviding {
 }
 
 private struct UnavailableManagerServices: AgentServiceProviding {
-    let model = UnavailableManagerModel()
+    let model: UnavailableManagerModel
+    init(model: UnavailableManagerModel = .init()) { self.model = model }
     let registry = SchedulerTestMemoryRegistry()
     func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient { model }
     func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {
@@ -441,6 +496,8 @@ private struct UnavailableManagerServices: AgentServiceProviding {
 }
 
 private actor UnavailableManagerModel: MemoryCapableTestModel {
+    let failure: AgentRuntimeError
+    init(failure: AgentRuntimeError = .provider(503)) { self.failure = failure }
     private var count = 0
 
     func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) throws -> AgentMessage {
@@ -451,7 +508,7 @@ private actor UnavailableManagerModel: MemoryCapableTestModel {
                 id: "read-once", name: LocalAgentChatToolProvider.readAllUnreadToolName, arguments: "{}"
             )])
         case 2...4:
-            throw AgentRuntimeError.provider(503)
+            throw failure
         case 5:
             return .init(role: .assistant, toolCalls: [.init(
                 id: "send-once", name: LocalAgentChatToolProvider.sendMessageToolName,

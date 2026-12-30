@@ -117,6 +117,12 @@ extension LocalAgentGroupChatScheduler {
            ) else {
             throw AgentGroupChatError.conflict
         }
+        // A restored checkpoint skips the new-run path that normally announces the claim.
+        // Refresh the visible room immediately so pause/stop is available during the retry.
+        await service.publishChange(.init(
+            ownerUserID: ownerUserID, roomID: room.id, agentID: delivery.targetAgentID,
+            runID: savedRun.id, kind: .deliveryClaimed
+        ))
         let receipt: DeliveryAttemptReceipt
         do {
             let task = Task {
@@ -165,7 +171,8 @@ extension LocalAgentGroupChatScheduler {
             ownerUserID: ownerUserID,
             roomID: room.id,
             agentID: delivery.targetAgentID,
-            kind: .roomUpdated
+            kind: .roomUpdated,
+            modelFailure: receipt.modelFailureID == nil ? nil : receipt
         ))
         await publishTodoWakeupChange(store: store, delivery: delivery)
         return receipt
@@ -198,7 +205,8 @@ extension LocalAgentGroupChatScheduler {
     public func retryInterruptedDelivery(
         ownerUserID: String,
         projectID: String,
-        deliveryID: String
+        deliveryID: String,
+        expectedModelFailureID: UUID? = nil
     ) async throws -> DeliveryAttemptReceipt {
         // Obtain capacity before clearing the uncertain-call marker or reactivating the Todo.
         // Otherwise a saturated client can expose a durable "running" retry that is only waiting
@@ -229,7 +237,8 @@ extension LocalAgentGroupChatScheduler {
             let result = try await retryRegisteredInterruptedDelivery(
                 ownerUserID: ownerUserID,
                 projectID: projectID,
-                deliveryID: deliveryID
+                deliveryID: deliveryID,
+                expectedModelFailureID: expectedModelFailureID
             )
             await activeDeliveryRegistry.unregister(deliveryID: deliveryID)
             await executionPermit.releaseAndWait()
@@ -244,7 +253,8 @@ extension LocalAgentGroupChatScheduler {
     func retryRegisteredInterruptedDelivery(
         ownerUserID: String,
         projectID: String,
-        deliveryID: String
+        deliveryID: String,
+        expectedModelFailureID: UUID? = nil
     ) async throws -> DeliveryAttemptReceipt {
         let store = try await service.store()
         guard var delivery = try await store.delivery(
@@ -259,6 +269,12 @@ extension LocalAgentGroupChatScheduler {
             deliveryID: deliveryID
            ) else { throw AgentGroupChatError.conflict }
 
+        // A retry button can outlive the failure it describes. Never let a
+        // stale click authorize an unrelated attempt or an uncertain tool call.
+        if let expectedModelFailureID {
+            guard delivery.status == .failed, savedRun.canRetryUnavailableModel,
+                  savedRun.events.last?.id == expectedModelFailureID else { throw AgentGroupChatError.conflict }
+        }
         let historyRetry = savedRun.canRetryHistoryLookup
         if savedRun.canRetryUnavailableModel || historyRetry, delivery.status == .failed, delivery.lane == .manager {
             savedRun.checkpoint.status = .paused

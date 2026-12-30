@@ -132,13 +132,15 @@ extension AgentDirectChatViewModel {
             graphID = id
         }
         let text = cancel ? nil : draftMessage
+        let revision = composerState.textRevision
         changingPause = true
         return Task {
             defer { changingPause = false }
             do {
                 try await pauseService.changePausedWork(ownerUserID: ownerUserID, roomID: conversationID,
                                                         graphID: graphID, text: text)
-                if let text, draftMessage == text { draftMessage = "" }
+                if text != nil, revision == composerState.textRevision { draftMessage = "" }
+                await composerState.flush()
                 await refreshRoomWork()
                 executionState = roomWork?.isPaused == true ? .pausing : .active
                 if executionState == .active && !pauseCheckFailed { resumeAfterPause() }

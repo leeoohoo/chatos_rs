@@ -3,107 +3,6 @@ import ChatOSCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor
-final class AgentChatComposerState: ObservableObject {
-    struct Submission {
-        let text: String
-        let attachments: [ConversationAttachmentDraft]
-        let mentions: Set<String>
-        let projects: Set<String>
-    }
-
-    private var storedDraftMessage = ""
-    @Published private(set) var unsent: [Submission] = []
-
-    var canRestore: Bool {
-        draftMessage.isEmpty && attachments.isEmpty && selectedMentionAgentIDs.isEmpty
-    }
-
-    /// Transfer ownership before the first suspension. Typing the same text again
-    /// still creates a new draft, and later file imports belong to that draft.
-    func takeSubmission(projects: Set<String>) -> Submission {
-        let submission = Submission(text: draftMessage, attachments: attachments,
-                                    mentions: selectedMentionAgentIDs, projects: projects)
-        draftMessage = ""
-        attachments = []
-        selectedMentionAgentIDs = []
-        attachmentError = nil
-        return submission
-    }
-
-    func recover(_ submission: Submission, currentProjects: Set<String>) {
-        guard canRestore, submission.projects == currentProjects else {
-            unsent.append(submission)
-            return
-        }
-        restore(submission)
-    }
-
-    func restoreNext() -> Set<String>? {
-        guard canRestore, !unsent.isEmpty else { return nil }
-        let submission = unsent.removeFirst()
-        restore(submission)
-        return submission.projects
-    }
-
-    private func restore(_ submission: Submission) {
-        draftMessage = submission.text
-        attachments = submission.attachments
-        selectedMentionAgentIDs = submission.mentions
-    }
-
-    var draftMessage: String {
-        get { storedDraftMessage }
-        set {
-            guard newValue != storedDraftMessage else { return }
-            let shouldRefreshPresentation = Self.shouldRefreshPresentation(
-                from: storedDraftMessage,
-                to: newValue
-            )
-            if shouldRefreshPresentation {
-                objectWillChange.send()
-            }
-            storedDraftMessage = newValue
-        }
-    }
-
-    @Published var attachments: [ConversationAttachmentDraft] = []
-    @Published var attachmentError: String?
-    @Published var selectedMentionAgentIDs: Set<String> = []
-
-    var hasText: Bool { !draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var hasDraft: Bool { hasText || !attachments.isEmpty }
-    var canRevise: Bool { hasText && attachments.isEmpty && !Self.exceedsRevisionLimit(draftMessage) }
-
-    private static func exceedsRevisionLimit(_ text: String) -> Bool {
-        text.utf8.count > 4000 && text.unicodeScalars.count > 4000
-    }
-
-    func revisionWarning(_ language: ChatOSLanguage) -> String? {
-        if !attachments.isEmpty {
-            return language.localized("新要求只能包含文字，请先移除附件。", english: "Remove attachments to submit a text-only change.")
-        }
-        if Self.exceedsRevisionLimit(draftMessage) {
-            return language.localized("新要求不能超过 4000 个字符。", english: "Changes are limited to 4,000 characters.")
-        }
-        return nil
-    }
-
-    private static func shouldRefreshPresentation(from oldValue: String, to newValue: String) -> Bool {
-        let oldCanSend = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let newCanSend = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if oldCanSend != newCanSend || exceedsRevisionLimit(oldValue) != exceedsRevisionLimit(newValue) {
-            return true
-        }
-
-        // Mention suggestions are the only draft-dependent UI that must follow
-        // every keystroke. Ordinary text remains owned by NSTextView and does
-        // not need to invalidate the surrounding SwiftUI composer.
-        return AgentChatMentionSyntax.trailingQuery(in: oldValue) != nil
-            || AgentChatMentionSyntax.trailingQuery(in: newValue) != nil
-    }
-}
-
 struct AgentChatComposerView<LeadingControl: View>: View {
     @Environment(\.chatLanguage) private var language
     @ObservedObject var state: AgentChatComposerState
@@ -138,9 +37,18 @@ struct AgentChatComposerView<LeadingControl: View>: View {
                     Button(language.localized("恢复草稿", english: "Restore draft")) {
                         if let projects = state.restoreNext() { onRestoreProjects(projects) }
                     }
-                    .disabled(!state.canRestore || isSending)
+                    .disabled(!state.canRestore || isSending || !state.readyForSubmission || isRevising)
                 }
                 .font(.callout)
+            }
+            if state.isImporting {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(language.localized("正在读取附件…", english: "Reading attachments…"))
+                }.font(.callout)
+            }
+            if let warning = state.persistenceError {
+                Label(warning, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             }
             attachmentStrip
             errorView
@@ -149,6 +57,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             }
             inputWithMentionSuggestions
         }
+        .onDisappear { Task { await state.flush() } }
         .padding(12)
         .background(AppPalette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 13))
         .overlay {
@@ -168,7 +77,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            addFiles(urls)
+            state.importFiles(urls)
             return !urls.isEmpty
         } isTargeted: { isDropTargeted = $0 }
         .fileImporter(
@@ -177,8 +86,8 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             allowsMultipleSelection: true
         ) { result in
             switch result {
-            case let .success(urls): addFiles(urls)
-            case let .failure(error): state.attachmentError = error.localizedDescription
+            case let .success(urls): state.importFiles(urls)
+            case let .failure(error): state.reportImportError(error.localizedDescription)
             }
         }
         .sheet(item: $previewedAttachment) { attachment in
@@ -219,7 +128,6 @@ struct AgentChatComposerView<LeadingControl: View>: View {
                             onPreview: { previewedAttachment = attachment },
                             onRemove: {
                                 state.attachments.removeAll { $0.id == attachment.id }
-                                if state.attachments.isEmpty { state.attachmentError = nil }
                             }
                         )
                     }
@@ -239,10 +147,10 @@ struct AgentChatComposerView<LeadingControl: View>: View {
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("关闭", systemImage: "xmark") {
-                    state.attachmentError = nil
+                if !state.failedImports.isEmpty {
+                    Button("重试") { state.retryImports() }.disabled(state.isImporting)
                 }
-                .labelStyle(.iconOnly)
+                Button("忽略并继续") { state.dismissImportError() }
                 .buttonStyle(.plain)
             }
         }
@@ -254,7 +162,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     }
 
     private var canPause: Bool {
-        onPause != nil && !isRevising && !isSending && !sendDisabled
+        onPause != nil && !isRevising && !isSending && !sendDisabled && state.readyForSubmission
     }
 
     var showsPause: Bool { canPause && !state.hasDraft }
@@ -447,15 +355,15 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     }
 
     var canSend: Bool {
-        !sendDisabled && !isSending && (isRevising ? state.canRevise : state.hasDraft)
+        !sendDisabled && !isSending && state.readyForSubmission && (isRevising ? state.canRevise : state.hasDraft)
     }
 
     private func handlePasteContent(_ content: ComposerPasteContent) {
         switch content {
         case let .files(urls):
-            addFiles(urls)
+            state.importFiles(urls)
         case let .image(data, mimeType, suggestedName):
-            append([
+            state.append([
                 .init(
                     name: suggestedName,
                     mimeType: mimeType,
@@ -465,7 +373,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
                 ),
             ])
         case let .document(data, mimeType, suggestedName):
-            append([
+            state.append([
                 .init(
                     name: suggestedName,
                     mimeType: mimeType,
@@ -476,7 +384,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             ])
         case let .longText(value):
             guard let data = value.data(using: .utf8), !data.isEmpty else { return }
-            append([
+            state.append([
                 .init(
                     name: pastedName(prefix: "粘贴的长文本", extension: "txt"),
                     mimeType: "text/plain",
@@ -486,45 +394,6 @@ struct AgentChatComposerView<LeadingControl: View>: View {
                 ),
             ])
         }
-    }
-
-    private func addFiles(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        state.attachmentError = nil
-        Task {
-            let result = await ConversationSessionViewModel.loadAttachmentFilesOffMain(urls)
-            guard !Task.isCancelled else { return }
-            append(result.attachments, errors: result.errors)
-        }
-    }
-
-    private func append(
-        _ incoming: [ConversationAttachmentDraft],
-        errors: [String] = []
-    ) {
-        let maximumCount = 20
-        let maximumBytes = 20 * 1_024 * 1_024
-        var accepted: [ConversationAttachmentDraft] = []
-        var messages = errors
-        var totalBytes = state.attachments.reduce(0) { $0 + $1.size }
-        for attachment in incoming {
-            if state.attachments.count + accepted.count >= maximumCount {
-                messages.append("单次最多添加 \(maximumCount) 个附件")
-                break
-            }
-            if attachment.size > maximumBytes {
-                messages.append("“\(attachment.name)”超过 20 MB")
-                continue
-            }
-            if totalBytes + attachment.size > maximumBytes {
-                messages.append("附件总大小不能超过 20 MB")
-                continue
-            }
-            accepted.append(attachment)
-            totalBytes += attachment.size
-        }
-        state.attachments.append(contentsOf: accepted)
-        state.attachmentError = messages.isEmpty ? nil : messages.joined(separator: "；")
     }
 
     private func attachmentKind(_ mimeType: String) -> ConversationAttachmentKind {

@@ -9,15 +9,36 @@ enum AgentChatHistory {
         _ current: [ProjectAgentMessage],
         with incoming: [ProjectAgentMessage]
     ) -> [ProjectAgentMessage] {
-        // Most room changes do not alter the visible page. Avoid rebuilding
-        // and sorting all the older pages the user has already loaded.
+        // The store returns unique rows ordered by an immutable (time, ID) key.
+        // Keep old pages untouched when refreshing the tail or prepending history.
+        guard let first = incoming.first, let last = incoming.last else { return current }
+        guard let oldest = current.first, let newest = current.last else { return incoming }
         if current.suffix(incoming.count).elementsEqual(incoming) { return current }
-        var byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+        if precedes(last, oldest) { return incoming + current }
+        if precedes(newest, first) { return current + incoming }
+
+        var low = 0
+        var high = current.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if precedes(current[mid], first) { low = mid + 1 } else { high = mid }
+        }
+        var result: [ProjectAgentMessage] = []
+        result.reserveCapacity(max(current.count, low + incoming.count))
+        result.append(contentsOf: current.prefix(low))
         for message in incoming {
-            byID[message.id] = message
+            while low < current.count && precedes(current[low], message) {
+                result.append(current[low])
+                low += 1
+            }
+            if low < current.count && current[low].id == message.id { low += 1 }
+            result.append(message)
         }
-        return byID.values.sorted {
-            ($0.createdAtUnixMs, $0.id) < ($1.createdAtUnixMs, $1.id)
-        }
+        result.append(contentsOf: current[low...])
+        return result
+    }
+
+    private static func precedes(_ lhs: ProjectAgentMessage, _ rhs: ProjectAgentMessage) -> Bool {
+        (lhs.createdAtUnixMs, lhs.id) < (rhs.createdAtUnixMs, rhs.id)
     }
 }

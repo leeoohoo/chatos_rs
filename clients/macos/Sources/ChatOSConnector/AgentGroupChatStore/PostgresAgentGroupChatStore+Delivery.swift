@@ -521,6 +521,13 @@ extension PostgresAgentGroupChatStore {
             ), delivery.status == .failed, delivery.lane == .manager else {
                 throw AgentGroupChatError.conflict
             }
+            // Serialize a resumed model request with the same room admission check as a new message.
+            if retryRun != nil {
+                guard try AgentConversationRepository.room(
+                    database, ownerUserID: ownerUserID, roomID: delivery.roomID, forHumanPost: true,
+                    preparedStatement: recordPreparedStatement
+                )?.status == .active else { throw AgentGroupChatError.conflict }
+            }
             try execute(
                 """
                 UPDATE project_agent_deliveries

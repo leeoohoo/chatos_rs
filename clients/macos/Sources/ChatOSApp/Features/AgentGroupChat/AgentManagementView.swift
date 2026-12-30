@@ -635,6 +635,7 @@ struct AgentManagementView<Chat: View>: View {
         case "memory_synced": "运行记录已保存"
         case "model_request": "请求模型"
         case "model_retry": "正在等待重试模型请求"
+        case "model_request_timeout": "模型请求超时"
         case "model_service_unavailable": "模型请求暂时失败"
         case "history_retry_authorized": "已确认刷新群聊"
         case "model_retry_authorized": "已确认继续模型请求"

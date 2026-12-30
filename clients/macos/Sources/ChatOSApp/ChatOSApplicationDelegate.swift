@@ -158,13 +158,15 @@ final class ChatOSApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.platformToolWorker != nil || model.mediaStudio.hasPendingWorkflowPersistence else { return .terminateNow }
+        guard model.platformToolWorker != nil || model.mediaStudio.hasPendingWorkflowPersistence
+                || AgentChatComposerState.hasPendingWrites else { return .terminateNow }
         guard terminationTask == nil else { return .terminateLater }
         terminationTask = Task { [weak self] in
             guard let self else {
                 sender.reply(toApplicationShouldTerminate: true)
                 return
             }
+            await AgentChatComposerState.flushAll()
             await model.platformToolWorker?.prepareForTermination()
             await model.mediaStudio.waitForWorkflowPersistence()
             sender.reply(toApplicationShouldTerminate: true)

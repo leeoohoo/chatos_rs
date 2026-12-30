@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 extension AgentGroupChatViewModel {
     func sendMessage() async {
-        guard let room, !isSending else { return }
+        guard let room, !isSending, composerState.readyForSubmission else { return }
         let content = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty || !attachments.isEmpty else { return }
         guard let mentionedAgentIDs = resolvedMentionAgentIDs(in: content) else { return }
@@ -16,10 +16,12 @@ extension AgentGroupChatViewModel {
             let limit = AgentGroupChatRoutingLimits().maximumAgentRunsPerRootMessage
             guard count <= limit else { errorMessage = "每次最多唤醒 \(limit) 位成员，请用 @ 选择。"; return }
         }
-        let submission = composerState.takeSubmission(projects: selectedProjectIDs)
+        let composer = composerState
+        let submission = composer.beginSubmission(projects: selectedProjectIDs)
         isSending = true
         defer { isSending = false }
         do {
+            await composer.flush()
             let store = try await resolveStore()
             let projects = room.isGroupChat ? try await selectedProjectsForSend(submission.projects) : nil
             guard self.room?.id == room.id else { throw AgentGroupChatError.conflict }
@@ -31,18 +33,21 @@ extension AgentGroupChatViewModel {
                     senderID: ownerUserID,
                     content: content,
                     mentionedAgentIDs: mentionedAgentIDs.sorted(),
+                    causationID: submission.causationID,
                     attachments: submission.attachments.map(ProjectAgentMessageAttachmentDraft.init),
                     selectedProjects: projects
                 ),
                 limits: .init()
             )
+            await composer.finishSubmission()
             await load()
             scrollToLatestRequest &+= 1
             if !post.deliveries.isEmpty {
                 startScheduler()
             }
         } catch {
-            composerState.recover(submission, currentProjects: selectedProjectIDs)
+            composer.recover(submission, currentProjects: composer.projects)
+            await composer.flush()
             errorMessage = error.localizedDescription
         }
     }
@@ -61,6 +66,10 @@ extension AgentGroupChatViewModel {
     }
 
     func resolvedMentionAgentIDs(in content: String) -> Set<String>? {
+        guard selectedMentionAgentIDs.isSubset(of: members.map(\.agentID)) else {
+            errorMessage = "已选的 @ 成员已离开群聊，请移除或重新选择后再发送。"
+            return nil
+        }
         var result = selectedMentionAgentIDs
         let namedMembers = activeMembers.compactMap { item -> (String, String)? in
             guard let name = item.profile?.draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -73,11 +82,11 @@ extension AgentGroupChatViewModel {
                 locale: .current
             )
         }
+        let matched = AgentChatMentionSyntax.matchedNames(
+            in: content, candidates: grouped.values.compactMap { $0.first?.0 }
+        )
         for members in grouped.values {
-            guard let name = members.first?.0,
-                  AgentChatMentionSyntax.containsMention(named: name, in: content) else {
-                continue
-            }
+            guard let name = members.first?.0, matched.contains(name) else { continue }
             if members.count == 1, let agentID = members.first?.1 {
                 result.insert(agentID)
             } else if result.isDisjoint(with: Set(members.map(\.1))) {
@@ -201,7 +210,7 @@ extension AgentGroupChatViewModel {
                         roomID: roomID
                     )
                     didProcessDelivery = !results.isEmpty
-                    let roomIDs = try await Self.loadSchedulerRoomIDs(
+                    let roomIDs = try await AgentSchedulerIssueReducer.loadSchedulerRoomIDs(
                         receipts: results,
                         ownerUserID: ownerUserID,
                         service: service

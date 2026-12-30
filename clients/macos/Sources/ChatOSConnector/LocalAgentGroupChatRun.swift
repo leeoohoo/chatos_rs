@@ -68,7 +68,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
               let failure = events.dropLast().last, failure.modelCalls == checkpoint.modelCalls else {
             return false
         }
-        if failure.kind == "model_service_unavailable" { return true }
+        if failure.kind == "model_service_unavailable" || failure.kind == "model_request_timeout" { return true }
         // Backward compatibility for checkpoints recorded before the typed failure event.
         return failure.kind == "model_request_failed"
             && stopped.detail == checkpoint.stopReason

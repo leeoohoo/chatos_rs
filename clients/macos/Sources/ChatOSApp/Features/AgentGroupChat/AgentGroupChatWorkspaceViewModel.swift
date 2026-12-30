@@ -346,8 +346,11 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                 agentID: agent.id,
                 nowUnixMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
-            await load()
             errorMessage = nil
+            for conversation in directConversations where conversation.defaultAgentID == agent.id {
+                await discardDraft(roomID: conversation.id)
+            }
+            await load()
             NotificationCenter.default.post(
                 name: .agentHeartbeatConfigurationDidChange,
                 object: nil
@@ -602,6 +605,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             directory = try await store.agentDirectory(owner: ownerUserID)
             if selectedRoomID == room.id { selectedRoomID = nil }
             errorMessage = nil
+            await discardDraft(roomID: room.id)
             await service.publishChange(.init(
                 ownerUserID: ownerUserID,
                 roomID: room.id,
@@ -611,6 +615,14 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
             return false
+        }
+    }
+
+    private func discardDraft(roomID: String) async {
+        do {
+            try await AgentChatComposerState.discard(root: service.composerDraftsURL, owner: ownerUserID, room: roomID)
+        } catch {
+            errorMessage = "会话已删除，但未能清理本地草稿。"
         }
     }
 

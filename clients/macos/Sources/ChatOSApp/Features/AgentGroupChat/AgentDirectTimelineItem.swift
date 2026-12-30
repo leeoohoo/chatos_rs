@@ -42,6 +42,23 @@ struct AgentTaskUpdates: Equatable {
 }
 
 extension AgentDirectTimelineItem {
+    /// Direct chat pages already exclude task receipts and are chronologically ordered.
+    static func timeline(messages: [ProjectAgentMessage], proposals: [Self]) -> [Self] {
+        guard !proposals.isEmpty else { return messages.map(Self.message) }
+        var remaining = timeline(proposals)[...]
+        var result: [Self] = []
+        result.reserveCapacity(messages.count + proposals.count)
+        for message in messages {
+            let item = Self.message(message)
+            while let next = remaining.first, (next.createdAtUnixMs, next.id) < (item.createdAtUnixMs, item.id) {
+                result.append(remaining.removeFirst())
+            }
+            result.append(item)
+        }
+        result.append(contentsOf: remaining)
+        return result
+    }
+
     static func timeline(_ items: [Self]) -> [Self] {
         items.filter {
             if case let .message(message) = $0 { return DirectTaskNotice(message) == nil }

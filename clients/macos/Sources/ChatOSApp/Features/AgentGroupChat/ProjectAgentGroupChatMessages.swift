@@ -268,6 +268,6 @@ private struct AgentGroupChatComposerSection: View {
     }
 
     private func name(for id: String) -> String {
-        mentionCandidates.first { $0.id == id }?.name ?? id
+        mentionCandidates.first { $0.id == id }?.name ?? "已离群，请移除"
     }
 }

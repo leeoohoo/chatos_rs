@@ -365,7 +365,7 @@ public struct AgentRuntime: Sendable {
                         }
                         guard attempt < policy.maximumRequestRetries, transient || retryUnknownStreamError else {
                             try await emit(
-                                Self.serviceUnavailable(error) ? "model_service_unavailable" : "model_request_failed",
+                                Self.modelFailureKind(error),
                                 "模型请求失败（\(telemetryDetail)）：\(error.localizedDescription)"
                             )
                             throw error
@@ -377,7 +377,10 @@ public struct AgentRuntime: Sendable {
                         let delaySeconds = Self.serviceUnavailable(error)
                             ? min(30, normalDelay * 4, max(normalDelay, Int(remainingTime() / 3)))
                             : normalDelay
-                        guard remainingTime() > Double(delaySeconds) else { throw AgentRuntimeError.timeout }
+                        guard remainingTime() > Double(delaySeconds) else {
+                            try await emit(Self.modelFailureKind(error), "模型请求失败，剩余时间不足以继续重试。")
+                            throw AgentRuntimeError.timeout
+                        }
                         let reason = transient ? "暂时性模型请求失败" : "模型响应流返回未分类错误"
                         try await emit(
                             "model_retry",
@@ -461,6 +464,17 @@ public struct AgentRuntime: Sendable {
             return call.name + ":" + String(decoding: normalized, as: UTF8.self)
         }
         return call.name + ":" + call.arguments
+    }
+
+    // Only a timeout inside the model request is resumable. A tool timeout
+    // might already have changed external state and must keep its review path.
+    private static func modelFailureKind(_ error: Error) -> String {
+        if serviceUnavailable(error) { return "model_service_unavailable" }
+        if (error as? URLError)?.code == .timedOut { return "model_request_timeout" }
+        switch error as? AgentRuntimeError {
+        case .timeout, .provider(408), .providerDetail(408, _): return "model_request_timeout"
+        default: return "model_request_failed"
+        }
     }
 
     private static func serviceUnavailable(_ error: Error) -> Bool {

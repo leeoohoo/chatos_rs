@@ -693,7 +693,8 @@ extension LocalAgentGroupChatScheduler {
             ownerUserID: ownerUserID,
             roomID: work.room.id,
             agentID: work.delivery.targetAgentID,
-            kind: .roomUpdated
+            kind: .roomUpdated,
+            modelFailure: completed.receipt.modelFailureID == nil ? nil : completed.receipt
         ))
         await publishTodoWakeupChange(store: store, delivery: work.delivery)
         return completed

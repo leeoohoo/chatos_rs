@@ -28,23 +28,34 @@ enum AgentChatMentionSyntax {
     }
 
     static func containsMention(named name: String, in text: String) -> Bool {
-        let normalizedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedName.isEmpty else { return false }
-        let needle = "@\(normalizedName)"
-        var searchStart = text.startIndex
-        while searchStart < text.endIndex,
-              let range = text.range(
-                of: needle,
-                options: [.caseInsensitive, .diacriticInsensitive],
-                range: searchStart..<text.endIndex
-              ) {
-            if canStartMention(at: range.lowerBound, in: text),
-               range.upperBound == text.endIndex || isBoundary(text[range.upperBound]) {
-                return true
+        !matchedNames(in: text, candidates: [name]).isEmpty
+    }
+
+    /// Each @ consumes a single name. A space or a hyphen can be both part of
+    /// a longer display name and a valid boundary for a shorter one.
+    static func matchedNames(in text: String, candidates: [String]) -> Set<String> {
+        guard text.contains("@") else { return [] }
+        let names = candidates.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var matches: Set<String> = []
+        var cursor = text.startIndex
+        while let at = text[cursor...].firstIndex(of: "@") {
+            cursor = text.index(after: at)
+            guard canStartMention(at: at, in: text) else { continue }
+            var best: (name: String, end: String.Index)?
+            for name in names {
+                guard let found = text.range(of: name, options: [.anchored, .caseInsensitive, .diacriticInsensitive],
+                                             range: cursor..<text.endIndex),
+                      found.upperBound == text.endIndex || isBoundary(text[found.upperBound]),
+                      found.upperBound > (best?.end ?? cursor) else { continue }
+                best = (name, found.upperBound)
             }
-            searchStart = range.upperBound
+            if let best {
+                matches.insert(best.name)
+                cursor = best.end
+            }
         }
-        return false
+        return matches
     }
 
     static func removingTrailingQuery(
@@ -57,7 +68,16 @@ enum AgentChatMentionSyntax {
     }
 
     private static func canStartMention(at index: String.Index, in text: String) -> Bool {
-        index == text.startIndex || isBoundary(text[text.index(before: index)])
+        guard index != text.startIndex else { return true }
+        let previous = text[text.index(before: index)]
+        guard isBoundary(previous) else { return false }
+        // An email local part may end in punctuation, e.g. "user+@example.org".
+        let emailPunctuation = "!#$%&'*+-/=?^_`{|}~."
+        guard emailPunctuation.contains(previous) else { return true }
+        guard let before = text[..<index].reversed().first(where: { !emailPunctuation.contains($0) }) else {
+            return true
+        }
+        return !before.isLetter && !before.isNumber
     }
 
     private static func isBoundary(_ character: Character) -> Bool {

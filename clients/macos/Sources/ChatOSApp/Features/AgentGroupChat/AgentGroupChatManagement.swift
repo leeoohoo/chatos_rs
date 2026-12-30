@@ -108,6 +108,10 @@ extension AgentGroupChatViewModel {
                    !change.requiresFullRefresh, change.roomID != roomID { continue }
                 switch change.kind {
                 case .roomUpdated:
+                    if let failure = change.modelFailure {
+                        self.applySchedulerResults([failure], roomIDByDeliveryID: [failure.deliveryID: change.roomID],
+                                                   roomID: change.roomID)
+                    }
                     self.cancelScheduledRunRefreshes()
                     refreshCoalescer.signal()
                 case .deliveryClaimed, .runUpdated:
