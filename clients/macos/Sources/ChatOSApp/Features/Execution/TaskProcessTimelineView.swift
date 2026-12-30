@@ -76,6 +76,15 @@ struct TaskProcessTimelineView: View {
             )
         }
         guard let activity = liveActivity else { return nil }
+        if activity.kind == .paused {
+            return .init(
+                id: "task-live-activity-paused",
+                title: model.localized("实时 · 已暂停", english: "Live · Paused"),
+                detail: activity.detail ?? model.localized("等待继续执行", english: "Waiting to resume"),
+                occurredAt: activity.startedAt.map { ISO8601DateFormatter().string(from: $0) },
+                status: "paused"
+            )
+        }
         let stage = activity.terminal.map {
             $0.isRunning
                 ? model.localized("后台命令仍在运行", english: "Background command is running")

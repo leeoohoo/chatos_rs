@@ -200,6 +200,10 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false)
     }
 
+    func testPauseWaitsForCurrentOperationBeforeShowingPaused() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, checkPause: true)
+    }
+
     func testReviewReconcileWhileOrdinaryDrainIsReadingAnOlderVersion() async throws {
         try await exerciseProjectTask(overlappingReconcile: true)
     }
@@ -251,7 +255,7 @@ extension LocalAgentDirectProjectCommunicationTests {
     private func exerciseProjectTask(
         overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil,
         checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false,
-        followUp: FollowUp? = nil, deliverDocument: Bool = false
+        followUp: FollowUp? = nil, deliverDocument: Bool = false, checkPause: Bool = false
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -423,6 +427,11 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(running.first?.runStatus, "waiting_tool_result")
         XCTAssertEqual(running.first?.activity?.detail, "正在执行本地工具")
         XCTAssertEqual(running.first?.activity?.route.runID, "task-run")
+        if checkPause {
+            try await verifyPauseActivity(store, taskService, host, context: context,
+                                          taskID: XCTUnwrap(running.first?.activity?.route.taskID))
+            return
+        }
         if deliverDocument {
             try await verifyProjectDocument(
                 host: host, service: service, tasks: taskService, projects: projects,

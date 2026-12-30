@@ -20,7 +20,8 @@ pub(super) async fn batch_direct_activity(
     let rows=sqlx::query(
         "SELECT g.graph_id,t.task_id,t.title,t.status,r.run_id,r.status AS run_status,t.version,
                 greatest(t.updated_at_unix_ms,r.updated_at_unix_ms) AS updated,
-                EXISTS(SELECT FROM local_agent_held_tasks h WHERE h.task_id=t.task_id) AS held
+                EXISTS(SELECT FROM local_agent_held_tasks h WHERE h.task_id=t.task_id) AS held,
+                EXISTS(SELECT FROM local_agent_draining_runs d WHERE d.run_id=r.run_id) AS operation_in_flight
          FROM json_to_recordset($1::json) AS q(graph_id text,task_id text,message_id text,room_id text)
          JOIN local_task_graphs g ON g.graph_id=q.graph_id AND g.owner_user_id=$2
            AND g.source_entity_type='agent_direct_message' AND g.source_entity_id=q.message_id
@@ -44,6 +45,7 @@ pub(super) async fn batch_direct_activity(
                 version: r.try_get("version").db()?,
                 updated_at_unix_ms: r.try_get("updated").db()?,
                 held: r.try_get("held").db()?,
+                operation_in_flight: r.try_get("operation_in_flight").db()?,
             })
         })
         .collect()

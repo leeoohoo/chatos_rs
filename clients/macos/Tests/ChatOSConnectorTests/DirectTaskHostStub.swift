@@ -23,6 +23,18 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     let projectID: String
     private var graph: [String: Any]?
     private var activitySizes: [Int] = []
+    private var runStatus = "waiting_tool_result"
+    private var held = false
+    private var inFlight: Bool?
+    private var roomDraining = false
+
+    func setActivity(run: String, held: Bool, inFlight: Bool?, roomDraining: Bool = true) {
+        runStatus = run
+        self.held = held
+        self.inFlight = inFlight
+        self.roomDraining = roomDraining
+    }
+
     func takeActivitySizes() -> [Int] {
         defer { activitySizes.removeAll() }
         return activitySizes
@@ -118,17 +130,21 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         case "get_latest_capability_policy_snapshot":
             let cap = LocalAgentCapabilityPolicySnapshot(ownerUserID: "alice", profileKey: "task_execution", capabilityPolicyRevision: "cap")
             result = ["type": "capability_policy_snapshot", "snapshot": try JSONSerialization.jsonObject(with: JSONEncoder().encode(cap))]
+        case "direct_room_pause":
+            XCTAssertNil(input["paused"], "Activity refresh must never change the pause")
+            result = ["type": "direct_room_pause", "paused": true, "draining": roomDraining]
         case "batch_direct_activity":
             let requested = try XCTUnwrap(input["targets"] as? [[String: Any]])
             XCTAssertTrue((1...64).contains(requested.count))
             activitySizes.append(requested.count)
             let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
             var row = try XCTUnwrap(tasks.first)
-            row["held"] = false
+            row["held"] = held
+            row["operation_in_flight"] = inFlight
             row["run_id"] = row["active_run_id"] ?? row["terminal_run_id"]
-            row["run_status"] = "waiting_tool_result"
+            row["run_status"] = runStatus
             result = ["type": "direct_activities", "items": [row]]
-        case "get_task_graph":
+        case "get_task_graph", "get_task_graph_for_task":
             guard let graph else { throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false) }
             result = ["type": "task_graph", "graph": graph]
             if let callback = nextGraphRead {
@@ -191,7 +207,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
                 "run_id": "task-run", "owner_user_id": "alice", "owner_entity_type": "task",
                 "owner_entity_id": task["task_id"] as? String ?? "", "profile_key": "task_execution",
                 "capability_policy_revision": "cap", "input": task["input"] ?? [:], "version": 1,
-                "status": "waiting_tool_result", "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
+                "status": runStatus, "created_at_unix_ms": 2, "updated_at_unix_ms": 3,
                 "iteration": 3, "max_iterations": 600,
             ]
             if let blocker {

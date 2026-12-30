@@ -28,7 +28,7 @@ struct PetTaskLiveActivityBubble: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    if taskStatusOverrideTitle != nil {
+                    if taskStatusOverrideTitle != nil || currentActivity?.kind == .paused {
                         Image(systemName: "pause.circle.fill")
                             .foregroundStyle(.orange)
                     } else {
@@ -81,7 +81,7 @@ struct PetTaskLiveActivityBubble: View {
                             Text("·")
                             Text(date, style: .relative)
                         }
-                    } else {
+                    } else if currentActivity?.kind != .paused {
                         Image(systemName: "waveform.path.ecg")
                         Text(model.localized("任务正在继续执行", english: "The task is still running"))
                     }
@@ -158,6 +158,9 @@ struct PetTaskLiveActivityBubble: View {
             localized: { model.localized($0, english: $1) }
         ) {
             return detail
+        }
+        if currentActivity?.kind == .paused {
+            return model.localized("等待继续执行", english: "Waiting to resume")
         }
         return PetTaskLiveActivitySummary.operationLabel(currentActivity?.operation)
     }

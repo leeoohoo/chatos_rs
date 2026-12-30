@@ -3,6 +3,47 @@ import Foundation
 import XCTest
 
 extension LocalAgentDirectProjectCommunicationTests {
+    func verifyPauseActivity(_ store: PostgresAgentGroupChatStore, _ tasks: NativeLocalAgentDirectProjectTasks,
+                             _ host: DirectTaskHostStub, context: LocalAgentChatRunContext, taskID: String) async throws {
+        let inspector = NativeLocalAgentMessageTaskGraphService(host: host)
+        await inspector.configure(ownerUserID: context.ownerUserID)
+        try await store.setDirectRoomPaused(ownerUserID: context.ownerUserID, roomID: context.roomID, paused: true)
+        func row() async throws -> LocalAgentDirectTaskActivity {
+            let rows = try await tasks.activity(ownerUserID: context.ownerUserID, agentID: context.agentID)
+            return try XCTUnwrap(rows.first)
+        }
+        for run in ["model_running", "waiting_tool_result"] {
+            for inFlight: Bool? in [true, nil] {
+                await host.setActivity(run: run, held: true, inFlight: inFlight)
+                let current = try await row()
+                XCTAssertEqual(current.runStatus, "pausing")
+                XCTAssertNil(current.activity?.detail)
+                let live = try await inspector.fetchTaskProcess(taskID: taskID, runID: "task-run", lookup: nil)
+                XCTAssertEqual(live.lastRun?.activity?.kind, run == "model_running" ? .runningModel : .waitingTool)
+            }
+        }
+        // With a per-task claim check, another operation in the room can still be running.
+        for inFlight: Bool? in [false, nil] {
+            await host.setActivity(run: "waiting_tool_result", held: true, inFlight: inFlight,
+                                   roomDraining: inFlight != nil)
+            let paused = try await row()
+            XCTAssertEqual(paused.runStatus, "paused")
+            XCTAssertNil(paused.activity?.detail)
+            let stopped = try await inspector.fetchTaskProcess(taskID: taskID, runID: "task-run", lookup: nil)
+            XCTAssertEqual(stopped.lastRun?.status, "waiting_tool_result")
+            XCTAssertEqual(stopped.lastRun?.activity?.kind, .paused)
+        }
+        // A single task may be released while the room remains held.
+        await host.setActivity(run: "model_running", held: false, inFlight: true)
+        let released = try await row()
+        XCTAssertEqual(released.runStatus, "model_running")
+        await host.finish()
+        await host.setActivity(run: "succeeded", held: true, inFlight: false)
+        let finished = try await row()
+        XCTAssertEqual(finished.runStatus, "succeeded")
+        XCTAssertTrue(finished.isTerminal)
+    }
+
     func verifyActivityBatchSizes(_ store: PostgresAgentGroupChatStore, _ tasks: NativeLocalAgentDirectProjectTasks,
                                   _ host: DirectTaskHostStub, agent: String) async throws {
         _ = await host.takeActivitySizes()

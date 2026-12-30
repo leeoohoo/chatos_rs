@@ -288,6 +288,9 @@ extension NativeLocalAgentMessageTaskGraphService {
             required: ["waiting_tool_result", "needs_review"].contains(run.status)
         )
         var mappedRun = await mapRunWithLiveActivity(run, pendingApprovals: pendingApprovals)
+        if mappedRun.activity?.terminal?.isRunning != true, await directTaskIsPaused(task, runID: run.runID) {
+            mappedRun.activity = .init(kind: .paused)
+        }
         let evidence = task.runEvidenceVersion == 1
             ? try await client.taskRunEvidence(ownerUserID: owner, taskID: task.taskID, runID: run.runID)
             : nil

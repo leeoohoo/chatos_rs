@@ -19,7 +19,7 @@ enum AgentComposerAction: Equatable {
         switch self {
         case .send: language.localized("发送", english: "Send")
         case .pause: language.localized("暂停", english: "Pause")
-        case .pausing: language.localized("等待当前操作结束", english: "Waiting for the current operation")
+        case .pausing: language.localized("正在暂停，等待当前操作结束", english: "Pausing after this operation")
         case .resume: language.localized("全部按原计划继续", english: "Resume all original plans")
         case .retry: language.localized("刷新状态", english: "Refresh status")
         }

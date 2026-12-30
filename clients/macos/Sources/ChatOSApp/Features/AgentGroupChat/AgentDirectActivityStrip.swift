@@ -18,11 +18,11 @@ struct AgentDirectActivityStrip: View {
     var running: Bool { action == .pause && (!hasTask || (available && tasks.contains(where: \.isExecuting))) }
 
     private var state: String {
-        if action == .resume, tasks.contains(where: { $0.runStatus != "paused" }) {
+        if action == .resume, tasks.contains(where: { $0.runStatus != "paused" && $0.runStatus != "pausing" }) {
             return language.localized("部分任务仍暂停", english: "Some tasks remain paused")
         }
         if action == .resume { return language.localized("已暂停", english: "Paused") }
-        if action == .pausing { return language.localized("等待当前操作结束", english: "Waiting for the current operation") }
+        if action == .pausing { return action.title(language) }
         if (hasTask && !available) || action == .retry { return language.localized("状态暂不可用", english: "Status unavailable") }
         if !hasTask { return language.localized("正在回复", english: "Replying") }
         if running { return language.localized("执行中", english: "Running") }

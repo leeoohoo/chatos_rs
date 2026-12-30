@@ -18,12 +18,24 @@ private struct ActivityPage: Decodable, Sendable {
         let run_id, run_status: String?
         let updated_at_unix_ms, version: Int64
         let held: Bool
+        let operation_in_flight: Bool?
+
+        func pauseStatus(room: DirectRoomExecutionState) -> String? {
+            guard held, !LocalAgentDirectTaskActivity.isTerminal(status) else { return nil }
+            // A hold stops new claims. Older hosts only report in-flight tools
+            // at room level, and a pending tool batch alone is not a claim.
+            if let operation_in_flight { return operation_in_flight ? "pausing" : "paused" }
+            if run_status == "model_running" { return "pausing" }
+            if run_status == "waiting_tool_result", room == .pausing { return "pausing" }
+            return "paused"
+        }
     }
 }
 
 extension NativeLocalAgentDirectProjectTasks {
     func activitySummaries(
-        _ requests: [(LocalAgentDirectTaskRequest, Bool)], owner: String, agent: String, pausedRooms: Set<String>
+        _ requests: [(LocalAgentDirectTaskRequest, Bool)], owner: String, agent: String,
+        roomStates: [String: DirectRoomExecutionState]
     ) async throws -> [LocalAgentDirectTaskActivity] {
         var result: [LocalAgentDirectTaskActivity] = []
         for start in stride(from: 0, to: requests.count, by: 64) {
@@ -42,7 +54,7 @@ extension NativeLocalAgentDirectProjectTasks {
             for (request, published) in slice {
                 let source = request.source
                 guard source.ownerUserID == owner, source.agentID == agent else { continue }
-                let paused = pausedRooms.contains(source.roomID)
+                let room = roomStates[source.roomID] ?? .active
                 guard let matches = rows[request.graphID], matches.count == 1,
                       let row = matches.first, row.task_id == request.taskID else {
                     guard case let .object(command) = request.command,
@@ -50,10 +62,11 @@ extension NativeLocalAgentDirectProjectTasks {
                           case let .string(title)? = task["title"] else { continue }
                     result.append(.init(id: request.graphID, roomID: source.roomID, sourceMessageID: source.triggerMessageID,
                         projectName: request.displayName, title: title, taskStatus: published ? "unavailable" : nil,
-                        runStatus: paused ? "paused" : nil, activity: nil))
+                        runStatus: room == .paused ? "paused" : nil, activity: nil))
                     continue
                 }
-                let detail: String? = switch row.run_status {
+                let runStatus = row.pauseStatus(room: room) ?? row.run_status
+                let detail: String? = switch runStatus {
                 case "waiting_tool_result": "正在执行本地工具"
                 case "waiting_user": "等待你的回复"
                 case "needs_review": "需要检查执行结果"
@@ -75,12 +88,33 @@ extension NativeLocalAgentDirectProjectTasks {
                     route: .init(projectID: request.project?.id, taskID: row.task_id, runID: row.run_id),
                     updatedAt: Date(timeIntervalSince1970: Double(row.updated_at_unix_ms) / 1000)
                 )
-                let held = row.held && !LocalAgentDirectTaskActivity.isTerminal(row.status)
                 result.append(.init(id: request.graphID, roomID: source.roomID, sourceMessageID: source.triggerMessageID,
                     projectName: request.displayName, title: row.title, taskStatus: row.status,
-                    runStatus: held ? "paused" : row.run_status, activity: activity))
+                    runStatus: runStatus, activity: activity))
             }
         }
         return result
+    }
+}
+
+extension NativeLocalAgentMessageTaskGraphService {
+    /// The pet and the process sheet inspect a run independently of the room.
+    /// Do not turn an unclaimed tool in a paused batch into live progress.
+    func directTaskIsPaused(_ task: LocalAgentTaskRecord, runID: String) async -> Bool {
+        guard task.sourceEntityType == "agent_direct_message", task.activeRunID == runID,
+              let room = Self.string("agent_direct_room_id", in: task.input),
+              let agent = Self.string("agent_id", in: task.input) else { return false }
+        let query = ActivityQuery(owner_user_id: task.ownerUserID, agent_id: agent, targets: [
+            .init(room_id: room, message_id: task.sourceEntityID, graph_id: task.graphID, task_id: task.taskID)
+        ])
+        guard let page: ActivityPage = try? await client.host.request(query),
+              page.type == "direct_activities", page.items.count == 1, let row = page.items.first,
+              row.graph_id == task.graphID, row.task_id == task.taskID, row.run_id == runID else { return false }
+        if row.held, row.operation_in_flight == nil, row.run_status == "waiting_tool_result" {
+            let key = DirectRoomKey(owner: task.ownerUserID, room: room)
+            guard let state = try? await client.hostPause(key, nil), state.paused else { return false }
+            return row.pauseStatus(room: state.draining ? .pausing : .paused) == "paused"
+        }
+        return row.pauseStatus(room: .active) == "paused"
     }
 }

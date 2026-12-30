@@ -83,7 +83,7 @@ extension PostgresAgentGroupChatStore {
     }
 }
 
-extension NativeLocalAgentDirectProjectTasks {
+extension NativeLocalAgentTaskClient {
     private struct PauseCommand: Encodable, Sendable {
         let type = "direct_room_pause"
         let owner_user_id: String
@@ -98,7 +98,7 @@ extension NativeLocalAgentDirectProjectTasks {
     }
 
     func hostPause(_ key: DirectRoomKey, _ value: Bool?) async throws -> PauseReply {
-        let reply: PauseReply = try await client.host.request(PauseCommand(
+        let reply: PauseReply = try await host.request(PauseCommand(
             owner_user_id: key.owner, room_id: key.room, paused: value
         ))
         guard reply.type == "direct_room_pause", value == nil || reply.paused == value else {
@@ -106,7 +106,9 @@ extension NativeLocalAgentDirectProjectTasks {
         }
         return reply
     }
+}
 
+extension NativeLocalAgentDirectProjectTasks {
     /// A previous build could pause an empty room indefinitely. Opening that
     /// room must not run timers. A new user send can release only an idle hold.
     public func resumeIdleRoomForSend(ownerUserID: String, roomID: String) async throws {
@@ -145,7 +147,7 @@ extension NativeLocalAgentDirectProjectTasks {
         if paused, try await !store.setDirectRoomPaused(ownerUserID: ownerUserID, roomID: roomID, paused: true) {
             return
         }
-        _ = try await hostPause(key, paused)
+        _ = try await client.hostPause(key, paused)
         if !paused {
             try await store.setDirectRoomPaused(ownerUserID: ownerUserID, roomID: roomID, paused: false)
             await wakeWorker()
@@ -163,7 +165,7 @@ extension NativeLocalAgentDirectProjectTasks {
         let key = DirectRoomKey(owner: ownerUserID, room: roomID)
         guard try await store.isDirectRoomPaused(ownerUserID: ownerUserID, roomID: roomID) else { return .active }
         if changingPause.contains(key) { return .pausing }
-        let host = try await hostPause(key, nil)
+        let host = try await client.hostPause(key, nil)
         guard host.paused else {
             guard reconcile, !changingPause.contains(key) else { return .pausing }
             // Repair an interrupted two-store transition from the saved room intent.

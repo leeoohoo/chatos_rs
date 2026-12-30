@@ -206,6 +206,9 @@ pub struct DirectActivity {
     pub updated_at_unix_ms: i64,
     pub version: i64,
     pub held: bool,
+    /// A hold prevents new claims without interrupting the current operation.
+    #[serde(default)]
+    pub operation_in_flight: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

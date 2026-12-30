@@ -387,13 +387,11 @@ public actor NativeLocalAgentDirectProjectTasks {
         let requests = try await store.directTaskRequests(ownerUserID: ownerUserID, agentID: agentID, includeHistory: includeHistory)
         guard !requests.isEmpty else { return [] }
         let held = try await store.pausedDirectRoomIDs(ownerUserID: ownerUserID)
-        var pausedRooms = Set<String>()
+        var roomStates: [String: DirectRoomExecutionState] = [:]
         for id in Set(requests.map { $0.0.source.roomID }).intersection(held) {
-            if try await executionState(ownerUserID: ownerUserID, roomID: id, reconcile: false) == .paused {
-                pausedRooms.insert(id)
-            }
+            roomStates[id] = try await executionState(ownerUserID: ownerUserID, roomID: id, reconcile: false)
         }
-        return try await activitySummaries(requests, owner: ownerUserID, agent: agentID, pausedRooms: pausedRooms)
+        return try await activitySummaries(requests, owner: ownerUserID, agent: agentID, roomStates: roomStates)
     }
 
     func taskReceipt(

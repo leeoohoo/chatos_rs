@@ -186,7 +186,7 @@ extension NativeLocalAgentDirectProjectTasks {
             release = true
         }
         if release {
-            _ = try await hostPause(key, false)
+            _ = try await client.hostPause(key, false)
             try await store.setDirectRoomPaused(ownerUserID: owner, roomID: room, paused: false)
         }
         let agent = try await store.room(ownerUserID: owner, roomID: room)?.defaultAgentID

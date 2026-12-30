@@ -12,14 +12,12 @@ async fn state(
     sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM local_agent_direct_room_pauses \
             WHERE owner_user_id = $1 AND room_id = $2), \
-            EXISTS(SELECT 1 FROM local_agent_runs r \
+            EXISTS(SELECT 1 FROM local_agent_draining_runs r \
                 JOIN local_tasks t ON r.owner_entity_type = 'task' AND r.owner_entity_id = t.task_id \
                 JOIN local_task_graphs g ON g.graph_id = t.graph_id \
                 WHERE r.owner_user_id = $1 AND g.owner_user_id = $1 \
                   AND g.source_entity_type = 'agent_direct_message' \
-                  AND payload_field(t.input_json, '$.agent_direct_room_id') = $2 \
-                  AND (r.status = 'model_running' OR EXISTS (SELECT 1 FROM local_agent_tool_invocations i \
-                      WHERE i.run_id = r.run_id AND i.status = 'running')))",
+                  AND payload_field(t.input_json, '$.agent_direct_room_id') = $2)",
     )
     .bind(owner)
     .bind(room)

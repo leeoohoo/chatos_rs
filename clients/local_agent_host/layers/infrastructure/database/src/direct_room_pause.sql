@@ -4,6 +4,16 @@ CREATE TABLE IF NOT EXISTS local_agent_direct_room_pauses (
     PRIMARY KEY (owner_user_id, room_id)
 );
 
+-- Both the room and individual task cards wait for actual claims. A pending
+-- tool batch can remain in waiting_tool_result for the entire pause.
+CREATE OR REPLACE VIEW local_agent_draining_runs AS
+    SELECT r.run_id, r.owner_user_id, r.owner_entity_type, r.owner_entity_id
+    FROM local_agent_runs r
+    WHERE r.status = 'model_running' OR EXISTS (
+        SELECT FROM local_agent_tool_invocations i
+        WHERE i.run_id = r.run_id AND i.status = 'running'
+    );
+
 -- Keep task ownership, write locks, pending calls and actual run statuses intact.
 -- Only admission is suspended. Existing claims can still renew and commit.
 CREATE OR REPLACE VIEW local_agent_held_tasks AS

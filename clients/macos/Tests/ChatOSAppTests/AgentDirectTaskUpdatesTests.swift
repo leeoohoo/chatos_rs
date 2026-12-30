@@ -30,7 +30,7 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
     }
 
     func testOnlyCurrentlyExecutingRunsAnimate() {
-        for run in ["model_ready", "model_running", "waiting_tool_result", "continuation_ready"] {
+        for run in ["model_ready", "model_running", "waiting_tool_result", "continuation_ready", "pausing"] {
             XCTAssertTrue(activity("a", run).isExecuting, run)
         }
         let idle: [String?] = [nil, "queued", "waiting_user", "needs_review", "paused", "retry_scheduled",
@@ -42,6 +42,15 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         for status in inactiveTasks {
             XCTAssertFalse(activity("a", "model_running", task: status).isExecuting, status ?? "submitting")
         }
+    }
+
+    func testPauseTitleMatchesTheChatStripUntilClaimsFinish() {
+        let pausing = activity("a", "pausing")
+        XCTAssertEqual(pausing.pauseTitle(.simplifiedChinese), AgentComposerAction.pausing.title(.simplifiedChinese))
+        XCTAssertEqual(pausing.pauseTitle(.simplifiedChinese), "正在暂停，等待当前操作结束")
+        XCTAssertEqual(activity("a", "paused").pauseTitle(.simplifiedChinese), "已暂停")
+        XCTAssertNil(activity("a", "model_running").pauseTitle(.simplifiedChinese))
+        XCTAssertNil(activity("a", "paused", task: "succeeded").pauseTitle(.simplifiedChinese))
     }
 
     func testOnlyChatMessagesRemainInOrderAcrossParallelTasksAndRetries() throws {
@@ -158,7 +167,8 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
     func testOnlyConfirmedPausedTasksCanBeSelectedAndSelectionCannotMoveOnRefresh() {
         let work = DirectRoomWork(isPaused: true, hasDelivery: true, hasTask: true)
         let tasks = [activity("a", "paused"), activity("b", "paused"),
-                     activity("c", "model_running"), activity("d", "paused", task: "unavailable")]
+                     activity("c", "model_running"), activity("d", "paused", task: "unavailable"),
+                     activity("e", "pausing")]
         let options = PausedWorkTarget.choices(work: work, tasks: tasks, available: true)
         XCTAssertEqual(options, [.task(tasks[0].id), .task(tasks[1].id)])
         XCTAssertTrue(PausedWorkTarget.choices(work: work, tasks: tasks, available: false).isEmpty)

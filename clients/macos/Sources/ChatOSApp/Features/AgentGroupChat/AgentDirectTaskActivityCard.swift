@@ -12,8 +12,17 @@ extension LocalAgentDirectTaskActivity {
     var isExecuting: Bool {
         guard taskStatus == "running" else { return false }
         switch runStatus {
-        case "model_ready", "model_running", "waiting_tool_result", "continuation_ready": return true
+        case "model_ready", "model_running", "waiting_tool_result", "continuation_ready", "pausing": return true
         default: return false
+        }
+    }
+
+    func pauseTitle(_ language: ChatOSLanguage) -> String? {
+        guard !isTerminal else { return nil }
+        switch runStatus {
+        case "pausing": return AgentComposerAction.pausing.title(language)
+        case "paused": return language.localized("已暂停", english: "Paused")
+        default: return nil
         }
     }
 }
@@ -101,9 +110,7 @@ struct AgentDirectTaskActivityCard: View {
         if !statusAvailable && !task.isTerminal {
             return model.localized("状态暂不可用", english: "Status unavailable")
         }
-        if task.runStatus == "paused", !task.isTerminal {
-            return model.localized("已暂停", english: "Paused")
-        }
+        if let title = task.pauseTitle(model.interfaceLanguage) { return title }
         guard let state = task.taskStatus else {
             return model.localized("正在提交任务", english: "Submitting Task")
         }

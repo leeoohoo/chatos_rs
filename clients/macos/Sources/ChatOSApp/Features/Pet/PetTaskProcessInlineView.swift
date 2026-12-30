@@ -41,7 +41,8 @@ struct PetTaskProcessInlineView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(taskStatusTitle(task.normalizedStatus))
+                            Text(task.lastRun?.activity?.kind == .paused && task.normalizedStatus == "running"
+                                 ? model.localized("已暂停", english: "Paused") : taskStatusTitle(task.normalizedStatus))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(taskStatusColor(task.normalizedStatus))
                                 .padding(.horizontal, 7)

@@ -2,8 +2,29 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::*;
-use chatos_local_agent_ports::{DirectRoomPauseStore, LocalAgentToolStore};
-use chatos_local_agent_protocol::{LocalAgentToolBatch, LocalAgentToolCall, LocalAgentToolOutcome};
+use chatos_local_agent_ports::{DirectRoomPauseStore, LocalAgentToolStore, LocalDeliveryStore};
+use chatos_local_agent_protocol::{
+    BatchDirectActivityCommand, DirectActivityTarget, LocalAgentToolBatch, LocalAgentToolCall,
+    LocalAgentToolOutcome,
+};
+
+async fn activity(store: &PostgresClientStorage) -> (bool, bool) {
+    let rows = store
+        .batch_direct_activity(&BatchDirectActivityCommand {
+            owner_user_id: "user-1".into(),
+            agent_id: "agent".into(),
+            targets: vec![DirectActivityTarget {
+                room_id: "private-room".into(),
+                message_id: "message".into(),
+                graph_id: "private".into(),
+                task_id: "writer".into(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    (rows[0].held, rows[0].operation_in_flight)
+}
 
 async fn pause(store: &PostgresClientStorage, id: &str, paused: Option<bool>) -> (bool, bool) {
     store
@@ -42,6 +63,7 @@ async fn exercise_paused_batch(redirect: bool) {
     let input = &mut direct.tasks[0].input;
     input["agent_direct_message_id"] = json!("message");
     input["agent_direct_room_id"] = json!("private-room");
+    input["agent_id"] = json!("agent");
     input["source_conversation_id"] = json!("source");
     input["project_id"] = json!("project-a");
     assert_eq!(
@@ -106,7 +128,9 @@ async fn exercise_paused_batch(redirect: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(claim.run.run_id, "same-run");
+    assert_eq!(activity(&store).await, (false, true));
     assert_eq!(pause(&store, "hold-model", Some(true)).await, (true, true));
+    assert_eq!(activity(&store).await, (true, true));
     let batch = LocalAgentToolBatch {
         batch_id: "batch".into(),
         calls: ["first", "next"]
@@ -145,6 +169,7 @@ async fn exercise_paused_batch(redirect: bool) {
         .await
         .unwrap();
     assert_eq!(pause(&store, "check", None).await, (true, false));
+    assert_eq!(activity(&store).await, (true, false));
     assert!(store
         .claim_next_tool(
             &command("held"),
@@ -179,6 +204,7 @@ async fn exercise_paused_batch(redirect: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(pause(&store, "hold-tools", Some(true)).await, (true, true));
+    assert_eq!(activity(&store).await, (true, true));
     store
         .commit_tool(
             &command("done"),
@@ -198,6 +224,7 @@ async fn exercise_paused_batch(redirect: bool) {
     drop(store);
     let reopened = PostgresClientStorage::connect_local(&path).await.unwrap();
     assert_eq!(pause(&reopened, "after-restart", None).await, (true, false));
+    assert_eq!(activity(&reopened).await, (true, false));
     assert_eq!(
         reopened
             .ready_host_work_count("user-1", 400, None, &[], None)
