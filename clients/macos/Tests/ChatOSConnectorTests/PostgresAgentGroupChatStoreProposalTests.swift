@@ -5,6 +5,65 @@ import Foundation
 import XCTest
 
 extension PostgresAgentGroupChatStoreTests {
+    func testConcurrentStaffCreationIsScopedToRunningDelivery() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
+        let secondConnection = try PostgresAgentGroupChatStore(databaseURL: url)
+        let manager = try await makeAgent(store, name: "Manager", canManageStaff: true)
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: manager.id)
+        func nextDelivery() async throws -> ProjectAgentDelivery {
+            let post = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "Create an operator", selectedProjects: []
+            ))
+            let claim = try await store.claimNextDelivery(
+                ownerUserID: "alice", agentID: manager.id, nowUnixMs: post.message.createdAtUnixMs + 1
+            )
+            return try XCTUnwrap(claim)
+        }
+        let delivery = try await nextDelivery()
+        let draft = LocalAgentDraft(name: "A", role: "Ops", rolePrompt: "Deploy", modelConfigID: "model-1")
+        let now = delivery.createdAtUnixMs + 2
+        async let first = store.createAuthorizedAgent(
+            ownerUserID: "alice", roomID: room.id, proposerAgentID: manager.id, sourceDeliveryID: delivery.id,
+            requestKey: "call-1", draft: draft, nowUnixMs: now
+        )
+        async let second = secondConnection.createAuthorizedAgent(
+            ownerUserID: "alice", roomID: room.id, proposerAgentID: manager.id, sourceDeliveryID: delivery.id,
+            requestKey: "call-2", draft: draft, nowUnixMs: now
+        )
+        let (a, b) = try await (first, second)
+        XCTAssertEqual(a.proposal, b.proposal)
+        XCTAssertNotEqual(a.alreadyCreated, b.alreadyCreated)
+        let paraphrase = try await store.createAuthorizedAgent(
+            ownerUserID: "alice", roomID: room.id, proposerAgentID: manager.id, sourceDeliveryID: delivery.id,
+            requestKey: "call-3", draft: .init(name: "A", role: "Ops", rolePrompt: "Deploy",
+                                              modelConfigID: "model-1", rationale: "Add an operator"), nowUnixMs: now
+        )
+        XCTAssertTrue(paraphrase.alreadyCreated)
+        XCTAssertEqual(paraphrase.proposal, a.proposal)
+        _ = try await store.completeManagerCycleDelivery(
+            ownerUserID: "alice", deliveryID: delivery.id, agentID: manager.id,
+            readThroughMessageIDsByRoom: [room.id: delivery.messageID], nowUnixMs: now + 1
+        )
+        do {
+            _ = try await store.createAuthorizedAgent(
+                ownerUserID: "alice", roomID: room.id, proposerAgentID: manager.id, sourceDeliveryID: delivery.id,
+                requestKey: "late", draft: draft, nowUnixMs: now + 2
+            )
+            XCTFail("Replay must still check the delivery authority")
+        } catch {
+            XCTAssertEqual(error as? AgentGroupChatError, .permissionDenied)
+        }
+        let next = try await nextDelivery()
+        let separate = try await store.createAuthorizedAgent(
+            ownerUserID: "alice", roomID: room.id, proposerAgentID: manager.id, sourceDeliveryID: next.id,
+            requestKey: "call-1", draft: draft, nowUnixMs: next.createdAtUnixMs + 2
+        )
+        XCTAssertFalse(separate.alreadyCreated)
+        XCTAssertNotEqual(separate.proposal.createdAgentID, a.proposal.createdAgentID)
+    }
+
     func testOnlyOneActiveDeliveryCanBeClaimedPerAgent() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -273,6 +332,15 @@ extension PostgresAgentGroupChatStoreTests {
         )
         XCTAssertEqual(rejected.status, .rejected)
         XCTAssertNil(rejected.createdAgentID)
+        do {
+            _ = try await store.createAuthorizedAgent(
+                ownerUserID: "alice", roomID: room.id, proposerAgentID: proposer.id, sourceDeliveryID: delivery.id,
+                requestKey: "retry-rejected", draft: rejectedDraft, nowUnixMs: incoming.message.createdAtUnixMs + 7
+            )
+            XCTFail("A fresh tool call must not override a rejected proposal")
+        } catch {
+            XCTAssertEqual(error as? AgentGroupChatError, .conflict)
+        }
         do {
             _ = try await store.rejectAgentProposal(
                 ownerUserID: "alice",

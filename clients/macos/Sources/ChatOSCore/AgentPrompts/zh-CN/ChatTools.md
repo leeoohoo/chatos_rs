@@ -168,7 +168,19 @@
 
 # Tool.memberProposal
 
-使用已授予的人员管理权限直接创建新 Agent，同时保留已批准的审计记录，不再等待 Human 逐项确认。模型配置由客户端继承并透传，AI 不填写模型 ID；thinking_level 省略时继承当前 Agent。
+使用已授予的人员管理权限直接创建新 Agent，每位成员只创建一次，保留已批准的审计记录，无需逐项确认。客户端提供模型配置，省略 thinking_level 时继承当前 Agent 的思考等级。成功后先用 agent_workspace_snapshot 核对，再创建其他成员。
+
+# Feedback.MemberCreated
+
+已创建该 Agent，请勿重复创建。回复前请用 agent_workspace_snapshot 核对人员名单。
+
+# Feedback.MemberAlreadyCreated
+
+本次请求已创建该 Agent，保留原有配置。请勿重试，使用 agent_workspace_snapshot 核对人员名单。
+
+# Feedback.MemberCreationConflict
+
+本次创建与之前的处理结果冲突。请勿重试，使用 agent_workspace_snapshot 核对当前人员名单。
 
 # Field.HistoryCursor
 

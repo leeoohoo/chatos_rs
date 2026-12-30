@@ -4,7 +4,6 @@ import Foundation
 
 extension LocalAgentChatToolProvider {
     func proposeMember(_ call: AgentToolCall) async throws -> AgentToolOutcome {
-        guard try await canManageStaff() else { throw AgentGroupChatError.permissionDenied }
         let arguments = try Self.arguments(call)
         let profiles = try await store.listAgents(
             ownerUserID: context.ownerUserID,
@@ -12,6 +11,9 @@ extension LocalAgentChatToolProvider {
         )
         guard let currentProfile = profiles.first(where: { $0.id == context.agentID }) else {
             throw AgentGroupChatError.notFound
+        }
+        guard LocalAgentPermission.canManageStaff(currentProfile.draft.permissionIDs) else {
+            throw AgentGroupChatError.permissionDenied
         }
         let requestedThinkingLevel = try Self.optionalString(
             arguments,
@@ -29,30 +31,28 @@ extension LocalAgentChatToolProvider {
             rationale: try Self.optionalString(arguments, key: "rationale") ?? ""
         )
         try draft.validate()
-        let proposal = try await store.createAgentProposal(
-            ownerUserID: context.ownerUserID,
-            roomID: context.roomID,
-            proposerAgentID: context.agentID,
-            sourceDeliveryID: context.deliveryID,
-            requestKey: call.id,
-            draft: draft,
-            nowUnixMs: now()
-        )
-        if proposal.status == .pending {
-            _ = try await store.approveAgentProposal(
-                ownerUserID: context.ownerUserID,
-                roomID: context.roomID,
-                proposalID: proposal.id,
-                nowUnixMs: now(),
-                sendResolutionNotification: false
+        let result: (proposal: LocalAgentCreationProposal, alreadyCreated: Bool)
+        do {
+            result = try await store.createAuthorizedAgent(
+                ownerUserID: context.ownerUserID, roomID: context.roomID,
+                proposerAgentID: context.agentID, sourceDeliveryID: context.deliveryID,
+                requestKey: call.id, draft: draft, nowUnixMs: now()
+            )
+        } catch AgentGroupChatError.conflict {
+            return Self.structuredFailure(
+                code: "agent_creation_conflict", field: "name", message: prompt(.memberCreationConflict),
+                retryable: false, nextTool: Self.workspaceSnapshotToolName
             )
         }
-        await roomChangeHandler(context.roomID)
-        return try Self.outcome(ProposalAcknowledgement(
-            type: "agent_creation",
-            status: LocalAgentCreationProposalStatus.approved.rawValue,
-            subject: proposal.draft.name
+        guard let agentID = result.proposal.createdAgentID else { throw AgentGroupChatError.conflict }
+        if !result.alreadyCreated { await roomChangeHandler(context.roomID) }
+        var outcome = try Self.outcome(AgentCreationResponse(
+            subject: result.proposal.draft.name, agentRef: await references.agentReference(agentID: agentID),
+            alreadyCreated: result.alreadyCreated,
+            message: prompt(result.alreadyCreated ? .memberAlreadyCreated : .memberCreated)
         ))
+        outcome.madeProgress = !result.alreadyCreated
+        return outcome
     }
 
     func proposeMemberRemoval(_ call: AgentToolCall) async throws -> AgentToolOutcome {

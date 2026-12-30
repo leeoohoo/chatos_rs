@@ -550,6 +550,23 @@ extension LocalAgentChatToolProvider {
         let subject: String
     }
 
+    struct AgentCreationResponse: Encodable {
+        let type = "agent_creation"
+        let status = LocalAgentCreationProposalStatus.approved.rawValue
+        let subject: String
+        let agentRef: String
+        let alreadyCreated: Bool
+        let message: String
+        let nextTool = LocalAgentChatToolProvider.workspaceSnapshotToolName
+
+        enum CodingKeys: String, CodingKey {
+            case type, status, subject, message
+            case agentRef = "agent_ref"
+            case alreadyCreated = "already_created"
+            case nextTool = "next_tool"
+        }
+    }
+
     struct AgentDeletionResponse: Encodable {
         let status: String
         let subject: String

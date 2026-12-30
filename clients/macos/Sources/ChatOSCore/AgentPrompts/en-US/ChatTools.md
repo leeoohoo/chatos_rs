@@ -168,7 +168,19 @@ Omit to inherit the current Agent’s thinking level. Creation checks support ag
 
 # Tool.memberProposal
 
-Create an Agent under existing staffing authorization and retain the approval record. The client supplies the model configuration. Omit thinking_level to inherit the current Agent’s level.
+Create each requested Agent once under existing staffing authorization. The client supplies the model configuration and retains the approval record. Omit thinking_level to inherit the current Agent’s level. After approval, check agent_workspace_snapshot before creating another member.
+
+# Feedback.MemberCreated
+
+Creation is complete. Do not create this Agent again. Check the roster with agent_workspace_snapshot before replying.
+
+# Feedback.MemberAlreadyCreated
+
+This request already created this Agent. The original profile is unchanged. Do not retry. Check the roster with agent_workspace_snapshot.
+
+# Feedback.MemberCreationConflict
+
+This creation conflicts with an earlier decision. Do not retry. Check agent_workspace_snapshot for the current members.
 
 # Field.HistoryCursor
 

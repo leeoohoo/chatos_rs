@@ -29,6 +29,11 @@ public protocol AgentGroupChatStore: Sendable {
         draft: LocalAgentDraft,
         nowUnixMs: Int64
     ) async throws -> LocalAgentCreationProposal
+    /// Apply a preauthorized staffing call atomically, including replays with new tool call IDs.
+    func createAuthorizedAgent(
+        ownerUserID: String, roomID: String, proposerAgentID: String, sourceDeliveryID: String,
+        requestKey: String, draft: LocalAgentDraft, nowUnixMs: Int64
+    ) async throws -> (proposal: LocalAgentCreationProposal, alreadyCreated: Bool)
     func listAgentProposals(
         ownerUserID: String,
         roomID: String,

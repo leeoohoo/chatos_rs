@@ -153,6 +153,8 @@ public struct AgentToolVisibility: Codable, Equatable, Sendable {
     public var openedNames: [String]
     public var hasSkillResources: Bool
     public var requiredName: String?
+    /// A successful hire needs a fresh roster before another creation round, even after resume.
+    public var needsStaffVerification: Bool?
     /// Persist the privacy boundary across worker restarts in this run.
     public var containsPrivateNotes: Bool?
 

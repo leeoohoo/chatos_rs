@@ -4,6 +4,36 @@ import CryptoKit
 import Foundation
 
 extension PostgresAgentGroupChatStore {
+    public func createAuthorizedAgent(
+        ownerUserID: String, roomID: String, proposerAgentID: String, sourceDeliveryID: String,
+        requestKey: String, draft: LocalAgentDraft, nowUnixMs: Int64
+    ) throws -> (proposal: LocalAgentCreationProposal, alreadyCreated: Bool) {
+        // The outer transaction holds the store lock across both operations, even for
+        // different connections. A failed approval must not leave a new pending proposal.
+        try transaction {
+            let proposal = try createAgentProposal(
+                ownerUserID: ownerUserID, roomID: roomID, proposerAgentID: proposerAgentID,
+                sourceDeliveryID: sourceDeliveryID, requestKey: requestKey, draft: draft, nowUnixMs: nowUnixMs
+            )
+            switch proposal.status {
+            case .approved:
+                guard let id = proposal.createdAgentID,
+                      try activeAgent(ownerUserID: ownerUserID, agentID: id) != nil else {
+                    throw AgentGroupChatError.conflict
+                }
+                return (proposal, true)
+            case .pending:
+                let approval = try approveAgentProposal(
+                    ownerUserID: ownerUserID, roomID: roomID, proposalID: proposal.id,
+                    nowUnixMs: nowUnixMs, sendResolutionNotification: false
+                )
+                return (approval.proposal, false)
+            case .rejected:
+                throw AgentGroupChatError.conflict
+            }
+        }
+    }
+
     public func createAgentProposal(
         ownerUserID: String,
         roomID: String,
@@ -41,14 +71,16 @@ extension PostgresAgentGroupChatStore {
                      delivery.status == .running else {
                 throw AgentGroupChatError.permissionDenied
             }
-            if let existing = try readProposal(
-                ownerUserID: ownerUserID,
-                roomID: roomID,
-                proposerAgentID: proposerAgentID,
-                sourceDeliveryID: sourceDeliveryID,
-                requestKey: requestKey
+            // A model can regenerate the same hire with a fresh call ID or rephrase its
+            // rationale. Only a new call can reuse a completed hire with different wording.
+            if let existing = try AgentProposalRepository.matchingCreationProposal(
+                database, ownerUserID: ownerUserID, roomID: roomID, proposerAgentID: proposerAgentID,
+                sourceDeliveryID: sourceDeliveryID, requestKey: requestKey, draft: draft,
+                preparedStatement: recordPreparedStatement
             ) {
-                guard existing.draft == draft else { throw AgentGroupChatError.conflict }
+                guard existing.draft == draft || (existing.requestKey != requestKey && existing.status == .approved) else {
+                    throw AgentGroupChatError.conflict
+                }
                 return existing
             }
             let proposal = LocalAgentCreationProposal(

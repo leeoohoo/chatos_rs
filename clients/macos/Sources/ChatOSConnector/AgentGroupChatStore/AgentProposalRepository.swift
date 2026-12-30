@@ -43,13 +43,14 @@ enum AgentProposalRepository {
         ).first
     }
 
-    static func creationProposal(
+    static func matchingCreationProposal(
         _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         proposerAgentID: String,
         sourceDeliveryID: String,
         requestKey: String,
+        draft: LocalAgentDraft,
         preparedStatement: () -> Void
     ) throws -> LocalAgentCreationProposal? {
         preparedStatement()
@@ -58,11 +59,13 @@ enum AgentProposalRepository {
             """
             SELECT \(creationColumns) FROM local_agent_creation_proposals
             WHERE owner_user_id = ? AND room_id = ? AND proposer_agent_id = ?
-              AND source_delivery_id = ? AND request_key = ? LIMIT 1
+              AND source_delivery_id = ?
+              AND (request_key = ? OR (draft_json::jsonb->>'name' = ? AND draft_json::jsonb->>'role' = ?))
+            ORDER BY (request_key = ?) DESC, created_at_unix_ms, id LIMIT 1
             """,
             [
                 .text(ownerUserID), .text(roomID), .text(proposerAgentID),
-                .text(sourceDeliveryID), .text(requestKey),
+                .text(sourceDeliveryID), .text(requestKey), .text(draft.name), .text(draft.role), .text(requestKey),
             ],
             row: AgentGroupChatRowMapper.agentProposal
         ).first

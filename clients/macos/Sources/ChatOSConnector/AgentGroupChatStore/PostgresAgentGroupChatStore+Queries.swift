@@ -279,24 +279,6 @@ extension PostgresAgentGroupChatStore {
         )
     }
 
-    func readProposal(
-        ownerUserID: String,
-        roomID: String,
-        proposerAgentID: String,
-        sourceDeliveryID: String,
-        requestKey: String
-    ) throws -> LocalAgentCreationProposal? {
-        try AgentProposalRepository.creationProposal(
-            database,
-            ownerUserID: ownerUserID,
-            roomID: roomID,
-            proposerAgentID: proposerAgentID,
-            sourceDeliveryID: sourceDeliveryID,
-            requestKey: requestKey,
-            preparedStatement: recordPreparedStatement
-        )
-    }
-
     func readDelivery(ownerUserID: String, deliveryID: String) throws -> ProjectAgentDelivery? {
         try AgentDeliveryRepository.delivery(
             database,

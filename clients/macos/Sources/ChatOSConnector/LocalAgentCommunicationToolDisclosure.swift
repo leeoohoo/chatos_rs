@@ -112,6 +112,9 @@ actor LocalAgentCommunicationToolDisclosure {
             if !outcome.isError { pluginTools.removeAll() }
         } else {
             outcome = try await registry.execute(call)
+            if call.name == LocalAgentChatToolProvider.proposeMemberToolName, !outcome.isError {
+                visibility.needsStaffVerification = true
+            }
             if call.name == LocalAgentChatToolProvider.readMessagesToolName {
                 // A bad page token needs a fresh first page, not a new team directory.
                 let failure = outcome.isError ? HistoryReadFailure(outcome.content) : nil
@@ -123,6 +126,7 @@ actor LocalAgentCommunicationToolDisclosure {
                 }
             } else if call.name == LocalAgentChatToolProvider.workspaceSnapshotToolName, !outcome.isError {
                 rejectedHistoryReads = 0
+                visibility.needsStaffVerification = nil
             }
             if index.tools[call.name]?.providerID == ProductToolProviderID.notepad, !outcome.isError {
                 visibility.containsPrivateNotes = true
@@ -263,6 +267,17 @@ actor LocalAgentCommunicationToolDisclosure {
     private func refresh() async throws {
         visibility.requiredName = nil
         var current = Set(Self.coreNames + visibility.openedNames)
+        // Keep the staffing skill open, but replace creation with its read-only verification
+        // step until a fresh snapshot succeeds. Calls already in a batch are deduped by the store.
+        let create = LocalAgentChatToolProvider.proposeMemberToolName
+        let snapshot = LocalAgentChatToolProvider.workspaceSnapshotToolName
+        if visibility.needsStaffVerification == true || current.contains(create),
+           let tool = index.tools[snapshot], tool.providerID == ProductToolProviderID.localAgentChat,
+           tool.effect == .readOnly, tool.unavailableReason == nil {
+            try await activateRequiredSkills(for: [snapshot])
+            current.insert(snapshot)
+            if visibility.needsStaffVerification == true { current.remove(create) }
+        }
         // Repeated bad references cannot be fixed by retrying the same read.
         // Offer a fresh directory before allowing another history request.
         if rejectedHistoryReads >= 2, current.contains(LocalAgentChatToolProvider.readMessagesToolName) {
