@@ -83,7 +83,7 @@ CHATOS_DEPLOY_BRANCH=3.0.9.25 ./scripts/deploy-online.sh service memory-engine-b
 不带参数时会显示交互菜单。也可以直接指定范围：
 
 ```bash
-# 所有云服务和三个正式插件
+# 所有云服务和默认插件
 ./scripts/deploy-online.sh all
 
 # 所有云服务 / 所有后端 / 所有前端
@@ -97,7 +97,7 @@ CHATOS_DEPLOY_BRANCH=3.0.9.25 ./scripts/deploy-online.sh service memory-engine-b
 # 一个或多个指定服务
 ./scripts/deploy-online.sh service plugin-management-backend local-connector-service-backend
 
-# 一个、多个或全部插件
+# 指定插件，或用 all 发布默认插件
 ./scripts/deploy-online.sh plugin computer-use
 ./scripts/deploy-online.sh plugin browser
 ./scripts/deploy-online.sh plugin document

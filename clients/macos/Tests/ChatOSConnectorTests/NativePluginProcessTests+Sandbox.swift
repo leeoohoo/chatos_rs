@@ -226,14 +226,14 @@ extension NativePluginRuntimeTests {
         #expect(!withoutSpawnProfile.contains("/dev/ttys"))
     }
 
-    @Test("Web Design receives isolated temporary storage and managed browser access")
-    func webDesignPluginLaunchSupportsVisualVerification() throws {
+    @Test("Project plugins use isolated storage and need permission for managed browser access")
+    func projectPluginManagedBrowserAccessIsPermissionGated() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let installation = root.appendingPathComponent("plugin", isDirectory: true)
         let executable = installation
             .appendingPathComponent("bin", isDirectory: true)
-            .appendingPathComponent("chatos-web-design-studio")
+            .appendingPathComponent("preview-mcp")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(
             at: executable.deletingLastPathComponent(),
@@ -249,22 +249,16 @@ extension NativePluginRuntimeTests {
             from: Data("""
             {
               "schemaVersion":3,
-              "name":"chatos-web-design-studio",
-              "version":"3.0.25",
-              "mcpServers":{
-                "web-design-mcp":{
-                  "type":"stdio",
-                  "bin":"chatos-web-design-studio",
-                  "args":["mcp"]
-                }
-              },
+              "name":"preview-plugin",
+              "version":"1.0.0",
+              "mcpServers":{"preview":{"type":"stdio","bin":"preview-mcp"}},
               "permissions":[
                 {"permission":"process.spawn","required":true},
-                {"permission":"artifact.create","required":true}
+                {"permission":"browser.managed.launch","required":false}
               ],
               "runtimeContext":{
                 "scope":"project",
-                "components":["web-design-mcp"],
+                "components":["preview"],
                 "required":[],
                 "optional":["project.id","workspace.id","workspace.root"],
                 "storageIsolation":"project",
@@ -273,35 +267,26 @@ extension NativePluginRuntimeTests {
             }
             """.utf8)
         )
-        let record = NativeInstalledPluginRecord(
-            pluginID: "web-design-plugin",
-            releaseID: "release-1",
-            version: "3.0.25",
-            artifactSHA256: String(repeating: "b", count: 64),
-            installationPath: installation.path,
-            installedAt: "2026-10-07T00:00:00Z",
-            pluginKey: NativeWebDesignPluginIdentity.marketplaceKey,
-            packageFileSHA256: try NativePluginInstallationIntegrity.snapshot(
-                installationURL: installation,
-                maximumFiles: 100,
-                maximumBytes: 1_024 * 1_024
-            )
-        )
-        let prepared = try NativePluginManifestLoader.prepare(
-            record: record,
+        var prepared = try NativePluginManifestLoader.prepare(
+            record: nativePluginTestRecord(installationURL: installation),
             manifest: manifest,
-            componentKey: NativeWebDesignPluginIdentity.componentKey,
+            componentKey: "preview",
             serverKey: nil,
-            adapterSessionID: "web-design-session",
+            adapterSessionID: "preview-session",
             ownerUserID: "user-1",
             deviceID: "device-1",
             workspaceID: "workspace-1",
             workspaceRoot: root.appendingPathComponent("workspace", isDirectory: true),
             projectID: "project-1",
-            permissionSnapshot: ["process.spawn", "artifact.create"],
+            permissionSnapshot: ["process.spawn"],
             runtimeRootURL: root.appendingPathComponent("runtime", isDirectory: true)
         )
 
+        let restricted = NativePluginProcessLaunch(stdio: prepared)
+        #expect(!restricted.managedBrowserAccess)
+        #expect(restricted.networkAccess == .disabled)
+
+        prepared.permissionSnapshot.insert("browser.managed.launch")
         let launch = NativePluginProcessLaunch(stdio: prepared)
         #expect(launch.networkAccess == .loopbackServer)
         #expect(launch.homeDirectory == nil)

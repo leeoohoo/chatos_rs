@@ -53,7 +53,6 @@ Usage:
   scripts/deploy-online.sh plugin document
   scripts/deploy-online.sh plugin diagram-studio
   scripts/deploy-online.sh plugin web-design-scout
-  scripts/deploy-online.sh plugin web-design-studio
   scripts/deploy-online.sh plugin solution-studio
   scripts/deploy-online.sh plugin plan-loop
   scripts/deploy-online.sh plugin browser computer-use-macos
@@ -262,12 +261,6 @@ build_plugin_artifact() {
       artifact_name="$(cd "$ROOT_DIR/plugins/web-design-scout" && npm pack --pack-destination "$DEPLOY_TMP" | tail -n 1)"
       printf '%s\n' "$DEPLOY_TMP/$artifact_name"
       ;;
-    web-design-studio)
-      echo "[INFO] verifying and building Web Design Studio Plugin"
-      npm --prefix "$ROOT_DIR/plugins/web-design-studio" run pack:verify >&2
-      artifact_name="$(cd "$ROOT_DIR/plugins/web-design-studio" && npm pack --pack-destination "$DEPLOY_TMP" | tail -n 1)"
-      printf '%s\n' "$DEPLOY_TMP/$artifact_name"
-      ;;
     solution-studio)
       echo "[INFO] verifying and building Solution Studio Plugin"
       npm --prefix "$ROOT_DIR/plugins/solution-studio" run pack:verify >&2
@@ -288,7 +281,7 @@ build_plugin_artifact() {
 
 plugin_publisher_json() {
   case "$1" in
-    browser|document|diagram-studio|web-design-scout|web-design-studio|solution-studio|plan-loop)
+    browser|document|diagram-studio|web-design-scout|solution-studio|plan-loop)
       jq -nc '{id:"chatos",name:"Chatos",website:"https://github.com/chatos-ai"}'
       ;;
     computer-use|computer-use-macos)
@@ -389,7 +382,7 @@ deploy_plugins() {
   local plugins=("$@")
   local plugin
   if [[ ${#plugins[@]} -eq 0 ]]; then
-    echo "[ERROR] expected Plugin: all, browser, computer-use-macos, computer-use-windows, document, diagram-studio, web-design-scout, web-design-studio, solution-studio, or plan-loop" >&2
+    echo "[ERROR] expected Plugin: all, browser, computer-use-macos, computer-use-windows, document, diagram-studio, web-design-scout, solution-studio, or plan-loop" >&2
     exit 2
   fi
   if [[ "${plugins[0]}" == "all" ]]; then
@@ -397,11 +390,11 @@ deploy_plugins() {
       echo "[ERROR] Plugin 'all' cannot be combined with individual Plugins" >&2
       exit 2
     fi
-    plugins=(browser computer-use-macos document diagram-studio web-design-studio solution-studio)
+    plugins=(browser computer-use-macos document diagram-studio solution-studio)
   fi
   for plugin in "${plugins[@]}"; do
     case "$plugin" in
-      browser|computer-use|computer-use-macos|computer-use-windows|document|diagram-studio|web-design-scout|web-design-studio|solution-studio|plan-loop) ;;
+      browser|computer-use|computer-use-macos|computer-use-windows|document|diagram-studio|web-design-scout|solution-studio|plan-loop) ;;
       *)
         echo "[ERROR] unknown Plugin: $plugin" >&2
         exit 2
@@ -444,7 +437,6 @@ Plugins:
   document
   diagram-studio
   web-design-scout
-  web-design-studio
   solution-studio
   plan-loop
 Clients:
@@ -467,11 +459,10 @@ ChatOS online deployment
   9) Deploy Computer Use (Windows)
  10) Deploy Document Tools
  11) Deploy Diagram Studio
- 12) Deploy Web Design Studio
- 13) Deploy Solution Studio
- 14) Deploy Plan Loop
- 15) Show deployment status
- 16) Follow deployment logs
+ 12) Deploy Solution Studio
+ 13) Deploy Plan Loop
+ 14) Show deployment status
+ 15) Follow deployment logs
 EOF
   read -r -p "Select: " selection
   case "$selection" in
@@ -491,11 +482,10 @@ EOF
     9) set -- plugin computer-use-windows ;;
     10) set -- plugin document ;;
     11) set -- plugin diagram-studio ;;
-    12) set -- plugin web-design-studio ;;
-    13) set -- plugin solution-studio ;;
-    14) set -- plugin plan-loop ;;
-    15) set -- status ;;
-    16)
+    12) set -- plugin solution-studio ;;
+    13) set -- plugin plan-loop ;;
+    14) set -- status ;;
+    15)
       read -r -p "Service name (empty for all): " service
       set -- logs "$service"
       ;;

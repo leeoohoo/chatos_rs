@@ -41,7 +41,7 @@ Inspect installed tools and permissions in **Settings → Plugins & Skills**. Th
 - [Browser](./plugins/browser/README.md) operates a managed browser or Chrome tabs you explicitly share. [Computer Use](./plugins/computer-use/README.md) interacts with desktop apps using screenshots.
 - [Document](./plugins/document/README.md) works with Word, Excel, PowerPoint, and PDF files. [Diagram Studio](./plugins/diagram-studio/README.md) edits structured diagrams and supports PlantUML.
 - [Solution Studio](./plugins/solution-studio/README.md) turns requirements into designs and tasks with dependencies. [Plan Loop](./plugins/plan-loop/README.md) helps agents execute and review an approved plan.
-- [Web Design Scout](./plugins/web-design-scout/README.md) organizes design references and drafts. [Web Design Studio](./plugins/web-design-studio/README.md) provides editable artboards for responsive sites.
+- [Web Design Scout](./plugins/web-design-scout/README.md) organizes design references and drafts.
 
 ## Data and permissions
 

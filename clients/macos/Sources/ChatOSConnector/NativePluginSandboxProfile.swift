@@ -76,10 +76,6 @@ struct NativePluginProcessLaunch: Sendable {
         let isBrowserPlugin = launch.record.pluginKey == NativeBrowserPluginIdentity.marketplaceKey
             && launch.manifest.name == NativeBrowserPluginIdentity.packageName
             && launch.componentKey == NativeBrowserPluginIdentity.componentKey
-        let isWebDesignPlugin = launch.record.pluginKey
-            == NativeWebDesignPluginIdentity.marketplaceKey
-            && launch.manifest.name == NativeWebDesignPluginIdentity.packageName
-            && launch.componentKey == NativeWebDesignPluginIdentity.componentKey
         let isDocumentPlugin = launch.record.pluginKey
             == NativeDocumentPluginIdentity.marketplaceKey
             && launch.manifest.name == NativeDocumentPluginIdentity.packageName
@@ -87,10 +83,8 @@ struct NativePluginProcessLaunch: Sendable {
         let hasManagedBrowserPermission = launch.permissionSnapshot.contains(
             "browser.managed.launch"
         )
-        let requiresManagedBrowser = hasManagedBrowserPermission
-            || isBrowserPlugin || isWebDesignPlugin || isDocumentPlugin
-        let requiresLoopbackServer = hasManagedBrowserPermission
-            || isBrowserPlugin || isWebDesignPlugin
+        let requiresManagedBrowser = hasManagedBrowserPermission || isBrowserPlugin || isDocumentPlugin
+        let requiresLoopbackServer = hasManagedBrowserPermission || isBrowserPlugin
         if requiresManagedBrowser {
             // Chromium mirrors profile caches from Application Support into Library/Caches.
             writableDirectories.append(contentsOf: Self.browserCacheWritableDirectories(

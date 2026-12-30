@@ -41,7 +41,7 @@ ChatOS 是一款让你和 AI 团队在同一个项目目录里工作的桌面应
 - [Browser](./plugins/browser/README.md) 操作受管理的浏览器或你主动共享的 Chrome 标签页。[Computer Use](./plugins/computer-use/README.md) 根据截图操作桌面应用。
 - [Document](./plugins/document/README.md) 处理 Word、Excel、PowerPoint 和 PDF。[Diagram Studio](./plugins/diagram-studio/README.md) 编辑结构化图表，支持 PlantUML。
 - [Solution Studio](./plugins/solution-studio/README.md) 把需求整理成方案和有依赖关系的任务。[Plan Loop](./plugins/plan-loop/README.md) 帮助 Agent 按已确认的计划执行和复查。
-- [Web Design Scout](./plugins/web-design-scout/README.md) 管理设计参考和候选稿。[Web Design Studio](./plugins/web-design-studio/README.md) 提供可编辑的响应式网页画板。
+- [Web Design Scout](./plugins/web-design-scout/README.md) 管理设计参考和候选稿。
 
 ## 数据与权限
 

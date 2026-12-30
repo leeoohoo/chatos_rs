@@ -182,9 +182,9 @@ fn composer_selected_plugin_can_finish_without_task_handoff() {
         "message": "帮我设计咖啡店活动网页首屏",
         "explicit_capability_selection": {
             "kind": "plugin",
-            "plugin_key": "web-design-plugin",
-            "component_key": "web-design-mcp",
-            "display_name": "Web Design Studio"
+            "plugin_key": "chatos-web-design-scout@chatos-marketplace",
+            "component_key": "design-scout-mcp",
+            "display_name": "Web Design Scout"
         }
     });
 

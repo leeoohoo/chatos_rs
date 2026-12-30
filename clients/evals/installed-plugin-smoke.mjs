@@ -17,7 +17,6 @@ const cases = [
   ['chatos-document-mcp', 'document', 'test/mcp.test.mjs'],
   ['chatos-diagram-studio', 'diagram-studio', 'test/mcp-smoke.test.mjs'],
   ['chatos-solution-studio', 'solution-studio', 'test/mcp-smoke.test.mjs'],
-  ['chatos-web-design-studio', 'web-design-studio', 'test/mcp-smoke.test.mjs'],
   ['open-computer-use', 'computer-use', '../../clients/evals/computer-use-permissions-smoke.mjs'],
 ];
 const results = [];

@@ -448,7 +448,7 @@ fn production_plugin_svg_logos_render_to_bounded_pngs() {
     let logos: [&[u8]; 3] = [
         include_bytes!("../../../../../plugins/diagram-studio/assets/logo.svg"),
         include_bytes!("../../../../../plugins/solution-studio/assets/logo.svg"),
-        include_bytes!("../../../../../plugins/web-design-studio/assets/logo.svg"),
+        include_bytes!("../../../../../plugins/web-design-scout/assets/logo.svg"),
     ];
 
     for logo in logos {

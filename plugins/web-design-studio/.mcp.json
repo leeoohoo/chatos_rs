@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "web-design-studio": {
-      "command": "node",
-      "args": ["./dist/mcp-server.mjs", "mcp"]
-    }
-  }
-}

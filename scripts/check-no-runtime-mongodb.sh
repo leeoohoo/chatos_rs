@@ -17,7 +17,6 @@ matches="$(rg -n \
   --glob '!target-*/**' \
   --glob '!scripts/check-no-runtime-mongodb.sh' \
   --glob '!tools/postgres-user-migration/**' \
-  --glob '!plugins/web-design-studio/ui-src/library-runtime/vendor/**' \
   . || true)"
 
 if [[ -n "$matches" ]]; then

@@ -22,8 +22,7 @@ enum NativePluginProcessEnvironment {
             environment["HOME"] = dataDirectory
         }
         // A Plugin must never fall back to the desktop user's shared temporary directory.
-        // Document rendering and Web Design screenshots legitimately need temporary files,
-        // so bind their standard temporary-directory APIs to the already isolated cache root.
+        // Bind temporary-directory APIs to the isolated plugin cache.
         if let cacheDirectory = overrides["CHATOS_PLUGIN_CACHE_DIR"] {
             environment["TMPDIR"] = cacheDirectory
         } else {

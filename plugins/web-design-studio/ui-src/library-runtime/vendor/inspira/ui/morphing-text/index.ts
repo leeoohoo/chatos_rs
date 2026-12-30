@@ -1,2 +1,0 @@
-// @ts-nocheck
-export { default as MorphingText } from "./MorphingText.vue";

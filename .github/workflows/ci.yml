@@ -62,9 +62,6 @@ jobs:
           CODE_QUALITY_DIFF_HEAD: ${{ github.sha }}
         run: python3 scripts/check_new_code_clones.py --min-lines 25
 
-      - name: Reject hand-edited registry generated output
-        run: node plugins/web-design-studio/scripts/registry-generated-integrity.mjs --check
-
   static-security:
     name: Secret and Container Config Scan
     runs-on: ubuntu-latest
@@ -520,26 +517,6 @@ jobs:
 
       - name: Verify Solution Studio plugin
         run: npm --prefix plugins/solution-studio run pack:verify
-
-  web-design-studio-plugin:
-    name: Web Design Studio plugin (Node)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: plugins/web-design-studio/package-lock.json
-
-      - name: Install dependencies
-        run: npm --prefix plugins/web-design-studio ci
-
-      - name: Verify Web Design Studio plugin
-        run: npm --prefix plugins/web-design-studio run pack:verify
 
   service-frontends:
     name: ${{ matrix.directory }} (TypeScript)

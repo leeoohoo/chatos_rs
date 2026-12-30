@@ -152,8 +152,7 @@ async function listMcpTools({ command, cwd, timeoutMs }, temporaryRoot, expected
     CHATOS_WORKSPACE_ID: 'plugin-skill-audit-workspace',
     DIAGRAM_STUDIO_DATA_DIR: path.join(temporaryRoot, 'diagram'),
     DOCUMENT_MCP_DATA_DIR: path.join(temporaryRoot, 'document'),
-    SOLUTION_STUDIO_DATA_DIR: path.join(temporaryRoot, 'solution'),
-    WEB_DESIGN_STUDIO_DATA_DIR: path.join(temporaryRoot, 'web-design')
+    SOLUTION_STUDIO_DATA_DIR: path.join(temporaryRoot, 'solution')
   };
   delete environment.CHATOS_BROWSER_BRIDGE_ENDPOINT;
   await mkdir(environment.CHATOS_WORKSPACE, { recursive: true });

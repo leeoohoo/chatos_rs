@@ -49,7 +49,7 @@ while IFS= read -r dirty_line; do
   [[ -n "$dirty_line" ]] || continue
   dirty_path="${dirty_line:3}"
   case "$dirty_path" in
-    clients/macos/*|clients/windows-react/*|plugins/web-design-studio/*)
+    clients/macos/*|clients/windows-react/*)
       ignored_dirty_count=$((ignored_dirty_count + 1))
       ;;
     *)
@@ -64,7 +64,7 @@ if [[ -n "$blocked_dirty_status" ]]; then
   exit 1
 fi
 if (( ignored_dirty_count > 0 )); then
-  echo "[WARN] ignoring $ignored_dirty_count tracked client/Web Design development changes; cloud deployment uses the pushed commit only" >&2
+  echo "[WARN] ignoring $ignored_dirty_count tracked client development changes; cloud deployment uses the pushed commit only" >&2
 fi
 
 echo "[INFO] checking origin/$DEPLOY_BRANCH"
