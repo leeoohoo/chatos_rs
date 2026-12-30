@@ -416,7 +416,6 @@ final class AppPerformanceScenarioBaselineTests: XCTestCase {
         let items = (0..<rows).map { LazyTimelineItem(id: "scenario-row-\($0)") }
         let hosting = NSHostingView(rootView: AgentChatTimelineView(
             items: items,
-            isInitialContentReady: true,
             hasOlderItems: false,
             isLoadingOlderItems: false,
             scrollToLatestRequest: 0,

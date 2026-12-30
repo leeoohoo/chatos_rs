@@ -1,17 +1,23 @@
 import ChatOSCore
 import SwiftUI
 
-private struct AgentChatTimelineBottomMarker: View {
-    var body: some View {
-        Color.clear
-            .frame(height: 1)
-            .id(AgentChatTimelineViewConstants.bottomID)
-    }
+private enum AgentChatTimelineViewConstants {
+    static let contentID = "agent-chat-timeline-content"
+    static let rowSpacing: CGFloat = 16
 }
 
-private enum AgentChatTimelineViewConstants {
-    static let bottomID = "agent-chat-timeline-bottom"
-    static let rowSpacing: CGFloat = 16
+private struct AgentChatTimelineLayout: Equatable {
+    let viewportSize: CGSize
+    let contentHeight: CGFloat
+    let nearBottom: Bool
+
+    init?(_ geometry: GeometryProxy) {
+        guard let viewport = geometry.bounds(of: .scrollView),
+              viewport.width > 0, viewport.height > 0 else { return nil }
+        viewportSize = viewport.size
+        contentHeight = geometry.size.height
+        nearBottom = viewport.maxY >= contentHeight - 24
+    }
 }
 
 /// Only changes that affect message rows may update their hosted content. Scheduler activity,
@@ -29,7 +35,6 @@ struct AgentChatTimelineRowState: Equatable {
 struct AgentChatTimelineView<Item: Identifiable & Equatable, RowContent: View, EmptyContent: View>: View
 where Item.ID == String {
     let items: [Item]
-    let isInitialContentReady: Bool
     let hasOlderItems: Bool
     let isLoadingOlderItems: Bool
     let scrollToLatestRequest: Int
@@ -39,9 +44,8 @@ where Item.ID == String {
     @ViewBuilder let rowContent: (Item) -> RowContent
     @ViewBuilder let emptyContent: () -> EmptyContent
 
-    @State private var hasPositionedInitially = false
-    @State private var isPositioningInitially = false
     @State private var followsLatest = true
+    @State private var lastLayout: AgentChatTimelineLayout?
 
     var body: some View {
         Group {
@@ -68,32 +72,34 @@ where Item.ID == String {
                         rowContent(item)
                             .id(item.id)
                     }
-
-                    AgentChatTimelineBottomMarker()
                 }
                 .scrollTargetLayout()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(18)
-            }
-            .agentChatTracksLatest($followsLatest)
-            .onAppear {
-                positionInitially(proxy)
-            }
-            .onChange(of: isInitialContentReady) {
-                positionInitially(proxy)
+                // A separate last row can still have an estimated position in a lazy stack.
+                .id(AgentChatTimelineViewConstants.contentID)
+                // The first usable layout and later Markdown/attachment reflows can be
+                // several frames apart. A size change alone is not a scroll into history.
+                .onGeometryChange(for: AgentChatTimelineLayout?.self, of: { AgentChatTimelineLayout($0) }) { layout in
+                    guard let layout else { return }
+                    let resized = lastLayout?.viewportSize != layout.viewportSize
+                        || lastLayout?.contentHeight != layout.contentHeight
+                    lastLayout = layout
+                    if resized && followsLatest && layout.contentHeight > layout.viewportSize.height {
+                        proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
+                    } else {
+                        followsLatest = layout.nearBottom
+                    }
+                }
             }
             .onChange(of: [items.last?.id, latestMessageID]) {
-                guard hasPositionedInitially else {
-                    positionInitially(proxy)
-                    return
-                }
                 if followsLatest {
-                    proxy.scrollTo(AgentChatTimelineViewConstants.bottomID, anchor: .bottom)
+                    proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
                 }
             }
             .onChange(of: scrollToLatestRequest) {
                 followsLatest = true
-                proxy.scrollTo(AgentChatTimelineViewConstants.bottomID, anchor: .bottom)
+                proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
             }
         }
     }
@@ -120,42 +126,5 @@ where Item.ID == String {
             Spacer()
         }
         .padding(.bottom, 4)
-    }
-
-    private func positionInitially(_ proxy: ScrollViewProxy) {
-        guard !hasPositionedInitially,
-              !isPositioningInitially,
-              isInitialContentReady,
-              !items.isEmpty else { return }
-        isPositioningInitially = true
-        Task { @MainActor in
-            await Task.yield()
-            await Task.yield()
-            followsLatest = true
-            proxy.scrollTo(AgentChatTimelineViewConstants.bottomID, anchor: .bottom)
-            hasPositionedInitially = true
-            isPositioningInitially = false
-        }
-    }
-}
-
-private extension View {
-    /// `scrollPosition` writes its binding while SwiftUI is resolving a lazy stack. On macOS that
-    /// can invalidate the window's constraints from inside the same layout transaction. Use the
-    /// system scroll-geometry callback instead: it reports a stable, equatable "at bottom" value
-    /// after scrolling without making the selected row part of layout state.
-    @ViewBuilder
-    func agentChatTracksLatest(_ followsLatest: Binding<Bool>) -> some View {
-        if #available(macOS 15.0, *) {
-            onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.visibleRect.maxY >= geometry.contentSize.height - 24
-            } action: { _, isAtBottom in
-                if followsLatest.wrappedValue != isAtBottom {
-                    followsLatest.wrappedValue = isAtBottom
-                }
-            }
-        } else {
-            self
-        }
     }
 }

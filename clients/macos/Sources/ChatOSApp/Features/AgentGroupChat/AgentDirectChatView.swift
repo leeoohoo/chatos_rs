@@ -146,7 +146,6 @@ struct AgentDirectChatView: View {
     private var transcript: some View {
         AgentChatTimelineView(
             items: viewModel.timelineItems,
-            isInitialContentReady: viewModel.isInitialTimelineReady,
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingOlderMessages,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,

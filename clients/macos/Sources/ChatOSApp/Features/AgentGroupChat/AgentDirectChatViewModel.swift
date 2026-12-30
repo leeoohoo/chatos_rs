@@ -38,7 +38,6 @@ final class AgentDirectChatViewModel: ObservableObject {
     @Published var roomWork: DirectRoomWork?
     @Published var pauseCheckFailed = false
     let pauseService: NativeLocalAgentDirectProjectTasks?
-    @Published private(set) var isInitialTimelineReady = false
     @Published private(set) var proposalActionIDs: Set<String> = []
     @Published var errorMessage: String?
     @Published private(set) var schedulerIssue: AgentSchedulerIssue?
@@ -286,7 +285,6 @@ final class AgentDirectChatViewModel: ObservableObject {
                     if !self.pendingAgentProposals.isEmpty { self.pendingAgentProposals = [] }
                     if !self.pendingMembershipProposals.isEmpty { self.pendingMembershipProposals = [] }
                     if !self.teams.isEmpty { self.teams = [] }
-                    if !self.isInitialTimelineReady { self.isInitialTimelineReady = true }
                     self.supplementaryLoadTask = nil
                     return
                 }
@@ -321,14 +319,10 @@ final class AgentDirectChatViewModel: ObservableObject {
                 if self.pendingAgentProposals != agentProposals { self.pendingAgentProposals = agentProposals }
                 if self.pendingMembershipProposals != membershipProposals { self.pendingMembershipProposals = membershipProposals }
                 if self.teams != rooms { self.teams = rooms }
-                if !self.isInitialTimelineReady { self.isInitialTimelineReady = true }
                 self.supplementaryLoadTask = nil
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.errorMessage = error.localizedDescription
-                // Messages are already available. A supplementary-card failure must not leave
-                // the transcript waiting forever before it performs its initial positioning.
-                if !self.isInitialTimelineReady { self.isInitialTimelineReady = true }
                 self.supplementaryLoadTask = nil
             }
         }

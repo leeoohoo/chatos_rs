@@ -81,6 +81,69 @@ final class AgentChatEmptyStateTests: XCTestCase {
         XCTAssertLessThanOrEqual(last.maxY, 600)
     }
 
+    func testSwitchingAgentTracksLatestWhileRowsFinishLayout() async throws {
+        let measurement = EmptyStateMeasurement()
+        let short = [EmptyStateItem(id: "short", height: 90)]
+        var items = (0..<20).map { EmptyStateItem(id: "row-\($0)", height: 90) }
+        let hosting = NSHostingView(rootView: timeline(items: short, measurement: measurement).id("first"))
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+
+        hosting.rootView = timeline(items: items, hasOlder: true, measurement: measurement).id("second")
+        try await settle(hosting)
+        assertAtBottom(hosting)
+
+        // Markdown and attachments can finish layout after the initial data snapshot.
+        for height: CGFloat in [106, 720] {
+            items[19].height = height
+            hosting.rootView = timeline(items: items, hasOlder: true, measurement: measurement).id("second")
+            try await settle(hosting)
+            assertAtBottom(hosting)
+        }
+        window.setContentSize(NSSize(width: 750, height: 440))
+        try await settle(hosting)
+        assertAtBottom(hosting)
+
+        hosting.rootView = timeline(items: short, measurement: measurement).id("first")
+        try await settle(hosting)
+        XCTAssertLessThan(try XCTUnwrap(measurement.rowFrames["short"]).minY, 40)
+        hosting.rootView = timeline(items: items, hasOlder: true, measurement: measurement).id("second")
+        try await settle(hosting)
+        assertAtBottom(hosting)
+    }
+
+    func testReadingHistoryDoesNotFollowIncomingMessagesUntilExplicitSend() async throws {
+        let measurement = EmptyStateMeasurement()
+        var items = (0..<20).map { EmptyStateItem(id: "row-\($0)", height: 120) }
+        let hosting = NSHostingView(rootView: timeline(items: items, measurement: measurement))
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+        let scroll = try XCTUnwrap(findScrollView(in: hosting))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 450))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle(hosting)
+        let readingPosition = scroll.documentVisibleRect.minY
+        XCTAssertEqual(readingPosition, 450, accuracy: 2)
+
+        items.append(.init(id: "incoming", height: 300))
+        hosting.rootView = timeline(items: items, measurement: measurement)
+        try await settle(hosting)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, readingPosition, accuracy: 2)
+        hosting.rootView = timeline(items: items, request: 1, measurement: measurement)
+        try await settle(hosting)
+        assertAtBottom(hosting)
+    }
+
+    private func assertAtBottom(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) {
+        guard let scroll = findScrollView(in: view), let document = scroll.documentView else {
+            return XCTFail("Expected a scrollable transcript", file: file, line: line)
+        }
+        XCTAssertGreaterThan(document.bounds.height, scroll.documentVisibleRect.height, file: file, line: line)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 2, file: file, line: line)
+    }
+
     func testLargeTimelineConstructsOnlyVisibleRowsWhileScrolling() async throws {
         let measurement = EmptyStateMeasurement()
         let items = (0..<1_000).map { EmptyStateItem(id: "row-\($0)", height: 100) }
@@ -110,7 +173,7 @@ final class AgentChatEmptyStateTests: XCTestCase {
         for _ in 0..<6 {
             state.showsTimeline = true
             try await settle(hosting)
-            XCTAssertNotNil(findScrollView(in: hosting))
+            assertAtBottom(hosting)
 
             state.showsTimeline = false
             try await settle(hosting)
@@ -119,11 +182,12 @@ final class AgentChatEmptyStateTests: XCTestCase {
     }
 
     private func timeline(
-        items: [EmptyStateItem] = [], hasOlder: Bool = false, measurement: EmptyStateMeasurement
+        items: [EmptyStateItem] = [], hasOlder: Bool = false,
+        request: Int = 0, measurement: EmptyStateMeasurement
     ) -> some View {
         AgentChatTimelineView(
-            items: items, isInitialContentReady: true, hasOlderItems: hasOlder,
-            isLoadingOlderItems: false, scrollToLatestRequest: 0, loadOlderItems: { nil },
+            items: items, hasOlderItems: hasOlder,
+            isLoadingOlderItems: false, scrollToLatestRequest: request, loadOlderItems: { nil },
             rowContent: { item in
                 Text(item.id)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,7 +246,6 @@ private struct TimelinePresentationHarness: View {
         if state.showsTimeline {
             AgentChatTimelineView(
                 items: items,
-                isInitialContentReady: true,
                 hasOlderItems: false,
                 isLoadingOlderItems: false,
                 scrollToLatestRequest: 0,

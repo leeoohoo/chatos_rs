@@ -8,7 +8,6 @@ extension ProjectAgentGroupChatView {
     var transcript: some View {
         AgentChatTimelineView(
             items: viewModel.messages,
-            isInitialContentReady: !viewModel.isLoading,
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingOlderMessages,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
