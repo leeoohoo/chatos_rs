@@ -87,7 +87,7 @@ extension LocalAgentVoiceSession {
     package var liveTools: [AgentToolDefinition] { access?.definitions ?? [] }
 
     package func decide(
-        query: String, analysis: String? = nil,
+        query: String, analysis: String? = nil, isolated: Bool = false,
         snapshot: @MainActor @Sendable () throws -> VoiceSnapshot,
         onText: @escaping @Sendable (String) async -> Void
     ) async throws -> AgentMessage {
@@ -100,7 +100,9 @@ extension LocalAgentVoiceSession {
         if analysis != nil { instructions = LocalAgentPromptCatalog.render(.voiceAnalysis, language: language) }
         let slots = route.projects.enumerated().map { "\($0.offset + 1): \($0.element.name)" }
         let system = AgentMessage(role: .system, content: instructions + "\nproject_slots=" + String(decoding: try JSONEncoder().encode(slots), as: UTF8.self))
-        let history = try await memory.recall(model: model, query: query, fixed: [system])
+        // Independent reconstruction of outgoing arguments must never
+        // receive private recall, generated speech or the proposed payload.
+        let history = isolated ? [] : try await memory.recall(model: model, query: query, fixed: [system])
         try await access.verify()
         let state = try await snapshot()
         try Task.checkCancellation()
@@ -108,10 +110,10 @@ extension LocalAgentVoiceSession {
         let limit = capability.contextWindowTokens == 0 ? 16_384 : capability.contextWindowTokens - capability.outputReserveTokens
         let input = try state.assemble(system: system, history: history, analysis: analysis, tools: tools, budget: limit)
         let timeout = min(policy.requestTimeoutSeconds, policy.runTimeoutSeconds)
-        let result = try await model.stream(messages: input, tools: tools, timeout: Double(analysis == nil ? timeout : min(30, timeout))) { event in
+        let result = try await model.stream(messages: input, tools: tools, timeout: Double(isolated ? min(timeout, 10) : (analysis == nil ? timeout : min(30, timeout)))) { event in
             if case let .textDelta(text) = event, analysis == nil, !Task.isCancelled { await onText(text) }
         }
-        account(result.usage, analysis: analysis != nil)
+        account(result.usage, analysis: analysis != nil || isolated)
         try await authorize()
         try await access.verify()
         guard !closed, result.role == .assistant, analysis == nil || result.toolCalls.isEmpty,
@@ -182,7 +184,7 @@ extension LocalAgentVoiceSession {
         throw AgentGroupChatError.storage("Voice write receipt unavailable")
     }
 
-    package func delegate(_ call: AgentToolCall, user: String, operation: UUID, handoff: String? = nil) async throws -> AgentGroupChatIdempotentPostResult {
+    package func delegate(_ call: AgentToolCall, user: String, operation: UUID, handoff: String? = nil, revision: VoiceRevision? = nil) async throws -> AgentGroupChatIdempotentPostResult {
         guard !closed, let access, let definition = liveTools.first(where: { $0.name == call.name }),
               [LocalAgentDirectProjectTools.startTaskName, LocalAgentDirectProjectTools.retryTaskName].contains(call.name)
         else { throw AgentGroupChatError.permissionDenied }
@@ -211,6 +213,7 @@ extension LocalAgentVoiceSession {
             guard !VoicePrivacy.sensitive(handoff) else { throw AgentGroupChatError.permissionDenied }
             reference += "\n" + handoff
         }
+        if let revision { reference = try revision.reference(reference) }
         guard reference.count <= 12_000 else { throw AgentGroupChatError.invalidField("voice_context") }
         return try await submitTask(user, utterance: operation, reference: reference, durableReplies: true)
     }

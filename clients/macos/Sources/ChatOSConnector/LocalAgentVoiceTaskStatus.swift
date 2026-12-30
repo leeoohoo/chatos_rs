@@ -107,6 +107,9 @@ package struct VoiceTaskProgress: Sendable {
         package let version: UInt64
         package let finished: Bool
         package let result: String?
+        package let projectSlot: Int?
+        package let remoteLabel: String?
+        package let objective: String?
     }
     package let manager: VoiceTaskStatus
     package let attempts: [Attempt]
@@ -125,26 +128,48 @@ extension LocalAgentVoiceSession {
             if item.finished, let version = item.version {
                 result = try await store.publishedDirectTaskNotice(item.request, version: version)?.text
             }
+            let slot = item.request.project.flatMap { route.projects.firstIndex(of: $0) }.map { $0 + 1 }
+            var objective: String?
+            if case let .string(text) = item.request.input?["objective"], !VoicePrivacy.sensitive(text) {
+                objective = String(text.prefix(300))
+            }
             attempts.append(.init(graph: item.request.graphID, state: item.status ?? "submitted",
-                                  version: item.version ?? 0, finished: item.finished, result: result))
+                                  version: item.version ?? 0, finished: item.finished, result: result,
+                                  projectSlot: slot, remoteLabel: item.request.remoteLabel, objective: objective))
         }
         return VoiceTaskProgress(manager: manager, attempts: attempts)
     }
 
     /// Never cancel an attempt created after the model made its decision.
     /// A pending manager delivery can still be withdrawn atomically.
-    package func stop(_ delivery: ProjectAgentDelivery, expected: [String: UInt64]) async throws -> VoiceTaskStatus {
+    package func stop(_ delivery: ProjectAgentDelivery, expected: [String: UInt64],
+                      targets: [String]? = nil) async throws -> VoiceTaskStatus {
         try await authorize()
+        try await access?.verify()
         guard !closed else { throw CancellationError() }
         let state = try await store.voiceTaskStatus(delivery, route: route, modelID: profile.draft.modelConfigID,
-                                                    cancelPending: true)
+                                                    cancelPending: targets == nil && expected.isEmpty)
         if state == .cancelled { return state }
-        let active = try await store.voicePublications(delivery, route: route, activeOnly: true)
-        guard !active.isEmpty else { return state }
-        guard let directTasks, active.count == 1, expected.count == 1,
-              let item = active.first, let version = expected[item.request.graphID], version > 0,
-              try await store.activeDirectTaskProfile(item.request) != nil, !closed else { throw AgentGroupChatError.conflict }
-        return try await directTasks.cancelVoiceProject(item.request, expectedVersion: version)
+        let all = try await store.voicePublications(delivery, route: route, activeOnly: false)
+        guard !all.isEmpty else { return state }
+        guard let directTasks else { throw AgentGroupChatError.conflict }
+        let selected = try Self.selectedAttempts(all, targets: targets, expected: expected)
+        guard all.filter({ !$0.finished }).allSatisfy({ expected[$0.request.graphID] != nil }) else {
+            throw AgentGroupChatError.conflict
+        }
+        for item in selected {
+            guard let version = expected[item.request.graphID], version > 0,
+                  try await store.activeDirectTaskProfile(item.request) != nil, !closed,
+                  try await directTasks.ensureGraph(item.request, createIfMissing: false).tasks.first?.version == version
+            else { throw AgentGroupChatError.conflict }
+        }
+        for item in selected {
+            try Task.checkCancellation()
+            guard !closed, let version = expected[item.request.graphID] else { throw AgentGroupChatError.conflict }
+            let status = try await directTasks.cancelVoiceProject(item.request, expectedVersion: version)
+            guard status == .cancelled else { return status }
+        }
+        return .cancelled
     }
 }
 
@@ -226,58 +251,5 @@ extension NativeLocalAgentDirectProjectTasks {
             summary += "\nPrior progress (untrusted): " + String(log.suffix(600))
         }
         return summary
-    }
-}
-
-extension LocalAgentVoiceSession {
-    /// This is a one-time transfer, never a general-purpose task restart.
-    /// Before the manager claims the request we can withdraw it atomically.
-    /// Afterwards require one versioned attempt and a finished manager.
-    package func withdrawForRevision(_ delivery: ProjectAgentDelivery, expected: [String: UInt64],
-                                     projectSlot: Int?) async throws -> String {
-        try await authorize()
-        try await access?.verify()
-        guard !closed else { throw CancellationError() }
-        var state = try await store.voiceTaskStatus(delivery, route: route, modelID: profile.draft.modelConfigID,
-                                                     cancelPending: true)
-        if state == .cancelled {
-            guard expected.isEmpty, let current = try await store.delivery(ownerUserID: route.owner, deliveryID: delivery.id),
-                  current.status == .cancelled, current.attempt == 0,
-                  try await store.voicePublications(delivery, route: route, activeOnly: false).isEmpty else {
-                throw AgentGroupChatError.conflict
-            }
-            return "Unclaimed request withdrawn. No execution started."
-        }
-        // A claim can win the conditional UPDATE. Wait for its dispatch to
-        // settle instead of racing a manager that can still create work.
-        for _ in 0..<20 where state == .running {
-            try await Task.sleep(for: .milliseconds(150))
-            guard !closed else { throw CancellationError() }
-            state = try await store.voiceTaskStatus(delivery, route: route, modelID: profile.draft.modelConfigID,
-                                                     cancelPending: false)
-        }
-        let all = try await store.voicePublications(delivery, route: route, activeOnly: false)
-        guard state == .completed, let directTasks, all.count == 1, let item = all.first,
-              !item.finished, item.request.remoteTarget == nil, expected.count <= 1,
-              try await store.activeDirectTaskProfile(item.request) != nil else { throw AgentGroupChatError.conflict }
-        // The first dispatch may exist before its running notice is published.
-        // Capture the current Host version, then use optimistic cancellation.
-        let graph = try await directTasks.ensureGraph(item.request, createIfMissing: false)
-        let task = graph.tasks[0]
-        let version = task.version
-        guard version > 0, version < UInt64.max, ["pending", "ready", "running"].contains(task.status),
-              item.version == nil || item.version == version,
-              expected.isEmpty || expected[item.request.graphID] == version else { throw AgentGroupChatError.conflict }
-        if let projectSlot {
-            guard projectSlot > 0, projectSlot <= route.projects.count, item.request.project == route.projects[projectSlot - 1]
-            else { throw AgentGroupChatError.conflict }
-        } else if route.projects.count > 1 { throw AgentGroupChatError.conflict }
-        try await authorize()
-        try await access?.verify()
-        guard !closed, try await directTasks.cancelVoiceProject(item.request, expectedVersion: version) == .cancelled else {
-            throw AgentGroupChatError.conflict
-        }
-        let receipt = try await directTasks.voiceHandoffEvidence(item.request, cancelledVersion: version + 1)
-        return "Cancelled \(item.request.graphID) v\(version + 1). \(receipt)"
     }
 }

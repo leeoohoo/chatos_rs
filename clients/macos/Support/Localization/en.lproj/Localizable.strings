@@ -940,6 +940,7 @@
 "请选择 3 至 15 秒清晰、音量适中的单人录音。" = "Use a clear 3–15 second recording of one speaker at a moderate volume.";
 "语音准备失败，请检查网络后重试。" = "Could not prepare voice calls. Check your network and try again.";
 "所选项目已更改，请确认后重新说一次。" = "The project selection changed. Check it and speak again.";
+"自定义音色合成失败，本次通话已切换到系统音色。" = "Custom voice synthesis failed. This call will continue with the system voice.";
 "语音连接中断，请重试。" = "Voice connection lost. Try again.";
 "没有可用的音频设备，或设备不支持回声消除。" = "No audio device is available or echo cancellation is unsupported.";
 "回复中有详细内容，请查看聊天记录。" = "See the full reply in chat.";

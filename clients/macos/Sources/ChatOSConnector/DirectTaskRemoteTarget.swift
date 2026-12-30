@@ -19,6 +19,14 @@ struct DirectTaskRemoteTarget: Codable, Equatable, Sendable {
         var order: Int64? = nil
     }
 
+    static func namedConnections(in text: String, among connections: [LocalRemoteConnectionRecord]) -> [LocalRemoteConnectionRecord] {
+        connections.filter { record in
+            [record.name, record.host].contains {
+                mentions($0.trimmingCharacters(in: .whitespacesAndNewlines), in: text)
+            }
+        }
+    }
+
     static func resolve(
         _ label: String, message: String, owner: String, connections: [LocalRemoteConnectionRecord],
         projectID: String? = nil, history: (Int64?) throws -> [PriorTurn] = { _ in [] }
@@ -42,20 +50,13 @@ struct DirectTaskRemoteTarget: Codable, Equatable, Sendable {
             return Self(id: match.connectionID, version: match.version)
         }
 
-        func namedConnections(in text: String) -> [LocalRemoteConnectionRecord] {
-            owned.filter { record in
-                [record.name, record.host].contains {
-                    mentions($0.trimmingCharacters(in: .whitespacesAndNewlines), in: text)
-                }
-            }
-        }
         // A newer choice is a boundary, even if the manager still proposes the old label.
-        guard namedConnections(in: message).isEmpty else { throw ResolutionError.superseded }
+        guard namedConnections(in: message, among: owned).isEmpty else { throw ResolutionError.superseded }
         var before: Int64?
         repeat {
             let turns = try history(before)
             for turn in turns {
-                let named = namedConnections(in: turn.message)
+                let named = namedConnections(in: turn.message, among: owned)
                 guard named.count <= 1 else { throw ResolutionError.ambiguous }
                 let scoped = turn.bindings.filter { $0.projectID == projectID }
                 if let first = scoped.first {

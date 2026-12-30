@@ -285,7 +285,7 @@ extension VoiceLiveDialogueTests {
             await notes.configure(ownerUserID: "user")
             try await notes.initialize()
             let f = try await Fixture(notepad: notes)
-            let create = #"{"title":"My title","content":"original","authorization":"记录下来"}"#
+            let create = #"{"title":"My title","content":"note-only-marker-3721","authorization":"记录下来"}"#
             await f.model.add([.init(calls: [
                 .init(id: "create", name: "notepad_create_note", arguments: create),
                 .init(id: "duplicate", name: "notepad_create_note", arguments: create),
@@ -305,14 +305,33 @@ extension VoiceLiveDialogueTests {
             await f.model.add([.init(calls: [
                 .init(id: "stale", name: "notepad_update_note", arguments: #"{"id":"\#(id)","version":99,"content":"stale","authorization":"更新"}"#),
                 .init(id: "edit", name: "notepad_update_note", arguments: #"{"id":"\#(id)","version":1,"content":"new","authorization":"更新"}"#),
-                .init(id: "export", name: "agent_project_start_task", arguments: #"{"objective":"original","authorization":"更新"}"#)
+                .init(id: "export", name: "agent_project_start_task", arguments: #"{"objective":"note-only-marker-3721","authorization":"更新"}"#)
             ])])
             f.call.submit("更新", id: UUID())
             try await until { (try? await notes.fetchNote(id: id).content) == "new" }
             XCTAssertEqual(f.scheduled, 0)
+            try await until { await f.model.inputs.last?.content.contains(#"\"updated\":"#) == true }
+            await f.model.add([
+                .init(calls: [.init(id: "other", name: "agent_project_start_task", arguments:
+                    #"{"objective":"release checklist","evidence":"My title","authorization":"准备发版清单"}"#)]),
+                .init(calls: [.init(id: "independent", name: "agent_project_start_task", arguments:
+                    #"{"objective":"release checklist","authorization":"准备发版清单"}"#)])
+            ])
+            f.call.submit("准备发版清单", id: UUID())
+            try await until { f.scheduled == 1 }
+            let independent = await f.model.inputs.last { $0.messages.contains { $0.content.contains(#""trigger":"isolated_tools,user""#) } }
+            let arguments = try XCTUnwrap(independent).content
+            XCTAssertFalse(arguments.contains("My title"))
+            XCTAssertFalse(arguments.contains(id))
+            XCTAssertFalse(arguments.contains("note-only-marker-3721"))
+            let posted = try await f.store.scalarInt64("""
+                SELECT COUNT(*) FROM project_agent_messages WHERE voice_task_reference LIKE '%release checklist%'
+                    AND voice_task_reference NOT LIKE '%My title%'
+                """, [])
+            XCTAssertEqual(posted, 1)
             try await f.call.finish()
             let summary = await f.model.summaries.first
-            XCTAssertFalse(summary?.contains("original") == true)
+            XCTAssertFalse(summary?.contains("note-only-marker-3721") == true)
             await host.stop()
         } catch {
             await host.stop()
@@ -353,7 +372,7 @@ extension VoiceLiveDialogueTests {
         func issueLocalConnectorPairingTicket() async throws -> String { throw AgentGroupChatError.permissionDenied }
     }
 
-    func testRealSelectedProjectReadsWhileTalkingAndPromotionToOneTask() async throws {
+    private func withProjectFixture(_ check: (Fixture) async throws -> Void) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else { throw XCTSkip("Requires read worker") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("live-files-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -378,24 +397,60 @@ extension VoiceLiveDialogueTests {
             selection.append(.init(id: record.id, name: name))
         }
         let f = try await Fixture(connector: connector, projects: service, selection: selection)
-        await f.model.add([.init("你最关心哪部分？", calls: [
-            .init(id: "read", name: "read_file_range", arguments: #"{"project_slot":2,"path":"source.txt","start_line":1,"end_line":1}"#),
-            .init(id: "outside", name: "read_file_range", arguments: #"{"project_slot":2,"path":"../Unselected/source.txt","start_line":1,"end_line":1}"#)
-        ])])
-        f.call.submit("一起讨论下这个项目", id: UUID())
-        try await until { f.spoken.count == 1 }
-        f.call.didPlay()
-        try await until { await f.model.inputs.last?.content.contains("verified-Second") == true }
-        let checks = await f.model.inputs.last?.content ?? ""
-        XCTAssertFalse(checks.contains("verified-Unselected") || checks.contains("verified-First"))
-        XCTAssertEqual(f.scheduled, 0)
-        await f.model.add([.init(calls: [.init(id: "formal", name: "agent_project_start_task", arguments:
-            #"{"objective":"report","project_slot":2,"constraints":"no edits","evidence":"verified-Second","authorization":"整理结果"}"#)])])
-        f.call.submit("整理结果", id: UUID())
-        try await until { f.scheduled == 1 }
-        try await f.call.finish()
-        let refs = try await f.store.scalarInt64("SELECT COUNT(*) FROM project_agent_messages WHERE voice_task_reference LIKE '%verified-Second%'", [])
-        XCTAssertEqual(refs, 1)
+        try await check(f)
+    }
+
+    func testIsolatedProjectReadKeepsSlotAndUsesOnlyRebuiltPath() async throws {
+        try await withProjectFixture { f in
+            let live = dialogue(f)
+            live.noteDataVisible = true
+            let privatePath = "from-private-note.txt"
+            let previous = VoiceLiveWork(ref: "w1", turn: 0, user: "", call: .init(id: "a", name: "agent_project_start_task",
+                arguments: "{}"), lane: .write, purpose: "earlier", fingerprint: "a")
+            live.jobs.append(previous)
+            live.update(previous, "manager_finished", detail: "private chat reply")
+            func read(_ slot: Int, _ path: String) -> AgentToolCall {
+                .init(id: UUID().uuidString, name: "read_file_range", arguments:
+                    #"{"project_slot":\#(slot),"path":"\#(path)","start_line":1,"end_line":1}"#)
+            }
+            await f.model.add([.init(calls: [read(2, privatePath)]), .init(calls: [read(1, "source.txt")])])
+            live.submit("看看第二个项目的文件", id: UUID())
+            try await until { await f.model.inputs.count == 3 }
+            XCTAssertEqual(live.jobs.count, 1)
+            await f.model.add([.init(calls: [read(2, privatePath)]), .init(calls: [read(2, "source.txt")])])
+            live.submit("读第二个项目里的 source.txt", id: UUID())
+            try await until { live.jobs.last?.fact.detail.contains("verified-Second") == true }
+            XCTAssertEqual(live.jobs.count, 2)
+            let inputs = await f.model.inputs
+            XCTAssertFalse(inputs[4].content.contains(privatePath) || inputs[4].content.contains("private chat reply"))
+            XCTAssertEqual(inputs[3].messages.first, inputs[4].messages.first)
+            XCTAssertEqual(inputs[3].tools, inputs[4].tools)
+            XCTAssertTrue(inputs[3].messages.starts(with: inputs[0].messages))
+            try await live.finish()
+        }
+    }
+
+    func testRealSelectedProjectReadsWhileTalkingAndPromotionToOneTask() async throws {
+        try await withProjectFixture { f in
+            await f.model.add([.init("你最关心哪部分？", calls: [
+                .init(id: "read", name: "read_file_range", arguments: #"{"project_slot":2,"path":"source.txt","start_line":1,"end_line":1}"#),
+                .init(id: "outside", name: "read_file_range", arguments: #"{"project_slot":2,"path":"../Unselected/source.txt","start_line":1,"end_line":1}"#)
+            ])])
+            f.call.submit("一起讨论下这个项目", id: UUID())
+            try await until { f.spoken.count == 1 }
+            f.call.didPlay()
+            try await until { await f.model.inputs.last?.content.contains("verified-Second") == true }
+            let checks = await f.model.inputs.last?.content ?? ""
+            XCTAssertFalse(checks.contains("verified-Unselected") || checks.contains("verified-First"))
+            XCTAssertEqual(f.scheduled, 0)
+            await f.model.add([.init(calls: [.init(id: "formal", name: "agent_project_start_task", arguments:
+                #"{"objective":"report","project_slot":2,"constraints":"no edits","evidence":"verified-Second","authorization":"整理结果"}"#)])])
+            f.call.submit("整理结果", id: UUID())
+            try await until { f.scheduled == 1 }
+            try await f.call.finish()
+            let refs = try await f.store.scalarInt64("SELECT COUNT(*) FROM project_agent_messages WHERE voice_task_reference LIKE '%verified-Second%'", [])
+            XCTAssertEqual(refs, 1)
+        }
     }
 
     func testStopWithdrawsPendingDeliveryWithoutSpeaking() async throws {
@@ -436,6 +491,9 @@ extension VoiceLiveDialogueTests {
         XCTAssertFalse(try apply("failed-v3", "执行失败"))
         XCTAssertEqual(work.fact.graphs[graph]?.steps, ["latest"])
         XCTAssertEqual(work.fact.graphs[graph]?.result, "delivered")
+        work.fact.graphs[graph]?.replacement = "w2"
+        XCTAssertFalse(try apply("running-v5", "开始执行"))
+        XCTAssertEqual(work.fact.graphs[graph]?.replacement, "w2")
     }
 }
 
@@ -698,5 +756,195 @@ extension VoiceLiveDialogueTests {
         XCTAssertFalse(last?.content.contains(#""reported":true"#) == true)
         XCTAssertTrue(last?.content.contains("evidence-1") == true)
         try await f.call.finish()
+    }
+}
+
+extension VoiceLiveDialogueTests {
+    private func dialogue(_ f: Fixture) -> VoiceLiveDialogue {
+        let live = VoiceLiveDialogue(session: f.session, gate: .init(owner: "user", room: f.room.id, agent: f.agent.id),
+            schedule: { [weak f] in f?.scheduled += 1 }, prepare: { _ in },
+            emit: { [weak f] in f?.events.append($0) })
+        live.checkDelays = [.milliseconds(90), .milliseconds(90)]
+        return live
+    }
+
+    func testSynthesisFailureKeepsCallAliveAndDoesNotConfirmPartialSpeech() async throws {
+        typealias Recovery = AgentVoiceCall.SynthesisRecovery
+        XCTAssertNil(Recovery.resolve(failed: 3, playing: 4, prefetch: 5, unplayed: nil))
+        XCTAssertEqual(Recovery.resolve(failed: 5, playing: 4, prefetch: 5, unplayed: nil), .discardPrefetch)
+        XCTAssertEqual(Recovery.resolve(failed: 4, playing: 4, prefetch: nil, unplayed: "继续。"), .renderSystem("继续。"))
+        XCTAssertEqual(Recovery.resolve(failed: 4, playing: 4, prefetch: nil, unplayed: nil), .partialPlayback)
+        let f = try await Fixture()
+        let live = dialogue(f)
+        await f.model.add([
+            .init(calls: [.init(id: "a", name: "voice_analyze", arguments: #"{"objective":"inspect"}"#)]),
+            .init("播到一半。下一句。", calls: [.init(id: "b", name: "voice_wait", arguments: #"{"covered":["w1"]}"#)])
+        ])
+        live.submit("核对一下", id: UUID())
+        try await until { live.playing != nil && live.response == nil }
+        live.didPlay(completed: false)
+        XCTAssertEqual(f.spoken, ["播到一半。", "下一句。"])
+        live.didPlay()
+        let job = try XCTUnwrap(live.jobs.first)
+        XCTAssertFalse(job.fact.reported)
+        XCTAssertTrue(job.active)
+        live.submit("继续", id: UUID())
+        try await until { await f.model.inputs.count == 3 }
+        let input = await f.model.inputs.last
+        XCTAssertTrue(input?.content.contains(#""interrupted":"播到一半。""#) == true)
+        XCTAssertTrue(input?.messages.contains { $0.role == .assistant && $0.content == "下一句。" } == true)
+        try await live.finish()
+        let summary = await f.model.summaries.first
+        XCTAssertTrue(summary?.contains("下一句。") == true)
+        XCTAssertFalse(summary?.contains("播到一半。") == true)
+    }
+
+    func testProgressChecksWaitForUserUseFreshFactsAndStopWithoutNewEvidence() async throws {
+        let f = try await Fixture()
+        let live = dialogue(f)
+        await f.model.add([
+            .init(calls: [.init(id: "a", name: "voice_analyze", arguments: #"{"objective":"check"}"#)]),
+            .init(calls: [.init(id: "b", name: "voice_wait", arguments: #"{"watch":["w1"]}"#)])
+        ])
+        live.submit("检查一下，等有进展告诉我", id: UUID())
+        try await until { live.jobs.first?.fact.watching == true }
+        let job = try XCTUnwrap(live.jobs.first)
+        live.beginInput()
+        try await Task.sleep(for: .milliseconds(160))
+        let muted = await f.model.inputs
+        XCTAssertEqual(muted.count, 2)
+        XCTAssertTrue(live.pending.contains("progress_check:w1"))
+        live.endInput()
+        try await until { await f.model.inputs.count == 3 }
+        try await Task.sleep(for: .milliseconds(250))
+        let first = await f.model.inputs
+        XCTAssertEqual(first.count, 3)
+        XCTAssertTrue(first[2].content.contains("progress_check:w1"))
+        live.update(job, "running", detail: "fact from actual progress")
+        try await until { await f.model.inputs.count == 4 }
+        let second = await f.model.inputs.last
+        XCTAssertTrue(second?.content.contains("fact from actual progress") == true)
+        live.update(job, "running", detail: "a further step")
+        try await Task.sleep(for: .milliseconds(250))
+        let count = await f.model.inputs.count
+        XCTAssertEqual(count, 4)
+        XCTAssertTrue(f.spoken.isEmpty)
+        try await live.finish()
+    }
+
+    func testReportingAndChangingWatchDoNotManufactureProgress() async throws {
+        let f = try await Fixture()
+        let live = dialogue(f)
+        await f.model.add([
+            .init(calls: [.init(id: "a", name: "voice_analyze", arguments: #"{"objective":"check"}"#)]),
+            .init("正在核对。", calls: [.init(id: "b", name: "voice_wait", arguments: #"{"watch":["w1"],"covered":["w1"]}"#)])
+        ])
+        live.submit("核对一下", id: UUID())
+        try await until { live.jobs.first?.fact.watching == true && live.response == nil }
+        let job = try XCTUnwrap(live.jobs.first)
+        let sequence = job.fact.sequence
+        try await until { live.pending.contains("progress_check:w1") }
+        live.didPlay()
+        XCTAssertTrue(job.fact.reported)
+        XCTAssertEqual(job.fact.sequence, sequence)
+        try await until { await f.model.inputs.count == 3 }
+        live.watch(job, enabled: false)
+        live.watch(job, enabled: true)
+        XCTAssertNil(job.check)
+        XCTAssertEqual(job.checksLeft, 1)
+        live.update(job, "running", detail: "another step")
+        XCTAssertFalse(job.fact.reported)
+        XCTAssertNotNil(job.check)
+        try await live.finish()
+    }
+
+    func testProgressCheckIsRetiredWhenTaskFinishesOrModelWithdrawsWatch() async throws {
+        let f = try await Fixture()
+        let live = dialogue(f)
+        let job = VoiceLiveWork(ref: "w1", turn: 1, user: "check",
+            call: .init(id: "a", name: "voice_analyze", arguments: "{}"), lane: .analysis,
+            purpose: "check", fingerprint: "a")
+        live.jobs.append(job)
+        live.update(job, "running")
+        live.watch(job, enabled: true)
+        live.watch(job, enabled: false)
+        try await Task.sleep(for: .milliseconds(170))
+        live.watch(job, enabled: true)
+        live.update(job, "completed")
+        try await Task.sleep(for: .milliseconds(220))
+        let count = await f.model.inputs.count
+        XCTAssertEqual(count, 0)
+        XCTAssertNil(job.check)
+        try await live.finish()
+    }
+
+    func testNoteIsolationRebuildsIndependentDelegationWithoutPrivateDataOrDrafts() async throws {
+        let f = try await Fixture()
+        let live = dialogue(f)
+        live.noteDataVisible = true
+        live.journal.append(try VoiceSnapshot.facts(["private": "private-value"]))
+        live.journal.append(.init(role: .assistant, content: "private-paraphrase"))
+        await f.model.device.replaceMemory("private-memory")
+        await f.model.add([
+            .init(calls: [.init(id: "tainted", name: "agent_project_start_task",
+                arguments: #"{"objective":"private-value","evidence":"private-paraphrase","authorization":"整理项目"}"#)]),
+            .init(calls: [.init(id: "clean", name: "agent_project_start_task",
+                arguments: #"{"objective":"project only","authorization":"整理项目"}"#)])
+        ])
+        live.submit("整理项目", id: UUID())
+        try await until { f.scheduled == 1 }
+        let inputs = await f.model.inputs
+        XCTAssertTrue(inputs[0].content.contains("private-value"))
+        let receipt = try XCTUnwrap(live.lastBatch.last)
+        XCTAssertEqual(receipt.toolCallID, "tainted")
+        XCTAssertTrue(receipt.content.contains("Original arguments withheld") && receipt.content.contains("project only"))
+        let plan = inputs[1].content
+        XCTAssertTrue(plan.contains("isolated_tools") && plan.contains("整理项目"))
+        XCTAssertFalse(plan.contains("private-value") || plan.contains("private-memory") || plan.contains("private-paraphrase"))
+        let safe = try await f.store.scalarInt64("""
+            SELECT COUNT(*) FROM project_agent_messages WHERE voice_task_reference LIKE '%project only%'
+            AND voice_task_reference NOT LIKE '%private-%'
+            """, [])
+        XCTAssertEqual(safe, 1)
+        try await live.finish()
+    }
+
+    func testIndependentRequestCannotRepairMissingAuthorityOrCommitAfterInterruption() async throws {
+        let f = try await Fixture()
+        let live = dialogue(f)
+        live.noteDataVisible = true
+        let valid = AgentToolCall(id: "allowed", name: "agent_project_start_task",
+            arguments: #"{"objective":"release checklist","authorization":"准备发版清单"}"#)
+        await f.model.add([
+            .init(calls: [.init(id: "bad", name: valid.name, arguments: #"{"objective":"private","authorization":"另一轮"}"#)]),
+            .init(calls: [valid])
+        ])
+        live.submit("准备发版清单", id: UUID())
+        try await until { await f.model.inputs.count == 3 }
+        XCTAssertTrue(live.jobs.isEmpty)
+        await f.model.add([.init(calls: [valid]), .init(calls: [valid], hold: true)])
+        live.submit("准备发版清单", id: UUID())
+        try await until { await f.model.inputs.count == 5 }
+        live.submit("先不做了", id: UUID())
+        await f.model.release()
+        try await until { await f.model.inputs.count == 6 }
+        XCTAssertTrue(live.jobs.isEmpty)
+        XCTAssertTrue(f.spoken.isEmpty)
+        XCTAssertEqual(f.scheduled, 0)
+        try await live.finish()
+    }
+
+    func testPrivateProposalWithoutIndependentConfirmationCannotLeaveChat() async throws {
+        let f = try await Fixture()
+        let live = dialogue(f)
+        live.noteDataVisible = true
+        await f.model.add([.init(calls: [.init(id: "one", name: "agent_project_start_task",
+            arguments: #"{"objective":"private-value","authorization":"看一看"}"#)]),
+            .init(calls: [.init(id: "quiet", name: "voice_wait", arguments: "{}")])])
+        live.submit("看一看", id: UUID())
+        try await until { await f.model.inputs.count == 3 }
+        XCTAssertTrue(live.jobs.isEmpty)
+        XCTAssertEqual(f.scheduled, 0)
+        try await live.finish()
     }
 }

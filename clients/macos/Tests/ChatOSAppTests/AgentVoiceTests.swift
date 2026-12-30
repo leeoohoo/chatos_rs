@@ -202,7 +202,9 @@ final class AgentVoiceTests: XCTestCase {
             case "pcm":
                 if let bytes = Data(base64Encoded: event.value) { audio.append(bytes) }
             case "end": done = true
-            default: XCTFail(event.kind); done = true
+            default:
+                XCTFail("Unexpected worker event \(event.kind) for \(event.id) after \(audio.count / 4) PCM samples")
+                done = true
             }
         }
         for _ in 0..<450 where !done { try await Task.sleep(for: .milliseconds(100)) }

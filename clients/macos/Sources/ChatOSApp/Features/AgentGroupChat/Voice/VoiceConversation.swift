@@ -278,11 +278,11 @@ final class VoiceConversation {
 
     /// Called only by the audio device's dataPlayedBack completion, not when
     /// text arrives or a speech synthesizer finishes producing samples.
-    func didPlay() {
-        if let live { return live.didPlay() }
+    func didPlay(completed: Bool = true) {
+        if let live { return live.didPlay(completed: completed) }
         guard let item = playing, !closed else { return }
         playing = nil
-        if !item.notice { memory.played(item.text, reply: item.reply) }
+        if completed, !item.notice { memory.played(item.text, reply: item.reply) }
         pump()
     }
 

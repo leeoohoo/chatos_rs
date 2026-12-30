@@ -50,6 +50,7 @@ final class AgentVoiceCall: ObservableObject {
     private var candidate: [Int] = []
     private var processingReference = false
     private var usingClone = false
+    private var unplayedText: String?
     private var resumeAfter = ContinuousClock.now
 
     init(profile: AgentVoiceProfile, chat: AgentDirectChatViewModel? = nil) {
@@ -201,12 +202,47 @@ final class AgentVoiceCall: ObservableObject {
                 if event.kind == "final" { accept(caption) }
             }
         case "pcm":
-            if let data = Data(base64Encoded: event.value) { rendered(data, id: event.id) }
-        case "end": rendered(nil, id: event.id)
+            if usingClone, let data = Data(base64Encoded: event.value) { rendered(data, id: event.id) }
+        case "end":
+            if usingClone { rendered(nil, id: event.id) }
         case "failed":
-            if event.id == playbackID || event.id == prefetchID { fail(VoiceError.disconnected) }
+            if usingClone { recoverSynthesis(id: event.id) }
         case "disconnected": fail(processingReference && phase == .preparing ? VoiceError.invalidAudio : VoiceError.disconnected)
         default: break
+        }
+    }
+
+    enum SynthesisRecovery: Equatable {
+        case discardPrefetch, renderSystem(String), partialPlayback
+
+        static func resolve(failed id: UInt64, playing: UInt64, prefetch: UInt64?, unplayed: String?) -> Self? {
+            if id == prefetch { return .discardPrefetch }
+            guard id == playing else { return nil }
+            if let unplayed { return .renderSystem(unplayed) }
+            return .partialPlayback
+        }
+    }
+
+    /// A failed utterance leaves the worker's recognizer and pipe alive.
+    /// Never replay a sentence once some of it may have reached the listener.
+    private func recoverSynthesis(id: UInt64) {
+        guard speaking, let action = SynthesisRecovery.resolve(failed: id, playing: playbackID,
+            prefetch: prefetchID, unplayed: unplayedText) else { return }
+        guard phase == .listening else { fail(VoiceError.invalidAudio); return }
+        usingClone = false
+        activeVoice = .female
+        error = String(localized: "自定义音色合成失败，本次通话已切换到系统音色。")
+        switch action {
+        case .discardPrefetch:
+            // The previous sentence is still playing. Leave its completion
+            // callback intact, and synthesize the next one only if still needed.
+            prefetchID = nil
+            prepared = Data()
+        case .renderSystem(let text):
+            render(text, id: id)
+        case .partialPlayback:
+            audio?.stopPlaying()
+            finished(id, completed: false)
         }
     }
 
@@ -292,6 +328,7 @@ final class AgentVoiceCall: ObservableObject {
     private func playNext() {
         guard !speaking, projects == nil, !queue.isEmpty, audio != nil else { return }
         let text = queue.removeFirst()
+        unplayedText = text
         if prefetchID != nil, nextText != text { discardLookahead() }
         playbackID &+= 1
         let id = playbackID
@@ -303,7 +340,10 @@ final class AgentVoiceCall: ObservableObject {
         nextText = nil
         if id == prefetchID {
             prefetchID = nil
-            if !prepared.isEmpty { audio?.play(prepared) }
+            if !prepared.isEmpty {
+                unplayedText = nil
+                audio?.play(prepared)
+            }
             prepared = Data()
             if renderedID == id { rendered(nil, id: id) }
         } else {
@@ -337,6 +377,7 @@ final class AgentVoiceCall: ObservableObject {
         }
         guard id == playbackID else { return }
         if let bytes {
+            unplayedText = nil
             audio?.play(bytes)
         } else {
             renderedID = id
@@ -345,15 +386,16 @@ final class AgentVoiceCall: ObservableObject {
         }
     }
 
-    private func finished(_ id: UInt64) {
-        guard playbackID == id else { return }
+    private func finished(_ id: UInt64, completed: Bool = true) {
+        guard speaking, playbackID == id else { return }
+        unplayedText = nil
         if alternatesTurns { resumeAfter = .now.advanced(by: .milliseconds(260)) }
         speaking = false
         if phase == .preview {
             let keep = processingReference
             end(keepCandidate: keep)
         } else {
-            conversation?.didPlay()
+            conversation?.didPlay(completed: completed)
             playNext()
             // The dialogue may have kept the next sentence as an unheard
             // draft. Retire the prefetch ID before another sentence can use it.
@@ -379,6 +421,7 @@ final class AgentVoiceCall: ObservableObject {
     private func interrupt(invalidateActions: Bool) {
         conversation?.interrupt(invalidateActions: invalidateActions)
         playbackID &+= 2
+        unplayedText = nil
         nextText = nil
         prefetchID = nil
         renderedID = nil

@@ -262,9 +262,19 @@ public actor NativeLocalAgentDirectProjectTasks {
         var kinds = Set(capabilities.compactMap { supported[$0] })
         kinds.insert("TerminalController")
         var remoteTarget: DirectTaskRemoteTarget?
-        let remoteLabel = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target")?
+        var remoteLabel = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target")?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let label = remoteLabel {
+        let predecessor: LocalAgentDirectTaskRequest?
+        do {
+            predecessor = try await voicePredecessor(context: context, trigger: trigger, project: project,
+                                                     label: remoteLabel, requestedKinds: kinds, store: store)
+        } catch is CancellationError { throw CancellationError() }
+        catch { return .failure("无法核实原任务的项目、权限、远程连接或执行版本，请重新确认更正范围。") }
+        if let predecessor {
+            remoteLabel = predecessor.remoteLabel
+            remoteTarget = predecessor.remoteTarget
+            if remoteTarget != nil { kinds.insert("RemoteConnectionController") }
+        } else if let label = remoteLabel {
             do {
                 let connections = try await remoteClient.list(ownerUserID: context.ownerUserID)
                 remoteTarget = try await store.resolveDirectRemoteTarget(
@@ -286,7 +296,8 @@ public actor NativeLocalAgentDirectProjectTasks {
             )
         } else {
             let grants = try await store.directMessageGrants(context)
-            computerFileReadWrite = grants?.contains(LocalAgentPermission.computerFileReadWrite) == true
+            computerFileReadWrite = grants?.contains(LocalAgentPermission.computerFileReadWrite) == true &&
+                (predecessor == nil || predecessor?.computerFileReadWrite == true)
             conversationID = try await conversations.ensureBoundConversation(
                 ownerUserID: context.ownerUserID, binding: .directRoom(context.roomID), name: "Agent"
             )

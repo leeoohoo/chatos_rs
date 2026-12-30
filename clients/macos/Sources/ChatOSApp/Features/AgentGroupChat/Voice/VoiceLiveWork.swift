@@ -18,6 +18,7 @@ final class VoiceLiveWork {
         var confirmedAt: Int64 = 0
         var detail = ""
         var reported = false
+        var watching = false
         var delivery: String?
         var replaces: String?
         var replacement: String?
@@ -30,6 +31,10 @@ final class VoiceLiveWork {
         var steps: [String] = []
         var result = ""
         var terminal = false
+        var projectSlot: Int?
+        var remoteLabel: String?
+        var objective: String?
+        var replacement: String?
     }
 
     var fact: Fact
@@ -38,11 +43,15 @@ final class VoiceLiveWork {
     let user: String
     var fingerprint: String
     var handoff: String?
+    var revision: VoiceRevision?
     var revisionTurn: Int?
     var revisionQuote: String?
     let call: AgentToolCall
     var task: Task<Void, Never>?
     var monitor: Task<Void, Never>?
+    var check: Task<Void, Never>?
+    var checksLeft = 2
+    var lastCheckSequence: Int?
     var delivery: ProjectAgentDelivery?
     var isFormal: Bool { call.name == "agent_project_start_task" || call.name == "agent_project_retry_task" }
     var active: Bool {
@@ -59,8 +68,30 @@ final class VoiceLiveWork {
         fact = Fact(ref: ref, version: 1, sourceTurn: turn, tool: call.name, purpose: purpose, state: "queued")
     }
 
-    func message(compact: Bool = false) throws -> AgentMessage {
+    func selectedGraphs(_ targets: [String]?) -> [String]? {
+        if let targets {
+            guard !targets.isEmpty, Set(targets).count == targets.count,
+                  targets.allSatisfy({ key in
+                      guard let graph = fact.graphs[key] else { return false }
+                      return !graph.terminal && graph.version > 0
+                  }) else { return nil }
+            return targets
+        }
+        guard fact.graphs.count <= 1, fact.graphs.values.allSatisfy({ !$0.terminal && $0.version > 0 }) else { return nil }
+        return Array(fact.graphs.keys)
+    }
+
+    func message(compact: Bool = false, isolated: Bool = false) throws -> AgentMessage {
         var copy = fact
+        if isolated && isFormal {
+            // The private manager may have replied with personal material.
+            // Only the scope and state are needed to identify this delegation.
+            copy.detail = ""
+            for id in copy.graphs.keys {
+                copy.graphs[id]?.steps = []
+                copy.graphs[id]?.result = ""
+            }
+        }
         if compact {
             copy.detail = String(copy.detail.prefix(600))
             copy.purpose = String(copy.purpose.prefix(280))
@@ -70,14 +101,23 @@ final class VoiceLiveWork {
 
     func reconcile(_ attempt: VoiceTaskProgress.Attempt) -> Bool {
         var graph = fact.graphs[attempt.graph] ?? Graph()
-        guard attempt.version >= graph.version else { return false }
+        guard graph.replacement == nil, attempt.version >= graph.version else { return false }
         if attempt.version == graph.version, graph.terminal || graph.status == attempt.state || (!attempt.finished && graph.status == "progress") {
-            return false
+            guard graph.projectSlot != attempt.projectSlot || graph.remoteLabel != attempt.remoteLabel ||
+                graph.objective != attempt.objective else { return false }
+            graph.projectSlot = attempt.projectSlot
+            graph.remoteLabel = attempt.remoteLabel
+            graph.objective = attempt.objective
+            fact.graphs[attempt.graph] = graph
+            return true
         }
         if attempt.version > graph.version {
             fact.version += 1
             if graph.terminal { graph = Graph() }
         }
+        graph.projectSlot = attempt.projectSlot
+        graph.remoteLabel = attempt.remoteLabel
+        graph.objective = attempt.objective
         graph.version = attempt.version
         graph.status = attempt.state
         graph.terminal = attempt.finished
@@ -91,6 +131,7 @@ final class VoiceLiveWork {
     func apply(_ notice: DirectTaskNotice, key: String) -> Bool {
         guard let index = key.split(separator: "-").last, let value = UInt64(index.drop(while: { $0 == "v" })) else { return false }
         var graph = fact.graphs[notice.graphID] ?? Graph()
+        guard graph.replacement == nil else { return false }
         let text = VoicePrivacy.sensitive(notice.text) ? "" : notice.text
         if notice.kind == .progress {
             guard !graph.terminal, value > graph.cursor else { return false }

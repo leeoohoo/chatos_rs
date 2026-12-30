@@ -681,6 +681,7 @@ extension LocalAgentDirectProjectCommunicationTests {
                 XCTAssertEqual(callbacks.first?.selectedProjects, [selected[1]])
 
                 try await verifyVoiceProject(service: service, projects: selected, live: live, call: realCall)
+                try await verifyVoiceGroup(service: service, projects: selected, live: live)
 
                 let alphaCall = AgentToolCall(id: "live-delegate-alpha", name: call.name, arguments:
                     #"{"project_slot":1,"title":"Verify Alpha","objective":"Verify Alpha","capabilities":["project_read"]}"#)
@@ -757,7 +758,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTFail("A revised instruction crossed project scopes")
         } catch AgentGroupChatError.conflict {}
         let proof = try await session.withdrawForRevision(delivery, expected: [first.graph: first.version], projectSlot: 2)
-        XCTAssertTrue(proof.contains(first.graph))
+        XCTAssertTrue(proof.evidence.contains(first.graph))
         let stopped = try await session.taskStatus(delivery, cancelPending: true, cancelProject: true)
         XCTAssertEqual(stopped, .cancelled)
         try await live.drain(ownerUserID: "alice")
@@ -814,5 +815,134 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertThrowsError(try check.append(type: "tool_invocation_completed", payload: .object([
             "invocation_id": .string("b"), "status": .string("failed")
         ])))
+    }
+}
+
+extension LocalAgentDirectProjectCommunicationTests {
+    private func verifyVoiceGroup(service: NativeAgentGroupChatService, projects: [ProjectAgentMessageProject],
+                                  live: NativeLocalAgentDirectProjectTasks) async throws {
+        let store = try await service.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Group", rolePrompt: "Inspect", modelConfigID: "model"))
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let session = LocalAgentVoiceSession(service: service, store: store, profile: agent, room: room.id,
+                                             projects: projects, model: DisclosureModel(), policy: .init(), directTasks: live)
+        let remote = await live.remoteClient
+        let draft = RemoteConnectionDraft(name: "stage", host: "stage.invalid", port: 22,
+            username: "fixture", authenticationType: .password, password: nil, privateKeyPath: nil,
+            certificatePath: nil, defaultRemotePath: nil, hostKeyPolicy: .strict, localConnectorDeviceID: "test-device",
+            localConnectorWorkspaceID: "test-space", jumpEnabled: false, jumpConnectionID: nil, jumpHost: nil,
+            jumpPort: nil, jumpUsername: nil, jumpPrivateKeyPath: nil, jumpCertificatePath: nil, jumpPassword: nil)
+        let pin = try await remote.create(ownerUserID: "alice", draft: draft)
+
+        func begin(_ text: String, _ reference: String) async throws -> (ProjectAgentDelivery, LocalAgentChatRunContext, ProjectAgentMessage) {
+            let post = try await session.submitTask(text, utterance: UUID(), reference: reference, durableReplies: true)
+            let claimed = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 100)
+            let delivery = try XCTUnwrap(claimed)
+            XCTAssertEqual(delivery.messageID, post.message.id)
+            let run = UUID()
+            let context = try LocalAgentChatRunContext(ownerUserID: "alice", projectID: room.projectID,
+                roomID: room.id, agentID: agent.id, deliveryID: delivery.id, triggerMessageID: post.message.id,
+                rootMessageID: post.message.id, runID: run.uuidString.lowercased(), hopCount: 0, selectedProjects: projects)
+            var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
+            checkpoint.id = run
+            try await store.saveRun(.init(id: run, context: context, modelConfigID: "model", policy: .init(),
+                                          checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
+            return (delivery, context, post.message)
+        }
+
+        let (delivery, context, trigger) = try await begin("Check Alpha locally and Beta on stage", "two projects")
+        let alpha = AgentToolCall(id: "alpha", name: "agent_project_start_task", arguments:
+            #"{"project_slot":1,"title":"Alpha","objective":"Inspect Alpha","capabilities":["project_read"]}"#)
+        let beta = AgentToolCall(id: "beta", name: "agent_project_start_task", arguments:
+            #"{"project_slot":2,"title":"Beta","objective":"Inspect Beta","remote_target":"stage","capabilities":["project_read"]}"#)
+        for (i, call) in [alpha, beta].enumerated() {
+            let receipt = try await live.start(context: context, project: projects[i], call: call)
+            XCTAssertFalse(receipt.isError, receipt.content)
+        }
+        _ = try await store.completeManagerCycleDelivery(ownerUserID: "alice", deliveryID: delivery.id,
+            agentID: agent.id, readThroughMessageIDsByRoom: [room.id: trigger.id], nowUnixMs: 200)
+        try await live.drain(ownerUserID: "alice")
+        let progress = try await session.progress(delivery)
+        let a = try XCTUnwrap(progress.attempts.first { $0.projectSlot == 1 })
+        let b = try XCTUnwrap(progress.attempts.first { $0.projectSlot == 2 })
+        XCTAssertEqual(b.remoteLabel, "stage")
+        let versions = [a.graph: a.version, b.graph: b.version]
+        for targets in [nil, [a.graph, "not-a-task"], [a.graph, a.graph]] as [[String]?] {
+            do {
+                _ = try await session.withdrawForRevision(delivery, expected: versions, projectSlot: nil, targets: targets)
+                XCTFail("Ambiguous or invalid subset was accepted")
+            } catch AgentGroupChatError.conflict {}
+        }
+        var alternative = draft
+        alternative.name = "backup"
+        alternative.host = "backup.invalid"
+        _ = try await remote.create(ownerUserID: "alice", draft: alternative)
+        do {
+            _ = try await session.withdrawForRevision(delivery, expected: versions, projectSlot: nil,
+                targets: [b.graph], correction: "Move from stage to backup")
+            XCTFail("The old server must not be reused when a new one is named")
+        } catch AgentGroupChatError.conflict {}
+        let proof = try await session.withdrawForRevision(delivery, expected: versions, projectSlot: nil,
+            targets: [b.graph], correction: "Only check the logs")
+        XCTAssertTrue(proof.remaining)
+        XCTAssertEqual(proof.cancelled, [b.graph: b.version + 1])
+        let client = await live.client
+        let active = try await client.graph(ownerUserID: "alice", graphID: a.graph)
+        XCTAssertNotEqual(active.tasks[0].status, "cancelled")
+        // Exercise both scoped stop and a single revision of multiple attempts.
+        let (group, source, root) = try await begin("Inspect both projects, Beta on stage", "group")
+        let third = AgentToolCall(id: "third", name: "agent_project_start_task", arguments:
+            #"{"project_slot":1,"title":"Docs","objective":"Inspect docs","capabilities":["project_read"]}"#)
+        for (project, call) in [(projects[0], alpha), (projects[1], beta), (projects[0], third)] {
+            let receipt = try await live.start(context: source, project: project, call: call)
+            XCTAssertFalse(receipt.isError, receipt.content)
+        }
+        _ = try await store.completeManagerCycleDelivery(ownerUserID: "alice", deliveryID: group.id,
+            agentID: agent.id, readThroughMessageIDsByRoom: [room.id: root.id], nowUnixMs: 300)
+        try await live.drain(ownerUserID: "alice")
+        let attempts = try await session.progress(group).attempts
+        let docs = try XCTUnwrap(attempts.first { $0.objective == "Inspect docs" })
+        let expected = Dictionary(uniqueKeysWithValues: attempts.map { ($0.graph, $0.version) })
+        do {
+            _ = try await session.stop(group, expected: expected)
+            XCTFail("Unscoped stop accepted for a group")
+        } catch AgentGroupChatError.conflict {}
+        let status = try await session.stop(group, expected: expected, targets: [docs.graph])
+        XCTAssertEqual(status, .cancelled)
+        try await live.drain(ownerUserID: "alice")
+        let stillRunning = try await session.progress(group).attempts.filter { !$0.finished }
+        XCTAssertEqual(stillRunning.count, 2)
+        XCTAssertFalse(stillRunning.contains { $0.graph == docs.graph })
+        let both = try await session.withdrawForRevision(group, expected: expected, projectSlot: nil,
+            targets: stillRunning.map(\.graph), correction: "Only check the logs")
+        XCTAssertFalse(both.remaining)
+        XCTAssertEqual(Set(both.cancelled.keys), Set(stillRunning.map(\.graph)))
+        XCTAssertTrue(stillRunning.allSatisfy { both.evidence.contains($0.graph) })
+
+        let reference = try proof.reference("Only check the logs")
+        XCTAssertFalse(reference.contains(pin.connectionID))
+        let (_, next, user) = try await begin("Only check the logs", reference)
+        await session.close()
+        let denied = try await live.start(context: next, project: projects[0], call: alpha)
+        XCTAssertTrue(denied.isError)
+        let escalated = AgentToolCall(id: "expanded", name: "agent_project_start_task", arguments:
+            #"{"project_slot":2,"title":"Modify Beta","objective":"Edit Beta","capabilities":["project_write"]}"#)
+        let rejected = try await live.start(context: next, project: projects[1], call: escalated)
+        XCTAssertTrue(rejected.isError)
+        let follow = AgentToolCall(id: "corrected", name: "agent_project_start_task", arguments:
+            #"{"project_slot":2,"title":"Beta logs","objective":"Only check the logs","capabilities":["project_read"]}"#)
+        let receipt = try await live.start(context: next, project: projects[1], call: follow)
+        XCTAssertFalse(receipt.isError, receipt.content)
+        let id = try directTaskReference(receipt.content)
+        let record = try await store.directTaskRequest(ownerUserID: "alice", graphID: id)
+        XCTAssertEqual(record?.remoteTarget, .init(id: pin.connectionID, version: pin.version))
+        var changed = draft
+        changed.host = "changed.invalid"
+        _ = try await remote.update(ownerUserID: "alice", connectionID: pin.connectionID, expectedVersion: pin.version, draft: changed)
+        do {
+            _ = try await live.voicePredecessor(context: next, trigger: user, project: projects[1], label: nil, requestedKinds: [], store: store)
+            XCTFail("A stale connection was reused")
+        } catch AgentGroupChatError.permissionDenied {}
     }
 }

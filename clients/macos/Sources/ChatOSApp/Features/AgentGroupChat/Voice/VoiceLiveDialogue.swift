@@ -28,7 +28,8 @@ final class VoiceLiveDialogue {
     var seen = Set<UUID>()
     var closed = false
     var speaking = false
-    var privateNotes = false
+    var noteDataVisible = false
+    var checkDelays: [Duration] = [.seconds(20), .seconds(45)]
     var decisionVersions = [String: Int]()
     var decisionSequences = [String: Int]()
     var lastReceipts: [String] = []
@@ -47,6 +48,7 @@ final class VoiceLiveDialogue {
     var heard = Set<UUID>()
     var interrupted = ""
     private var rejoining: UUID?
+    private var incompleteReply: UUID?
     private var unheard = ""
 
     init(session: LocalAgentVoiceSession, gate: VoiceReplyGate, schedule: @escaping () -> Void,
@@ -122,6 +124,7 @@ final class VoiceLiveDialogue {
             compression?.cancel()
             for job in jobs {
                 job.monitor?.cancel()
+                job.check?.cancel()
                 job.task?.cancel()
             }
             await session.close()
@@ -167,6 +170,11 @@ final class VoiceLiveDialogue {
 
     private func decide() {
         guard !closed, !speaking, response == nil, !pending.isEmpty, remaining > 0 else { return }
+        pending = pending.filter { cause in
+            guard cause.hasPrefix("progress_check:") else { return true }
+            return jobs.contains { $0.fact.watching && $0.active && "progress_check:" + $0.fact.ref == cause }
+        }
+        guard !pending.isEmpty else { return }
         remaining -= 1
         let token = UUID()
         generation = token
@@ -204,7 +212,12 @@ final class VoiceLiveDialogue {
                 // pending decision, a confirmed interruption invalidates it.
                 while self.speaking, self.generation == token { try await Task.sleep(for: .milliseconds(25)) }
                 guard !self.closed, self.generation == token, !Task.isCancelled else { return }
-                if !answer.toolCalls.isEmpty { self.admit(answer, tools: tools, token: token) }
+                if !answer.toolCalls.isEmpty {
+                    let isolated = await self.isolateOutgoing(answer.toolCalls, tools: tools, token: token)
+                    while self.speaking, self.generation == token { try await Task.sleep(for: .milliseconds(25)) }
+                    guard !self.closed, self.generation == token, !Task.isCancelled else { return }
+                    self.admit(answer, tools: tools, token: token, isolated: isolated)
+                }
                 let tail = self.readout.finish(answer.content)
                 self.enqueue(tail, token: token)
                 self.readout = LiveReadout()
@@ -248,14 +261,19 @@ final class VoiceLiveDialogue {
         if playing != nil, let next = speech.first { prepare(next.text) }
     }
 
-    func didPlay() {
+    func didPlay(completed: Bool = true) {
         guard let item = playing, !closed else { return }
         playing = nil
-        heard.insert(item.reply)
-        memory.played(item.text, reply: item.reply)
-        // Restore actual dialogue roles, never represent spoken conversation
-        // as a sequence of JSON examples for the speaker to imitate.
-        journal.append(.init(role: .assistant, content: item.text))
+        if completed {
+            heard.insert(item.reply)
+            memory.played(item.text, reply: item.reply)
+            journal.append(.init(role: .assistant, content: item.text))
+        } else {
+            incompleteReply = item.reply
+            interrupted = String(item.text.prefix(500))
+            coverage[item.reply] = nil
+            if let fact = try? VoiceSnapshot.facts(["interrupted": interrupted]) { journal.append(fact) }
+        }
         // Let the audible sentence finish. Keep the rest as context for
         // the same speaker. A still-streaming response can finish pairing
         // its tools but cannot put any more stale sentences on the device.
@@ -273,11 +291,11 @@ final class VoiceLiveDialogue {
     private func markHeard(_ token: UUID) {
         guard response == nil, playing == nil, speech.isEmpty, heard.remove(token) != nil else { return }
         let reported = coverage.removeValue(forKey: token) ?? []
-        guard token != rejoining || unheard.isEmpty else { return }
+        guard token != incompleteReply, token != rejoining || unheard.isEmpty else { return }
         for (ref, sequence) in reported {
             guard let job = jobs.first(where: { $0.fact.ref == ref }), job.fact.sequence == sequence else { continue }
             job.fact.reported = true
-            record(job)
+            record(job, progress: false)
         }
     }
 
