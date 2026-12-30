@@ -233,16 +233,15 @@ extension LocalAgentChatToolProvider {
                 nextTool: Self.readMessagesToolName
             )
         }
-        var canShowImage = false
+        var scopedHumanAttachment = false
         if let historyStore = store as? PostgresAgentGroupChatStore {
             let readable = try await historyStore.agentHistory(
                 context: context, roomID: messageAuthority.roomID, includeUnassigned: true,
                 onlyMessageID: messageAuthority.messageID, limit: 1
             )
             guard let source = readable.first?.message else { return .failure("当前 Agent 无权读取这条消息的附件。") }
-            canShowImage = context.lane == .manager && source.roomID == context.roomID
+            scopedHumanAttachment = context.lane == .manager && source.roomID == context.roomID
                 && source.senderKind == .human && source.senderID == context.ownerUserID
-                && source.id != context.triggerMessageID
                 && source.selectedProjects.map { Set($0.map(\.id)) } == context.selectedProjects.map { Set($0.map(\.id)) }
         }
         let messageID = messageAuthority.messageID
@@ -270,7 +269,7 @@ extension LocalAgentChatToolProvider {
             "kind": .string(payload.attachment.kind.rawValue),
             "size": .number(Double(payload.attachment.size)),
         ]
-        if canShowImage, payload.attachment.kind == .image,
+        if scopedHumanAttachment, messageID != context.triggerMessageID, payload.attachment.kind == .image,
            ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(payload.attachment.mimeType.lowercased()) {
             response["content"] = .null
             response["image_attached"] = .bool(true)
@@ -281,21 +280,58 @@ extension LocalAgentChatToolProvider {
             )
             return outcome
         }
-        if !data.prefix(8_000).contains(0), let text = String(data: data, encoding: .utf8) {
-            let slice = Self.attachmentTextSlice(text, offset: offset, limit: limit)
-            response["content"] = .string(slice.content)
-            response["offset"] = .number(Double(slice.offset))
-            response["next_offset"] = slice.hasMore ? .number(Double(slice.nextOffset)) : .null
-            response["has_more"] = .bool(slice.hasMore)
+        let text: String
+        if let document = ChatAttachmentDocument(attachment: payload.attachment) {
+            let digest = NativePluginHash.sha256(data)
+            if let expected = payload.attachment.sha256, expected.lowercased() != digest {
+                throw AgentGroupChatError.invalidField("attachment.data")
+            }
+            do {
+                let result = try await references.documentText(
+                    reference: attachmentReference, format: document, data: data, digest: digest,
+                    plugin: scopedHumanAttachment ? documentPlugin : nil
+                )
+                text = result.text
+                response["extracted_by"] = .string(result.reader)
+                response["extraction_truncated"] = .bool(result.truncated)
+                if result.truncated {
+                    response["note"] = .string("已达到文档提取上限，分页只能读取已提取的部分。")
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                let message: String
+                switch error {
+                case ChatAttachmentDocument.Failure.unavailable:
+                    message = "当前会话没有可用的 Document 插件，未提取正文。"
+                case ChatAttachmentDocument.Failure.empty:
+                    message = "未提取到可读文字。扫描件或图片文档可能需要 OCR。"
+                default:
+                    message = "无法提取附件正文，请检查文件格式、加密状态或文件是否损坏。"
+                }
+                return Self.structuredFailure(
+                    code: "attachment_extraction_failed", field: "attachment_ref",
+                    message: message, retryable: false
+                )
+            }
+        } else if !data.prefix(8_000).contains(0), let plain = String(data: data, encoding: .utf8) {
+            text = plain
         } else {
+            let triggerImage = payload.attachment.kind == .image && messageID == context.triggerMessageID
             response["content"] = .null
-            response["multimodal_on_trigger"] = .bool(messageID == context.triggerMessageID)
+            response["multimodal_on_trigger"] = .bool(triggerImage)
             response["note"] = .string(
-                messageID == context.triggerMessageID
-                    ? "该二进制附件已作为当前触发消息的多模态输入提供给模型。"
-                    : "该附件只有元数据。可在当前授权范围内查找能读取此格式的工具。"
+                triggerImage ? "请查看当前触发消息中的图片。"
+                    : "该附件只有元数据，未提取正文。可在当前授权范围内查找能读取此格式的工具。"
             )
+            return try Self.outcome(response)
         }
+        let slice = Self.attachmentTextSlice(text, offset: offset, limit: limit)
+        response["content"] = .string(slice.content)
+        response["offset"] = .number(Double(slice.offset))
+        response["next_offset"] = slice.hasMore ? .number(Double(slice.nextOffset)) : .null
+        response["has_more"] = .bool(slice.hasMore)
         return try Self.outcome(response)
     }
 

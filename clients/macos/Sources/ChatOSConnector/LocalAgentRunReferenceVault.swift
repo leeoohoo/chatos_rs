@@ -115,6 +115,9 @@ actor LocalAgentRunReferenceVault {
     private var assignees: [String: AssigneeAuthority] = [:]
     private var plugins: [String: LocalAgentTodoPluginOption] = [:]
     private var attachments: [String: AttachmentAuthority] = [:]
+    // Retain just the most recent extraction in this run. The caller rechecks message
+    // access and the file digest on every page before consulting this cache.
+    private var lastDocument: (reference: String, digest: String, result: ChatAttachmentDocument.Extraction)?
     private var teamAssets: [String: TeamAssetAuthority] = [:]
     private var teamAssetReviews: [String: TeamAssetReviewAuthority] = [:]
     private var documents: [String: DocumentAuthority] = [:]
@@ -395,6 +398,19 @@ actor LocalAgentRunReferenceVault {
             kind: "attachment",
             as: AttachmentAuthority.self
         )
+    }
+
+    func documentText(
+        reference: String, format: ChatAttachmentDocument, data: Data, digest: String,
+        plugin: ChatAttachmentDocument.Plugin?
+    ) async throws -> ChatAttachmentDocument.Extraction {
+        try Task.checkCancellation()
+        if let lastDocument, lastDocument.reference == reference, lastDocument.digest == digest {
+            return lastDocument.result
+        }
+        let result = try await format.extract(data: data, digest: digest, plugin: plugin)
+        lastDocument = (reference, digest, result)
+        return result
     }
 
     func teamAssetReference(assetID: String, teamRoomID: String, revision: Int) -> String {

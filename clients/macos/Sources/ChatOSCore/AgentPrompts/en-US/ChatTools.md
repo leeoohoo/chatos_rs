@@ -8,7 +8,7 @@ Read unread messages across this Agent’s conversations at startup or retry. Ch
 
 # Tool.chat_read_attachment
 
-Read an attachment by its temporary message and attachment references within this run. Use offset and limit to page through text. Current trigger attachments are provided directly. image_attached=true confirms an image from this conversation and project scope is attached.
+Read an attachment using message_ref and attachment_ref from this run. Supports plain text, DOC and DOCX, plus XLSX, PPTX and PDF when the Document plugin is available in direct chat. Pass next_offset as offset to continue. extraction_truncated=true means only part of the document was extracted. image_attached=true confirms a historical image is attached.
 
 # Tool.chat_document_create
 

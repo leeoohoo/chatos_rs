@@ -8,7 +8,7 @@
 
 # Tool.chat_read_attachment
 
-按消息和附件在同一 Run 内有效的临时引用读取当前会话附件。文本可用 offset/limit 分段读取；当前触发消息的附件直接随消息提供。读取同一会话、同一项目范围内用户之前发送的图片时，image_attached=true 表示已附图。
+用本轮的 message_ref 和 attachment_ref 读取附件。支持纯文本及 DOC、DOCX，私聊有可用的 Document 插件时还可提取 XLSX、PPTX、PDF 的文字。用 next_offset 作为下次的 offset 续读。extraction_truncated=true 表示仅提取了部分正文。image_attached=true 表示已附上历史图片。
 
 # Tool.chat_document_create
 

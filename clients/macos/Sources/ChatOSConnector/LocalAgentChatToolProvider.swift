@@ -54,6 +54,7 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
     let now: @Sendable () -> Int64
     let references: LocalAgentRunReferenceVault
     var projectFiles: LocalAgentDirectProjectTools?
+    var documentPlugin: ChatAttachmentDocument.Plugin?
     let todoPluginOptions: [LocalAgentTodoPluginOption]
     let todoCancellationHandler: @Sendable (String) async -> Void
     let roomChangeHandler: @Sendable (String) async -> Void

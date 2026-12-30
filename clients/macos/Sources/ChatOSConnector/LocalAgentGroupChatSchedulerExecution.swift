@@ -459,7 +459,7 @@ extension LocalAgentGroupChatScheduler {
             context,
             productSkillSession
         )
-        let chatProvider = relay.bindingProjectDocuments(in: &extraProviders)
+        var chatProvider = relay.bindingProjectDocuments(in: &extraProviders)
         if deviceHistory {
             await chatProvider.managerInboxSession.useDeviceHistory()
         }
@@ -474,6 +474,9 @@ extension LocalAgentGroupChatScheduler {
                service: directPluginConnector, context: context, profile: profile,
                member: member, catalog: chatProvider.todoPluginOptions
            ) {
+            chatProvider.documentPlugin = ChatAttachmentDocument.authorizedPlugin(
+                service: directPluginConnector, context: context, options: broker.options
+            )
             extraProviders.append(broker)
         } else if !room.isGroupChat, checkpoint.toolVisibility != nil, delivery.lane == .manager {
             extraProviders.append(LocalAgentBuiltinSearchProvider())
