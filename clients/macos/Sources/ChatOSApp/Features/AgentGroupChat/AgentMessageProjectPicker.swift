@@ -37,6 +37,11 @@ extension AgentMessageProjectSelecting {
         saveProjectSelection()
     }
 
+    func restoreDraftProjects(_ ids: Set<String>) {
+        selectedProjectIDs = ids
+        saveProjectSelection()
+    }
+
     func clearProjectSelection() {
         selectedProjectIDs = []
         saveProjectSelection()

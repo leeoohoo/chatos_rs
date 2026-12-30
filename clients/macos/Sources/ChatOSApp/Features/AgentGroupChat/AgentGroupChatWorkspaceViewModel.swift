@@ -70,6 +70,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     private var openedStore: PostgresAgentGroupChatStore?
     private var modelLoadTask: Task<LocalAgentBuilderResources, Error>?
     private let loadModelResources: @Sendable () async throws -> LocalAgentBuilderResources
+    private var profileSnapshot: AgentProfileSnapshot?
     private var changeObservationTask: Task<Void, Never>?
     private var changeRefreshCoalescer: AgentChangeRefreshCoalescer?
     private var pendingRefreshPlan = AgentWorkspaceRefreshPlan()
@@ -99,21 +100,20 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     }
 
     func activate() async {
-        startChangeObservation()
+        await startChangeObservation()
         guard !hasLoadedInitialSnapshot else { return }
         await load()
     }
 
-    private func startChangeObservation() {
+    private func startChangeObservation() async {
         guard changeObservationTask == nil else { return }
-        let service = service
-        let ownerUserID = ownerUserID
+        let changes = await service.changes(ownerUserID: ownerUserID)
+        guard changeObservationTask == nil else { return }
         let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
             await self?.refreshPendingChanges()
         }
         changeRefreshCoalescer = refreshCoalescer
         changeObservationTask = Task { [weak self] in
-            let changes = await service.changes(ownerUserID: ownerUserID)
             defer { refreshCoalescer.cancel() }
             for await change in changes {
                 guard !Task.isCancelled else { break }
@@ -160,12 +160,15 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                 ownerUserID: ownerUserID,
                 includeArchived: false
             )
-            let agents = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
-            self.rooms = rooms
-            self.directConversations = directConversations
-            self.directory = try await store.agentDirectory(owner: ownerUserID)
-            self.agents = agents
-            hasLoadedInitialSnapshot = true
+            let snapshot = try await store.profileSnapshot(ownerUserID: ownerUserID, previous: profileSnapshot)
+            profileSnapshot = snapshot
+            let agents = snapshot.profiles
+            let directory = try await store.agentDirectory(owner: ownerUserID)
+            if self.rooms != rooms { self.rooms = rooms }
+            if self.directConversations != directConversations { self.directConversations = directConversations }
+            if self.directory != directory { self.directory = directory }
+            if self.agents != agents { self.agents = agents }
+            if !hasLoadedInitialSnapshot { hasLoadedInitialSnapshot = true }
             if let selectedAgentID,
                !agents.contains(where: { $0.id == selectedAgentID }) {
                 self.selectedAgentID = nil
@@ -173,9 +176,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                 triggerRunDetailsByID = [:]
                 requestedTriggerRunDetailIDs = []
             }
-            if let selectedRoomID, rooms.contains(where: { $0.id == selectedRoomID }) {
-                self.selectedRoomID = selectedRoomID
-            } else {
+            if let selectedRoomID, !rooms.contains(where: { $0.id == selectedRoomID }) {
                 self.selectedRoomID = nil
             }
             // Passive room/delivery refreshes may arrive immediately after a run action reports

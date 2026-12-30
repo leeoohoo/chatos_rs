@@ -3,7 +3,53 @@ import ChatOSCore
 import CryptoKit
 import Foundation
 
+/// A view-local cache. PostgreSQL xmin is an opaque row version only for the
+/// lifetime of this snapshot; never persist it or use it for authorization.
+public struct AgentProfileSnapshot: Sendable {
+    fileprivate let owner: String
+    fileprivate let versions: [String: String]
+    public let profiles: [LocalAgentProfile]
+}
+
 extension PostgresAgentGroupChatStore {
+    /// Historical senders remain visible after leaving a room. Only the directory and
+    /// the explicit invite picker need profiles outside the current conversation.
+    public func profileSnapshot(
+        ownerUserID: String, roomID: String? = nil, additionalIDs: [String] = [],
+        previous: AgentProfileSnapshot?
+    ) throws -> AgentProfileSnapshot {
+        try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
+        var sql = "SELECT p.id, p.xmin::text FROM local_agent_profiles p WHERE p.owner_user_id = ? AND p.status = 'active'"
+        var values: [Value] = [.text(ownerUserID)]
+        if let roomID {
+            sql += """
+                 AND (EXISTS (SELECT 1 FROM project_agent_room_members m
+                    WHERE m.owner_user_id = p.owner_user_id AND m.room_id = ? AND m.agent_id = p.id)
+                   OR p.id IN (SELECT jsonb_array_elements_text(?::jsonb)))
+                """
+            values += [.text(roomID), .text(try encodeStrings(additionalIDs))]
+        }
+        let rows = try query(sql + " ORDER BY p.name, p.id", values) { (Self.string($0, 0), Self.string($0, 1)) }
+        let cached = previous?.owner == ownerUserID ? previous : nil
+        let versions = Dictionary(uniqueKeysWithValues: rows)
+        if let cached, cached.versions == versions { return cached }
+        let changed = rows.compactMap { id, version in cached?.versions[id] == version ? nil : id }
+        let unchanged = (cached?.profiles ?? []).filter { cached?.versions[$0.id] == versions[$0.id] }
+        var profiles = Dictionary(uniqueKeysWithValues: unchanged.map { ($0.id, $0) })
+        for profile in try AgentProfileRepository.findMany(
+            database, ownerUserID: ownerUserID, agentIDs: changed, preparedStatement: recordPreparedStatement
+        ) where profile.status == .active {
+            profiles[profile.id] = profile
+        }
+        return .init(owner: ownerUserID, versions: versions, profiles: rows.compactMap { profiles[$0.0] })
+    }
+
+    public func activeAgent(ownerUserID: String, agentID: String) throws -> LocalAgentProfile? {
+        guard let profile = try readAgent(ownerUserID: ownerUserID, agentID: agentID),
+              profile.status == .active else { return nil }
+        return profile
+    }
+
     public func createAgent(
         ownerUserID: String,
         draft: LocalAgentProfileDraft
@@ -48,6 +94,17 @@ extension PostgresAgentGroupChatStore {
             ]
         )
         return record
+    }
+
+    public func createAgentAndJoin(
+        ownerUserID: String, roomID: String, profileDraft: LocalAgentProfileDraft,
+        memberDraft: ProjectAgentRoomMemberDraft
+    ) throws -> LocalAgentMembershipUpdateResult {
+        try transaction {
+            let profile = try createAgent(ownerUserID: ownerUserID, draft: profileDraft)
+            let member = try addMember(ownerUserID: ownerUserID, roomID: roomID, agentID: profile.id, draft: memberDraft)
+            return .init(profile: profile, member: member)
+        }
     }
 
     public func listAgents(

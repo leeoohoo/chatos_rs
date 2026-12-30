@@ -596,7 +596,7 @@ extension LocalAgentGroupChatScheduler {
     private struct PreparedClaimedWork: Sendable {
         let work: ClaimedWork
         let todoID: String?
-        let cancellationHandle: LocalAgentExecutorCancellationHandle?
+        let cancellationHandle: LocalAgentExecutorCancellationHandle
     }
 
     /// Registers scheduler ownership and executor cancellation before any model task starts. A
@@ -621,10 +621,11 @@ extension LocalAgentGroupChatScheduler {
             } else {
                 todoID = nil
             }
-            let handle = todoID == nil ? nil : LocalAgentExecutorCancellationHandle()
+            let handle = LocalAgentExecutorCancellationHandle()
             let ownership = await activeDeliveryRegistry.acquire(
                 deliveryID: work.delivery.id, ownerUserID: ownerUserID,
-                agentID: work.delivery.targetAgentID, lane: work.delivery.lane, roomID: work.delivery.roomID
+                agentID: work.delivery.targetAgentID, lane: work.delivery.lane, roomID: work.delivery.roomID,
+                cancellation: handle
             )
             guard ownership == .acquired else {
                 await store.finishClaimRegistration(work.delivery.id)
@@ -641,7 +642,7 @@ extension LocalAgentGroupChatScheduler {
             if work.room.conversationKind != .humanAgentDirect || work.delivery.lane != .manager {
                 await store.finishClaimRegistration(work.delivery.id)
             }
-            if let todoID, let handle {
+            if let todoID {
                 await executorTaskRegistry.register(todoID: todoID, handle: handle)
             }
             return .init(work: work, todoID: todoID, cancellationHandle: handle)
@@ -678,15 +679,14 @@ extension LocalAgentGroupChatScheduler {
             }
             return OrderedDeliveryAttemptReceipt(order: work.order, receipt: receipt)
         }
-        prepared.cancellationHandle?.install { task.cancel() }
+        prepared.cancellationHandle.install { task.cancel() }
         let completed = await task.value
         if work.room.conversationKind == .humanAgentDirect, work.delivery.lane == .manager {
             await store.finishClaimRegistration(work.delivery.id)
         }
         await activeDeliveryRegistry.unregister(deliveryID: completed.receipt.deliveryID)
-        if let todoID = prepared.todoID,
-           let handle = prepared.cancellationHandle {
-            await executorTaskRegistry.unregister(todoID: todoID, handle: handle)
+        if let todoID = prepared.todoID {
+            await executorTaskRegistry.unregister(todoID: todoID, handle: prepared.cancellationHandle)
         }
         await work.executionPermit.releaseAndWait()
         await service.publishChange(.init(

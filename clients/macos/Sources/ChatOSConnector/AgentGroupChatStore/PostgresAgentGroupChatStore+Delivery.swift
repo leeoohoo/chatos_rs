@@ -550,6 +550,27 @@ extension PostgresAgentGroupChatStore {
         }
     }
 
+    func roomActivity(ownerUserID: String, roomID: String, active: Set<String>) throws -> AgentRoomActivity {
+        let work = try query("""
+            SELECT d.id, d.status, d.trigger_kind, r.status
+            FROM project_agent_deliveries d
+            LEFT JOIN local_agent_group_chat_runs r
+              ON r.owner_user_id = d.owner_user_id AND r.delivery_id = d.id
+            WHERE d.owner_user_id = ? AND d.room_id = ? AND d.status IN ('pending','running')
+            """, [.text(ownerUserID), .text(roomID)]) {
+                (Self.string($0, 0), Self.string($0, 1), Self.string($0, 2), Self.optionalString($0, 3))
+            }
+        var result = AgentRoomActivity()
+        for (id, status, trigger, checkpoint) in work {
+            if trigger == "todo" { result.hasTasks = true }
+            if status == "pending" { result.queued += 1 }
+            else if active.contains(id) { result.executing += 1 }
+            else if checkpoint == "paused" { result.paused += 1 }
+            else { result.awaitingRecovery += 1 }
+        }
+        return result
+    }
+
     /// Atomically stops every queued or running delivery in one room. Pending work is cancelled;
     /// running work is failed and any durable Run is closed in the same Postgres transaction.
     public func stopOutstandingDeliveries(
@@ -558,6 +579,15 @@ extension PostgresAgentGroupChatStore {
         reason: String,
         nowUnixMs: Int64
     ) throws -> Int {
+        try stopDeliveryBatch(ownerUserID: ownerUserID, roomID: roomID, reason: reason, nowUnixMs: nowUnixMs).count
+    }
+
+    func stopDeliveryBatch(
+        ownerUserID: String,
+        roomID: String,
+        reason: String,
+        nowUnixMs: Int64
+    ) throws -> [String] {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(roomID, field: "roomID")
         try AgentGroupChatValidation.text(reason, field: "reason", maximumLength: 8_000)
@@ -577,29 +607,32 @@ extension PostgresAgentGroupChatStore {
         roomID: String,
         reason: String,
         nowUnixMs: Int64
-    ) throws -> Int {
+    ) throws -> [String] {
         guard try readRoom(ownerUserID: ownerUserID, roomID: roomID) != nil else {
             throw AgentGroupChatError.notFound
         }
-        let deliveryIDs = try AgentDeliveryRepository.outstandingDeliveryIDs(
+        let batch = try AgentDeliveryRepository.lockOutstandingDeliveries(
             database,
             ownerUserID: ownerUserID,
             roomID: roomID,
             preparedStatement: recordPreparedStatement
         )
-        guard !deliveryIDs.isEmpty else { return 0 }
+        guard !batch.isEmpty else { return [] }
+        let deliveryIDs = batch.map(\.id)
+        let ids = try encodeStrings(deliveryIDs)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let runs = try AgentRunRepository.listForOutstandingDeliveries(
             database,
             ownerUserID: ownerUserID,
-            roomID: roomID,
+            deliveryIDsJSON: ids,
             preparedStatement: recordPreparedStatement
         )
         var failedRunUpdates: [AgentRunRepository.FailedRunUpdate] = []
         for var run in runs {
             run.checkpoint.status = .failed
+            run.contextRetryAtUnixMs = nil
             run.checkpoint.stopReason = reason
             run.events.append(.init(
                 kind: "stopped_all",
@@ -624,19 +657,33 @@ extension PostgresAgentGroupChatStore {
         guard updatedRunCount == failedRunUpdates.count else {
             throw AgentGroupChatError.conflict
         }
+        // Limit the stop to the locked snapshot. A later Human post starts a new batch.
+        if batch.contains(where: \.isTodo) {
+            try execute("""
+                UPDATE local_agent_todos AS t
+                SET status = 'cancelled', updated_at_unix_ms = GREATEST(t.updated_at_unix_ms, ?)
+                FROM project_agent_deliveries AS d
+                WHERE d.owner_user_id = ? AND d.room_id = ? AND d.trigger_kind = 'todo'
+                  AND d.id IN (SELECT jsonb_array_elements_text(?::jsonb))
+                  AND t.owner_user_id = d.owner_user_id AND t.team_room_id = d.room_id
+                  AND t.agent_id = d.target_agent_id AND t.status = 'in_progress'
+                  AND split_part(d.deduplication_key, ':attempt:', 1) = 'todo:' || t.id
+                """, [.integer(nowUnixMs), .text(ownerUserID), .text(roomID), .text(ids)])
+        }
         try execute(
             """
             UPDATE project_agent_deliveries
             SET status = CASE status WHEN 'running' THEN 'failed' ELSE 'cancelled' END,
                 last_error = ?, completed_at_unix_ms = ?
             WHERE owner_user_id = ? AND room_id = ? AND status IN ('pending', 'running')
+              AND id IN (SELECT jsonb_array_elements_text(?::jsonb))
             """,
-            [.text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(roomID)]
+            [.text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(roomID), .text(ids)]
         )
         guard database.changes == Int32(deliveryIDs.count) else {
             throw AgentGroupChatError.conflict
         }
-        return deliveryIDs.count
+        return deliveryIDs
     }
 
     /// Stops one Agent's queued and running work across all rooms while leaving teammates alone.

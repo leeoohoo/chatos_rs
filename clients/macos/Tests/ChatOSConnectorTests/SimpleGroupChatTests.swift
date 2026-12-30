@@ -187,6 +187,117 @@ final class SimpleGroupChatTests: XCTestCase {
         XCTAssertFalse(threads.contains("client-agent:agent:" + agent.id))
     }
 
+    func testStopPreservesCommittedReplyAndRejectsNewSendsFromTheSameDelivery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: root.appendingPathComponent("chat.pgstore"))
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "A", rolePrompt: "Test", modelConfigID: "m"))
+        let room = try await store.createGroupChat(ownerUserID: "alice", name: "Room", agentIDs: [agent.id])
+        _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id,
+                                        draft: .init(senderKind: .human, senderID: "alice", content: "Start"))
+        let claim = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 1)
+        let id = try XCTUnwrap(claim?.id)
+        let runID = UUID().uuidString.lowercased()
+        func reply(_ key: String) async throws -> AgentGroupChatPostResult {
+            try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .agent, senderID: agent.id, content: "Sent", sourceRunID: runID, causationID: id,
+                sendIdentity: .init(key: String(repeating: key, count: 64), signature: String(repeating: "a", count: 64))))
+        }
+        let committed = try await reply("a")
+        _ = try await store.stopOutstandingDeliveries(ownerUserID: "alice", roomID: room.id, reason: "Stop", nowUnixMs: 2)
+        let replay = try await reply("a")
+        XCTAssertEqual(committed.message.id, replay.message.id)
+        do {
+            _ = try await reply("b")
+            XCTFail("A different send is not a replay")
+        } catch AgentGroupChatError.conflict {}
+        let transcript = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+        XCTAssertEqual(transcript.count, 2)
+    }
+
+    func testRoomStopCancelsBothVisibleAndBackgroundClaimsAndAllowsNextReply() async throws {
+        for inBackground in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let suite = "group-stop-\(UUID())"
+            defer {
+                try? FileManager.default.removeItem(at: root)
+                UserDefaults.standard.removePersistentDomain(forName: suite)
+            }
+            let service = NativeAgentGroupChatService(databaseURL: root.appendingPathComponent("chat.pgstore"))
+            let store = try await service.store()
+            let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "A", rolePrompt: "Test", modelConfigID: "m"))
+            let room = try await store.createGroupChat(ownerUserID: "alice", name: "Chat", agentIDs: [agent.id])
+            func post(_ text: String) async throws -> AgentGroupChatPostResult {
+                try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                    senderKind: .human, senderID: "alice", content: text, selectedProjects: []))
+            }
+            let first = try await post("First")
+            let deliveryID = try XCTUnwrap(first.deliveries.first?.id)
+            let gate = WaitingGroupModel()
+            let worker = LocalAgentGroupChatScheduler(service: service, services: GroupServices(waiting: gate),
+                                                     settings: .init(suiteName: suite))
+            let page = LocalAgentGroupChatScheduler(service: service, services: GroupServices(),
+                                                   settings: .init(suiteName: suite))
+            let draining = Task {
+                if inBackground { return try await worker.drainCommunications(ownerUserID: "alice") }
+                return try await worker.drainCommunication(ownerUserID: "alice", roomID: room.id)
+            }
+            for _ in 0..<300 {
+                if await gate.started { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let started = await gate.started
+            XCTAssertTrue(started)
+            let activity = try await page.roomActivity(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(activity.executing, 1)
+            let stopped = try await page.stopRoom(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(stopped, 1)
+            _ = try await draining.value
+            let cancelled = await gate.cancelled
+            XCTAssertTrue(cancelled)
+            let saved = try await store.run(ownerUserID: "alice", deliveryID: deliveryID)
+            XCTAssertEqual(saved?.events.last?.kind, "stopped_all")
+            do {
+                _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                    senderKind: .agent, senderID: agent.id, content: "Late reply", sourceRunID: try XCTUnwrap(saved?.context.runID),
+                    causationID: deliveryID, selectedProjects: []))
+                XCTFail("A stopped delivery must not publish a reply")
+            } catch AgentGroupChatError.conflict {}
+            let before = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(before.map(\.content), ["First"])
+            _ = try await post("Second")
+            _ = try await page.drainCommunication(ownerUserID: "alice", roomID: room.id)
+            let after = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(after.filter { $0.senderKind == .agent }.map(\.content), ["Reply"])
+        }
+    }
+
+    func testStoppingLegacyTeamReleasesTodoSlotForNextTask() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try PostgresAgentGroupChatStore(databaseURL: root.appendingPathComponent("chat.pgstore"))
+        for running in [false, true] {
+            let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "A", rolePrompt: "Test", modelConfigID: "m"))
+            let room = try await store.createRoom(ownerUserID: "alice", projectID: "legacy-\(running)", draft: .init(name: "Team"))
+            _ = try await store.addMember(ownerUserID: "alice", roomID: room.id, agentID: agent.id, draft: .init(role: "Executor"))
+            for index in 0..<2 {
+                _ = try await store.createAgentTodo(ownerUserID: "alice", agentID: agent.id,
+                    requestKey: "stop-\(running)-\(index)", draft: .init(title: "Work \(index)", teamRoomID: room.id), nowUnixMs: 100)
+            }
+            let first = try await store.startNextReadyAgentTodo(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 101)
+            let id = try XCTUnwrap(first?.todoID)
+            if running {
+                _ = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 102)
+            }
+            _ = try await store.stopOutstandingDeliveries(ownerUserID: "alice", roomID: room.id, reason: "Stop", nowUnixMs: 103)
+            let cancelled = try await store.agentTodo(ownerUserID: "alice", agentID: agent.id, todoID: id)
+            XCTAssertEqual(cancelled?.status, .cancelled)
+            let second = try await store.startNextReadyAgentTodo(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 104)
+            XCTAssertNotNil(second)
+            XCTAssertNotEqual(second?.todoID, id)
+        }
+    }
+
     func testLegacyTeamsBecomeIndependentChatsWithoutReplayingOldWork() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -219,9 +330,22 @@ final class SimpleGroupChatTests: XCTestCase {
     }
 }
 
+private actor WaitingGroupModel: MemoryCapableTestModel {
+    private(set) var started = false
+    private(set) var cancelled = false
+    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
+        started = true
+        do { try await Task.sleep(for: .seconds(5)) }
+        catch { cancelled = Task.isCancelled; throw error }
+        throw AgentGroupChatError.conflict
+    }
+}
+
 private struct GroupServices: AgentServiceProviding {
+    var waiting: WaitingGroupModel? = nil
     func makeAgentModel(configID: String, policy: AgentRunPolicy) async throws -> any AgentModelClient {
-        GroupModel()
+        if let waiting { return waiting }
+        return GroupModel()
     }
 
     func makeAgentMemory(scope: AgentMemoryScope) async throws -> any AgentMemoryServicing {

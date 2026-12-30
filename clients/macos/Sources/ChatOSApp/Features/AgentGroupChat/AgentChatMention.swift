@@ -14,11 +14,7 @@ struct AgentChatMentionQuery: Equatable {
 enum AgentChatMentionSyntax {
     static func trailingQuery(in text: String) -> AgentChatMentionQuery? {
         guard let atIndex = text.lastIndex(of: "@") else { return nil }
-        if atIndex != text.startIndex {
-            let previous = text[text.index(before: atIndex)]
-            guard isBoundary(previous) else { return nil }
-        }
-
+        guard canStartMention(at: atIndex, in: text) else { return nil }
         let queryStart = text.index(after: atIndex)
         let query = text[queryStart...]
         guard query.count <= 80,
@@ -42,7 +38,8 @@ enum AgentChatMentionSyntax {
                 options: [.caseInsensitive, .diacriticInsensitive],
                 range: searchStart..<text.endIndex
               ) {
-            if range.upperBound == text.endIndex || isBoundary(text[range.upperBound]) {
+            if canStartMention(at: range.lowerBound, in: text),
+               range.upperBound == text.endIndex || isBoundary(text[range.upperBound]) {
                 return true
             }
             searchStart = range.upperBound
@@ -57,6 +54,10 @@ enum AgentChatMentionSyntax {
         var result = text
         result.removeSubrange(query.range)
         return result
+    }
+
+    private static func canStartMention(at index: String.Index, in text: String) -> Bool {
+        index == text.startIndex || isBoundary(text[text.index(before: index)])
     }
 
     private static func isBoundary(_ character: Character) -> Bool {

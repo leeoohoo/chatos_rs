@@ -33,6 +33,7 @@ struct AgentDirectComposer: View {
             }
             AgentChatComposerView(
                 state: draft, isSending: model.isSending,
+                onRestoreProjects: model.restoreDraftProjects,
                 sendDisabled: paused ? target == nil || !ProjectDelivery.changesEnabled : !model.canSubmit,
                 isRevising: paused,
                 onPause: action == .pause ? { control(.pause) } : nil,

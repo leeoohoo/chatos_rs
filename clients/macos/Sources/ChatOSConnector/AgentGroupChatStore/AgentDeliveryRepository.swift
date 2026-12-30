@@ -75,12 +75,13 @@ enum AgentDeliveryRepository {
         _ handle: DesktopPostgres,
         ownerUserID: String,
         deliveryID: String,
+        forUpdate: Bool = false,
         preparedStatement: () -> Void
     ) throws -> ProjectAgentDelivery? {
         preparedStatement()
         return try AgentGroupChatDatabase.query(
             handle,
-            "SELECT \(columns) FROM project_agent_deliveries WHERE owner_user_id = ? AND id = ?",
+            "SELECT \(columns) FROM project_agent_deliveries WHERE owner_user_id = ? AND id = ?" + (forUpdate ? " FOR UPDATE" : ""),
             [.text(ownerUserID), .text(deliveryID)],
             row: AgentGroupChatRowMapper.delivery
         ).first
@@ -359,22 +360,22 @@ enum AgentDeliveryRepository {
         )
     }
 
-    static func outstandingDeliveryIDs(
+    static func lockOutstandingDeliveries(
         _ handle: DesktopPostgres,
         ownerUserID: String,
         roomID: String,
         preparedStatement: () -> Void
-    ) throws -> [String] {
+    ) throws -> [(id: String, isTodo: Bool)] {
         preparedStatement()
         return try AgentGroupChatDatabase.query(
             handle,
             """
-            SELECT id FROM project_agent_deliveries
+            SELECT id, trigger_kind FROM project_agent_deliveries
             WHERE owner_user_id = ? AND room_id = ? AND status IN ('pending', 'running')
-            ORDER BY created_at_unix_ms, id
+            ORDER BY created_at_unix_ms, id FOR UPDATE
             """,
             [.text(ownerUserID), .text(roomID)]
-        ) { string($0, 0) }
+        ) { (string($0, 0), string($0, 1) == "todo") }
     }
 
     static func outstandingDeliveryIDs(

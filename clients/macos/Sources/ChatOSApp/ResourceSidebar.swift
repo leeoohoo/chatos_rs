@@ -88,7 +88,7 @@ struct ResourceSidebar: View {
 
                 resourceRow(
                     title: "Agent",
-                    subtitle: model.localized("私聊与项目团队", english: "Direct messages and project teams"),
+                    subtitle: model.localized("私聊与群聊", english: "Direct messages and group chats"),
                     systemImage: "person.3.sequence.fill",
                     tint: .indigo
                 )

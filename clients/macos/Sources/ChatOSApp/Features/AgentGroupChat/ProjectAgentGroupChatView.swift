@@ -66,16 +66,18 @@ struct ProjectAgentGroupChatView: View {
             Text(viewModel.presentedErrorMessage ?? "")
         }
         .confirmationDialog(
-            "停止本群正在进行的回复？",
+            viewModel.activity.hasTasks ? "停止本团队的回复和执行中任务？" : "停止本群正在进行的回复？",
             isPresented: $showsStopAllConfirmation,
             titleVisibility: .visible
         ) {
-            Button("停止回复", role: .destructive) {
+            Button(viewModel.activity.hasTasks ? "停止回复和任务" : "停止回复", role: .destructive) {
                 Task { await viewModel.stopAllAgents() }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("未开始的回复将取消，已经发送的消息会保留。")
+            Text(viewModel.activity.hasTasks
+                ? "已启动的团队任务也会取消，未开始的待办和已发送的消息会保留。"
+                : "未开始的回复将取消，已经发送的消息会保留。")
         }
     }
 
@@ -84,7 +86,8 @@ struct ProjectAgentGroupChatView: View {
             HStack {
                 AgentTeamHeader(
                     name: viewModel.room?.draft.name ?? "群聊",
-                    isRunning: viewModel.isRunningAgents, isStopping: viewModel.isStoppingAgents,
+                    isRunning: viewModel.activity.canStop, isStopping: viewModel.isStoppingAgents,
+                    includesTasks: viewModel.activity.hasTasks,
                     onStop: { showsStopAllConfirmation = true }
                 )
                 if let roomID = viewModel.room?.id, !viewModel.teamTodos.isEmpty {

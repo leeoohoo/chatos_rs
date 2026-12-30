@@ -5,11 +5,13 @@ import Foundation
 extension PostgresAgentGroupChatStore {
     // Lock the source delivery, even when a tool targets another room. Task
     // publications have independent causation IDs and retain their own authority.
-    func checkReplyAuthority(owner: String, delivery: String) throws {
+    func checkReplyAuthority(owner: String, delivery: String, requiresRunning: Bool = false) throws {
         let status = try query("""
             SELECT status FROM project_agent_deliveries WHERE owner_user_id = ? AND id = ? FOR UPDATE
             """, [.text(owner), .text(delivery)]) { Self.string($0, 0) }.first
-        if status == "superseded" { throw AgentGroupChatError.conflict }
+        // A task dispatch may be recorded independently of a live reply (including voice).
+        if status == "superseded" || status == "cancelled" || status == "failed"
+            || (requiresRunning && status != "running") { throw AgentGroupChatError.conflict }
     }
 
     func registerDirectReply(_ delivery: ProjectAgentDelivery) throws -> AgentReplyControl? {

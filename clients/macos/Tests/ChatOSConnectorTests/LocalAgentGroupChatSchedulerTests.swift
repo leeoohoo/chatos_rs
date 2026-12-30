@@ -39,6 +39,27 @@ final class LocalAgentGroupChatSchedulerTests: XCTestCase {
         XCTAssertTrue(received.contains { $0.kind == .roomUpdated })
     }
 
+    func testAccountOverflowPreservesDifferentRoomsOrRequestsFullRefresh() async throws {
+        let service = NativeAgentGroupChatService(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        for roomCount in [2, 65] {
+            let stream = await service.changes(ownerUserID: "alice")
+            for index in 0..<roomCount {
+                await service.publishChange(.init(ownerUserID: "alice", roomID: "\(index)", kind: .roomUpdated))
+            }
+            for _ in 0..<127 {
+                await service.publishChange(.init(ownerUserID: "alice", roomID: "0", runID: UUID(), kind: .runUpdated))
+            }
+            var rooms = Set<String>()
+            var full = false
+            for await change in stream.prefix(64) where change.kind == .roomUpdated {
+                rooms.insert(change.roomID)
+                full = full || change.requiresFullRefresh
+            }
+            if roomCount == 2 { XCTAssertEqual(rooms, ["0", "1"]) }
+            else { XCTAssertTrue(full) }
+        }
+    }
+
     func testLocalChangeStreamDeliversDurableInvalidationToMatchingRoom() async throws {
         let service = NativeAgentGroupChatService(
             databaseURL: FileManager.default.temporaryDirectory

@@ -270,7 +270,7 @@ struct AgentManagementView<Chat: View>: View {
             await reloadDirectTasks()
         }
         let chatChanges = Task {
-            for await change in changes where change.kind == .roomUpdated && change.agentID == agent.id {
+            for await change in changes where change.kind == .roomUpdated && (change.requiresFullRefresh || change.agentID == agent.id) {
                 coalescer.signal()
             }
         }

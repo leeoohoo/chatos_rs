@@ -5,7 +5,52 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AgentChatComposerState: ObservableObject {
+    struct Submission {
+        let text: String
+        let attachments: [ConversationAttachmentDraft]
+        let mentions: Set<String>
+        let projects: Set<String>
+    }
+
     private var storedDraftMessage = ""
+    @Published private(set) var unsent: [Submission] = []
+
+    var canRestore: Bool {
+        draftMessage.isEmpty && attachments.isEmpty && selectedMentionAgentIDs.isEmpty
+    }
+
+    /// Transfer ownership before the first suspension. Typing the same text again
+    /// still creates a new draft, and later file imports belong to that draft.
+    func takeSubmission(projects: Set<String>) -> Submission {
+        let submission = Submission(text: draftMessage, attachments: attachments,
+                                    mentions: selectedMentionAgentIDs, projects: projects)
+        draftMessage = ""
+        attachments = []
+        selectedMentionAgentIDs = []
+        attachmentError = nil
+        return submission
+    }
+
+    func recover(_ submission: Submission, currentProjects: Set<String>) {
+        guard canRestore, submission.projects == currentProjects else {
+            unsent.append(submission)
+            return
+        }
+        restore(submission)
+    }
+
+    func restoreNext() -> Set<String>? {
+        guard canRestore, !unsent.isEmpty else { return nil }
+        let submission = unsent.removeFirst()
+        restore(submission)
+        return submission.projects
+    }
+
+    private func restore(_ submission: Submission) {
+        draftMessage = submission.text
+        attachments = submission.attachments
+        selectedMentionAgentIDs = submission.mentions
+    }
 
     var draftMessage: String {
         get { storedDraftMessage }
@@ -63,6 +108,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     @Environment(\.chatLanguage) private var language
     @ObservedObject var state: AgentChatComposerState
     let isSending: Bool
+    var onRestoreProjects: (Set<String>) -> Void = { _ in }
     var sendDisabled = false
     var isRevising = false
     var onPause: (() -> Void)? = nil
@@ -81,6 +127,21 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             controls
+            if !state.unsent.isEmpty {
+                HStack {
+                    Label(language.localized("未发送的草稿（\(state.unsent.count)）", english: "Unsent drafts (\(state.unsent.count))"),
+                          systemImage: "exclamationmark.triangle")
+                    if !state.canRestore {
+                        Text(language.localized("发送或清空当前输入后可恢复", english: "Send or clear the current draft to restore"))
+                    }
+                    Spacer()
+                    Button(language.localized("恢复草稿", english: "Restore draft")) {
+                        if let projects = state.restoreNext() { onRestoreProjects(projects) }
+                    }
+                    .disabled(!state.canRestore || isSending)
+                }
+                .font(.callout)
+            }
             attachmentStrip
             errorView
             if isRevising, let warning = state.revisionWarning(language) {

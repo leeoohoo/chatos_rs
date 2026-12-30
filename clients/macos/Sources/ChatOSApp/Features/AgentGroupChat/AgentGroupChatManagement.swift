@@ -39,9 +39,8 @@ extension AgentGroupChatViewModel {
     @discardableResult
     func loadOlderMessages() async -> String? {
         guard !isLoadingOlderMessages,
-              hasOlderMessages,
               let room,
-              let firstMessageID = messages.first?.id else { return nil }
+              let firstMessageID = olderCursor else { return nil }
         isLoadingOlderMessages = true
         defer { isLoadingOlderMessages = false }
         do {
@@ -52,8 +51,9 @@ extension AgentGroupChatViewModel {
                 beforeMessageID: firstMessageID,
                 limit: messagePageSize
             )
-            messages = mergeMessages(messages, with: page.messages)
-            hasOlderMessages = page.hasMore
+            guard self.room?.id == room.id, olderCursor == firstMessageID else { return nil }
+            messages = AgentChatHistory.merge(messages, with: page.messages)
+            olderCursor = page.historyCursor
             let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
             let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
                 attachmentThumbnailsByID,
@@ -73,6 +73,7 @@ extension AgentGroupChatViewModel {
             )
             var nextAttachmentThumbnails = retainedAttachmentThumbnails
             nextAttachmentThumbnails.merge(loadedAttachmentThumbnails) { _, new in new }
+            guard self.room?.id == room.id else { return nil }
             attachmentThumbnailsByID = nextAttachmentThumbnails
             errorMessage = nil
             return firstMessageID
@@ -83,43 +84,53 @@ extension AgentGroupChatViewModel {
     }
 
     func activate() async {
+        await startChangeObservation()
         await load()
-        startChangeObservation()
         if !selectedProjectIDs.isEmpty { await refreshProjectOptions() }
         if room != nil {
             startScheduler()
         }
     }
 
-    func startChangeObservation() {
+    func startChangeObservation() async {
         guard changeObservationTask == nil else { return }
-        let service = service
-        let ownerUserID = ownerUserID
+        let changes = await service.changes(ownerUserID: ownerUserID, roomID: scope.roomID)
+        guard changeObservationTask == nil else { return }
         changeObservationTask = Task { [weak self] in
-            let changes = await service.changes(ownerUserID: ownerUserID)
             let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
                 await self?.load()
             }
             defer { refreshCoalescer.cancel() }
             for await change in changes {
                 guard !Task.isCancelled else { break }
-                guard change.roomID == self?.room?.id else { continue }
+                guard let self else { break }
+                if let roomID = self.scope.roomID ?? self.room?.id,
+                   !change.requiresFullRefresh, change.roomID != roomID { continue }
                 switch change.kind {
                 case .roomUpdated:
-                    self?.cancelScheduledRunRefreshes()
+                    self.cancelScheduledRunRefreshes()
                     refreshCoalescer.signal()
                 case .deliveryClaimed, .runUpdated:
                     // Group transcripts refresh on room changes. Checkpoints are
                     // internal to the scheduler and have no rows in the chat.
-                    if self?.room?.isGroupChat == true { continue }
+                    if change.kind == .deliveryClaimed, self.room?.id == change.roomID {
+                        await self.refreshActivity(roomID: change.roomID)
+                    }
+                    if self.room?.isGroupChat == true { continue }
                     guard let runID = change.runID else {
                         refreshCoalescer.signal()
                         continue
                     }
-                    self?.scheduleRunRefresh(runID)
+                    self.scheduleRunRefresh(runID)
                 }
             }
         }
+    }
+
+    private func membershipDidChange(roomID: String, agentID: String) async {
+        await service.publishChange(.init(ownerUserID: ownerUserID, roomID: roomID,
+                                          agentID: agentID, kind: .roomUpdated))
+        await load()
     }
 
     func createAgentAndJoin(
@@ -151,9 +162,9 @@ extension AgentGroupChatViewModel {
         }
         do {
             let store = try await resolveStore()
-            let agent = try await store.createAgent(
-                ownerUserID: ownerUserID,
-                draft: .init(
+            let result = try await store.createAgentAndJoin(
+                ownerUserID: ownerUserID, roomID: room.id,
+                profileDraft: .init(
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     avatarData: avatarData,
                     description: responsibility.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -161,19 +172,14 @@ extension AgentGroupChatViewModel {
                     modelConfigID: normalizedModelConfigID,
                     thinkingLevel: normalizedThinkingLevel,
                     defaultPluginIDs: []
-                )
-            )
-            _ = try await store.addMember(
-                ownerUserID: ownerUserID,
-                roomID: room.id,
-                agentID: agent.id,
-                draft: .init(
+                ),
+                memberDraft: .init(
                     role: role.trimmingCharacters(in: .whitespacesAndNewlines),
                     responsibility: responsibility.trimmingCharacters(in: .whitespacesAndNewlines),
                     pluginAllowlist: []
                 )
             )
-            await load()
+            await membershipDidChange(roomID: room.id, agentID: result.profile.id)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -183,13 +189,14 @@ extension AgentGroupChatViewModel {
 
     func inviteAgent(agentID: String) async -> Bool {
         guard let room,
-              let profile = profilesByID[agentID],
               !members.contains(where: { $0.agentID == agentID }) else {
             errorMessage = AgentGroupChatError.conflict.localizedDescription
             return false
         }
         do {
             let store = try await resolveStore()
+            guard let profile = try await store.activeAgent(ownerUserID: ownerUserID, agentID: agentID)
+            else { throw AgentGroupChatError.notFound }
             _ = try await store.addMember(
                 ownerUserID: ownerUserID,
                 roomID: room.id,
@@ -200,7 +207,7 @@ extension AgentGroupChatViewModel {
                     pluginAllowlist: []
                 )
             )
-            await load()
+            await membershipDidChange(roomID: room.id, agentID: agentID)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -263,7 +270,7 @@ extension AgentGroupChatViewModel {
                     pluginAllowlist: []
                 )
             )
-            await load()
+            await membershipDidChange(roomID: room.id, agentID: agentID)
             return true
         } catch {
             errorMessage = error.localizedDescription

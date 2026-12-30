@@ -3,6 +3,23 @@ import ChatOSCore
 import CryptoKit
 import Foundation
 
+/// Decode the legacy project namespace at the storage boundary.
+public enum AgentTeamScope: Sendable, Equatable {
+    case group(roomID: String)
+    case project(id: String)
+
+    public init(projectID: String) {
+        let prefix = "group:"
+        if projectID.hasPrefix(prefix) { self = .group(roomID: String(projectID.dropFirst(prefix.count))) }
+        else { self = .project(id: projectID) }
+    }
+
+    public var roomID: String? {
+        if case .group(let id) = self { return id }
+        return nil
+    }
+}
+
 extension PostgresAgentGroupChatStore {
     func ensureHumanAgentDirectRooms(
         ownerUserID: String,

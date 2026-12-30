@@ -197,15 +197,15 @@ final class DirectTaskResultTests: XCTestCase {
         let request = makeRequest("a", source: source, project: alpha, original: original.message.content)
         try await store.saveDirectTaskRequest(request)
         let longText = "Checked the backup. " + String(repeating: "details ", count: 110) + "May I restart?"
-        func reply(_ text: String, project: ProjectAgentMessageProject) async throws {
+        func reply(_ text: String, project: ProjectAgentMessageProject, from sender: LocalAgentChatRunContext) async throws {
             _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
                 senderKind: .agent, senderID: agent.id, content: text, replyToMessageID: original.message.id,
-                sourceRunID: source.runID, causationID: source.deliveryID, rootMessageID: original.message.id,
+                sourceRunID: sender.runID, causationID: sender.deliveryID, rootMessageID: original.message.id,
                 selectedProjects: [project]
             ))
         }
-        try await reply(longText, project: alpha)
-        try await reply("Beta-only answer", project: beta)
+        try await reply(longText, project: alpha, from: source)
+        try await reply("Beta-only answer", project: beta, from: source)
         _ = try await store.publishDirectTaskResult(
             request, status: "succeeded", version: 1, content: "**Review · 已完成**\n\n" + longText
         )
@@ -213,8 +213,9 @@ final class DirectTaskResultTests: XCTestCase {
             ownerUserID: "alice", deliveryID: source.deliveryID, agentID: agent.id,
             readThroughMessageIDsByRoom: [room.id: original.message.id], nowUnixMs: 2
         )
+        let resultRun = try await claim()
         let provider = try await LocalAgentRelayMCPServer(service: service).connect(
-            context: claim(), progressiveCommunication: true
+            context: resultRun, progressiveCommunication: true
         )
         await provider.managerInboxSession.useDeviceHistory()
         func read(_ id: String) async throws -> LocalAgentChatToolProvider.InboxWakeContext {
@@ -243,7 +244,7 @@ final class DirectTaskResultTests: XCTestCase {
         XCTAssertEqual(wake.taskResult?.detail?.count, 750)
         XCTAssertTrue(wake.taskResult?.detail?.hasSuffix("May I restart?") == true)
         XCTAssertNil(wake.omittedPriorReplies)
-        try await reply("withheld " + longText + " Bearer example", project: alpha)
+        try await reply("withheld " + longText + " Bearer example", project: alpha, from: resultRun)
         let refreshed = try await read("refresh")
         XCTAssertEqual(refreshed.omittedPriorReplies, 1)
         XCTAssertFalse(refreshed.recentHistory.contains { $0.priorReplyToRequest == true })

@@ -78,8 +78,10 @@ extension PostgresAgentGroupChatStore {
             if let identity = draft.sendIdentity, let replay = try replayAgentSend(ownerUserID: ownerUserID, identity: identity) {
                 return replay
             }
-            if draft.senderKind == .agent, let source = draft.causationID, draft.sourceRunID != nil {
-                try checkReplyAuthority(owner: ownerUserID, delivery: source)
+            // Independent task publications outlive the manager that dispatched them.
+            if draft.senderKind == .agent, let source = draft.causationID, draft.sourceRunID != nil,
+               !source.hasPrefix("agent-direct-graph-") {
+                try checkReplyAuthority(owner: ownerUserID, delivery: source, requiresRunning: true)
             }
             guard let room = try AgentConversationRepository.room(
                 database, ownerUserID: ownerUserID, roomID: roomID, forHumanPost: draft.senderKind == .human,

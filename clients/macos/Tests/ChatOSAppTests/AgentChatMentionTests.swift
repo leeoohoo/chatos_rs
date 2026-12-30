@@ -16,6 +16,14 @@ struct AgentChatMentionTests {
     }
 
     @Test
+    func typedMentionsUseTheSameLeftBoundaryAsSuggestions() {
+        #expect(!AgentChatMentionSyntax.containsMention(named: "example", in: "发到 mail@example.com"))
+        #expect(AgentChatMentionSyntax.containsMention(named: "example", in: "mail@example.com，@Example，请查收"))
+        #expect(!AgentChatMentionSyntax.containsMention(named: "玄德", in: "请问@玄德"))
+        #expect(AgentChatMentionSyntax.containsMention(named: "玄德", in: "请问：@玄德。"))
+    }
+
+    @Test
     func exactTypedMentionHonorsFollowingBoundary() {
         #expect(AgentChatMentionSyntax.containsMention(named: "玄德", in: "@玄德，请处理一下"))
         #expect(AgentChatMentionSyntax.containsMention(named: "玄德", in: "请 @玄德") == true)

@@ -359,6 +359,193 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         XCTAssertEqual(viewModel.errorMessage, "运行历史或记忆范围不一致")
     }
 
+    func testDraftHandoffKeepsIdenticalNewTextMentionsAndLateFiles() async {
+        let state = AgentChatComposerState()
+        let first = ConversationAttachmentDraft(name: "a", mimeType: "text/plain", kind: .file, origin: .file, data: Data([1]))
+        let second = ConversationAttachmentDraft(name: "b", mimeType: "text/plain", kind: .file, origin: .file, data: Data([2]))
+        state.draftMessage = "同一段话"
+        state.attachments = [first]
+        state.selectedMentionAgentIDs = ["old"]
+        let outgoing = state.takeSubmission(projects: ["a"])
+        XCTAssertTrue(state.canRestore)
+        state.draftMessage = outgoing.text
+        state.selectedMentionAgentIDs = ["new"]
+        await Task.yield()
+        state.attachments.append(second)
+        state.recover(outgoing, currentProjects: ["b"])
+        XCTAssertEqual(state.draftMessage, outgoing.text)
+        XCTAssertEqual(state.attachments, [second])
+        XCTAssertEqual(state.selectedMentionAgentIDs, ["new"])
+        XCTAssertNil(state.restoreNext())
+        let newer = state.takeSubmission(projects: ["b"])
+        XCTAssertEqual(state.restoreNext(), ["a"])
+        XCTAssertEqual(state.attachments, [first])
+        XCTAssertEqual(state.selectedMentionAgentIDs, ["old"])
+        _ = state.takeSubmission(projects: ["a"])
+        state.recover(newer, currentProjects: ["b"])
+        XCTAssertEqual(state.attachments, [second])
+        XCTAssertTrue(state.unsent.isEmpty)
+    }
+
+    func testPrivateAndGroupSendsNeverClearTheNextDraft() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "A", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let direct = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Group", agentIDs: [agent.id])
+        let chat = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: direct.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        let team = AgentGroupChatViewModel(
+            projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        await chat.load()
+        await team.load()
+        let late = ConversationAttachmentDraft(name: "late", mimeType: "text/plain", kind: .file, origin: .file, data: Data([1]))
+        // Enter the next draft as soon as submission starts, before the Store can reply.
+        let directEdit = chat.$isSending.filter { $0 }.sink { _ in
+            chat.draftMessage = "again"
+            chat.attachments = [late]
+        }
+        let groupEdit = team.$isSending.filter { $0 }.sink { _ in
+            team.draftMessage = "again"
+            team.attachments = [late]
+            team.selectMention(agentID: agent.id)
+        }
+        for content in [String(repeating: "x", count: 64_001), "again"] {
+            chat.attachments = []
+            team.attachments = []
+            team.selectedMentionAgentIDs = []
+            chat.draftMessage = content
+            team.draftMessage = content
+            await chat.sendMessage()
+            await team.sendMessage()
+            for draft in [chat.composerState, team.composerState] {
+                XCTAssertEqual(draft.draftMessage, "again")
+                XCTAssertEqual(draft.attachments, [late])
+                XCTAssertEqual(draft.unsent.count, 1)
+                XCTAssertEqual(draft.unsent.first?.text.count, 64_001)
+            }
+            XCTAssertEqual(team.selectedMentionAgentIDs, [agent.id])
+        }
+        await team.communicationSchedulerTask?.value
+        for room in [direct, group] {
+            let messages = try await store.listMessages(ownerUserID: "alice", roomID: room.id)
+            XCTAssertEqual(messages.map(\.content), ["again"])
+            XCTAssertTrue(messages.allSatisfy { $0.attachments?.isEmpty != false })
+        }
+        withExtendedLifetime((directEdit, groupEdit)) {}
+    }
+
+    func testRoomRefreshBridgesMultiplePagesWhileLoadingOlderMessages() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "A", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let direct = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "G", agentIDs: [agent.id])
+        let chat = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: direct.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        let team = AgentGroupChatViewModel(
+            projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        func post(_ room: ProjectAgentRoom, count: Int) async throws {
+            for index in 0..<count {
+                _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                    senderKind: .human, senderID: "alice", content: "line \(index)", selectedProjects: []
+                ))
+            }
+        }
+        try await post(direct, count: 23)
+        try await post(group, count: 53)
+        await chat.load()
+        await team.load()
+        XCTAssertEqual(chat.messages.count, 20)
+        XCTAssertEqual(team.messages.count, 50)
+        let replyTo = try XCTUnwrap(chat.messages.last?.id)
+        _ = try await store.postMessage(ownerUserID: "alice", roomID: direct.id, draft: .init(
+            senderKind: .agent, senderID: agent.id, content: "**Progress**", replyToMessageID: replyTo,
+            sourceRunID: UUID().uuidString, causationID: "agent-direct-graph-" + String(repeating: "a", count: 64) + "-running-v1",
+            selectedProjects: []
+        ))
+        try await post(direct, count: 47)
+        try await post(group, count: 107)
+        let refresh = Task { await chat.load(); await team.load() }
+        let older = Task { await chat.loadOlderMessages(); await team.loadOlderMessages() }
+        await refresh.value
+        await older.value
+        XCTAssertEqual(chat.messages.count, 70)
+        XCTAssertFalse(chat.hasOlderMessages)
+        XCTAssertEqual(team.messages.count, 160)
+        XCTAssertFalse(team.hasOlderMessages)
+        for (room, messages) in [(direct, chat.messages), (group, team.messages)] {
+            let expected = try await store.pageRecentMessages(
+                ownerUserID: "alice", roomID: room.id, limit: 500, excludingTaskReceipts: room.id == direct.id
+            )
+            XCTAssertEqual(messages.map(\.id), expected.messages.map(\.id))
+        }
+    }
+
+    func testGroupMembershipRefreshesDirectoryAndRejectsAmbiguousMentions() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let original = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "example", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let invitee = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "成员", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let room = try await store.createGroupChat(ownerUserID: "alice", name: "G", agentIDs: [original.id])
+        let workspace = AgentGroupChatWorkspaceViewModel(
+            ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService
+        )
+        let team = AgentGroupChatViewModel(
+            projectID: room.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        await workspace.activate()
+        await team.load()
+        XCTAssertEqual(team.agents.map(\.id), [original.id])
+        let invited = await team.inviteAgent(agentID: invitee.id)
+        XCTAssertTrue(invited, team.errorMessage ?? "")
+        XCTAssertEqual(team.resolvedMentionAgentIDs(in: "发给 mail@example.com"), [])
+        team.selectMention(agentID: original.id)
+        XCTAssertEqual(team.resolvedMentionAgentIDs(in: "请：@成员，查收"), [original.id, invitee.id])
+        team.availableModels = [.init(id: "model", name: "Model", provider: "test", modelName: "test")]
+        func create() async -> Bool {
+            await team.createAgentAndJoin(name: "example", avatarData: nil, role: "helper", responsibility: "",
+                                          rolePrompt: "Test", modelConfigID: "model", thinkingLevel: nil)
+        }
+        let created = await create()
+        XCTAssertTrue(created, team.errorMessage ?? "")
+        team.selectedMentionAgentIDs = []
+        XCTAssertNil(team.resolvedMentionAgentIDs(in: "@example"))
+        team.selectMention(agentID: original.id)
+        XCTAssertEqual(team.resolvedMentionAgentIDs(in: "@example"), [original.id])
+        for _ in 0..<100 where workspace.agents.count < 3 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(workspace.agents.count, 3)
+        XCTAssertEqual(workspace.directory[invitee.id]?.teamIDs, [room.id])
+        _ = try await store.archiveRoom(ownerUserID: "alice", roomID: room.id, nowUnixMs: room.createdAtUnixMs + 1000)
+        let failed = await create()
+        XCTAssertFalse(failed)
+        let profiles = try await store.listAgents(ownerUserID: "alice", includeArchived: true)
+        XCTAssertEqual(profiles.count, 3, "Failed membership must roll back profile creation")
+    }
+
     private func makeFixture() throws -> Fixture {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-error-presentation-\(UUID().uuidString)")

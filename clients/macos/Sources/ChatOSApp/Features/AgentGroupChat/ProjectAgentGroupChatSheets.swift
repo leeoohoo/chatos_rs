@@ -122,9 +122,11 @@ struct InviteExistingAgentSheet: View {
     @State private var page = 0
     @State private var pageSize = 10
 
+    @State private var candidates: [LocalAgentProfile]?
+
     private var availableAgents: [LocalAgentProfile] {
         let memberIDs = Set(viewModel.members.map(\.agentID))
-        return viewModel.agents.filter { !memberIDs.contains($0.id) }
+        return (candidates ?? []).filter { !memberIDs.contains($0.id) }
     }
 
     var body: some View {
@@ -135,7 +137,9 @@ struct InviteExistingAgentSheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            if availableAgents.isEmpty {
+            if candidates == nil {
+                ProgressView()
+            } else if availableAgents.isEmpty {
                 ContentUnavailableView(
                     "没有可邀请的 Agent",
                     systemImage: "person.crop.circle.badge.exclamationmark",
@@ -174,7 +178,16 @@ struct InviteExistingAgentSheet: View {
         }
         .padding(24)
         .frame(width: 620)
-        .onAppear { selectDefaultAgent() }
+        .task {
+            do {
+                let store = try await viewModel.resolveStore()
+                candidates = try await store.listAgents(ownerUserID: viewModel.ownerUserID)
+                selectDefaultAgent()
+            } catch {
+                viewModel.errorMessage = error.localizedDescription
+                dismiss()
+            }
+        }
     }
 
     private func agentRow(_ agent: LocalAgentProfile) -> some View {

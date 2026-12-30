@@ -61,7 +61,12 @@ actor LocalAgentActiveDeliveryRegistry {
     }
 
     private var activeRooms: [String: DirectRoomKey] = [:]
+    private var cancellations: [String: LocalAgentExecutorCancellationHandle] = [:]
     private var managers: [ManagerKey: String] = [:]
+
+    func activeIDs(in room: DirectRoomKey) -> Set<String> {
+        Set(activeRooms.compactMap { $0.value == room ? $0.key : nil })
+    }
 
     func isActive(in room: DirectRoomKey) -> Bool {
         activeRooms.values.contains(room)
@@ -81,7 +86,8 @@ actor LocalAgentActiveDeliveryRegistry {
         ownerUserID: String,
         agentID: String,
         lane: LocalAgentRunLane,
-        roomID: String
+        roomID: String,
+        cancellation: LocalAgentExecutorCancellationHandle = .init()
     ) -> Acquisition {
         guard activeRooms[deliveryID] == nil else { return .deliveryActive }
         if lane == .manager {
@@ -89,11 +95,21 @@ actor LocalAgentActiveDeliveryRegistry {
             guard managers[key] == nil else { return .managerActive }
             managers[key] = deliveryID
         }
+        cancellations[deliveryID] = cancellation
         activeRooms[deliveryID] = .init(owner: ownerUserID, room: roomID)
         return .acquired
     }
 
+    func cancel(deliveryIDs: [String], in room: DirectRoomKey) {
+        for id in deliveryIDs where activeRooms[id] == room { cancellations[id]?.cancel() }
+    }
+
+    func installCancellation(deliveryID: String, cancel: @escaping @Sendable () -> Void) {
+        cancellations[deliveryID]?.install(cancel)
+    }
+
     func unregister(deliveryID: String) {
+        cancellations.removeValue(forKey: deliveryID)
         activeRooms.removeValue(forKey: deliveryID)
         managers = managers.filter { $0.value != deliveryID }
     }

@@ -101,11 +101,16 @@ final class LocalAgentInboxSignalTests: XCTestCase {
         let source = try await store.postMessage(ownerUserID: alice, roomID: senderRoom.id, draft: .init(
             senderKind: .human, senderID: alice, content: "User source in another personal chat", selectedProjects: [project]
         ))
+        // A send must be backed by a live delivery, including cross-room handoffs.
+        let senderClaim = try await store.claimNextDelivery(ownerUserID: alice, agentID: sender.id, nowUnixMs: 1)
+        XCTAssertEqual(senderClaim?.id, source.deliveries.first?.id)
         let sourceRun = try await run(for: source, in: senderRoom)
         let handoff = try await store.postMessage(ownerUserID: alice, roomID: peerRoom.id, draft: .init(
             senderKind: .agent, senderID: sender.id, content: "Handoff: change the Discover page",
             sourceRunID: sourceRun.runID, causationID: sourceRun.deliveryID
         ))
+        let recipientClaim = try await store.claimNextDelivery(ownerUserID: alice, agentID: recipient.id, nowUnixMs: 2)
+        XCTAssertEqual(recipientClaim?.id, handoff.deliveries.first?.id)
         let replyRun = try await run(for: handoff, in: peerRoom)
         _ = try await store.postMessage(ownerUserID: alice, roomID: peerRoom.id, draft: .init(
             senderKind: .agent, senderID: recipient.id, content: "Reply: confirmed the scope",

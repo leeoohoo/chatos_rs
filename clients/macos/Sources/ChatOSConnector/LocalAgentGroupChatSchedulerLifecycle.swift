@@ -2,29 +2,41 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
+public struct AgentRoomActivity: Sendable, Equatable {
+    public internal(set) var queued = 0
+    public internal(set) var executing = 0
+    public internal(set) var paused = 0
+    public internal(set) var awaitingRecovery = 0
+    public internal(set) var hasTasks = false
+    public var canStop: Bool { queued + executing + paused + awaitingRecovery > 0 }
+    public init() {}
+}
+
 extension LocalAgentGroupChatScheduler {
-    /// Stops both queued and active work for the current project. The caller should first cancel
-    /// its in-process scheduler task so no model or Plugin call remains active while Postgres closes
-    /// the durable queue.
+    public func roomActivity(ownerUserID: String, roomID: String) async throws -> AgentRoomActivity {
+        let store = try await service.store()
+        let active = await activeDeliveryRegistry.activeIDs(in: .init(owner: ownerUserID, room: roomID))
+        return try await store.roomActivity(ownerUserID: ownerUserID, roomID: roomID, active: active)
+    }
+
     @discardableResult
     public func stopProject(ownerUserID: String, projectID: String) async throws -> Int {
         let store = try await service.store()
-        guard let room = try await store.activeRoom(
-            ownerUserID: ownerUserID,
-            projectID: projectID
-        ) else { throw AgentGroupChatError.notFound }
-        let stopped = try await store.stopOutstandingDeliveries(
-            ownerUserID: ownerUserID,
-            roomID: room.id,
-            reason: "用户已停止当前项目中的全部Agent。",
-            nowUnixMs: now()
+        guard let room = try await store.activeRoom(ownerUserID: ownerUserID, projectID: projectID)
+        else { throw AgentGroupChatError.notFound }
+        return try await stopRoom(ownerUserID: ownerUserID, roomID: room.id)
+    }
+
+    /// Revoke send authority before signalling tasks, including work claimed by account recovery.
+    @discardableResult
+    public func stopRoom(ownerUserID: String, roomID: String) async throws -> Int {
+        let store = try await service.store()
+        let ids = try await store.stopDeliveryBatch(
+            ownerUserID: ownerUserID, roomID: roomID, reason: "用户已停止本会话的执行。", nowUnixMs: now()
         )
-        await service.publishChange(.init(
-            ownerUserID: ownerUserID,
-            roomID: room.id,
-            kind: .roomUpdated
-        ))
-        return stopped
+        await activeDeliveryRegistry.cancel(deliveryIDs: ids, in: .init(owner: ownerUserID, room: roomID))
+        await service.publishChange(.init(ownerUserID: ownerUserID, roomID: roomID, kind: .roomUpdated))
+        return ids.count
     }
 
     /// Explicitly resumes one durable running delivery. This is intentionally not automatic:
@@ -107,17 +119,21 @@ extension LocalAgentGroupChatScheduler {
         }
         let receipt: DeliveryAttemptReceipt
         do {
-            receipt = try await runClaimedDelivery(
-                store: store,
-                ownerUserID: ownerUserID,
-                projectID: projectID,
-                room: room,
-                member: member,
-                delivery: delivery,
-                savedRun: savedRun,
-                resumeNativeRun: resumeNativeRun
-            )
+            let task = Task {
+                try await runClaimedDelivery(
+                    store: store, ownerUserID: ownerUserID, projectID: projectID,
+                    room: room, member: member, delivery: delivery,
+                    savedRun: savedRun, resumeNativeRun: resumeNativeRun
+                )
+            }
+            await activeDeliveryRegistry.installCancellation(deliveryID: deliveryID) { task.cancel() }
+            receipt = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
         } catch {
+            if try await store.run(ownerUserID: ownerUserID, deliveryID: deliveryID)?.events.last?.kind == "stopped_all" {
+                return .init(deliveryID: deliveryID, agentID: delivery.targetAgentID, outcome: .completed, detail: nil)
+            }
             var paused = savedRun
             paused.checkpoint.status = .paused
             paused.checkpoint.stopReason = "恢复失败：\(Self.failureDetail(error))"
@@ -472,6 +488,9 @@ extension LocalAgentGroupChatScheduler {
                 ownerUserID: ownerUserID,
                 deliveryID: delivery.id
             ) {
+                if savedRun.events.last?.kind == "stopped_all" {
+                    return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .completed, detail: nil)
+                }
                 if let recovered = try await recoverCommittedCommunicationTool(run: savedRun, store: store) {
                     await service.publishChange(.init(
                         ownerUserID: ownerUserID, roomID: room.id, agentID: recovered.context.agentID,

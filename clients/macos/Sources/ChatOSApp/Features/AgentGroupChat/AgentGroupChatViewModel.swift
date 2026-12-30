@@ -80,6 +80,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var selectedProjectIDs: Set<String> = []
     var projectSelectionKey: String { "agent-group-selection.\(ownerUserID).\(projectID)" }
     let projectID: String
+    let scope: AgentTeamScope
     let ownerUserID: String
 
     @Published var room: ProjectAgentRoom?
@@ -115,9 +116,12 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var isLoadingModels = false
     @Published var isLoadingOlderMessages = false
-    @Published var hasOlderMessages = false
+    @Published var olderCursor: String?
+    var hasOlderMessages: Bool { olderCursor != nil }
     @Published var isSending = false
-    @Published var isRunningAgents = false
+    @Published private(set) var activity = AgentRoomActivity()
+    var isRunningAgents: Bool { activity.executing > 0 || activity.queued > 0 }
+    private var activityRevision = 0
     @Published var isStoppingAgents = false
     @Published var runActionDeliveryIDs: Set<String> = []
     @Published var proposalActionIDs: Set<String> = []
@@ -135,11 +139,13 @@ final class AgentGroupChatViewModel: ObservableObject {
     var openedStore: PostgresAgentGroupChatStore?
     var communicationSchedulerTask: Task<Void, Never>?
     var communicationSchedulerNeedsAnotherPass = false
+    private var profileSnapshot: AgentProfileSnapshot?
     var changeObservationTask: Task<Void, Never>?
     var supplementaryLoadTask: Task<Void, Never>?
     var runRefreshTasks: [UUID: Task<Void, Never>] = [:]
     var modelLoadTask: Task<LocalAgentBuilderResources, Error>?
-    private var isLoadInFlight = false
+    private var loadTask: Task<Void, Never>?
+    private var reloadRequested = false
     var hasLoadedRunHistory = false
     let messagePageSize = 50
 
@@ -172,6 +178,7 @@ final class AgentGroupChatViewModel: ObservableObject {
         projectsService: NativeLocalProjectsService
     ) {
         self.projectID = projectID
+        scope = .init(projectID: projectID)
         self.ownerUserID = ownerUserID
         self.service = service
         self.scheduler = scheduler
@@ -181,6 +188,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     deinit {
+        loadTask?.cancel()
         communicationSchedulerTask?.cancel()
         changeObservationTask?.cancel()
         supplementaryLoadTask?.cancel()
@@ -208,6 +216,22 @@ final class AgentGroupChatViewModel: ObservableObject {
         } else {
             schedulerIssue = nil
         }
+    }
+
+    func refreshActivity(roomID: String) async {
+        activityRevision &+= 1
+        let revision = activityRevision
+        do {
+            let snapshot = try await scheduler.roomActivity(ownerUserID: ownerUserID, roomID: roomID)
+            guard revision == activityRevision, room?.id == roomID else { return }
+            if activity != snapshot { activity = snapshot }
+        } catch {
+            if revision == activityRevision, room?.id == roomID { errorMessage = error.localizedDescription }
+        }
+    }
+
+    func clearStoppedIssue() {
+        if schedulerIssue != nil { schedulerIssue = nil }
     }
 
     func applySchedulerResults(
@@ -246,64 +270,88 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     func load() async {
-        guard !isLoadInFlight else { return }
-        isLoadInFlight = true
-        let presentsLoading = room == nil
-        if presentsLoading { isLoading = true }
-        defer {
-            isLoadInFlight = false
-            if presentsLoading { isLoading = false }
+        if let loadTask {
+            reloadRequested = true
+            await loadTask.value
+            return
         }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            if self.room == nil { self.isLoading = true }
+            defer {
+                self.loadTask = nil
+                if self.isLoading { self.isLoading = false }
+            }
+            repeat {
+                self.reloadRequested = false
+                await self.loadSnapshot()
+            } while self.reloadRequested && !Task.isCancelled
+        }
+        loadTask = task
+        await task.value
+    }
+
+    private func loadSnapshot() async {
         do {
             let store = try await resolveStore()
-            let agents = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
             let teams: [ProjectAgentRoom]
             let room: ProjectAgentRoom?
             let members: [ProjectAgentRoomMember]
-            if projectID.hasPrefix("group:") {
+            switch scope {
+            case .group(let roomID):
                 (room, members) = try await store.groupChatMembers(
-                    ownerUserID: ownerUserID, roomID: String(projectID.dropFirst("group:".count))
+                    ownerUserID: ownerUserID, roomID: roomID
                 )
                 teams = []
-            } else {
+            case .project(let projectID):
                 (teams, room, members) = try await store.activeProjectTeams(ownerUserID: ownerUserID, projectID: projectID)
             }
+            if let room {
+                profileSnapshot = try await store.profileSnapshot(
+                    ownerUserID: ownerUserID, roomID: room.id, previous: profileSnapshot
+                )
+            } else {
+                profileSnapshot = nil
+            }
+            let agents = profileSnapshot?.profiles ?? []
+            let isSameRoom = self.room?.id == room?.id
             let messagePage: ProjectAgentMessagePage?
             if let room {
-                messagePage = try await store.pageRecentMessages(
+                messagePage = try await store.recentTimelinePage(
                     ownerUserID: ownerUserID,
                     roomID: room.id,
-                    beforeMessageID: nil,
-                    limit: messagePageSize
+                    through: isSameRoom ? messages.last : nil,
+                    limit: messagePageSize, excludingTaskReceipts: false
                 )
             } else {
                 messagePage = nil
             }
             publishIfChanged(agents, at: \.agents)
-            let isSameRoom = self.room?.id == room?.id
             if !isSameRoom {
                 hasLoadedRunHistory = false
                 publishIfChanged([], at: \.recentRunHistorySummaries)
             }
             publishIfChanged(room, at: \.room)
             publishIfChanged(members, at: \.members)
-            try await reconcilePersistedSchedulerIssue(store: store, roomID: room?.id)
             let messages = messagePage?.messages ?? []
             if isSameRoom, !self.messages.isEmpty {
-                publishIfChanged(mergeMessages(self.messages, with: messages), at: \.messages)
+                publishIfChanged(AgentChatHistory.merge(self.messages, with: messages), at: \.messages)
             } else {
                 publishIfChanged(messages, at: \.messages)
-                publishIfChanged(messagePage?.hasMore ?? false, at: \.hasOlderMessages)
+                publishIfChanged(messagePage?.historyCursor, at: \.olderCursor)
             }
             if room == nil {
                 publishIfChanged([:], at: \.attachmentThumbnailsByID)
-                publishIfChanged(false, at: \.hasOlderMessages)
+                if activity.canStop { activity = .init() }
             }
             publishIfChanged(teams, at: \.teams)
             let validMentionIDs = selectedMentionAgentIDs.intersection(members.map(\.agentID))
             if validMentionIDs != selectedMentionAgentIDs {
                 selectedMentionAgentIDs = validMentionIDs
             }
+            if let room { await refreshActivity(roomID: room.id) }
+            try await reconcilePersistedSchedulerIssue(store: store, roomID: room?.id)
+            guard !reloadRequested else { return }
             // Background room updates must not dismiss an action error. The alert owner clears
             // it explicitly after the Human acknowledges it, while successful user actions can
             // still clear their own stale error state.
@@ -311,7 +359,7 @@ final class AgentGroupChatViewModel: ObservableObject {
                 store: store,
                 room: room,
                 agents: agents,
-                messages: messages,
+                messages: self.messages,
                 mergeAttachments: isSameRoom
             )
         } catch {

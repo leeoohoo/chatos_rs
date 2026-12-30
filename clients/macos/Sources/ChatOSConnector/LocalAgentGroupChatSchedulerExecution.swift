@@ -56,8 +56,8 @@ extension LocalAgentGroupChatScheduler {
               member.status == .active else {
             throw AgentGroupChatError.conflict
         }
-        let profiles = try await store.listAgents(ownerUserID: ownerUserID, includeArchived: false)
-        guard let profile = profiles.first(where: { $0.id == delivery.targetAgentID }) else {
+        try Task.checkCancellation()
+        guard let profile = try await store.activeAgent(ownerUserID: ownerUserID, agentID: delivery.targetAgentID) else {
             throw AgentGroupChatError.notFound
         }
         // Bind the executor Delivery to its Todo once before constructing or resuming a Run.

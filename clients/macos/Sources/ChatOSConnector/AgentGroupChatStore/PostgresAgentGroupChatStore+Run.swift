@@ -17,9 +17,9 @@ extension PostgresAgentGroupChatStore {
     func saveRunInTransaction(_ run: LocalAgentGroupChatRun) throws {
         try run.validate()
         let context = run.context
-        guard let delivery = try readDelivery(
-            ownerUserID: context.ownerUserID,
-            deliveryID: context.deliveryID
+        guard let delivery = try AgentDeliveryRepository.delivery(
+            database, ownerUserID: context.ownerUserID, deliveryID: context.deliveryID,
+            forUpdate: true, preparedStatement: recordPreparedStatement
         ), delivery.status != .superseded || run.checkpoint.status == .superseded,
            delivery.roomID == context.roomID,
            delivery.targetAgentID == context.agentID,
@@ -27,11 +27,12 @@ extension PostgresAgentGroupChatStore {
            delivery.rootMessageID == context.rootMessageID else {
             throw AgentGroupChatError.conflict
         }
-        if let existing = try readRun(
-            ownerUserID: context.ownerUserID,
-            deliveryID: context.deliveryID
-        ), existing.id != run.id || existing.context != context
-            || existing.createdAtUnixMs != run.createdAtUnixMs {
+        if let existing = try readRun(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID) {
+            guard existing.id == run.id, existing.context == context,
+                  existing.createdAtUnixMs == run.createdAtUnixMs,
+                  existing.events.last?.kind != "stopped_all" else { throw AgentGroupChatError.conflict }
+        } else if delivery.status == .failed || delivery.status == .cancelled {
+            // A stop can commit after the claim but before the first checkpoint.
             throw AgentGroupChatError.conflict
         }
         let encoder = JSONEncoder()

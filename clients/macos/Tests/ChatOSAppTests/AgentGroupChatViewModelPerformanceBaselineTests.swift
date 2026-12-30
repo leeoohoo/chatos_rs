@@ -105,10 +105,12 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
 
         // Freeze the trailing-edge coalesced refresh fan-out. A 500-event burst must settle as
         // one complete refresh; any higher result is a duplicate-refresh regression.
-        XCTAssertEqual(initialLoadPreparedStatements, group ? 9 : 26)
+        // The first load checks profile versions, reads the changed profiles, and verifies
+        // room activity. Warm loads only read versions and activity, never all avatar blobs.
+        XCTAssertEqual(initialLoadPreparedStatements, group ? 11 : 28)
         // Initial hydration publishes only values that differ from their empty defaults.
-        XCTAssertEqual(initialLoadPublications, group ? 10 : 12)
-        XCTAssertEqual(burstRefreshPreparedStatements, group ? 7 : 24)
+        XCTAssertEqual(initialLoadPublications, group ? 8 : 10)
+        XCTAssertEqual(burstRefreshPreparedStatements, group ? 8 : 25)
         // A durable-state verification with no data changes must not invalidate SwiftUI.
         XCTAssertEqual(burstRefreshPublications, 0)
         XCTAssertGreaterThan(probe.sampleCount, 0)

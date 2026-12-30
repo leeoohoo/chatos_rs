@@ -311,6 +311,33 @@ extension PostgresAgentGroupChatStore {
         )
     }
 
+    /// Walk back to the previous high-water mark. The caller owns a separate cursor
+    /// for scrolling into history, which can advance while this read is in flight.
+    public func recentTimelinePage(
+        ownerUserID: String, roomID: String, through latest: ProjectAgentMessage?,
+        limit: Int, excludingTaskReceipts: Bool
+    ) async throws -> ProjectAgentMessagePage {
+        var cursor: String?
+        var pages: [[ProjectAgentMessage]] = []
+        while true {
+            try Task.checkCancellation()
+            let page = try pageRecentMessages(
+                ownerUserID: ownerUserID, roomID: roomID, beforeMessageID: cursor,
+                limit: limit, excludingTaskReceipts: excludingTaskReceipts
+            )
+            pages.append(page.messages)
+            guard let latest, page.hasMore, let first = page.messages.first,
+                  (first.createdAtUnixMs, first.id) > (latest.createdAtUnixMs, latest.id),
+                  let next = page.nextCursorMessageID, next != cursor else {
+                if pages.count == 1 { return page }
+                return .init(messages: pages.reversed().flatMap { $0 },
+                             nextCursorMessageID: page.nextCursorMessageID, hasMore: page.hasMore)
+            }
+            cursor = next
+            await Task.yield()
+        }
+    }
+
     public func pageRecentMessages(
         ownerUserID: String,
         roomID: String,

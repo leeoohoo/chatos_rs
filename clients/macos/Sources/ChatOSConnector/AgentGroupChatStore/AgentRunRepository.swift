@@ -93,23 +93,19 @@ enum AgentRunRepository {
     static func listForOutstandingDeliveries(
         _ handle: DesktopPostgres,
         ownerUserID: String,
-        roomID: String,
+        deliveryIDsJSON: String,
         preparedStatement: () -> Void
     ) throws -> [LocalAgentGroupChatRun] {
         preparedStatement()
         let values: [String] = try AgentGroupChatDatabase.query(
             handle,
             """
-            SELECT run.run_json
-            FROM local_agent_group_chat_runs run
-            JOIN project_agent_deliveries delivery
-              ON delivery.owner_user_id = run.owner_user_id
-             AND delivery.id = run.delivery_id
-            WHERE run.owner_user_id = ? AND delivery.room_id = ?
-              AND delivery.status IN ('pending', 'running')
+            SELECT run.run_json FROM local_agent_group_chat_runs run
+            WHERE run.owner_user_id = ?
+              AND run.delivery_id IN (SELECT jsonb_array_elements_text(?::jsonb))
             ORDER BY run.id
             """,
-            [.text(ownerUserID), .text(roomID)]
+            [.text(ownerUserID), .text(deliveryIDsJSON)]
         ) { string($0, 0) }
         return try values.map(AgentGroupChatRowMapper.run)
     }

@@ -138,7 +138,6 @@ extension ProjectAgentGroupChatView {
     var composer: some View {
         AgentGroupChatComposerSection(
             state: viewModel.composerState,
-            isRunningAgents: viewModel.isRunningAgents,
             isSending: viewModel.isSending,
             viewModel: viewModel,
             mentionCandidates: mentionCandidates,
@@ -162,7 +161,6 @@ extension ProjectAgentGroupChatView {
 
 private struct AgentGroupChatComposerSection: View {
     @ObservedObject var state: AgentChatComposerState
-    let isRunningAgents: Bool
     let isSending: Bool
     @ObservedObject var viewModel: AgentGroupChatViewModel
     let mentionCandidates: [AgentChatMentionCandidate]
@@ -172,10 +170,10 @@ private struct AgentGroupChatComposerSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if isRunningAgents {
+            if viewModel.activity.canStop {
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Agent 正在处理群聊…")
+                    if viewModel.isRunningAgents { ProgressView().controlSize(.small) }
+                    Text(activityDescription)
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -192,6 +190,7 @@ private struct AgentGroupChatComposerSection: View {
             AgentChatComposerView(
                 state: state,
                 isSending: isSending,
+                onRestoreProjects: viewModel.restoreDraftProjects,
                 placeholder: "发给全群，或 @ 指定成员…",
                 mentionCandidates: availableMentionCandidates,
                 onMentionSelected: onMentionSelected,
@@ -230,6 +229,14 @@ private struct AgentGroupChatComposerSection: View {
 
     private var availableMentionCandidates: [AgentChatMentionCandidate] {
         mentionCandidates.filter { !state.selectedMentionAgentIDs.contains($0.id) }
+    }
+
+    private var activityDescription: String {
+        let activity = viewModel.activity
+        if activity.executing > 0 { return "Agent 正在处理群聊…" }
+        if activity.paused > 0 { return "Agent 已暂停" }
+        if activity.awaitingRecovery > 0 { return "Agent 等待恢复" }
+        return "回复已排队…"
     }
 
     private func selectedMentionChip(id: String) -> some View {

@@ -8,8 +8,7 @@ extension AgentGroupChatViewModel {
     func sendMessage() async {
         guard let room, !isSending else { return }
         let content = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outgoingAttachments = attachments
-        guard !content.isEmpty || !outgoingAttachments.isEmpty else { return }
+        guard !content.isEmpty || !attachments.isEmpty else { return }
         guard let mentionedAgentIDs = resolvedMentionAgentIDs(in: content) else { return }
         if room.isGroupChat {
             let count = mentionedAgentIDs.isEmpty ? activeMembers.count : mentionedAgentIDs.count
@@ -17,12 +16,12 @@ extension AgentGroupChatViewModel {
             let limit = AgentGroupChatRoutingLimits().maximumAgentRunsPerRootMessage
             guard count <= limit else { errorMessage = "每次最多唤醒 \(limit) 位成员，请用 @ 选择。"; return }
         }
-        let selected = selectedProjectIDs
+        let submission = composerState.takeSubmission(projects: selectedProjectIDs)
         isSending = true
         defer { isSending = false }
         do {
             let store = try await resolveStore()
-            let projects = room.isGroupChat ? try await selectedProjectsForSend(selected) : nil
+            let projects = room.isGroupChat ? try await selectedProjectsForSend(submission.projects) : nil
             guard self.room?.id == room.id else { throw AgentGroupChatError.conflict }
             let post = try await store.postMessage(
                 ownerUserID: ownerUserID,
@@ -32,21 +31,18 @@ extension AgentGroupChatViewModel {
                     senderID: ownerUserID,
                     content: content,
                     mentionedAgentIDs: mentionedAgentIDs.sorted(),
-                    attachments: outgoingAttachments.map(ProjectAgentMessageAttachmentDraft.init),
+                    attachments: submission.attachments.map(ProjectAgentMessageAttachmentDraft.init),
                     selectedProjects: projects
                 ),
                 limits: .init()
             )
-            draftMessage = ""
-            attachments = []
-            attachmentError = nil
-            selectedMentionAgentIDs.removeAll()
             await load()
             scrollToLatestRequest &+= 1
             if !post.deliveries.isEmpty {
                 startScheduler()
             }
         } catch {
+            composerState.recover(submission, currentProjects: selectedProjectIDs)
             errorMessage = error.localizedDescription
         }
     }
@@ -93,7 +89,7 @@ extension AgentGroupChatViewModel {
     }
 
     func resumeRun(deliveryID: String) async {
-        guard !isRunningAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
+        guard activity.executing == 0, !isStoppingAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }
         do {
             let result = try await scheduler.resumeDelivery(
@@ -125,7 +121,7 @@ extension AgentGroupChatViewModel {
     }
 
     func retryInterruptedRun(deliveryID: String) async {
-        guard !isRunningAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
+        guard activity.executing == 0, !isStoppingAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }
         do {
             let result = try await scheduler.retryInterruptedDelivery(
@@ -147,7 +143,7 @@ extension AgentGroupChatViewModel {
     }
 
     func abandonRun(deliveryID: String) async {
-        guard !isRunningAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
+        guard activity.executing == 0, !isStoppingAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }
         do {
             try await scheduler.abandonDelivery(
@@ -164,24 +160,17 @@ extension AgentGroupChatViewModel {
     }
 
     func stopAllAgents() async {
-        guard !isStoppingAgents else { return }
+        guard let room, !isStoppingAgents else { return }
         isStoppingAgents = true
-        communicationSchedulerNeedsAnotherPass = false
-        let activeTask = communicationSchedulerTask
-        activeTask?.cancel()
-        await activeTask?.value
+        defer { isStoppingAgents = false }
         do {
-            _ = try await scheduler.stopProject(
-                ownerUserID: ownerUserID,
-                projectID: projectID
-            )
-            await load()
+            try await scheduler.stopRoom(ownerUserID: ownerUserID, roomID: room.id)
+            clearStoppedIssue()
             errorMessage = nil
         } catch {
-            await load()
             errorMessage = error.localizedDescription
         }
-        isStoppingAgents = false
+        await load()
     }
 
     func resolveStore() async throws -> PostgresAgentGroupChatStore {
@@ -191,30 +180,15 @@ extension AgentGroupChatViewModel {
         return store
     }
 
-    func mergeMessages(
-        _ current: [ProjectAgentMessage],
-        with incoming: [ProjectAgentMessage]
-    ) -> [ProjectAgentMessage] {
-        var byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
-        for message in incoming {
-            byID[message.id] = message
-        }
-        return byID.values.sorted {
-            ($0.createdAtUnixMs, $0.id) < ($1.createdAtUnixMs, $1.id)
-        }
-    }
-
     func startScheduler() {
-        guard let roomID = room?.id, !isStoppingAgents else { return }
+        guard let roomID = room?.id else { return }
         communicationSchedulerNeedsAnotherPass = true
         guard communicationSchedulerTask == nil else { return }
         let scheduler = scheduler
         let service = service
         let ownerUserID = ownerUserID
-        isRunningAgents = true
         communicationSchedulerTask = Task { [weak self] in
             defer {
-                self?.isRunningAgents = false
                 self?.communicationSchedulerTask = nil
             }
             repeat {
@@ -233,6 +207,7 @@ extension AgentGroupChatViewModel {
                         service: service
                     )
                     guard !Task.isCancelled else { return }
+                    if didProcessDelivery { await self?.refreshActivity(roomID: roomID) }
                     self?.applySchedulerResults(
                         results,
                         roomIDByDeliveryID: roomIDs,
