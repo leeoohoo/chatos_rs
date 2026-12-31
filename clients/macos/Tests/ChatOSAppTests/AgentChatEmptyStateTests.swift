@@ -136,6 +136,64 @@ final class AgentChatEmptyStateTests: XCTestCase {
         assertAtBottom(hosting)
     }
 
+    func testScrollIntoHistoryWinsWhenLastRowReflowsInSameLayoutPass() async throws {
+        let measurement = EmptyStateMeasurement()
+        var items = (0..<20).map { EmptyStateItem(id: "row-\($0)", height: 150) }
+        let hosting = NSHostingView(rootView: timeline(items: items, measurement: measurement))
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+
+        items.append(.init(id: "sent", height: 100))
+        hosting.rootView = timeline(items: items, request: 1, measurement: measurement)
+        try await settle(hosting)
+        assertAtBottom(hosting)
+        let scroll = try XCTUnwrap(findScrollView(in: hosting))
+        let target = scroll.documentVisibleRect.minY - 520
+        // The attachment finishes loading in the same display cycle as a scroll up.
+        items[20].height = 780
+        hosting.rootView = timeline(items: items, request: 1, measurement: measurement)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: target))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle(hosting)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, target, accuracy: 2)
+
+        items.append(.init(id: "reply", height: 250))
+        hosting.rootView = timeline(items: items, request: 1, measurement: measurement)
+        try await settle(hosting)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, target, accuracy: 2)
+        hosting.rootView = timeline(items: items, request: 2, measurement: measurement)
+        try await settle(hosting)
+        assertAtBottom(hosting)
+    }
+
+    func testRepeatedSendsAndScrollingInMixedHeightHistory() async throws {
+        let measurement = EmptyStateMeasurement()
+        let heights: [CGFloat] = [82, 1600, 90, 520, 165, 1830, 310, 420, 480, 230]
+        var items = (0..<20).map { EmptyStateItem(id: "row-\($0)", height: heights[$0 % heights.count]) }
+        let hosting = NSHostingView(rootView: timeline(items: items, hasOlder: true, measurement: measurement))
+        let window = mount(hosting, width: 1200, height: 1140)
+        defer { window.close() }
+        try await settle(hosting)
+        let scroll = try XCTUnwrap(findScrollView(in: hosting))
+        for request in 1...3 {
+            items.append(.init(id: "sent-\(request)", height: 100))
+            hosting.rootView = timeline(items: items, hasOlder: true, request: request, measurement: measurement)
+            try await settle(hosting)
+            assertAtBottom(hosting)
+            XCTAssertFalse(measurement.readingHistory)
+
+            let original = scroll.documentVisibleRect.minY
+            items[items.count - 1].height = 780
+            hosting.rootView = timeline(items: items, hasOlder: true, request: request, measurement: measurement)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: original - 1680))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle(hosting)
+            XCTAssertLessThan(scroll.documentVisibleRect.minY, original - 500)
+            XCTAssertTrue(measurement.readingHistory)
+        }
+    }
+
     func testDetachedWindowKeepsScrollPositionUntilReturnToLatest() async throws {
         let measurement = EmptyStateMeasurement()
         let items = (0..<300).map { EmptyStateItem(id: "row-\($0)", height: 100) }
@@ -209,6 +267,7 @@ final class AgentChatEmptyStateTests: XCTestCase {
             items: items, hasOlderItems: hasOlder,
             isLoadingOlderItems: false, scrollToLatestRequest: request, loadOlderItems: { nil },
             hasNewerItems: hasNewer,
+            readingHistoryChanged: { measurement.readingHistory = $0 },
             rowContent: { item in
                 Text(item.id)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -295,6 +354,7 @@ private struct EmptyStateItem: Identifiable, Equatable {
 @MainActor
 private final class EmptyStateMeasurement {
     var frame: CGRect?
+    var readingHistory = false
     var rowFrames: [String: CGRect] = [:]
     var constructedIDs: Set<String> = []
 }

@@ -1,23 +1,110 @@
+import AppKit
 import ChatOSCore
 import SwiftUI
 
 private enum AgentChatTimelineViewConstants {
-    static let contentID = "agent-chat-timeline-content"
     static let rowSpacing: CGFloat = 16
 }
 
 private struct AgentChatTimelineLayout: Equatable {
-    let viewportSize: CGSize
+    let viewport: CGRect
     let contentHeight: CGFloat
-    let nearBottom: Bool
+    var bottomGap: CGFloat { contentHeight - viewport.maxY }
 
     init?(_ geometry: GeometryProxy) {
         guard let viewport = geometry.bounds(of: .scrollView),
               viewport.width > 0, viewport.height > 0 else { return nil }
-        viewportSize = viewport.size
+        self.viewport = viewport
         contentHeight = geometry.size.height
-        nearBottom = viewport.maxY >= contentHeight - 24
     }
+}
+
+/// SwiftUI reports lazy row measurements while committing the scroll view's layout.
+/// Keep these observations out of the view graph. Writing SwiftUI state or scrolling
+/// synchronously here can restart the same window constraint pass indefinitely.
+@MainActor
+private final class AgentChatTimelineScroll {
+    weak var marker: NSView?
+    private var lastLayout: AgentChatTimelineLayout?
+    private var followsLatest = true
+    private var pendingScroll: Task<Void, Never>?
+
+    func observe(_ layout: AgentChatTimelineLayout, hasNewerItems: Bool, readingHistoryChanged: (Bool) -> Void) {
+        let previous = lastLayout
+        lastLayout = layout
+        guard !hasNewerItems else {
+            follow(false, readingHistoryChanged)
+            return
+        }
+        let viewportResized = previous?.viewport.size != layout.viewport.size
+        let resized = viewportResized || previous?.contentHeight != layout.contentHeight
+        // Scrolling up can reveal unmeasured rows and change the height in the
+        // same pass. A window resize alone must keep the newest row in view.
+        // A negative gap is a transient overshoot while AppKit clamps a resize.
+        if let previous, !viewportResized, (-1...24).contains(previous.bottomGap),
+           layout.bottomGap > 24, layout.viewport.minY < previous.viewport.minY - 1 {
+            follow(false, readingHistoryChanged)
+            if resized {
+                // A lazy stack can restore its pre-scroll offset as it refines row
+                // estimates. Correct only that reset, never a subsequent gesture.
+                schedule { view in
+                    guard view.documentVisibleRect == previous.viewport else { return nil }
+                    return layout.viewport.minY
+                }
+            }
+        } else if resized {
+            requestBottom()
+        } else if pendingScroll == nil {
+            follow(layout.bottomGap <= 24, readingHistoryChanged)
+        }
+    }
+
+    func follow(_ value: Bool, _ readingHistoryChanged: (Bool) -> Void) {
+        guard followsLatest != value else { return }
+        cancelPendingScroll()
+        followsLatest = value
+        readingHistoryChanged(!value)
+    }
+
+    func requestBottom() {
+        guard followsLatest else { return }
+        schedule { view in
+            guard let document = view.documentView else { return nil }
+            return max(0, document.bounds.maxY - view.documentVisibleRect.height)
+        }
+    }
+
+    private func schedule(_ target: @escaping @MainActor (NSScrollView) -> CGFloat?) {
+        guard pendingScroll == nil else { return }
+        // A send, its message insertion and row reflows need only one correction.
+        pendingScroll = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.pendingScroll = nil
+            guard let view = self.marker?.enclosingScrollView, let y = target(view),
+                  abs(view.documentVisibleRect.minY - y) > 0.5 else { return }
+            view.contentView.scroll(to: NSPoint(x: view.contentView.bounds.minX, y: y))
+            view.reflectScrolledClipView(view.contentView)
+        }
+    }
+
+    func cancelPendingScroll() {
+        pendingScroll?.cancel()
+        pendingScroll = nil
+    }
+}
+
+/// Resolve the enclosing scroll view without searching the window or retaining
+/// the transcript. Row IDs are still used for explicit history pagination.
+private struct AgentChatScrollMarker: NSViewRepresentable {
+    let scroll: AgentChatTimelineScroll
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        scroll.marker = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 /// Only changes that affect message rows may update their hosted content. Scheduler activity,
@@ -48,8 +135,7 @@ where Item.ID == String {
     @ViewBuilder let rowContent: (Item) -> RowContent
     @ViewBuilder let emptyContent: () -> EmptyContent
 
-    @State private var followsLatest = true
-    @State private var lastLayout: AgentChatTimelineLayout?
+    @State private var scroll = AgentChatTimelineScroll()
 
     var body: some View {
         Group {
@@ -81,7 +167,7 @@ where Item.ID == String {
                             Spacer()
                             Button("加载后续消息") {
                                 Task {
-                                    followsLatest = false
+                                    scroll.follow(false, readingHistoryChanged)
                                     guard let anchor = await loadNewerItems() else { return }
                                     await Task.yield()
                                     proxy.scrollTo(anchor, anchor: .bottom)
@@ -95,22 +181,11 @@ where Item.ID == String {
                 .scrollTargetLayout()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(18)
-                // A separate last row can still have an estimated position in a lazy stack.
-                .id(AgentChatTimelineViewConstants.contentID)
-                // The first usable layout and later Markdown/attachment reflows can be
-                // several frames apart. A size change alone is not a scroll into history.
+                .background { AgentChatScrollMarker(scroll: scroll).frame(width: 0, height: 0) }
                 .onGeometryChange(for: AgentChatTimelineLayout?.self, of: { AgentChatTimelineLayout($0) }) { layout in
                     guard let layout else { return }
-                    let resized = lastLayout?.viewportSize != layout.viewportSize
-                        || lastLayout?.contentHeight != layout.contentHeight
-                    lastLayout = layout
-                    if hasNewerItems {
-                        followsLatest = false
-                    } else if resized && followsLatest && layout.contentHeight > layout.viewportSize.height {
-                        proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
-                    } else {
-                        followsLatest = layout.nearBottom
-                    }
+                    scroll.observe(layout, hasNewerItems: hasNewerItems,
+                                   readingHistoryChanged: readingHistoryChanged)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -122,15 +197,16 @@ where Item.ID == String {
                     .padding(12)
                 }
             }
-            .onChange(of: followsLatest) { readingHistoryChanged(!followsLatest) }
+            .onDisappear { scroll.cancelPendingScroll() }
+            .onChange(of: hasNewerItems) {
+                if hasNewerItems { scroll.follow(false, readingHistoryChanged) }
+            }
             .onChange(of: [items.last?.id, latestMessageID]) {
-                if followsLatest && !hasNewerItems {
-                    proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
-                }
+                if !hasNewerItems { scroll.requestBottom() }
             }
             .onChange(of: scrollToLatestRequest) {
-                followsLatest = true
-                proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
+                scroll.follow(true, readingHistoryChanged)
+                scroll.requestBottom()
             }
         }
     }
@@ -140,7 +216,7 @@ where Item.ID == String {
             Spacer()
             Button {
                 Task {
-                    followsLatest = false
+                    scroll.follow(false, readingHistoryChanged)
                     guard let anchorID = await loadOlderItems() else { return }
                     await Task.yield()
                     proxy.scrollTo(anchorID, anchor: .top)
