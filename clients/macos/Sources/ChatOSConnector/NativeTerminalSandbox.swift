@@ -116,11 +116,20 @@ enum NativeTerminalSandbox {
                               (literal "/private/var/select/sh"))
     (allow signal (target same-sandbox))
     (allow network-outbound (remote ip "*:*"))
+    ; getaddrinfo uses the system resolver even when the caller only needs HTTPS.
+    (allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))
+    (allow file-read* (literal "/private/etc/hosts"))
+    ; macOS diff stats process substitutions and spools pipes to /tmp/diff.XXXXXXXX
+    ; regardless of TMPDIR. Only create and unlink its regular-file pattern.
+    (allow file-read-metadata (subpath "/dev/fd") (literal "/private/tmp"))
+    (allow file-write-create file-write-unlink
+        (require-all (vnode-type REGULAR-FILE)
+            (regex #"^/private/tmp/diff[.]\(String(repeating: "[A-Za-z0-9]", count: 8))$")))
     (allow file-read* (literal "/private/etc/ssl/openssl.cnf") (literal "/private/etc/ssl/cert.pem"))
     (allow mach-lookup (global-name "com.apple.system.logger")
                        (global-name "com.apple.system.opendirectoryd.libinfo"))
     (allow file-read* process-exec
-        (subpath "/System/Library") (subpath "/Library/Apple")
+        (subpath "/System/Library") (subpath "/Library/Apple") (subpath "/Library/Java/JavaVirtualMachines")
         (subpath "/Library/Developer/CommandLineTools") (subpath "/Applications/Xcode.app")
         (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec")
         (subpath "/usr/share") (subpath "/bin") (subpath "/sbin")

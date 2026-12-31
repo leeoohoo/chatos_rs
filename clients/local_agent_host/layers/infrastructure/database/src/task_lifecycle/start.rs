@@ -54,8 +54,8 @@ pub(super) async fn start_next_task_run(
         let write_scope =
             scheduled_task_write_scope(&row, &task_id, &input, isolated_project_terminals)?;
         let scope_key: String = row.try_get("write_scope_key").db()?;
-        let blocked = write_scope.as_ref().is_some_and(|paths| {
-            find_write_lock_blocker(&active_write_scopes, &scope_key, paths).is_some()
+        let blocked = write_scope.as_ref().is_some_and(|scope| {
+            find_write_lock_blocker(&active_write_scopes, &scope_key, scope).is_some()
         });
         if !blocked {
             candidate = Some(row);

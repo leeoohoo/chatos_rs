@@ -10,6 +10,8 @@ public struct LocalAgentRunRecord: Decodable, Sendable, Equatable {
     public let capabilityPolicyRevision: String
     public let input: LocalAgentJSONValue
     public let status: String
+    public let taskStatus: String?
+    public let currentTaskRunID: String?
     public let iteration: UInt32?
     public let maxIterations: UInt32?
     public let version: UInt64
@@ -29,6 +31,8 @@ public struct LocalAgentRunRecord: Decodable, Sendable, Equatable {
         case profileKey = "profile_key"
         case capabilityPolicyRevision = "capability_policy_revision"
         case input, status, version, iteration
+        case taskStatus = "task_status"
+        case currentTaskRunID = "current_task_run_id"
         case maxIterations = "max_iterations"
         case terminalOutcome = "terminal_outcome"
         case pendingToolBatch = "pending_tool_batch"

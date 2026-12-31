@@ -27,9 +27,8 @@ pub(super) async fn list_runs(
     let scope_filter = match scope {
         LocalAgentRunListScope::Active => {
             " AND run.status NOT IN ('succeeded','failed','cancelled') \
-             AND NOT (run.status = 'needs_review' AND run.owner_entity_type = 'task' \
-               AND EXISTS (SELECT 1::bigint FROM local_tasks task \
-                 WHERE task.task_id = run.owner_entity_id AND task.status <> 'blocked'))"
+             AND NOT (run.status = 'needs_review' AND task.status IS NOT NULL \
+               AND task.status <> 'blocked')"
         }
         LocalAgentRunListScope::Terminal => " AND run.status IN ('succeeded','failed','cancelled')",
         LocalAgentRunListScope::All => "",
@@ -54,7 +53,11 @@ pub(super) async fn list_runs(
         "SELECT run.run_id, run.owner_user_id, run.owner_entity_type, run.owner_entity_id, \
          run.profile_key, run.capability_policy_revision, run.input_json, run.status, \
          run.version, run.terminal_outcome_json, \
+         task.status AS task_status, COALESCE(task.active_run_id, task.terminal_run_id) AS current_task_run_id, \
          run.created_at_unix_ms, run.updated_at_unix_ms FROM local_agent_runs run \
+         LEFT JOIN (local_tasks task JOIN local_task_graphs graph ON graph.graph_id = task.graph_id) \
+           ON run.owner_entity_type = 'task' AND task.task_id = run.owner_entity_id \
+           AND graph.owner_user_id = run.owner_user_id \
          WHERE run.owner_user_id = ?{scope_filter}{status_filter}{updated_after_filter}{cursor_filter} \
          ORDER BY run.updated_at_unix_ms DESC, run.run_id DESC LIMIT ?"
     );

@@ -91,6 +91,8 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         XCTAssertFalse(NativeLocalAgentPetActivityService.shouldRefresh(forEventTypes: [
             "tool_invocation_claimed",
             "tool_invocation_completed",
+        ]))
+        XCTAssertTrue(NativeLocalAgentPetActivityService.shouldRefresh(forEventTypes: [
             "task_state_reconciled",
         ]))
         XCTAssertTrue(NativeLocalAgentPetActivityService.shouldRefresh(forEventTypes: [
@@ -103,6 +105,50 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         XCTAssertTrue(NativeLocalAgentPetActivityService.shouldRefresh(forEventTypes: [
             "task_cancelled",
         ]))
+    }
+
+    private func taskActivities(_ attempts: [PetActivityHostStub.Attempt]) async throws -> [PetActivity] {
+        let service = NativeLocalAgentPetActivityService(host: PetActivityHostStub(attempts: attempts))
+        await service.configure(ownerUserID: "user-1")
+        return try await service.fetchOpenActivities().filter { $0.route.taskID == "task-1" }
+    }
+
+    func testSuccessfulRunReflectsTaskAcceptanceAndEvidence() async throws {
+        let blocked = try await taskActivities([.init(taskStatus: "blocked", report: "blocked")])
+        XCTAssertEqual(blocked.map(\.kind), [.blocked])
+        XCTAssertEqual(blocked.first?.detail, "Maven dependency unavailable")
+        XCTAssertNil(blocked.first?.expiresAt)
+        let sensitive = try await taskActivities([.init(taskStatus: "blocked", report: "blocked", evidence: "token=private")])
+        XCTAssertEqual(sensitive.map(\.kind), [.blocked])
+        XCTAssertNil(sensitive.first?.detail)
+        let missing = try await taskActivities([.init(taskStatus: "blocked", report: "succeeded")])
+        XCTAssertEqual(missing.map(\.kind), [.blocked])
+        let failed = try await taskActivities([.init(taskStatus: "failed")])
+        XCTAssertEqual(failed.map(\.kind), [.failed])
+        let passed = try await taskActivities([.init(taskStatus: "succeeded", report: "succeeded")])
+        XCTAssertEqual(passed.map(\.kind), [.succeeded])
+        XCTAssertNotNil(passed.first?.expiresAt)
+    }
+
+    func testRetryDiscardsPreviousAttemptsAndTheirCompletionBanners() async throws {
+        let ready = try await taskActivities([.init(taskStatus: "ready")])
+        XCTAssertTrue(ready.isEmpty)
+        let prior = try await taskActivities([.init(taskStatus: "running", currentID: "next")])
+        XCTAssertTrue(prior.isEmpty)
+        let current = try await taskActivities([
+            .init(id: "prior", taskStatus: "succeeded", currentID: "latest"),
+            .init(id: "latest", taskStatus: "succeeded", currentID: "latest"),
+        ])
+        XCTAssertEqual(current.map(\.route.runID), ["latest"])
+    }
+
+    func testOlderHostUsesLatestReportOrRequiresEvidenceForDirectTasks() async throws {
+        let blocked = try await taskActivities([.init(report: "blocked"), .init(id: "old", report: "succeeded")])
+        XCTAssertEqual(blocked.map(\.kind), [.blocked])
+        let failed = try await taskActivities([.init(report: "failed")])
+        XCTAssertEqual(failed.map(\.kind), [.failed])
+        let missing = try await taskActivities([.init()])
+        XCTAssertEqual(missing.map(\.kind), [.blocked])
     }
 
     func testLiveModelPhaseUsesOnlyTheCurrentRunVersion() throws {
@@ -235,6 +281,29 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
 }
 
 private actor PetActivityHostStub: LocalAgentHostClientServicing {
+    struct Attempt: Sendable {
+        var id = "run-task"
+        var taskStatus: String?
+        var currentID: String?
+        var report: String?
+        var evidence = "Maven dependency unavailable"
+
+        func record(_ base: [String: Any]) -> [String: Any] {
+            var task = base
+            task["run_id"] = id
+            task["status"] = "succeeded"
+            task["task_status"] = taskStatus
+            task["current_task_run_id"] = currentID ?? (taskStatus == nil || taskStatus == "ready" ? nil : id)
+            task["input"] = ["agent_direct_room_id": "room", "acceptance_report_version": 1] as [String: Any]
+            task["terminal_outcome"] = report.map { status in
+                ["task_acceptance": ["result_status": status, "blocker": [
+                    "classification": "replan_required", "evidence": evidence,
+                ]] as [String: Any]]
+            }
+            return task
+        }
+    }
+    private let attempts: [Attempt]?
     private var commands: [Data] = []
     private let hasSurvey: Bool
     private let taskSurvey: Bool
@@ -249,8 +318,10 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
         resolvedSurvey: Bool = false,
         interruptedTask: Bool = false,
         terminalRunVersion: Int = 4,
-        includesTeamExecutorRun: Bool = false
+        includesTeamExecutorRun: Bool = false,
+        attempts: [Attempt]? = nil
     ) {
+        self.attempts = attempts
         self.hasSurvey = hasSurvey
         self.taskSurvey = taskSurvey
         self.resolvedSurvey = resolvedSurvey
@@ -351,24 +422,23 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
                 "updated_at_unix_ms": Self.now,
             ])
         }
-        let runs: [[String: Any]] = scope == "active"
-            ? activeRuns
-            : [[
-                "run_id": "run-task",
-                "owner_user_id": "user-1",
-                "owner_entity_type": "task",
-                "owner_entity_id": "task-1",
-                "profile_key": "task_execution",
-                "capability_policy_revision": "policy-1",
-                "input": [:],
-                "status": interruptedTask ? "needs_review" : "failed",
-                "version": terminalRunVersion,
-                "terminal_outcome": interruptedTask
-                    ? ["reason_code": "execution_interrupted", "error": "Execution was interrupted"]
-                    : ["error": "build failed"],
-                "created_at_unix_ms": Self.now - 2_000,
-                "updated_at_unix_ms": Self.now,
-            ]]
+        let terminalTask: [String: Any] = [
+            "run_id": "run-task",
+            "owner_user_id": "user-1",
+            "owner_entity_type": "task",
+            "owner_entity_id": "task-1",
+            "profile_key": "task_execution",
+            "capability_policy_revision": "policy-1",
+            "input": [:],
+            "status": interruptedTask ? "needs_review" : "failed",
+            "version": terminalRunVersion,
+            "terminal_outcome": interruptedTask
+                ? ["reason_code": "execution_interrupted", "error": "Execution was interrupted"]
+                : ["error": "build failed"],
+            "created_at_unix_ms": Self.now - 2_000,
+            "updated_at_unix_ms": Self.now,
+        ]
+        let runs = scope == "active" ? activeRuns : attempts?.map { $0.record(terminalTask) } ?? [terminalTask]
         return try JSONSerialization.data(withJSONObject: [
             "type": "runs",
             "page": [

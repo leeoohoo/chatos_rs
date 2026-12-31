@@ -10,7 +10,7 @@ const TASK_WRITE_SCOPE_FROM: &str = "CASE \
            WHEN turn_conversation.conversation_id IS NOT NULL \
              THEN 'conversation:' || turn_conversation.conversation_id \
            ELSE g.source_entity_type || ':' || g.source_entity_id \
-         END AS write_scope_key, \
+         END AS write_scope_key, g.source_entity_type AS scope_source_type, \
          COALESCE(source_conversation.conversation_id, turn_conversation.conversation_id) \
            AS scope_conversation_id FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
@@ -37,12 +37,29 @@ const READY_TO_START: &str = "AND t.status = 'ready' AND t.active_run_id IS NULL
      AND (payload_field(t.input_json, '$.schedule.run_at_unix_ms') IS NULL \
           OR payload_field(t.input_json, '$.schedule.run_at_unix_ms')::bigint <= $2)";
 
+enum ScheduledWriteScope {
+    Exclusive(Vec<String>),
+    SharedAgentProject,
+}
+
+impl ScheduledWriteScope {
+    fn conflicts_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::SharedAgentProject, Self::SharedAgentProject) => false,
+            (Self::Exclusive(a), Self::Exclusive(b)) => {
+                local_task_write_scope_overlap(a, b).is_some()
+            }
+            _ => true,
+        }
+    }
+}
+
 fn scheduled_task_write_scope(
     row: &PgRow,
     task_id: &str,
     input: &Value,
     isolated_project_terminals: bool,
-) -> Result<Option<Vec<String>>, ClientStorageError> {
+) -> Result<Option<ScheduledWriteScope>, ClientStorageError> {
     let can_isolate = if isolated_project_terminals {
         let scope: String = row.try_get("write_scope_key").db()?;
         let profile: String = row.try_get("profile_key").db()?;
@@ -62,13 +79,59 @@ fn scheduled_task_write_scope(
     } else {
         false
     };
-    local_task_runtime_write_scope_for_executor(input, task_id, can_isolate)
-        .map_err(ClientStorageError::InvalidState)
+    let Some(paths) = local_task_runtime_write_scope_for_executor(input, task_id, can_isolate)
+        .map_err(ClientStorageError::InvalidState)?
+    else {
+        return Ok(None);
+    };
+    // A local Agent's write capability is not an exclusive reservation. Direct
+    // tasks share their bound project, while explicit owners, remote targets,
+    // and non-isolated executors retain their existing conflict semantics.
+    let shared = can_isolate
+        && paths.is_empty()
+        && row.try_get::<String, _>("scope_source_type").db()? == "agent_direct_message"
+        && is_local_project_writer(input);
+    Ok(Some(if shared {
+        ScheduledWriteScope::SharedAgentProject
+    } else {
+        ScheduledWriteScope::Exclusive(paths)
+    }))
+}
+
+fn is_local_project_writer(input: &Value) -> bool {
+    let options = &input["tool_options"];
+    input.get("owned_paths").is_none()
+        && input.get("remote_connection_id").is_none()
+        && options["requires_execution"] == true
+        && options["enabled_builtin_kinds"]
+            .as_array()
+            .is_some_and(|kinds| {
+                kinds.iter().any(|kind| kind == "CodeMaintainerWrite")
+                    && kinds.iter().all(|kind| {
+                        matches!(
+                            kind.as_str(),
+                            Some(
+                                "CodeMaintainerRead" | "CodeMaintainerWrite" | "TerminalController"
+                            )
+                        )
+                    })
+            })
+        && [
+            "plugin_hints",
+            "plugin_release_snapshots",
+            "external_mcp_config_ids",
+        ]
+        .iter()
+        .all(|key| {
+            options
+                .get(key)
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        })
 }
 
 struct ActiveWriteScope {
     scope_key: String,
-    paths: Vec<String>,
+    scope: ScheduledWriteScope,
     blocker: LocalTaskWriteLockBlocker,
 }
 
@@ -95,12 +158,12 @@ async fn active_write_scopes(
         let task_id: String = row.try_get("task_id").db()?;
         let input_json: String = row.try_get("input_json").db()?;
         let input: Value = serde_json::from_str(&input_json)?;
-        if let Some(paths) =
+        if let Some(scope) =
             scheduled_task_write_scope(&row, &task_id, &input, isolated_project_terminals)?
         {
             scopes.push(ActiveWriteScope {
                 scope_key: row.try_get("write_scope_key").db()?,
-                paths,
+                scope,
                 blocker: LocalTaskWriteLockBlocker {
                     task_id,
                     title: row.try_get("title").db()?,
@@ -116,14 +179,11 @@ async fn active_write_scopes(
 fn find_write_lock_blocker<'a>(
     active: &'a [ActiveWriteScope],
     scope_key: &str,
-    paths: &[String],
+    candidate: &ScheduledWriteScope,
 ) -> Option<&'a LocalTaskWriteLockBlocker> {
     active
         .iter()
-        .find(|scope| {
-            scope.scope_key == scope_key
-                && local_task_write_scope_overlap(paths, &scope.paths).is_some()
-        })
+        .find(|active| active.scope_key == scope_key && candidate.conflicts_with(&active.scope))
         .map(|scope| &scope.blocker)
 }
 
@@ -156,12 +216,12 @@ pub(super) async fn task_write_lock_blockers(
         let task_id: String = row.try_get("task_id").db()?;
         let input_json: String = row.try_get("input_json").db()?;
         let input: Value = serde_json::from_str(&input_json)?;
-        if let Some(paths) =
+        if let Some(scope) =
             scheduled_task_write_scope(&row, &task_id, &input, isolated_project_terminals)?
         {
             let scope_key: String = row.try_get("write_scope_key").db()?;
             let can_modify: bool = row.try_get("can_modify").db()?;
-            waiting_writers.push((task_id, scope_key, paths, can_modify.then_some(input)));
+            waiting_writers.push((task_id, scope_key, scope, can_modify.then_some(input)));
         }
     }
     if waiting_writers.is_empty() {
@@ -169,8 +229,8 @@ pub(super) async fn task_write_lock_blockers(
     }
     let active = active_write_scopes(connection, owner_user_id, isolated_project_terminals).await?;
     let mut blockers = HashMap::new();
-    for (task_id, scope_key, paths, input) in waiting_writers {
-        let Some(mut blocker) = find_write_lock_blocker(&active, &scope_key, &paths).cloned()
+    for (task_id, scope_key, scope, input) in waiting_writers {
+        let Some(mut blocker) = find_write_lock_blocker(&active, &scope_key, &scope).cloned()
         else {
             continue;
         };

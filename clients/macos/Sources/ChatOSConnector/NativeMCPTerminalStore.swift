@@ -97,7 +97,17 @@ actor NativeMCPTerminalStore {
             environment["TMPPREFIX"] = launch.scratchDirectory.appendingPathComponent("zsh").path
             if useProjectSandbox {
                 environment["PATH"] = Self.projectSearchPath(environment["PATH"])
-                if restrictToWorkspace { environment["HOME"] = launch.home.path }
+                if restrictToWorkspace {
+                    environment["HOME"] = launch.home.path
+                    // The JVM gets these from macOS independently of HOME/TMPDIR.
+                    // Maven needs a persistent repository and Jansi needs writable scratch.
+                    let javaOptions = [
+                        environment["JAVA_TOOL_OPTIONS"],
+                        "-Duser.home=\"\(launch.home.path)\"",
+                        "-Djava.io.tmpdir=\"\(launch.scratchDirectory.path)\""
+                    ].compactMap { $0 }.joined(separator: " ")
+                    environment["JAVA_TOOL_OPTIONS"] = javaOptions
+                }
                 environment["ZDOTDIR"] = launch.scratchDirectory.path
                 docker?.configure(&environment)
                 for (index, root) in composeReadRoots.enumerated() {

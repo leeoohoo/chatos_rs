@@ -142,6 +142,25 @@ async fn blocked_internal_result_blocks_task_and_dependents_after_run_finishes()
         graph.tasks[0].terminal_run_status.as_deref(),
         Some("succeeded")
     );
+    let page = storage
+        .list_runs(
+            "user-1",
+            chatos_local_agent_protocol::LocalAgentRunListScope::Terminal,
+            None,
+            None,
+            None,
+            None,
+            10,
+        )
+        .await
+        .expect("list terminal runs with current task state");
+    let summary = &page.runs[0];
+    assert_eq!(summary.status, LocalAgentRunStatus::Succeeded);
+    assert_eq!(summary.task_status, Some(LocalTaskStatus::Blocked));
+    assert_eq!(
+        summary.current_task_run_id.as_deref(),
+        Some(run_id.as_str())
+    );
 }
 
 #[tokio::test]
@@ -295,6 +314,97 @@ async fn startup_repairs_a_legacy_needs_review_run_with_a_running_task() {
         .expect("graph");
     assert_eq!(recovered_graph.tasks[0].status, LocalTaskStatus::Blocked);
     assert!(recovered_graph.tasks[0].active_run_id.is_none());
+}
+
+#[tokio::test]
+async fn agent_project_tasks_share_workspace_without_a_blanket_terminal_lock() {
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+    create_source_turn(
+        &storage,
+        "project-chat",
+        "source-turn",
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Project,
+            resource_id: "wms".into(),
+        }),
+        100,
+    )
+    .await;
+    let direct = |suffix: &str| {
+        let key = suffix.repeat(64);
+        let mut graph = writer_graph(
+            &format!("agent-direct-graph-{key}"),
+            &format!("message-{suffix}"),
+            &format!("agent-direct-task-{key}"),
+            &[],
+        );
+        graph.source_entity_type = "agent_direct_message".into();
+        graph.tasks[0].input = json!({
+            "agent_direct_room_id":"room", "agent_direct_message_id":graph.source_entity_id,
+            "agent_id":"agent", "project_id":"wms", "source_conversation_id":"project-chat",
+            "objective":"Verify", "prompt":"Verify", "acceptance_report_version":1,
+            "tool_options": {
+                "requires_execution":true,
+                "enabled_builtin_kinds":["CodeMaintainerRead","CodeMaintainerWrite","TerminalController"],
+                "plugin_hints":[], "plugin_release_snapshots":[], "external_mcp_config_ids":[]
+            }
+        });
+        graph.validate_direct_project_task().unwrap();
+        graph
+    };
+    let first = direct("a");
+    let second = direct("b");
+    let mut remote = direct("c");
+    remote.tasks[0].input["remote_connection_id"] = json!("remote");
+    remote.tasks[0].input["tool_options"]["enabled_builtin_kinds"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("RemoteConnectionController"));
+    remote.validate_direct_project_task().unwrap();
+    let main = writer_graph("main", "source-turn", "main-writer", &["src"]);
+    for graph in [&first, &second, &main, &remote] {
+        storage
+            .create_task_graph(&command(&graph.graph_id), graph, 200)
+            .await
+            .unwrap();
+    }
+    storage
+        .start_next_task_run_for_graph("user-1", &first.graph_id, "run-a", "e-a", 300)
+        .await
+        .unwrap()
+        .expect("first agent task");
+    let candidates = [
+        second.tasks[0].task_id.clone(),
+        main.tasks[0].task_id.clone(),
+        remote.tasks[0].task_id.clone(),
+    ];
+    let original = storage
+        .task_write_lock_blockers("user-1", &candidates, 301)
+        .await
+        .unwrap();
+    assert_eq!(
+        original.len(),
+        candidates.len(),
+        "an unisolated executor keeps the original locks"
+    );
+    let storage = storage.with_isolated_project_terminals(true);
+    let blocked = storage
+        .task_write_lock_blockers("user-1", &candidates, 302)
+        .await
+        .unwrap();
+    assert!(!blocked.contains_key(&candidates[0]));
+    assert_eq!(blocked[&candidates[1]].task_id, first.tasks[0].task_id);
+    assert_eq!(blocked[&candidates[2]].task_id, first.tasks[0].task_id);
+    storage
+        .start_next_task_run_for_graph("user-1", &second.graph_id, "run-b", "e-b", 303)
+        .await
+        .unwrap()
+        .expect("another local agent task may start while the first runs");
+    assert!(storage
+        .start_next_task_run_for_graph("user-1", &main.graph_id, "run-c", "e-c", 304)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

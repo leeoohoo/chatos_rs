@@ -697,6 +697,43 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test
+    func projectTerminalCanComparePipedOutputAndProcessSubstitutions() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        let result = try await store.execute(command: """
+            set -e
+            /usr/bin/diff <(echo same) <(echo same)
+            echo same | /usr/bin/diff - <(echo same)
+            /usr/bin/diff <(echo one) <(echo two) || test $? = 1
+            """, cwd: fixture.root, projectRoot: fixture.root, background: false,
+            readOnlyProject: true, restrictToWorkspace: true)
+        let error = try result.string("stderr")
+        #expect(try result.bool("success"), "\(error)")
+        #expect(try result.string("stdout").contains("< one"))
+    }
+
+    @Test
+    func projectTerminalsCanReachTheSystemResolverAndUseTheirOwnJavaCache() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore()
+        for readOnly in [true, false] {
+            let result = try await store.execute(command: #"""
+                set -e
+                /usr/bin/perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/private/var/run/mDNSResponder") or die "$!"'
+                test -r /private/etc/hosts
+                [[ "$JAVA_TOOL_OPTIONS" == *"-Duser.home=\"$HOME\""* ]]
+                [[ "$JAVA_TOOL_OPTIONS" == *"-Djava.io.tmpdir=\"$TMPDIR\""* ]]
+                mkdir -p "$HOME/.m2/repository"
+                """#, cwd: fixture.root, projectRoot: fixture.root, background: false,
+                readOnlyProject: readOnly, restrictToWorkspace: true)
+            let error = try result.string("stderr")
+            #expect(try result.bool("success"), "\(error)")
+        }
+    }
+
+    @Test
     func projectHomeIsReusableAndIsolatedAndWritableTerminalsCanBind() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }

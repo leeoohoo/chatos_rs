@@ -177,6 +177,8 @@ fn run(id: &str, status: LocalAgentRunStatus, updated_at_unix_ms: i64) -> LocalA
         capability_policy_revision: "policy-1".into(),
         input: json!({"private": "never projected"}),
         status,
+        task_status: None,
+        current_task_run_id: None,
         version: 1,
         terminal_outcome: Some(json!({"secret": "never projected"})),
         created_at_unix_ms: updated_at_unix_ms.saturating_sub(100),

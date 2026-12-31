@@ -4,6 +4,7 @@
 use super::{ClientStorageError, PgResultExt};
 use chatos_local_agent_protocol::{
     LocalAgentEventRecord, LocalAgentRunRecord, LocalAgentRunStatus, LocalAgentRunSummary,
+    LocalTaskStatus,
 };
 use sqlx::{postgres::PgRow, Row};
 use std::str::FromStr;
@@ -53,6 +54,14 @@ pub(super) fn decode_run_summary(row: PgRow) -> Result<LocalAgentRunSummary, Cli
     let input: String = row.try_get("input_json").db()?;
     let terminal_outcome: Option<String> = row.try_get("terminal_outcome_json").db()?;
     Ok(LocalAgentRunSummary {
+        task_status: row
+            .try_get::<Option<String>, _>("task_status")
+            .db()?
+            .as_deref()
+            .map(LocalTaskStatus::from_str)
+            .transpose()
+            .map_err(ClientStorageError::InvalidState)?,
+        current_task_run_id: row.try_get("current_task_run_id").db()?,
         run_id: row.try_get("run_id").db()?,
         owner_user_id: row.try_get("owner_user_id").db()?,
         owner_entity_type: row.try_get("owner_entity_type").db()?,

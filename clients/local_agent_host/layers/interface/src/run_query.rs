@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
-use crate::{validate_identifier, LocalAgentRunStatus};
+use crate::{validate_identifier, LocalAgentRunStatus, LocalTaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -79,6 +79,11 @@ pub struct LocalAgentRunSummary {
     pub capability_policy_revision: String,
     pub input: Value,
     pub status: LocalAgentRunStatus,
+    /// Current task state, independent of this particular attempt's result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_status: Option<LocalTaskStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_task_run_id: Option<String>,
     pub version: u64,
     pub terminal_outcome: Option<Value>,
     pub created_at_unix_ms: i64,

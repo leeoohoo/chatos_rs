@@ -54,7 +54,16 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             limit: UInt32(max(1, min(100, limit)))
         )
         let pages = try await (active, terminal)
-        let waitingRunIDs = Set(pages.0.runs.filter { $0.status == "waiting_user" }.map(\.runID))
+        // Active first, newest first within each page. A retry clears the task's
+        // current run until a new one starts. Older hosts only expose run history.
+        var seenTasks = Set<String>()
+        let runs = (pages.0.runs + pages.1.runs).filter { run in
+            if Self.isTerminal(run.status) && run.updatedAtUnixMs < recentCutoffUnixMs { return false }
+            guard run.ownerEntityType == "task" else { return true }
+            if run.taskStatus != nil && run.currentTaskRunID != run.runID { return false }
+            return seenTasks.insert(run.ownerEntityID).inserted
+        }.prefix(max(1, limit))
+        let waitingRunIDs = Set(runs.filter { $0.status == "waiting_user" }.map(\.runID))
         var surveysByRun: [String: LocalAgentHostRequirementSurvey] = [:]
         for runID in waitingRunIDs {
             do {
@@ -76,12 +85,6 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
                 break
             }
         }
-        let runs = (pages.0.runs + pages.1.runs)
-            .filter { run in
-                !Self.isTerminal(run.status)
-                    || Self.date(run.updatedAtUnixMs) >= recentCutoff
-            }
-            .prefix(max(1, limit))
         let terminals = await terminalActivities(Set(runs.lazy
             .filter { $0.status == "waiting_tool_result" }.map(\.runID)))
         var activities: [PetActivity] = []
@@ -139,7 +142,6 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         let runProjectionNeutralEvents: Set<String> = [
             "model_step_diagnostic",
             "task_graph_written_back",
-            "task_state_reconciled",
             "tool_invocation_approved",
             "tool_invocation_claimed",
             "tool_invocation_completed",
@@ -256,7 +258,7 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
                 $0.status == .open
                     ? "请填写需求调研，帮助我理解你的目标和想法。"
                     : "方案已生成，请审阅当前版本。"
-            } ?? modelPhase?.detail ?? detail(run),
+            } ?? modelPhase?.detail ?? detail(run, kind: kind),
             route: .init(
                 projectID: survey?.projectResourceID,
                 conversationID: conversationID,
@@ -279,6 +281,15 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
     }
 
     private static func activityKind(_ run: LocalAgentRunRecord) -> PetActivityKind {
+        if run.ownerEntityType == "task", isTerminal(run.status) {
+            switch run.taskStatus ?? legacyTaskStatus(run) {
+            case "blocked": return .blocked
+            case "failed": return .failed
+            case "cancelled": return .cancelled
+            case "succeeded": return .succeeded
+            default: break
+            }
+        }
         if run.status == "needs_review", let outcome = run.terminalOutcome {
             switch string("classification", in: outcome) {
             case "failed_internal", "iteration_exhausted": return .failed
@@ -296,7 +307,29 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         }
     }
 
-    private static func detail(_ run: LocalAgentRunRecord) -> String? {
+    private static func legacyTaskStatus(_ run: LocalAgentRunRecord) -> String? {
+        guard run.status == "succeeded" else { return nil }
+        if let outcome = run.terminalOutcome,
+           let result = string("result_status", inObject: "task_acceptance", in: outcome)
+                ?? string("status", inObject: "task_acceptance", in: outcome) {
+            return result
+        }
+        if case let .object(input) = run.input,
+           case .string? = input["agent_direct_room_id"], input["team_executor_context"] == nil,
+           input["acceptance_report_version"] == .number(1) {
+            return "blocked"
+        }
+        return nil
+    }
+
+    private static func detail(_ run: LocalAgentRunRecord, kind: PetActivityKind) -> String? {
+        if run.ownerEntityType == "task", run.status == "succeeded", kind == .blocked || kind == .failed {
+            let issue = DirectTaskIssue(run: run)
+            let reason = run.terminalOutcome.flatMap { string("reason", inObject: "task_acceptance", in: $0) }
+            return [issue.question, issue.evidence, reason].compactMap { $0 }.first {
+                !$0.isEmpty && !VoicePrivacy.sensitive($0)
+            }
+        }
         if let outcome = run.terminalOutcome {
             switch string("classification", in: outcome) {
             case "failed_internal": return "内部流程状态冲突，已停止自动重试。可以重试任务；如果再次出现，请检查插件策略和任务日志。"
