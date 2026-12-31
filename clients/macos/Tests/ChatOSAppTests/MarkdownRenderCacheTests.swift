@@ -68,24 +68,24 @@ struct MarkdownRenderCacheTests {
 
     @Test
     func remoteMarkdownImagesAreValidatedAndBoundedBeforeDecoding() {
-        #expect(MarkdownRemoteImageLoader.allowedURL(
+        #expect(MarkdownImageLoader.allowedRemoteURL(
             from: "https://example.test/api/attachments/object?token=signed"
         ) != nil)
-        #expect(MarkdownRemoteImageLoader.allowedURL(
+        #expect(MarkdownImageLoader.allowedRemoteURL(
             from: "https://example.test/api/attachments/object"
         ) == nil)
-        #expect(MarkdownRemoteImageLoader.allowedURL(
+        #expect(MarkdownImageLoader.allowedRemoteURL(
             from: "https://example.test/untrusted.png?token=signed"
         ) == nil)
-        #expect(MarkdownRemoteImageLoader.boundedDisplaySize(
+        #expect(MarkdownImageLoader.boundedDisplaySize(
             pixelWidth: 4_000,
             pixelHeight: 2_000
         ) == NSSize(width: 520, height: 260))
-        #expect(MarkdownRemoteImageLoader.boundedDisplaySize(
+        #expect(MarkdownImageLoader.boundedDisplaySize(
             pixelWidth: 100,
             pixelHeight: 50
         ) == NSSize(width: 100, height: 50))
-        #expect(MarkdownRemoteImageLoader.boundedDisplaySize(
+        #expect(MarkdownImageLoader.boundedDisplaySize(
             pixelWidth: 20_000,
             pixelHeight: 20_000
         ) == nil)
@@ -99,9 +99,9 @@ struct MarkdownRenderCacheTests {
         let blocks = values.map { MarkdownBlock.image(altText: "image", url: $0) }
             + [.image(altText: "duplicate", url: values[0])]
 
-        let requests = MarkdownRemoteImageLoader.requests(from: blocks)
+        let requests = MarkdownImageLoader.requests(from: blocks)
 
-        #expect(requests.count == MarkdownRemoteImageLoader.maximumImagesPerDocument)
+        #expect(requests.count == MarkdownImageLoader.maximumImagesPerDocument)
         #expect(Set(requests.map(\.rawValue)).count == requests.count)
         #expect(requests.first?.rawValue == values[0])
         #expect(requests.last?.rawValue == values[31])

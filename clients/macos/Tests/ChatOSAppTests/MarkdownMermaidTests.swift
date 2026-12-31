@@ -8,7 +8,7 @@ final class MarkdownMermaidTests: XCTestCase {
         let viewport = CGSize(width: 520, height: 590)
         for size in [CGSize(width: 450, height: 1000), CGSize(width: 1500, height: 640),
                      CGSize(width: 280, height: 160)] {
-            let attachment = MarkdownDiagramAttachment()
+            let attachment = MarkdownImageAttachment()
             attachment.bounds = NSRect(origin: .zero, size: size)
             let inline = attachment.attachmentBounds(
                 for: nil, proposedLineFragment: NSRect(x: 0, y: 0, width: 1600, height: 2000),
@@ -86,7 +86,7 @@ final class MarkdownMermaidTests: XCTestCase {
         XCTAssertFalse(view.string.contains("Browser"))
         var positions: [Int] = []
         storage.enumerateAttribute(.attachment, in: .init(location: 0, length: storage.length)) { value, range, _ in
-            if value is MarkdownDiagramAttachment { positions.append(range.location) }
+            if value is MarkdownImageAttachment { positions.append(range.location) }
         }
         XCTAssertEqual(positions.count, 2)
         let position = try XCTUnwrap(positions.first)

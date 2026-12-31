@@ -3,6 +3,18 @@ import AppKit
 import ImageIO
 import SwiftUI
 
+/// TextKit asks for the attachment size during both offscreen measurement and layout.
+/// Use the proposed line width without mutating the text container or the cached image.
+final class MarkdownImageAttachment: NSTextAttachment {
+    override func attachmentBounds(
+        for textContainer: NSTextContainer?, proposedLineFragment lineFrag: NSRect,
+        glyphPosition position: NSPoint, characterIndex charIndex: Int
+    ) -> NSRect {
+        let scale = min(1, max(1, lineFrag.width - 2) / max(1, bounds.width), 850 / max(1, bounds.height))
+        return NSRect(x: 0, y: 0, width: bounds.width * scale, height: bounds.height * scale)
+    }
+}
+
 @MainActor
 enum MarkdownAttributedRenderer {
     static let imageSourceURLKey = NSAttributedString.Key("ChatOSMarkdownImageSourceURL")
@@ -183,11 +195,15 @@ enum MarkdownAttributedRenderer {
         }
     }
 
-    static func imageAttachment(_ image: NSImage) -> NSAttributedString {
-        let attachment = NSTextAttachment()
+    static func imageAttachment(_ image: NSImage, link: URL? = nil) -> NSMutableAttributedString {
+        let attachment = MarkdownImageAttachment()
         attachment.image = image
         attachment.bounds = NSRect(origin: .zero, size: image.size)
-        return NSAttributedString(attachment: attachment)
+        let result = NSMutableAttributedString(attachment: attachment)
+        if let link {
+            result.addAttribute(.link, value: link, range: NSRange(location: 0, length: result.length))
+        }
+        return result
     }
 
     static func inline(
@@ -250,7 +266,6 @@ enum MarkdownAttributedRenderer {
 enum MarkdownInlineSVGRenderer {
     static let maximumSourceBytes = 512 * 1_024
     static let maximumImagesPerDocument = 16
-    static let maximumDisplaySize = NSSize(width: 720, height: 520)
 
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -266,7 +281,7 @@ enum MarkdownInlineSVGRenderer {
         guard let image = image(
             from: source,
             maximumSourceBytes: maximumSourceBytes,
-            maximumDisplaySize: maximumDisplaySize
+            maximumDisplaySize: MarkdownImageLoader.maximumDocumentDisplaySize
         ) else { return nil }
 
         cache.setObject(image, forKey: key, cost: max(source.utf8.count, 1))
@@ -290,38 +305,13 @@ enum MarkdownInlineSVGRenderer {
               trimmed.range(of: "</svg>", options: [.caseInsensitive, .backwards]) != nil,
               isPassiveStandaloneSVG(trimmed),
               let image = NSImage(data: Data(trimmed.utf8)),
-              let displaySize = boundedDisplaySize(
+              let displaySize = MarkdownImageLoader.boundedDisplaySize(
                 image.size,
                 maximumDisplaySize: maximumDisplaySize
               ) else { return nil }
 
         image.size = displaySize
         return image
-    }
-
-    static func boundedDisplaySize(_ sourceSize: NSSize) -> NSSize? {
-        boundedDisplaySize(sourceSize, maximumDisplaySize: maximumDisplaySize)
-    }
-
-    private static func boundedDisplaySize(
-        _ sourceSize: NSSize,
-        maximumDisplaySize: NSSize
-    ) -> NSSize? {
-        guard sourceSize.width.isFinite, sourceSize.height.isFinite,
-              sourceSize.width > 0, sourceSize.height > 0,
-              maximumDisplaySize.width.isFinite, maximumDisplaySize.height.isFinite,
-              maximumDisplaySize.width > 0, maximumDisplaySize.height > 0 else { return nil }
-        let scale = min(
-            1,
-            min(
-                maximumDisplaySize.width / sourceSize.width,
-                maximumDisplaySize.height / sourceSize.height
-            )
-        )
-        return NSSize(
-            width: max(1, sourceSize.width * scale),
-            height: max(1, sourceSize.height * scale)
-        )
     }
 
     private static func isPassiveStandaloneSVG(_ source: String) -> Bool {

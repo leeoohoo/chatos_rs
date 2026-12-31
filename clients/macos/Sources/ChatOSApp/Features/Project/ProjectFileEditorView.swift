@@ -238,6 +238,9 @@ struct ProjectFileEditorView: View {
                viewModel.selectedLine == nil {
                 MarkdownReaderView(markdown: file.content)
                     .id(file.path)
+                    .environment(\.projectMarkdownImages, viewModel.markdownImages(
+                        for: file.path, ownerUserID: model.authenticatedUserID
+                    ))
                     .environment(\.openURL, OpenURLAction { url in
                         if ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
                             return .systemAction
@@ -276,6 +279,48 @@ struct ProjectFileEditorView: View {
         } else {
             pasteboard.setString(file.content, forType: .string)
         }
+    }
+}
+
+struct ProjectMarkdownImageLoader: Sendable {
+    struct Scope: Equatable, Sendable {
+        let root: String
+        let document: String
+        let ownerUserID: String
+    }
+
+    let scope: Scope
+    let service: any ProjectFilesystemServicing
+    var mediaWorker: any MediaWorkerImageNormalizing = MediaWorkerProcessClient.shared
+
+    static func relativeURL(from rawValue: String) -> URL? {
+        guard let url = URL(string: rawValue), url.scheme == nil, url.host == nil, url.query == nil,
+              !url.path(percentEncoded: false).hasPrefix("/"),
+              ProjectFileContent.previewableImageExtensions.contains(url.pathExtension.lowercased())
+        else { return nil }
+        return url
+    }
+
+    @MainActor
+    func load(_ link: URL) async -> NSImage? {
+        // The connector resolves logical project paths and checks the project boundary after symlinks.
+        guard let file = try? await service.readLinkedFile(link, from: scope.document, within: scope.root),
+              !Task.isCancelled, file.supportsImagePreview else { return nil }
+        if file.isSVGPreview {
+            return MarkdownInlineSVGRenderer.image(from: file.content)
+        }
+        guard let source = file.sourceFileURL,
+              let thumbnail = try? await AppImageThumbnailLoader.loadLocalFileUsingWorker(
+                source, ownerUserID: scope.ownerUserID,
+                maximumBytes: MarkdownImageLoader.maximumBytes,
+                maximumSourcePixelCount: MarkdownImageLoader.maximumPixelCount,
+                maximumDisplayPixelSize: Int(MarkdownImageLoader.maximumDocumentDisplaySize.width * 2),
+                mediaWorker: mediaWorker
+              ), !Task.isCancelled else { return nil }
+        let image = thumbnail.makeNSImage()
+        guard let size = MarkdownImageLoader.boundedDisplaySize(image.size) else { return nil }
+        image.size = size
+        return image
     }
 }
 

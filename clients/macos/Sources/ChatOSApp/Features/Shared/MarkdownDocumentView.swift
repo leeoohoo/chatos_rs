@@ -246,8 +246,13 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var projectMarkdownImages: ProjectMarkdownImageLoader? = nil
+}
+
 private struct MarkdownNativeScrollView: NSViewRepresentable {
     @Environment(\.openURL) private var openURL
+    @Environment(\.projectMarkdownImages) private var projectImages
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.chatLanguage) private var language
     let source: String
@@ -267,6 +272,7 @@ private struct MarkdownNativeScrollView: NSViewRepresentable {
         scrollView.setDocument(
             source: source,
             blocks: blocks,
+            projectImages: projectImages,
             allowsTextSelection: allowsTextSelection,
             dark: colorScheme == .dark,
             language: language
@@ -377,6 +383,7 @@ private final class MarkdownScrollContainerView: NSScrollView {
     func setDocument(
         source: String,
         blocks: [MarkdownBlock],
+        projectImages: ProjectMarkdownImageLoader?,
         allowsTextSelection: Bool,
         dark: Bool,
         language: ChatOSLanguage
@@ -384,6 +391,7 @@ private final class MarkdownScrollContainerView: NSScrollView {
         markdownTextView.setDocument(
             source: source,
             blocks: blocks,
+            projectImages: projectImages,
             allowsTextSelection: allowsTextSelection,
             dark: dark,
             language: language
@@ -413,6 +421,7 @@ final class MarkdownLayoutTextView: NSTextView {
     private var measuredHeights: [UInt64: CGFloat] = [:]
     private var measuredWidths: [UInt64: CGFloat] = [:]
     private var imageLoadTask: Task<Void, Never>?
+    private var imageScope: ProjectMarkdownImageLoader.Scope?
     private var diagramTask: Task<Void, Never>?
     private var diagramDark = false
     private var diagramLanguage = ChatOSLanguage.simplifiedChinese
@@ -457,18 +466,21 @@ final class MarkdownLayoutTextView: NSTextView {
     func setDocument(
         source nextSource: String,
         blocks: [MarkdownBlock],
+        projectImages: ProjectMarkdownImageLoader? = nil,
         allowsTextSelection: Bool,
         dark: Bool = false,
         language: ChatOSLanguage = .simplifiedChinese
     ) {
         isSelectable = allowsTextSelection
-        guard source != nextSource || (diagramTask != nil && (diagramDark != dark || diagramLanguage != language))
+        guard source != nextSource || imageScope != projectImages?.scope
+            || (diagramTask != nil && (diagramDark != dark || diagramLanguage != language))
         else { return }
         diagramTask?.cancel()
         diagramTask = nil
         diagramDark = dark
         diagramLanguage = language
         imageLoadTask?.cancel()
+        imageScope = projectImages?.scope
         source = nextSource
         textStorage?.setAttributedString(MarkdownAttributedRenderer.render(blocks))
         invalidateMeasurements(notifyContainer: false)
@@ -493,20 +505,25 @@ final class MarkdownLayoutTextView: NSTextView {
             }
         }
 
-        let imageBlocks = MarkdownRemoteImageLoader.requests(from: blocks)
+        let imageBlocks = MarkdownImageLoader.requests(from: blocks, allowProjectImages: projectImages != nil)
         guard !imageBlocks.isEmpty else { return }
         imageLoadTask = Task { [weak self] in
-            guard let self else { return }
             for (rawURL, url) in imageBlocks {
-                guard !Task.isCancelled else { return }
-                if let cached = Self.imageCache.object(forKey: rawURL as NSString) {
-                    applyLoadedImage(cached, sourceURL: rawURL, documentSource: nextSource)
+                guard !Task.isCancelled, self != nil else { return }
+                // Relative paths are document-specific and must never enter the shared URL cache.
+                if url.scheme == nil {
+                    guard let image = await projectImages?.load(url), !Task.isCancelled else { continue }
+                    self?.applyLoadedImage(image, sourceURL: rawURL, documentSource: nextSource, link: url)
                     continue
                 }
-                guard let data = await MarkdownRemoteImageLoader.load(url),
+                if let cached = Self.imageCache.object(forKey: rawURL as NSString) {
+                    self?.applyLoadedImage(cached, sourceURL: rawURL, documentSource: nextSource)
+                    continue
+                }
+                guard let data = await MarkdownImageLoader.loadRemote(url),
                       !Task.isCancelled else { continue }
-                let decoded = await MarkdownRemoteImageLoader.decodeOffMain(data)
-                guard !Task.isCancelled,
+                let decoded = await MarkdownImageLoader.decodeOffMain(data)
+                guard !Task.isCancelled, let self,
                       let decoded,
                       source == nextSource else { continue }
                 let image = NSImage(cgImage: decoded.image, size: decoded.displaySize)
@@ -562,12 +579,13 @@ final class MarkdownLayoutTextView: NSTextView {
     private func applyLoadedImage(
         _ image: NSImage,
         sourceURL: String,
-        documentSource: String
+        documentSource: String,
+        link: URL? = nil
     ) {
         guard source == documentSource else { return }
         replacePlaceholders(
             key: MarkdownAttributedRenderer.imageSourceURLKey, value: sourceURL,
-            with: MarkdownAttributedRenderer.imageAttachment(image)
+            with: MarkdownAttributedRenderer.imageAttachment(image, link: link)
         )
     }
 

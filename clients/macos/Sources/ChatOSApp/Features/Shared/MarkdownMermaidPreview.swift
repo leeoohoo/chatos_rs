@@ -14,18 +14,6 @@ final class MarkdownDiagram: NSObject, Identifiable {
     }
 }
 
-/// TextKit asks for the attachment size during both offscreen measurement and layout.
-/// Use the proposed line width without mutating the text container or the cached image.
-final class MarkdownDiagramAttachment: NSTextAttachment {
-    override func attachmentBounds(
-        for textContainer: NSTextContainer?, proposedLineFragment lineFrag: NSRect,
-        glyphPosition position: NSPoint, characterIndex charIndex: Int
-    ) -> NSRect {
-        let scale = min(1, max(1, lineFrag.width - 2) / max(1, bounds.width), 850 / max(1, bounds.height))
-        return NSRect(x: 0, y: 0, width: bounds.width * scale, height: bounds.height * scale)
-    }
-}
-
 extension MarkdownAttributedRenderer {
     static let mermaidSource = NSAttributedString.Key("ChatOSMermaidSource")
     static let mermaidPreview = NSAttributedString.Key("ChatOSMermaidPreview")
@@ -35,10 +23,7 @@ extension MarkdownAttributedRenderer {
     ) -> NSAttributedString {
         switch output {
         case let .success(image):
-            let attachment = MarkdownDiagramAttachment()
-            attachment.image = image
-            attachment.bounds = NSRect(origin: .zero, size: image.size)
-            let result = NSMutableAttributedString(attachment: attachment)
+            let result = imageAttachment(image)
             let hint = language.localized("放大查看 · 源码", english: "Enlarge · Source")
             result.append(NSAttributedString(
                 string: "\n" + hint, attributes: [.font: NSFont.systemFont(ofSize: 12)]

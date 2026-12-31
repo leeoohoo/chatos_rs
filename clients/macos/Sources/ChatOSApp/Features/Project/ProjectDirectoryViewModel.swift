@@ -286,6 +286,14 @@ final class ProjectDirectoryViewModel: ObservableObject {
         }
     }
 
+    func markdownImages(for document: String, ownerUserID: String?) -> ProjectMarkdownImageLoader? {
+        guard let rootPath, let ownerUserID, !ownerUserID.isEmpty else { return nil }
+        return ProjectMarkdownImageLoader(
+            scope: .init(root: rootPath, document: document, ownerUserID: ownerUserID),
+            service: service
+        )
+    }
+
     func openDocumentLink(_ link: URL, from document: String) async {
         guard let rootPath, !isEditing, selectedFile?.path == document, selectedPath == document else { return }
         do {

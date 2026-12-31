@@ -32,11 +32,12 @@ enum MarkdownViewport: Equatable {
     var fillsAvailableHeight: Bool { self == .reader }
 }
 
-enum MarkdownRemoteImageLoader {
+enum MarkdownImageLoader {
     static let maximumBytes = 10 * 1_024 * 1_024
     static let maximumPixelCount = 40_000_000
     static let maximumImagesPerDocument = 32
-    static let maximumDisplaySize = NSSize(width: 520, height: 420)
+    static let maximumDocumentDisplaySize = NSSize(width: 720, height: 520)
+    private static let maximumRemoteDisplaySize = NSSize(width: 520, height: 420)
 
     struct DecodedImage: @unchecked Sendable {
         let image: CGImage
@@ -44,7 +45,7 @@ enum MarkdownRemoteImageLoader {
         let cost: Int
     }
 
-    static func allowedURL(from rawValue: String) -> URL? {
+    static func allowedRemoteURL(from rawValue: String) -> URL? {
         guard let url = URL(string: rawValue),
               matchesAllowedScheme(url.scheme),
               isChatOSAttachmentPath(url.path),
@@ -54,21 +55,24 @@ enum MarkdownRemoteImageLoader {
         return url
     }
 
-    static func requests(from blocks: [MarkdownBlock]) -> [(rawValue: String, url: URL)] {
+    static func requests(
+        from blocks: [MarkdownBlock], allowProjectImages: Bool = false
+    ) -> [(rawValue: String, url: URL)] {
         var requests: [(rawValue: String, url: URL)] = []
         requests.reserveCapacity(min(blocks.count, maximumImagesPerDocument))
         var seen = Set<String>()
         for block in blocks {
             guard requests.count < maximumImagesPerDocument else { break }
-            guard case let .image(_, rawValue) = block,
-                  seen.insert(rawValue).inserted,
-                  let url = allowedURL(from: rawValue) else { continue }
+            guard case let .image(_, rawValue) = block, seen.insert(rawValue).inserted else { continue }
+            guard let url = allowedRemoteURL(from: rawValue)
+                ?? (allowProjectImages ? ProjectMarkdownImageLoader.relativeURL(from: rawValue) : nil)
+            else { continue }
             requests.append((rawValue, url))
         }
         return requests
     }
 
-    static func load(_ url: URL) async -> Data? {
+    static func loadRemote(_ url: URL) async -> Data? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         guard let response = try? await URLSessionHTTPTransport().send(.init(
@@ -144,16 +148,29 @@ enum MarkdownRemoteImageLoader {
         guard width.isFinite, height.isFinite,
               width > 0, height > 0,
               width * height <= Double(maximumPixelCount) else { return nil }
-        let displayScale = min(
+        return boundedDisplaySize(
+            NSSize(width: width, height: height), maximumDisplaySize: maximumRemoteDisplaySize
+        )
+    }
+
+    static func boundedDisplaySize(
+        _ sourceSize: NSSize,
+        maximumDisplaySize: NSSize = maximumDocumentDisplaySize
+    ) -> NSSize? {
+        guard sourceSize.width.isFinite, sourceSize.height.isFinite,
+              sourceSize.width > 0, sourceSize.height > 0,
+              maximumDisplaySize.width.isFinite, maximumDisplaySize.height.isFinite,
+              maximumDisplaySize.width > 0, maximumDisplaySize.height > 0 else { return nil }
+        let scale = min(
             1,
             min(
-                Double(maximumDisplaySize.width) / width,
-                Double(maximumDisplaySize.height) / height
+                maximumDisplaySize.width / sourceSize.width,
+                maximumDisplaySize.height / sourceSize.height
             )
         )
         return NSSize(
-            width: max(1, width * displayScale),
-            height: max(1, height * displayScale)
+            width: max(1, sourceSize.width * scale),
+            height: max(1, sourceSize.height * scale)
         )
     }
 
