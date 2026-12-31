@@ -23,10 +23,12 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         ))
     }
 
-    private func activity(_ graph: String, _ run: String?, task: String? = "running") -> LocalAgentDirectTaskActivity {
+    private func activity(
+        _ graph: String, _ run: String?, task: String? = "running", live: PetActivity? = nil
+    ) -> LocalAgentDirectTaskActivity {
         .init(id: "agent-direct-graph-" + String(repeating: graph, count: 64), roomID: "room",
               sourceMessageID: "source", projectName: "示例项目", title: title, taskStatus: task,
-              runStatus: run, activity: nil)
+              runStatus: run, activity: live)
     }
 
     func testOnlyCurrentlyExecutingRunsAnimate() {
@@ -42,6 +44,65 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         for status in inactiveTasks {
             XCTAssertFalse(activity("a", "model_running", task: status).isExecuting, status ?? "submitting")
         }
+    }
+
+    func testProcessSheetSurvivesArchivalAndCanBeDismissedAfterLoadFailure() async throws {
+        let page = TaskDetailFixture()
+        let route = PetActivity(id: "local-task:t", source: .taskExecution, kind: .working,
+                                title: title, route: .init(taskID: "t", runID: "r"))
+        page.rows = [activity("a", "model_running", live: route)]
+        let window = NSWindow(contentViewController: NSHostingController(rootView: TaskDetailHarness(page: page)))
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
+        window.setFrameOrigin(NSPoint(x: -8_000, y: -8_000))
+        // SwiftUI attaches a real sheet only while its parent is ordered in.
+        window.orderFront(nil)
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            window.close()
+        }
+        func settle() async throws {
+            for _ in 0..<12 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        try await settle()
+        page.selection = .process(try XCTUnwrap(page.rows.first?.activity))
+        try await settle()
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        XCTAssertEqual(sheet.frame.size, NSSize(width: 680, height: 520))
+        XCTAssertEqual(page.loaded.first, route)
+
+        // Archive rows reuse the graph ID but have no live activity. A later
+        // page refresh can remove the original row entirely.
+        page.rows = [activity("a", nil, task: "succeeded")]
+        try await settle()
+        XCTAssertTrue(window.attachedSheet === sheet)
+        XCTAssertEqual(sheet.frame.size, NSSize(width: 680, height: 520))
+        page.rows = []
+        try await settle()
+        XCTAssertTrue(window.attachedSheet === sheet)
+        XCTAssertEqual(sheet.frame.size, NSSize(width: 680, height: 520))
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        XCTAssertTrue(sheet.performKeyEquivalent(with: escape))
+        try await settle()
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertNil(page.selection)
+
+        page.selection = .process(route)
+        try await settle()
+        XCTAssertNotNil(window.attachedSheet)
+        page.agentID = "other"
+        try await settle()
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertNil(page.selection)
     }
 
     func testPauseTitleMatchesTheChatStripUntilClaimsFinish() {
@@ -203,5 +264,28 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         XCTAssertEqual(report.history.map(\.text), ["对比了不同宽度"])
         XCTAssertEqual(report.latest.text, final)
         XCTAssertTrue(AgentDirectTimelineItem.timeline(receipts).isEmpty)
+    }
+}
+
+@MainActor
+private final class TaskDetailFixture: ObservableObject {
+    @Published var rows: [LocalAgentDirectTaskActivity] = []
+    @Published var selection: AgentTaskDetail?
+    @Published var agentID = "agent"
+    var loaded: [PetActivity] = []
+}
+
+private struct TaskDetailHarness: View {
+    @ObservedObject var page: TaskDetailFixture
+
+    var body: some View {
+        VStack {
+            ForEach(page.rows) { row in Text(row.activity?.title ?? "Archived") }
+        }
+        .frame(width: 920, height: 700)
+        .modifier(AgentTaskDetailPresenter(selection: $page.selection, owner: "owner", agentID: page.agentID) {
+            page.loaded.append($0)
+            throw CocoaError(.fileNoSuchFile)
+        })
     }
 }

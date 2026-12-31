@@ -17,6 +17,7 @@ struct AgentDirectReportSheet: View {
                 Text("任务报告").font(.headline)
                 Spacer()
                 Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
             }.padding()
             Divider()
             ScrollView {

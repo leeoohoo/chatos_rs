@@ -39,6 +39,7 @@ struct AgentManagementView<Chat: View>: View {
 
     @State private var selectedTab = Tab.chat
     @State private var editorTarget: AgentProfileEditorTarget?
+    @State private var taskDetail: AgentTaskDetail?
     @State private var preparingEditorTargetID: String?
     @State private var runToAbandon: AgentGroupChatWorkspaceViewModel.TriggerRunPresentation?
     @State private var agentPendingDeletion: LocalAgentProfile?
@@ -113,6 +114,8 @@ struct AgentManagementView<Chat: View>: View {
             if selectedTab == .chat { directTasks.removeAll(where: \.isTerminal) }
             await observeDirectTasks()
         }
+        .modifier(AgentTaskDetailPresenter(selection: $taskDetail, owner: ownerUserID,
+                                           agentID: agent.id, loadTask: model.loadPetTask))
         .sheet(item: $editorTarget) { target in
             AgentProfileEditorSheet(
                 viewModel: viewModel,
@@ -234,8 +237,10 @@ struct AgentManagementView<Chat: View>: View {
                             if !tasks.isEmpty {
                                 activitySectionHeader("后台任务", count: directTasks.count + archiveTotal, page: $directTaskPage)
                                 ForEach(tasks) { task in
-                                    AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id,
-                                        source: taskSource(task)) {
+                                    AgentDirectTaskActivityCard(
+                                        task: task, owner: ownerUserID, agentID: agent.id,
+                                        source: taskSource(task), present: { taskDetail = $0 }
+                                    ) {
                                         await reloadDirectTasks()
                                     }
                                 }

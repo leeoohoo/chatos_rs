@@ -52,9 +52,6 @@ struct AgentDirectTaskSpinner: View {
 struct AgentDirectTaskActivityCard: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.directTaskStatusAvailable) private var statusAvailable
-    @State private var showsProcess = false
-    @State private var showsReport = false
-    @State private var showsSource = false
     @State private var cancelTarget: LocalAgentDirectTaskActivity?
     @State private var cancelling = false
     @State private var cancellationFailed = false
@@ -62,6 +59,7 @@ struct AgentDirectTaskActivityCard: View {
     let owner: String
     let agentID: String
     let source: String
+    let present: (AgentTaskDetail) -> Void
     let reload: () async -> Void
 
     var body: some View {
@@ -79,7 +77,7 @@ struct AgentDirectTaskActivityCard: View {
                 Text(task.projectName + " · " + status)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button { showsSource = true } label: {
+                Button { present(.source(task, source)) } label: {
                     Label(source, systemImage: "text.bubble").lineLimit(1)
                 }
                 .font(.caption)
@@ -101,12 +99,12 @@ struct AgentDirectTaskActivityCard: View {
                 .controlSize(.small)
             }
             if task.isTerminal {
-                Button("报告") { showsReport = true }
+                Button("报告") { present(.report(task)) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            if task.activity != nil {
-                Button("查看") { showsProcess = true }
+            if let activity = task.activity {
+                Button("查看") { present(.process(activity)) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
@@ -130,17 +128,6 @@ struct AgentDirectTaskActivityCard: View {
             Button(model.localized("知道了", english: "OK"), role: .cancel) {}
         } message: {
             Text(model.localized("任务状态可能已变化，请核对刷新后的状态。", english: "The task may have changed. Check its refreshed status."))
-        }
-        .sheet(isPresented: $showsSource) {
-            AgentTaskSourceSheet(owner: owner, task: task, source: source)
-        }
-        .sheet(isPresented: $showsReport) {
-            AgentDirectReportSheet(task: task, owner: owner, agentID: agentID)
-        }
-        .sheet(isPresented: $showsProcess) {
-            if let activity = task.activity {
-                AgentDirectTaskProcessSheet(activity: activity)
-            }
         }
     }
 
@@ -187,20 +174,58 @@ struct AgentDirectTaskActivityCard: View {
     }
 }
 
-struct AgentDirectTaskProcessSheet: View {
-    @EnvironmentObject private var model: AppModel
+// A live row can be replaced by an archive row with the same ID and no
+// activity. Keep the selected route on the panel, independent of lazy rows.
+enum AgentTaskDetail: Identifiable {
+    case process(PetActivity)
+    case report(LocalAgentDirectTaskActivity)
+    case source(LocalAgentDirectTaskActivity, String)
+
+    var id: String {
+        switch self {
+        case .process(let activity): "process:" + activity.id
+        case .report(let task): "report:" + task.id
+        case .source(let task, _): "source:" + task.id
+        }
+    }
+}
+
+struct AgentTaskDetailPresenter: ViewModifier {
+    @Binding var selection: AgentTaskDetail?
+    let owner: String
+    let agentID: String
+    let loadTask: (PetActivity) async throws -> MessageTask
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $selection) { detail in
+            switch detail {
+            case .process(let activity):
+                AgentDirectTaskProcessSheet(activity: activity, loadTask: loadTask)
+            case .report(let task):
+                AgentDirectReportSheet(task: task, owner: owner, agentID: agentID)
+            case .source(let task, let source):
+                AgentTaskSourceSheet(owner: owner, task: task, source: source)
+            }
+        }
+        .onChange(of: [owner, agentID]) { selection = nil }
+    }
+}
+
+private struct AgentDirectTaskProcessSheet: View {
     @Environment(\.dismiss) private var dismiss
     let activity: PetActivity
+    let loadTask: (PetActivity) async throws -> MessageTask
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Spacer()
                 Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(12)
             Divider()
-            PetTaskProcessInlineView(activity: activity, onLoadTask: model.loadPetTask)
+            PetTaskProcessInlineView(activity: activity, onLoadTask: loadTask)
         }
         .frame(width: 680, height: 520)
     }
