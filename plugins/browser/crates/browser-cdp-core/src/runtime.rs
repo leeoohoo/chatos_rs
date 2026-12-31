@@ -26,6 +26,8 @@ mod cdp;
 mod input;
 #[path = "runtime_operations.rs"]
 mod operations;
+#[path = "runtime_screenshot.rs"]
+mod screenshot;
 #[path = "runtime_scripts.rs"]
 mod scripts;
 #[path = "runtime_support.rs"]

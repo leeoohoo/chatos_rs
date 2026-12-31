@@ -162,16 +162,25 @@ extension AgentChatMediaFormat {
     }
 }
 
-extension LocalAgentChatToolProvider {
-    /// The host has already normalized plugin images for the model. Issue
-    /// opaque run-local references so the model never has to copy image bytes.
-    func withPluginImageReferences(_ outcome: AgentToolOutcome) async -> AgentToolOutcome {
-        guard !outcome.isError, outcome.content.contains("\"image\""),
-              case var .object(body) = try? JSONDecoder().decode(NativeJSONValue.self, from: Data(outcome.content.utf8)),
-              case let .array(blocks)? = body["content"] else { return outcome }
+/// One broker invocation, never part of the serialized outcome or model context.
+/// Parallel calls must not share screenshots, even within the same run.
+actor PluginChatImageCapture {
+    @TaskLocal static var current: PluginChatImageCapture?
+    private(set) var images: [Data]?
+
+    func collect(original: [NativeJSONValue], normalized: [NativeJSONValue]) {
+        // Normalization preserves block positions. Failed/over-limit images are
+        // replaced by text and must not acquire a reference. Do this before
+        // canonicalization removes redundant text and shifts block indices.
+        images = Self.extract(zip(original, normalized).compactMap { source, preview in
+            preview.jsonObject?["type"]?.jsonString == "image" ? source : nil
+        })
+    }
+
+    static func extract(_ blocks: [NativeJSONValue]) -> [Data] {
         var remaining = AgentChatMediaFormat.maximumMessageBytes
         var images: [Data] = []
-        for block in blocks where images.count < 8 {
+        for block in blocks where images.count < NativePluginModelImageNormalizer.maximumImageBlocks {
             guard let item = block.jsonObject, item["type"]?.jsonString == "image",
                   let encoded = item["data"]?.jsonString, encoded.utf8.count <= ((remaining + 2) / 3) * 4,
                   let data = Data(base64Encoded: encoded), data.count <= remaining,
@@ -179,6 +188,18 @@ extension LocalAgentChatToolProvider {
             images.append(data)
             remaining -= data.count
         }
+        return images
+    }
+}
+
+extension LocalAgentChatToolProvider {
+    func withPluginImageReferences(
+        _ outcome: AgentToolOutcome, originals: [Data]? = nil
+    ) async -> AgentToolOutcome {
+        guard !outcome.isError, outcome.content.contains("\"image\""),
+              case var .object(body) = try? JSONDecoder().decode(NativeJSONValue.self, from: Data(outcome.content.utf8)),
+              case let .array(blocks)? = body["content"] else { return outcome }
+        let images = originals ?? PluginChatImageCapture.extract(blocks)
         guard !images.isEmpty else { return outcome }
         let refs = await references.cachePluginImages(images)
         body["chat_image_refs"] = .array(refs.map(NativeJSONValue.string))

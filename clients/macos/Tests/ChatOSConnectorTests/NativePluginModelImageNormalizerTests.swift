@@ -139,6 +139,29 @@ struct NativePluginModelImageNormalizerTests {
             == NativePluginModelImageNormalizer.maximumImageBlocks)
     }
 
+    @Test("only validated chat originals survive independently of the model JPEG")
+    func chatOriginals() async throws {
+        let png = try testPNG()
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+        func block(_ data: Data, _ mime: String = "image/png") -> NativeJSONValue {
+            .object(["type": .string("image"), "mimeType": .string(mime),
+                     "data": .string(data.base64EncodedString())])
+        }
+        let input = NativeJSONValue.object(["content": .array([
+            block(png), block(Data(png.prefix(33))), block(jpeg, "image/jpeg")
+        ])])
+        let capture = PluginChatImageCapture()
+        let model = try await PluginChatImageCapture.$current.withValue(capture) {
+            try await NativePluginModelImageNormalizer.normalizeForModel(input, mediaWorker: JPEGRecordingWorker())
+        }
+        #expect(await capture.images == [png, jpeg])
+        #expect(PluginChatImageCapture.current == nil)
+        #expect(!model.canonicalJSONString.contains(png.base64EncodedString()))
+        let blocks = try #require(model.jsonObject?["content"]?.jsonArray)
+        #expect(blocks[0].jsonObject?["mimeType"]?.jsonString == "image/jpeg")
+        #expect(blocks[1].jsonObject?["type"]?.jsonString == "text")
+    }
+
     private func testPNG() throws -> Data {
         try #require(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="

@@ -586,11 +586,16 @@ actor NativePluginRuntimeStore {
         if toolName == "browser_screenshot" {
             screenshotResult = result
         } else {
+            // The live activity preview follows each interaction. Only explicit
+            // screenshot requests need to wait for a settled, shareable frame.
+            var preview: [String: NativeJSONValue] = ["full_page": .bool(false)]
+            let tool = session.tools.first { $0.jsonObject?["name"]?.jsonString == "browser_screenshot" }
+            if tool?.jsonObject?["inputSchema"]?.jsonObject?["properties"]?.jsonObject?["wait_for_stable"] != nil {
+                preview["wait_for_stable"] = .bool(false)
+            }
             guard let value = try? await session.client.callToolBestEffort(
                 name: "browser_screenshot",
-                arguments: .object([
-                    "full_page": .bool(false),
-                ]),
+                arguments: .object(preview),
                 timeout: browserVisualRefreshTimeout
             ) else { return }
             screenshotResult = value

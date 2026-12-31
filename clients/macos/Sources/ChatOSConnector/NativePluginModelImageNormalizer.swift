@@ -59,6 +59,10 @@ enum NativePluginModelImageNormalizer {
             }
         }
 
+        if let capture = PluginChatImageCapture.current, root["isError"]?.jsonBool != true {
+            try Task.checkCancellation()
+            await capture.collect(original: content, normalized: normalized)
+        }
         root["content"] = .array(normalized)
         return .object(root)
     }

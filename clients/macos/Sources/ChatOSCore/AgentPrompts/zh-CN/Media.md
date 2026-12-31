@@ -4,7 +4,7 @@
 
 # Media.ImageRef
 
-本轮插件截图返回的 chat_image_refs 中的引用。
+优先使用本轮插件截图返回的 chat_image_refs 引用原图。发送前检查文字清晰、面板完整、无遮挡或重影，异常时重新截图。
 
 # Media.Path
 

@@ -16,6 +16,70 @@ use tungstenite::{Message, accept};
 
 #[test]
 #[ignore = "requires an installed Chrome/Chromium browser"]
+fn screenshot_waits_for_panels_and_rejects_stalled_frames() {
+    let (url, stop_server) = serve_fixture();
+    let mut mcp = McpProcess::spawn();
+    mcp.request("initialize", json!({}));
+    mcp.call_tool(
+        "browser_session_open",
+        json!({"isolated":true,"headless":true}),
+    );
+    mcp.call_tool("browser_navigate", json!({"url":url}));
+    let evaluate = |mcp: &mut McpProcess, expression: &str| {
+        let params = json!({
+            "method":"Runtime.evaluate",
+            "params":{"expression":expression,"returnByValue":true}
+        });
+        let response = mcp.call_tool("browser_cdp_send", params);
+        response["structuredContent"]["result"]["value"].clone()
+    };
+    let setup = r#"(() => {
+        document.body.innerHTML = '<main>Inventory</main><div class="ant-drawer-content-wrapper" style="position:fixed;inset:0;background:white;opacity:.7"><section role="dialog">History</section></div>';
+        return true;
+    })()"#;
+    assert_eq!(evaluate(&mut mcp, setup), true);
+    let rejected = mcp.call_tool_result("browser_screenshot", json!({}));
+    assert_eq!(rejected["isError"], true);
+    assert!(rejected.to_string().contains("translucent panel"));
+    assert!(!std::fs::read_dir(&mcp.artifact_dir).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with("screenshot.png")
+    }));
+    let transient = mcp.call_tool("browser_screenshot", json!({"wait_for_stable":false}));
+    let start = r#"(() => {
+        const panel = document.querySelector('.ant-drawer-content-wrapper');
+        panel.setAttribute('aria-busy', 'true');
+        panel.style.transition = 'opacity 250ms';
+        panel.style.opacity = '1';
+        panel.querySelector('section').animate([{opacity:1},{opacity:1}], {duration:500, iterations:Infinity});
+        setTimeout(() => { panel.removeAttribute('aria-busy'); panel.firstChild.textContent = 'Loaded'; }, 450);
+        return true;
+    })()"#;
+    assert_eq!(evaluate(&mut mcp, start), true);
+    let stable = mcp.call_tool("browser_screenshot", json!({}));
+    assert_eq!(
+        evaluate(&mut mcp, "document.querySelector('section').textContent"),
+        "Loaded"
+    );
+    let final_frame = mcp.call_tool("browser_screenshot", json!({"wait_for_stable":false}));
+    assert_ne!(
+        transient["structuredContent"]["sha256"],
+        stable["structuredContent"]["sha256"]
+    );
+    assert_eq!(
+        stable["structuredContent"]["sha256"],
+        final_frame["structuredContent"]["sha256"]
+    );
+    mcp.call_tool("browser_session_close", json!({}));
+    mcp.shutdown();
+    stop_server.store(true, Ordering::Relaxed);
+}
+
+#[test]
+#[ignore = "requires an installed Chrome/Chromium browser"]
 fn isolated_sessions_start_with_clean_site_data() {
     let (url, stop_server) = serve_fixture();
     let mut mcp = McpProcess::spawn();

@@ -1,44 +1,6 @@
 use super::*;
 
 impl BrowserRuntime {
-    pub async fn screenshot(
-        &self,
-        browser_session_id: &str,
-        full_page: bool,
-    ) -> CoreResult<ScreenshotCapture> {
-        let session = self.session(browser_session_id).await?;
-        let session = session.lock().await;
-        let (_, backend_session_id) = session.tab_session(None)?;
-        let params = if full_page {
-            json!({ "format": "png", "captureBeyondViewport": true })
-        } else {
-            json!({ "format": "png", "captureBeyondViewport": false })
-        };
-        let result = session
-            .backend
-            .send_command(
-                Some(&backend_session_id),
-                "Page.captureScreenshot",
-                params,
-                Duration::from_secs(10),
-            )
-            .await?;
-        let encoded = result
-            .get("data")
-            .and_then(Value::as_str)
-            .ok_or_else(|| CoreError::Backend("screenshot response did not include data".into()))?;
-        let bytes = BASE64
-            .decode(encoded)
-            .map_err(|error| CoreError::Backend(format!("invalid screenshot data: {error}")))?;
-        let artifact = self
-            .write_artifact("screenshot.png", "image/png", &bytes)
-            .await?;
-        Ok(ScreenshotCapture {
-            artifact,
-            png_base64: encoded.to_owned(),
-        })
-    }
-
     pub async fn handle_dialog(
         &self,
         browser_session_id: &str,
@@ -462,7 +424,7 @@ impl BrowserRuntime {
         ))
     }
 
-    async fn write_artifact(
+    pub(super) async fn write_artifact(
         &self,
         name: &str,
         mime_type: &str,

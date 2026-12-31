@@ -4,7 +4,7 @@ Self-contained HTML, SVG or Mermaid source without Markdown fences. Use inline s
 
 # Media.ImageRef
 
-A reference from chat_image_refs returned by a plugin screenshot in this run.
+Prefer the original screenshot from chat_image_refs in this run. Check text clarity and fully opened panels before sending. Recapture if text overlaps or a loading overlay obscures it.
 
 # Media.Path
 

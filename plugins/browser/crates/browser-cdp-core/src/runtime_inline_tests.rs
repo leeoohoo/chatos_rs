@@ -12,8 +12,10 @@ use tokio::sync::Notify;
 
 use super::*;
 
+#[derive(Default)]
 struct WaitingBackend {
     first_evaluation: Notify,
+    screenshot_steps: StdMutex<std::collections::VecDeque<(&'static str, Value)>>,
 }
 
 #[async_trait]
@@ -61,9 +63,18 @@ impl BrowserBackend for WaitingBackend {
         &self,
         _session_id: Option<&BackendSessionId>,
         method: &str,
-        _params: Value,
+        params: Value,
         _timeout: Duration,
     ) -> CoreResult<Value> {
+        if let Some((expected, value)) = self.screenshot_steps.lock().unwrap().pop_front() {
+            assert_eq!(method, expected);
+            if method == "Page.captureScreenshot" {
+                assert_eq!(params["captureBeyondViewport"], true);
+                return Ok(json!({"data": value}));
+            }
+            assert!(params.get("userGesture").is_none());
+            return Ok(json!({"result":{"value":value}}));
+        }
         assert_eq!(method, "Runtime.evaluate");
         self.first_evaluation.notify_waiters();
         Ok(json!({ "result": { "value": false } }))
@@ -273,9 +284,7 @@ async fn preferred_session_falls_back_when_the_paired_extension_is_unavailable()
         vec![
             Arc::new(UnavailableExtensionFactory),
             Arc::new(WaitingBackendFactory {
-                backend: Arc::new(WaitingBackend {
-                    first_evaluation: Notify::new(),
-                }),
+                backend: Arc::new(WaitingBackend::default()),
             }),
         ],
         std::env::temp_dir(),
@@ -296,9 +305,7 @@ async fn preferred_session_falls_back_when_the_paired_extension_is_unavailable()
 
 #[tokio::test]
 async fn wait_does_not_hold_session_lock_while_polling() {
-    let backend = Arc::new(WaitingBackend {
-        first_evaluation: Notify::new(),
-    });
+    let backend = Arc::new(WaitingBackend::default());
     let runtime = Arc::new(BrowserRuntime::new(
         vec![Arc::new(WaitingBackendFactory {
             backend: backend.clone(),
@@ -343,6 +350,51 @@ async fn wait_does_not_hold_session_lock_while_polling() {
         .expect("join browser_wait task")
         .expect_err("the fake selector never matches");
     assert!(matches!(wait_error, CoreError::Timeout(ref name) if name == "browser_wait"));
+}
+
+#[tokio::test]
+async fn screenshot_discards_a_raced_frame_before_writing_the_artifact() {
+    let backend = Arc::new(WaitingBackend::default());
+    let probe = "Runtime.evaluate";
+    let capture = "Page.captureScreenshot";
+    backend.screenshot_steps.lock().unwrap().extend([
+        (probe, Value::Null),
+        (probe, json!([1])),
+        (probe, json!([1])),
+        (capture, json!(BASE64.encode("transient"))),
+        (probe, json!([2])),
+        (probe, json!([2])),
+        (probe, json!([2])),
+        (capture, json!(BASE64.encode("stable"))),
+        (probe, json!([2])),
+    ]);
+    let directory = std::env::temp_dir().join(opaque_id("screenshot-test"));
+    let runtime = BrowserRuntime::new(
+        vec![Arc::new(WaitingBackendFactory {
+            backend: backend.clone(),
+        })],
+        &directory,
+    );
+    let session = runtime
+        .open_session(OpenBrowserRequest {
+            mode: BrowserMode::Managed,
+            headless: true,
+            persistent_profile: false,
+            session_name: None,
+        })
+        .await
+        .unwrap();
+    let image = runtime
+        .screenshot(&session.browser_session_id, true)
+        .await
+        .unwrap();
+    assert_eq!(image.png_base64, BASE64.encode("stable"));
+    assert!(backend.screenshot_steps.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    let path = directory.join(image.artifact.relative_path);
+    assert_eq!(std::fs::read(&path).unwrap(), b"stable");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
 }
 
 #[tokio::test]

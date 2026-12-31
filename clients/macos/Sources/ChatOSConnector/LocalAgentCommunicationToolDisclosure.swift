@@ -111,7 +111,15 @@ actor LocalAgentCommunicationToolDisclosure {
             outcome = try await open(call)
             if !outcome.isError { pluginTools.removeAll() }
         } else {
-            outcome = try await registry.execute(call)
+            if hasSearch, call.name == Broker.invokeToolName {
+                let capture = PluginChatImageCapture()
+                outcome = try await PluginChatImageCapture.$current.withValue(capture) {
+                    try await registry.execute(call)
+                }
+                outcome = await chat.withPluginImageReferences(outcome, originals: capture.images)
+            } else {
+                outcome = try await registry.execute(call)
+            }
             if call.name == LocalAgentChatToolProvider.proposeMemberToolName, !outcome.isError {
                 visibility.needsStaffVerification = true
             }
@@ -133,9 +141,6 @@ actor LocalAgentCommunicationToolDisclosure {
                 pluginTools.removeAll()
             }
             if hasSearch, !outcome.isError {
-                if call.name == Broker.invokeToolName {
-                    outcome = await chat.withPluginImageReferences(outcome)
-                }
                 if call.name == Broker.searchToolName {
                     outcome = try index.search(call, plugins: outcome, visible: visibility.names,
                                                skills: skills, bySkill: toolsBySkill)

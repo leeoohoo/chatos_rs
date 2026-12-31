@@ -5,8 +5,9 @@ import Foundation
 import Testing
 
 extension NativePluginRuntimeTests {
-    @Test("read-only browser tools skip redundant visual refresh and a timed-out action refresh keeps the MCP process alive")
-    func browserVisualRefreshTimeoutKeepsPluginSessionAlive() async throws {
+    @Test("live previews negotiate stability support and keep the MCP process alive on timeout",
+          arguments: [true, false])
+    func browserVisualRefreshTimeoutKeepsPluginSessionAlive(supportsStability: Bool) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let visual = root.appendingPathComponent("visual", isDirectory: true)
@@ -16,10 +17,13 @@ extension NativePluginRuntimeTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let script = root.appendingPathComponent("fixture.zsh")
         let screenshotCalls = artifacts.appendingPathComponent("screenshot-calls.log")
+        let screenshotTool = supportsStability
+            ? #"{"name":"browser_screenshot","inputSchema":{"properties":{"wait_for_stable":{"type":"boolean"}}}}"#
+            : #"{"name":"browser_screenshot"}"#
         try """
         while IFS= read -r line; do
           if [[ "$line" == *'tools/list'* ]]; then
-            echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"browser_snapshot"},{"name":"browser_screenshot"},{"name":"browser_click"},{"name":"browser_session_status"}]}}'
+            echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"browser_snapshot"},\(screenshotTool),{"name":"browser_click"},{"name":"browser_session_status"}]}}'
           elif [[ "$line" == *'"name":"browser_snapshot"'* ]]; then
             echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"[]"}],"structuredContent":[]}}'
           elif [[ "$line" == *'"name":"browser_screenshot"'* ]]; then
@@ -149,6 +153,7 @@ extension NativePluginRuntimeTests {
         let screenshotCall = try String(contentsOf: screenshotCalls, encoding: .utf8)
         #expect(screenshotCall.split(separator: "\n").count == 1)
         #expect(screenshotCall.contains("\"full_page\":false"))
+        #expect(screenshotCall.contains("\"wait_for_stable\":false") == supportsStability)
         #expect(!screenshotCall.contains("browser_session_id"))
         let status = try await store.call(
             adapterSessionID: identity.adapterSessionID,

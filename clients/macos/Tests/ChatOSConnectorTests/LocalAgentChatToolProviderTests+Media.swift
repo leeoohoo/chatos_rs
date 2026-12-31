@@ -78,9 +78,13 @@ extension LocalAgentChatToolProviderTests {
         let forged = try await call("chat_media_create", ["format": "image", "image_ref": "image_fake"])
         XCTAssertTrue(forged.isError)
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        let plugin = try await chat.withPluginImageReferences(.init(toolArguments([
-            "content": [["type": "image", "mimeType": "image/png", "data": png]]
-        ])))
+        let preview = AgentToolOutcome(try toolArguments([
+            "content": [["type": "image", "mimeType": "image/jpeg", "data": "/9j/2Q=="]]
+        ]))
+        let plugin = await chat.withPluginImageReferences(
+            preview, originals: [try XCTUnwrap(Data(base64Encoded: png))]
+        )
+        XCTAssertFalse(plugin.content.contains(png))
         struct Images: Decodable { let chat_image_refs: [String] }
         let images = try JSONDecoder().decode(Images.self, from: Data(plugin.content.utf8))
         let page = "<!doctype html><button>Test</button>"

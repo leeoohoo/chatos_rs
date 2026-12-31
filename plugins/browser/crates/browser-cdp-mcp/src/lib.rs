@@ -420,7 +420,7 @@ async fn call_tool(
         }
         "browser_screenshot" => {
             let capture = runtime
-                .screenshot(
+                .screenshot_with_options(
                     browser_session_id
                         .as_deref()
                         .expect("browser session ID resolved"),
@@ -428,6 +428,10 @@ async fn call_tool(
                         .get("full_page")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    arguments
+                        .get("wait_for_stable")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
                 )
                 .await?;
             model_image = Some(json!({

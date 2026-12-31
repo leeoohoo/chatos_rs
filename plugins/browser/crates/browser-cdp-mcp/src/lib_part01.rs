@@ -427,11 +427,13 @@ fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "browser_screenshot",
-            "Capture a PNG into the session artifact directory.",
+            "Capture a PNG after fonts, visible transitions and panel layout settle. Check the returned image before sharing.",
             object_schema(
                 vec![
                     session_prop(),
                     ("full_page", json!({"type":"boolean","default":false})),
+                    ("wait_for_stable", json!({"type":"boolean","default":true,
+                        "description":"Use false only to document a transient state such as a loading or animation defect."})),
                 ],
                 &["browser_session_id"],
             ),
