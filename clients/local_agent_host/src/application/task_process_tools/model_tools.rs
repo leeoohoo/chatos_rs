@@ -85,7 +85,7 @@ pub fn task_process_prompt_item() -> Value {
         "content": [{
             "type": "input_text",
             "text": format!(
-                "[Task Execution Process]\nUse `{}` for meaningful progress updates and `{}` to allocate or release a local service address. Finish with a plain final response or call `{}` with a status and the complete user-facing response. Base the outcome on the user request, observed results, and what remains. Record the actual limitations and any next step. Keep secrets and private reasoning out of progress updates and delivery.",
+                "[Task Execution Process]\nUse `{}` for meaningful progress updates and `{}` to allocate or release a local service address. For tasks with agent_direct_room_id and acceptance_report_version 1, finish by reporting the outcome with evidence in reason and a complete final_response. Other tasks may finish with a plain final response. To report an outcome call `{}` with a status and the complete user-facing response. Base the outcome on the user request, observed results, and what remains. Record the actual limitations and any next step. Keep secrets and private reasoning out of progress updates and delivery.",
                 TASK_PROCESS_RECORD_TOOL,
                 TASK_PROCESS_ALLOCATE_SERVICE_TOOL,
                 TASK_OUTCOME_REPORT_TOOL

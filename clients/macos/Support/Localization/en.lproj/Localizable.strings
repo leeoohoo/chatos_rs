@@ -510,7 +510,7 @@
 "允许读写整台电脑的文件" = "Allow reading and writing files on all drives";
 "整机读写" = "All drives · Read and write";
 "关联项目 · 整机读写" = "Link project · All drives read/write";
-"未关联项目时可读写整机文件。选择项目后仅限所选项目。" = "With no project selected, files on all drives can be read and written. Selecting projects limits access to those projects.";
+"已授权整机读写。项目任务默认只访问目标项目，需要时可单独指定整机文件范围。" = "Computer file access is enabled. Tasks default to the target project and can request computer file access separately when needed.";
 "允许查看项目并创建团队" = "Allow Project Access and Team Creation";
 "先创建 Agent，再把它加入需要协作的项目团队。" = "Create an agent, then add it to the project teams where it should collaborate.";
 "只会移出当前项目团队；Agent、独立 Memory 和其他团队关系都会保留。" = "This removes the agent only from the current project team. Its profile, private memory, and other team memberships are preserved.";

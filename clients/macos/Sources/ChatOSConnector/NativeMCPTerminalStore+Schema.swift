@@ -48,6 +48,7 @@ extension NativeMCPTerminalStore {
                 description: "列出当前项目中的命令进程。",
                 properties: [
                     "include_exited": .object(["type": .string("boolean"), "default": .bool(false)]),
+                    "offset": integerSchema(minimum: 0, maximum: nil),
                     "limit": integerSchema(minimum: 1, maximum: 100),
                 ],
                 required: []

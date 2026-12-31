@@ -97,6 +97,22 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                         })
                     }
                 };
+                if chatos_local_agent_protocol::requires_task_outcome(&run.input)
+                    && (args.reason.trim().is_empty()
+                        || args
+                            .final_response
+                            .as_deref()
+                            .is_none_or(|s| s.trim().is_empty())
+                        || (matches!(args.result_status, ReportedResultStatus::Succeeded)
+                            && args.blocker.as_ref().is_some_and(|blocker| {
+                                blocker.classification != BlockerClassification::HandledLocally
+                            })))
+                {
+                    return Ok(LocalAgentToolOutcome::Failed {
+                        error: "Provide observed evidence in reason and a complete final_response. Use blocked for outstanding blockers.".into(),
+                        detail: json!({"phase": "task_outcome_validation", "reported": false}),
+                    });
+                }
                 // Preserve the report and evidence even if a model labels an internal
                 // problem as user-owned without identifying anything the user can supply.
                 let blocker = args.blocker.map(|mut blocker| {

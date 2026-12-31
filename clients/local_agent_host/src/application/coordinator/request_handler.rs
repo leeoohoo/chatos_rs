@@ -310,6 +310,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::GetMessageTaskGraph(_)
         | HostCommand::GetTaskRuns(_)
         | HostCommand::GetTaskRunEvidence(_)
+        | HostCommand::GetLegacyTerminalLaunches(_)
         | HostCommand::PutPluginInstallation(_)
         | HostCommand::GetPluginInstallation(_)
         | HostCommand::ListPluginInstallations(_)

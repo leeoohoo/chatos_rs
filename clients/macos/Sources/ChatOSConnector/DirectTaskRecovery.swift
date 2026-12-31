@@ -152,7 +152,8 @@ extension NativeLocalAgentDirectProjectTasks {
                 _ = try await projectService.pluginContext(ownerUserID: request.source.ownerUserID, projectID: project.id)
             } catch is ProjectRegistryError { return false }
             catch is NativeConnectorError { return false }
-        } else if request.computerFileReadWrite == true {
+        }
+        if request.computerFileReadWrite == true {
             return profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite)
         }
         return true

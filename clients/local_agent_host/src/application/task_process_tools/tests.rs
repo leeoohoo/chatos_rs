@@ -680,3 +680,42 @@ async fn missing_user_input_is_replanned_without_overriding_side_effect_review()
         assert_eq!(output["blocker"]["evidence"], "no response");
     }
 }
+
+#[tokio::test]
+async fn delegated_outcome_requires_evidence_and_preserves_an_explicit_blocker() {
+    let runtime = runtime_with_input(
+        "task_execution", "task",
+        json!({"agent_direct_room_id":"chat","acceptance_report_version":1,"prompt":"Stop the requested service"}),
+    ).await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
+    for args in [
+        json!({"result_status":"succeeded","final_response":"done"}),
+        json!({"result_status":"succeeded","reason":"checked","final_response":" "}),
+        json!({"result_status":"succeeded","reason":"checked","final_response":"done",
+               "blocker":{"classification":"replan_required","evidence":"Still running"}}),
+    ] {
+        let result = executor
+            .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, args))
+            .await
+            .unwrap();
+        assert!(matches!(result, LocalAgentToolOutcome::Failed { .. }));
+    }
+    for (status, evidence) in [
+        ("blocked", "Process still running"),
+        ("succeeded", "Group exited and port closed"),
+    ] {
+        let result = executor
+            .execute_tool(&invocation(
+                TASK_OUTCOME_REPORT_TOOL,
+                json!({
+                    "result_status":status,"reason":evidence,"final_response":evidence
+                }),
+            ))
+            .await
+            .unwrap();
+        let LocalAgentToolOutcome::Succeeded { output } = result else {
+            panic!("expected report")
+        };
+        assert_eq!(output["result_status"], status);
+    }
+}

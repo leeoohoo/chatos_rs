@@ -310,8 +310,9 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
             }
             directFileScope = scope
         } else if input["agent_direct_room_id"] != nil {
-            directFileScope = .workspace
-            guard let binding = detail.conversation.resource, binding.kind == .project,
+            directFileScope = toolScope?.computerFiles == true ? .computer : .workspace
+            guard await connector.state.user?.id == ownerUserID,
+                  let binding = detail.conversation.resource, binding.kind == .project,
                   input["project_id"] == .string(binding.resourceID) else {
                 throw NativeLocalAgentPlatformToolError.invalidRunContext
             }
@@ -690,7 +691,8 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 arguments: arguments,
                 projectRoot: root,
                 ownerRunID: invocation.runID,
-                restrictToWorkspace: context.directFileScope == .workspace
+                restrictToWorkspace: context.directFileScope == .workspace,
+                agentScope: context.toolScope?.terminalScope
             )
         }
         let command = NativeLocalAgentTerminalCommandResolver.resolve(arguments) ?? ""
@@ -698,6 +700,12 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             throw NativeLocalAgentPlatformToolError.invalidField("command")
         }
         let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments)
+        let service = Self.string(arguments["service_name"])
+        if arguments["service_name"] != nil {
+            guard service != nil, context.toolScope?.terminalScope != nil else {
+                throw NativeLocalAgentPlatformToolError.invalidField("service_name")
+            }
+        }
         let cwd = try NativeLocalAgentExecutionDirectoryResolver.resolve(
             Self.string(arguments["path"]) ?? ".",
             projectRoot: root, allowComputerFiles: context.directFileScope == .computer
@@ -715,7 +723,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             readOnlyProject: context.projectID != nil && !context.toolAuthorization.allowsProjectWrite,
             restrictToWorkspace: context.directFileScope == .workspace,
             projectDocker: context.projectID != nil, composeReadRoots: context.composeReadRoots,
-            purpose: purpose
+            purpose: purpose, agentScope: context.toolScope?.terminalScope, serviceName: service
         )
     }
 

@@ -63,6 +63,7 @@ use chatos_local_agent_domain::task_callback_display;
 mod delivery_changes;
 mod delivery_store;
 mod direct_room_pause;
+mod legacy_terminals;
 mod task_commands;
 mod task_conversation_writeback;
 mod task_evidence;

@@ -3,6 +3,18 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Private Host-to-platform proof. Never return command text, environment or logs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LegacyTerminalLaunch {
+    pub run_id: String,
+    pub terminal_id: String,
+    pub path: String,
+    pub executable: String,
+    pub arguments_sha256: String,
+    pub claimed_at_ms: i64,
+    pub completed_at_ms: i64,
+}
+
 /// Only fields intended for the inspector. Never serialize tool payloads here.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalTaskRunEvidence {

@@ -44,6 +44,7 @@ public actor NativeLocalAgentPlatformToolWorker {
   private let client: NativeLocalAgentToolClient
   private let executor: any NativeLocalAgentPlatformToolExecuting
   private let terminalStore: NativeLocalAgentTerminalStore?
+  private let taskClient: NativeLocalAgentTaskClient?
   private let approvalHandler: (any NativeLocalAgentToolApprovalHandling)?
   private let eventHub: NativeLocalAgentEventHub?
   private let workerID: String
@@ -74,8 +75,12 @@ public actor NativeLocalAgentPlatformToolWorker {
   ) {
     client = .init(host: host)
     let writeStore = NativeMCPCodeWriteStore()
-    let terminalStore = NativeLocalAgentTerminalStore()
+    let terminalStore = NativeLocalAgentTerminalStore(terminal: .init(
+      registryDirectory: attachmentRootURL.deletingLastPathComponent()
+        .appendingPathComponent("ManagedTerminals", isDirectory: true)
+    ), history: agentGroupChatService.map { .live(client: .init(host: host), groupChat: $0) })
     self.terminalStore = terminalStore
+    taskClient = .init(host: host)
     executor = NativeLocalAgentPlatformToolExecutor(
       host: host,
       attachmentRootURL: attachmentRootURL,
@@ -99,6 +104,7 @@ public actor NativeLocalAgentPlatformToolWorker {
       projects: projects,
       connector: connector,
       groupChat: agentGroupChatService,
+      terminalStore: terminalStore,
       editEvidenceProvider: writeStore,
       decisionJournalURL: attachmentRootURL.deletingLastPathComponent()
         .appendingPathComponent("approval-writebacks.json", isDirectory: false)
@@ -127,6 +133,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     self.client = client
     self.executor = executor
     terminalStore = nil
+    taskClient = nil
     self.approvalHandler = approvalHandler
     self.eventHub = eventHub
     self.workerID = workerID
@@ -167,6 +174,10 @@ public actor NativeLocalAgentPlatformToolWorker {
     // publishing its first platform-tool batch. Subscribe immediately so that
     // late batches wake a fresh bounded poll instead of remaining unclaimed.
     startEventMonitoring(ownerUserID: ownerUserID)
+    if let taskClient {
+      await terminalStore?.reconcileRecoveredRuns(owner: ownerUserID, client: taskClient)
+      guard !terminating, generation == token else { throw CancellationError() }
+    }
     // The Rust scheduler and this native worker start independently. Keep a
     // short reconciliation window so Tasks materialized just after bootstrap
     // cannot leave their first platform tool invocation pending forever.
@@ -197,6 +208,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     if claimsInFlight > 0 {
       Self.logger.warning("Exiting with \(self.claimsInFlight) unfinished platform claims")
     }
+    await terminalStore?.prepareToExit()
     return claimsInFlight == 0
   }
 

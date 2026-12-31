@@ -339,3 +339,35 @@ fn task_without_tool_options_is_rejected() {
     ];
     assert!(task_scoped_tools(tools, &json!({"prompt": "missing scope"})).is_err());
 }
+
+#[test]
+fn delegated_task_requires_status_evidence_and_final_response() {
+    let tools = vec![
+        json!({"name":"task_run_process_report_outcome","parameters":{"required":["result_status"]}}),
+    ];
+    let input = json!({"agent_direct_room_id":"r","acceptance_report_version":1,
+        "tool_options":{"requires_execution":true,"enabled_builtin_kinds":["TerminalController"],"plugin_hints":[]}});
+    let filtered = task_scoped_tools(tools, &input).unwrap();
+    assert_eq!(
+        filtered[0]["parameters"]["required"],
+        json!(["result_status", "reason", "final_response"])
+    );
+}
+
+#[test]
+fn only_delegated_terminal_tasks_can_register_persistent_services() {
+    let tools = vec![json!({"name":"execute_command","parameters":{"properties":{
+        "command":{"type":"string"}, "service_name":{"type":"string"}
+    }}})];
+    let mut input = json!({"tool_options":{"requires_execution":true,
+        "enabled_builtin_kinds":["TerminalController"],"plugin_hints":[]}});
+    let ordinary = task_scoped_tools(tools.clone(), &input).unwrap();
+    assert!(ordinary[0]
+        .pointer("/parameters/properties/service_name")
+        .is_none());
+    input["agent_direct_room_id"] = json!("r");
+    let delegated = task_scoped_tools(tools, &input).unwrap();
+    assert!(delegated[0]
+        .pointer("/parameters/properties/service_name")
+        .is_some());
+}

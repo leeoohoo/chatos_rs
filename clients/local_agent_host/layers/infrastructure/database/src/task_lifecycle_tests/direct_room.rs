@@ -362,3 +362,119 @@ async fn exercise_paused_batch(redirect: bool) {
     assert_eq!(next.invocation.call_id, "next");
     assert_eq!(next.invocation.run_id, "same-run");
 }
+
+#[tokio::test]
+async fn legacy_terminal_proof_is_scoped_to_the_requesting_run_and_approved_launch() {
+    use chatos_local_agent_protocol::GetRunCommand;
+    let store = PostgresClientStorage::connect_isolated().await.unwrap();
+    create_source_turn(
+        &store,
+        "source",
+        "turn",
+        Some(LocalConversationResourceBinding {
+            kind: LocalConversationResourceKind::Project,
+            resource_id: "project-a".into(),
+        }),
+        100,
+    )
+    .await;
+    let mut direct = writer_graph("private", "message", "agent-direct-task-old", &["src/file"]);
+    direct.source_entity_type = "agent_direct_message".into();
+    let input = &mut direct.tasks[0].input;
+    input["agent_direct_message_id"] = json!("message");
+    input["agent_direct_room_id"] = json!("room");
+    input["agent_id"] = json!("agent");
+    input["source_conversation_id"] = json!("source");
+    input["project_id"] = json!("project-a");
+    store
+        .create_task_graph(&command("graph"), &direct, 200)
+        .await
+        .unwrap();
+    finish_next(&store, "old", LocalAgentRunStatus::Cancelled, 500).await;
+
+    let mut current = crate::tests::run(1000);
+    current.owner_entity_type = "task".into();
+    current.owner_entity_id = "agent-direct-task-new".into();
+    current.profile_key = "task_execution".into();
+    current.input = json!({"agent_direct_room_id":"room","agent_id":"agent","project_id":"project-a",
+        "tool_options":{"enabled_builtin_kinds":["TerminalController"]}});
+    store
+        .create_run(&command("new"), &current, "new-event")
+        .await
+        .unwrap();
+    let mut query = GetRunCommand {
+        owner_user_id: "user-1".into(),
+        run_id: current.run_id,
+    };
+    let cmd = "python3 -B -c 'print(\"private value\")'";
+    let id = "0D90D8E8-29C7-42B4-91C9-59CAE99F7BDF";
+    sqlx::query("INSERT INTO local_agent_tool_invocations(
+        invocation_id,run_id,batch_id,call_id,tool_name,arguments_json,side_effecting,status,
+        result_json,version,created_at_unix_ms,updated_at_unix_ms,requires_approval,approval_status,approval_decided_at_unix_ms)
+        VALUES('launch','old','b','call','execute_command',$1,TRUE,'succeeded',$2,2,510,590,TRUE,'approved',530)")
+        .bind(json!({"command":cmd,"background":true}).to_string())
+        .bind(json!({"common":cmd,"path":"dir","terminal_id":id,"process_id":id,
+                     "background":true,"busy":true,"finished_by":"background"}).to_string())
+        .execute(&store.pool).await.unwrap();
+    assert!(store
+        .legacy_terminal_launches(&query)
+        .await
+        .unwrap()
+        .is_empty());
+    sqlx::query(
+        "INSERT INTO local_agent_events(event_id,run_id,event_type,payload_json,created_at_unix_ms)
+        VALUES('claim','old','tool_invocation_claimed',$1,550)",
+    )
+    .bind(json!({"invocation_id":"launch","worker_id":"macos-platform-tool-worker"}).to_string())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let launches = store.legacy_terminal_launches(&query).await.unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].terminal_id, id);
+    assert_eq!(
+        launches[0].arguments_sha256,
+        format!(
+            "{:x}",
+            Sha256::digest(b"-B\0-c\0print(\"private value\")\0")
+        )
+    );
+    assert!(!serde_json::to_string(&launches)
+        .unwrap()
+        .contains("private value"));
+    query.owner_user_id = "other".into();
+    assert!(store
+        .legacy_terminal_launches(&query)
+        .await
+        .unwrap()
+        .is_empty());
+    query.owner_user_id = "user-1".into();
+    for field in ["agent_direct_room_id", "agent_id", "project_id"] {
+        let mut changed = current.input.clone();
+        changed[field] = json!("other");
+        sqlx::query("UPDATE local_agent_runs SET input_json=$1 WHERE run_id=$2")
+            .bind(changed.to_string())
+            .bind(&query.run_id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert!(store
+            .legacy_terminal_launches(&query)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    sqlx::query("UPDATE local_agent_runs SET input_json=$1 WHERE run_id=$2")
+        .bind(current.input.to_string())
+        .bind(&query.run_id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE local_agent_tool_invocations SET approval_status='rejected' WHERE invocation_id='launch'")
+        .execute(&store.pool).await.unwrap();
+    assert!(store
+        .legacy_terminal_launches(&query)
+        .await
+        .unwrap()
+        .is_empty());
+}

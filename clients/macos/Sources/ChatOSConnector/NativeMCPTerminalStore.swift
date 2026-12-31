@@ -21,18 +21,21 @@ actor NativeMCPTerminalStore {
     static let minimumForegroundTimeoutMilliseconds = 1_000
 
     private(set) var processes: [String: ManagedTerminalProcess] = [:]
+    var registry: AgentTerminalRegistry
     private var nextProcessSequence = 0
     private let maximumRetainedExitedProcesses: Int
     private let maximumRetainedExitedLogBytes: Int
     let taskReviewInterval: Duration
 
     init(
+        registryDirectory: URL? = nil,
         maximumRetainedExitedProcesses: Int = NativeMCPTerminalStore
             .defaultMaximumRetainedExitedProcesses,
         maximumRetainedExitedLogBytes: Int = NativeMCPTerminalStore
             .defaultMaximumRetainedExitedLogBytes,
         taskReviewInterval: Duration = .seconds(MessageTaskRecoveryPolicy.stalledToolInterval)
     ) {
+        registry = .init(directory: registryDirectory)
         self.maximumRetainedExitedProcesses = max(1, maximumRetainedExitedProcesses)
         self.maximumRetainedExitedLogBytes = max(1, maximumRetainedExitedLogBytes)
         self.taskReviewInterval = max(taskReviewInterval, .milliseconds(1))
@@ -49,8 +52,23 @@ actor NativeMCPTerminalStore {
         restrictToWorkspace: Bool = false,
         projectDocker: Bool = false,
         composeReadRoots: [String] = [],
-        purpose: String? = nil
+        purpose: String? = nil,
+        agentScope: AgentTerminalScope? = nil,
+        serviceName: String? = nil
     ) async throws -> NativeJSONValue {
+        let scopeKey = agentScope?.key(root: projectRoot)
+        if scopeKey != nil, ownerRunID?.isEmpty != false {
+            throw NativeMCPTerminalError.invalidArguments("受管命令缺少任务归属。")
+        }
+        if let serviceName {
+            guard background, let scopeKey, ownerRunID != nil, timeoutMilliseconds == nil,
+                  AgentTerminalRegistry.validServiceName(serviceName)
+            else { throw NativeMCPTerminalError.invalidArguments("常驻服务需使用 background=true 和有效的 service_name，不能指定超时") }
+            guard !registry.active(scope: scopeKey).contains(where: { $0.service == serviceName }) else {
+                throw NativeMCPTerminalError.invalidArguments("同名服务正在运行，请先用 process_list 核对。")
+            }
+        }
+        if background, scopeKey != nil { try registry.prepareDirectory() }
         let id = UUID().uuidString
         let process = Process()
         let input = Pipe()
@@ -58,14 +76,16 @@ actor NativeMCPTerminalStore {
         let error = Pipe()
         var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
         let scratchDirectory: URL?
-        let docker = restrictToWorkspace && projectDocker ? ProjectDockerSession.local(
+        let useProjectSandbox = restrictToWorkspace || agentScope != nil
+        let docker = useProjectSandbox && projectDocker ? ProjectDockerSession.local(
             project: projectRoot, writable: !readOnlyProject, peers: composeReadRoots,
             cleanup: .init(runID: ownerRunID ?? id)
         ) : nil
-        if readOnlyProject || restrictToWorkspace {
+        if readOnlyProject || useProjectSandbox {
             let launch = try NativeTerminalSandbox.launch(
-                command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: restrictToWorkspace,
-                docker: docker
+                command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: useProjectSandbox,
+                docker: docker, computerFiles: agentScope != nil && !restrictToWorkspace,
+                registryDirectory: registry.directory
             )
             process.executableURL = launch.executableURL
             process.arguments = launch.arguments
@@ -75,9 +95,9 @@ actor NativeMCPTerminalStore {
             }
             // zsh uses TMPPREFIX for here documents even when TMPDIR is set.
             environment["TMPPREFIX"] = launch.scratchDirectory.appendingPathComponent("zsh").path
-            if restrictToWorkspace {
+            if useProjectSandbox {
                 environment["PATH"] = Self.projectSearchPath(environment["PATH"])
-                environment["HOME"] = launch.home.path
+                if restrictToWorkspace { environment["HOME"] = launch.home.path }
                 environment["ZDOTDIR"] = launch.scratchDirectory.path
                 docker?.configure(&environment)
                 for (index, root) in composeReadRoots.enumerated() {
@@ -148,6 +168,15 @@ actor NativeMCPTerminalStore {
             },
             onEOF: { managed.stderrDrain.complete() }
         )
+        if serviceName != nil {
+            // A managed service must not inherit pipes that break on app exit.
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try? output.fileHandleForWriting.close()
+            try? error.fileHandleForWriting.close()
+            try? input.fileHandleForReading.close()
+        }
         process.terminationHandler = { [weak self] terminated in
             docker?.stop()
             Self.removeScratchDirectory(scratchDirectory)
@@ -164,7 +193,12 @@ actor NativeMCPTerminalStore {
         }
 
         if background {
+            if let scopeKey, let ownerRunID {
+                try trackBackground(managed, scope: scopeKey, run: ownerRunID, service: serviceName)
+            }
             return .object([
+                "service_name": serviceName.map(NativeJSONValue.string) ?? .null,
+                "lifetime": .string(serviceName == nil ? "task" : "service"),
                 "project_root": .string("."),
                 "terminal_id": .string(id),
                 "process_id": .string(id),
@@ -209,6 +243,9 @@ actor NativeMCPTerminalStore {
         let stderr = combinedOutput(completed, kinds: ["stderr"])
         let combined = combinedOutput(completed, kinds: ["stdout", "stderr"])
         let continued = elapsed && !timedOut && completed.status != "exited"
+        if continued, let scopeKey, let ownerRunID {
+            try trackBackground(managed, scope: scopeKey, run: ownerRunID, service: nil)
+        }
         let timeoutDescription = timedOut
             ? "前台命令超过指定的超时时间，已终止。长任务可使用 background=true，再用 process_poll 或 process_wait 跟踪。"
             : nil
@@ -270,8 +307,15 @@ actor NativeMCPTerminalStore {
         projectRoot: URL,
         ownerRunID: String? = nil,
         allowsTaskInspection: Bool = false,
-        restrictToWorkspace: Bool = false
+        restrictToWorkspace: Bool = false,
+        agentScope: AgentTerminalScope? = nil,
+        legacy: [LegacyTerminalService] = []
     ) async throws -> NativeJSONValue {
+        if let agentScope, let ownerRunID,
+           let result = try await managedOperation(name: name, arguments: arguments, root: projectRoot,
+                                                   scope: agentScope, run: ownerRunID, restricted: restrictToWorkspace) {
+            return result
+        }
         try validateOwnership(
             name: name,
             arguments: arguments,
@@ -281,7 +325,9 @@ actor NativeMCPTerminalStore {
         if restrictToWorkspace, let ownerRunID,
            let id = arguments.terminalString("terminal_id")?.trimmingCharacters(in: .whitespacesAndNewlines),
            let process = processes[id], process.ownerRunID == ownerRunID, !process.restrictedToWorkspace {
-            cancelProcess(id: id, reason: "file access revoked")
+            if registry.records[id]?.service == nil {
+                cancelProcess(id: id, reason: "file access revoked")
+            }
             throw NativeMCPTerminalError.processNotFound
         }
         switch name {
@@ -296,8 +342,9 @@ actor NativeMCPTerminalStore {
             return processList(
                 projectRoot: projectRoot,
                 includeExited: arguments.terminalBool("include_exited") ?? false,
+                offset: max(0, arguments.terminalInteger("offset") ?? 0),
                 limit: clamp(arguments.terminalInteger("limit") ?? 20, 1, 100),
-                ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
+                ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace, agentScope: agentScope, legacy: legacy
             )
         case "process_poll":
             return try poll(
@@ -343,6 +390,9 @@ actor NativeMCPTerminalStore {
                 allowsTaskInspection: allowsTaskInspection
             )
         case "process_write":
+            if registry.records[try requiredID(arguments)]?.service != nil {
+                throw NativeMCPTerminalError.invalidArguments("常驻服务没有交互输入。")
+            }
             let closeInput = arguments.terminalBool("close_stdin") ?? false
             let data = arguments.terminalString("data")
             guard data != nil || closeInput else { throw NativeMCPTerminalError.invalidArguments("缺少参数：data") }
@@ -368,20 +418,16 @@ actor NativeMCPTerminalStore {
 
     @discardableResult
     func cancel(ownerRunID: String) -> Int {
-        let matchingIDs = processes.values.compactMap { process in
-            process.ownerRunID == ownerRunID && process.status != "exited" ? process.id : nil
-        }
+        let matchingIDs = temporaryCommands.filter { $0.ownerRunID == ownerRunID }.map(\.id)
         for id in matchingIDs {
             cancelProcess(id: id, reason: "terminal cancelled with executor run")
         }
-        return matchingIDs.count
+        return matchingIDs.count + cancelRecoveredCommands(run: ownerRunID)
     }
 
     @discardableResult
     func cancelAllOwnedProcesses() -> Int {
-        let matchingIDs = processes.values.compactMap { process in
-            process.ownerRunID != nil && process.status != "exited" ? process.id : nil
-        }
+        let matchingIDs = temporaryCommands.map(\.id)
         for id in matchingIDs {
             cancelProcess(id: id, reason: "terminal cancelled with executor reset")
         }
@@ -431,114 +477,6 @@ actor NativeMCPTerminalStore {
         return .object(values)
     }
 
-    private func recentLogs(
-        projectRoot: URL,
-        perTerminalLimit: Int,
-        terminalLimit: Int,
-        ownerRunID: String?,
-        restrictToWorkspace: Bool
-    ) -> NativeJSONValue {
-        let matching = matchingProcesses(
-            projectRoot: projectRoot,
-            includeExited: true,
-            ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
-        )
-        let terminals = matching.prefix(terminalLimit).map { process in
-            let logs = Array(process.logs.suffix(perTerminalLimit))
-            let truncated = process.logsWereTruncated
-            return NativeJSONValue.object([
-                "terminal_id": .string(process.id),
-                "terminal_name": .string(terminalName(process)),
-                "status": .string(process.status),
-                "cwd": .string(displayPath(process.cwd, relativeTo: process.projectRoot)),
-                "project_id": .null,
-                "last_active_at": .string(process.lastActiveAt),
-                "log_count": .number(Double(process.logs.count)),
-                "returned_log_count": .number(Double(logs.count)),
-                "truncated": .bool(truncated),
-                "truncation": .object([
-                    "truncated": .bool(truncated),
-                    "first_available_offset": process.logs.first.map {
-                        .number(Double($0.offset))
-                    } ?? .null,
-                ]),
-                "logs": .array(logs.map(\.jsonValue)),
-            ])
-        }
-        return .object([
-            "result_scope": .string(resultScope(terminals.count)),
-            "is_multiple_terminals": .bool(terminals.count > 1),
-            "terminal_count": .number(Double(terminals.count)),
-            "total_terminals": .number(Double(matching.count)),
-            "per_terminal_limit": .number(Double(perTerminalLimit)),
-            "terminal_limit": .number(Double(terminalLimit)),
-            "terminals": .array(Array(terminals)),
-        ])
-    }
-
-    private func processList(
-        projectRoot: URL,
-        includeExited: Bool,
-        limit: Int,
-        ownerRunID: String?,
-        restrictToWorkspace: Bool
-    ) -> NativeJSONValue {
-        let matching = Array(matchingProcesses(
-            projectRoot: projectRoot,
-            includeExited: includeExited,
-            ownerRunID: ownerRunID, restrictToWorkspace: restrictToWorkspace
-        ).prefix(limit))
-        let entries = matching.map(snapshot)
-        return .object([
-            "status": .string("ok"),
-            "result_scope": .string(resultScope(entries.count)),
-            "is_multiple_terminals": .bool(entries.count > 1),
-            "terminal_count": .number(Double(entries.count)),
-            "process_count": .number(Double(entries.count)),
-            "visible_total": .number(Double(entries.count)),
-            "total_terminals": .number(Double(entries.count)),
-            "include_exited": .bool(includeExited),
-            "limit": .number(Double(limit)),
-            "terminals": .array(entries),
-            "processes": .array(entries),
-        ])
-    }
-
-    private func poll(
-        id: String,
-        projectRoot: URL,
-        offset: Int?,
-        limit: Int
-    ) throws -> NativeJSONValue {
-        let process = try requireProcess(id: id, projectRoot: projectRoot)
-        let selected: [TerminalLog]
-        let requestedOffset = offset.map { max(0, $0) }
-        if let offset {
-            selected = Array(process.logs.filter { $0.offset >= max(0, offset) }.prefix(limit))
-        } else {
-            selected = Array(process.logs.suffix(limit))
-        }
-        let firstAvailableOffset = process.logs.first?.offset ?? process.nextLogOffset
-        let truncated = process.logsWereTruncated
-            && (process.outputBytesWereTruncated
-                || requestedOffset.map { $0 < firstAvailableOffset } ?? true)
-        guard case var .object(values) = snapshot(process) else { return .null }
-        values["mode"] = .string(offset == nil ? "recent" : "offset")
-        values["requested_offset"] = offset.map { .number(Double($0)) } ?? .null
-        values["next_offset"] = selected.last.map { .number(Double($0.offset + 1)) } ?? .null
-        values["limit"] = .number(Double(limit))
-        values["fetched_log_count"] = .number(Double(selected.count))
-        values["returned_log_count"] = .number(Double(selected.count))
-        values["has_more"] = .bool(offset != nil && process.logs.contains { $0.offset >= (selected.last?.offset ?? -1) + 1 })
-        values["truncated"] = .bool(truncated)
-        values["truncation"] = .object([
-            "truncated": .bool(truncated),
-            "first_available_offset": .number(Double(firstAvailableOffset)),
-        ])
-        values["logs"] = .array(selected.map(\.jsonValue))
-        return .object(values)
-    }
-
     private func write(
         id: String,
         projectRoot: URL,
@@ -579,7 +517,7 @@ actor NativeMCPTerminalStore {
         ])
     }
 
-    private func cancelProcess(id: String, reason: String) {
+    func cancelProcess(id: String, reason: String) {
         guard let process = processes[id], process.status != "exited" else { return }
         if process.process.isRunning {
             let child = process.process
@@ -674,6 +612,7 @@ actor NativeMCPTerminalStore {
         }
         flushPendingOutput(kind: "stdout", id: id)
         flushPendingOutput(kind: "stderr", id: id)
+        registry.remove(id)
         process.status = "exited"
         process.exitCode = exitCode
         process.lastActiveAt = Self.timestamp()
@@ -779,20 +718,6 @@ actor NativeMCPTerminalStore {
             throw NativeMCPTerminalError.processNotFound
         }
         return process
-    }
-
-    private func matchingProcesses(
-        projectRoot: URL,
-        includeExited: Bool,
-        ownerRunID: String?,
-        restrictToWorkspace: Bool
-    ) -> [ManagedTerminalProcess] {
-        processes.values.filter { process in
-            sameRoot(process.projectRoot, projectRoot)
-                && (!restrictToWorkspace || process.restrictedToWorkspace)
-                && (includeExited || process.status != "exited")
-                && (ownerRunID == nil || process.ownerRunID == ownerRunID)
-        }.sorted { $0.sequence > $1.sequence }
     }
 
     private func validateOwnership(

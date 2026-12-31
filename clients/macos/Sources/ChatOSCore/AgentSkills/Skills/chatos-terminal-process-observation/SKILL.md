@@ -8,6 +8,8 @@ description: Observe ChatOS terminal processes and logs without mutating them. U
 Choose the least expensive observation that answers the current question:
 
 - `process_list` discovers known project processes; include exited entries only when history matters.
+- Agent task results may include managed services from earlier runs in the same conversation and project. Entries with has_session=false provide status and approved termination only. Do not assume their logs or stdin are available.
+- For verified_history entries, check listening_ports and group_size before acting. Stopping an entry affects the whole group. Keep groups containing any service the user wants to preserve.
 - `process_poll` is the default for incremental progress and status of a known `terminal_id`.
 - `process_log` pages retained output when exact earlier context is needed.
 - `get_recent_logs` summarizes recent project terminal activity when no process ID is available.

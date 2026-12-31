@@ -9,6 +9,8 @@ struct AgentTaskToolScope: Sendable, Equatable {
     var composeReadProjects: [ProjectAgentMessageProject] = []
     var loginScope: BrowserLoginScope? = nil
     var remoteTarget: DirectTaskRemoteTarget? = nil
+    var terminalScope: AgentTerminalScope?
+    var computerFiles = false
 
     func permits(_ id: String) -> Bool {
         (defaults.isEmpty || defaults.contains(id)) && (allowlist.isEmpty || allowlist.contains(id))
@@ -101,10 +103,16 @@ extension PostgresAgentGroupChatStore {
               input["project_id"] == request.project.map({ .string($0.id) }),
               input["agent_direct_room_id"] == .string(request.source.roomID),
               input["agent_id"] == .string(request.source.agentID),
-              try activeDirectTaskProfile(request) != nil else { throw denied }
+              let profile = try activeDirectTaskProfile(request) else { throw denied }
         var scope = try taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID)
         scope.composeReadProjects = request.composeReadProjects ?? []
         scope.remoteTarget = request.remoteTarget
+        if request.source.messageTools.contains(.terminal) {
+            scope.terminalScope = .init(owner: owner, room: request.source.roomID,
+                                        agent: request.source.agentID, project: request.project?.id)
+            scope.computerFiles = request.computerFileReadWrite == true &&
+                profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite)
+        }
         return scope
     }
 }

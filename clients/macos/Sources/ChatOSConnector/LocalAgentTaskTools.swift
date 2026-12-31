@@ -13,6 +13,8 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
     let connector: NativeLocalConnectorService
     let productSkills: ProductToolSkillSession
     let taskService: NativeLocalAgentDirectProjectTasks
+    // Discovery can precede the first checkpoint. Dispatch rechecks the live grant.
+    var computerFileGrant = false
 
     static let taskCapabilities = [
         "project_read": "CodeMaintainerRead",
@@ -88,6 +90,14 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         if !terminal { properties.removeValue(forKey: "remote_target") }
         var required = ["title", "objective"]
         if !selection.isEmpty {
+            if computerFileGrant && context.messageTools.contains(.personalTools) {
+                properties["file_scope"] = [
+                    "type": "string", "enum": ["project", "computer"], "default": "project",
+                    "description": productSkills.promptLanguage == .english
+                        ? "Use computer only for requested files outside the project. Include project_write for writes. Managed service control needs no extra file access."
+                        : "默认仅限目标项目。处理用户指定的项目外文件时选 computer，写入还需选择 project_write。管理后台服务无需扩大文件范围。"
+                ]
+            }
             properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": selection.count]
             if selection.count > 1 {
                 required.append("project_slot")

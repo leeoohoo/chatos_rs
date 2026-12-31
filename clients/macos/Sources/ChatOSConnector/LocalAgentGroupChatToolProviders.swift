@@ -59,7 +59,8 @@ extension LocalAgentGroupChatScheduler {
             let grants = runContext.messageTools
             if grants.contains(.tasks), let directProjectTasks {
                 providers.append(LocalAgentTaskTools(context: runContext, connector: localConnectorService,
-                    productSkills: productSkillSession, taskService: directProjectTasks))
+                    productSkills: productSkillSession, taskService: directProjectTasks,
+                    computerFileGrant: profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite)))
             }
             if grants.contains(.projectRead) || grants.contains(.personalTools) {
                 providers.append(LocalAgentDirectProjectTools(

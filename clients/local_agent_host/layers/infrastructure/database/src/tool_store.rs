@@ -87,6 +87,13 @@ pub(crate) async fn fail_open_invocations_for_cancelled_run(
 
 #[async_trait]
 impl LocalAgentToolStore for PostgresClientStorage {
+    async fn legacy_terminal_launches(
+        &self,
+        query: &chatos_local_agent_protocol::GetRunCommand,
+    ) -> Result<Vec<chatos_local_agent_protocol::LegacyTerminalLaunch>, ClientStorageError> {
+        super::legacy_terminals::launches(self, query).await
+    }
+
     async fn save_tool_outcome(
         &self,
         claim: &LocalAgentToolClaim,

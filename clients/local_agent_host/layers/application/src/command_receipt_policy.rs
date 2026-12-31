@@ -61,6 +61,7 @@ impl CommandReceiptPolicy {
             | HostCommand::GetMessageTaskGraph(_)
             | HostCommand::GetTaskRuns(_)
             | HostCommand::GetTaskRunEvidence(_)
+            | HostCommand::GetLegacyTerminalLaunches(_)
             | HostCommand::GetPluginInstallation(_)
             | HostCommand::ListPluginInstallations(_)
             | HostCommand::ListPluginHookBundles(_)

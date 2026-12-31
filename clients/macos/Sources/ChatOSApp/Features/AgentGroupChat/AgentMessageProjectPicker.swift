@@ -102,7 +102,7 @@ struct AgentMessageProjectPicker<Model: AgentMessageProjectSelecting>: View {
                     if isGroup {
                         Text("Agent 只能查阅本条消息选中的项目。清空后仍可查询和取消本群已有任务。")
                     } else if computerReadWrite {
-                        Text("未关联项目时可读写整机文件。选择项目后仅限所选项目。")
+                        Text("已授权整机读写。项目任务默认只访问目标项目，需要时可单独指定整机文件范围。")
                     } else {
                         Text("选中后，项目列表和文件仅限所选项目。清空后恢复原有授权范围。")
                     }

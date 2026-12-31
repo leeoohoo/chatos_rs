@@ -317,6 +317,12 @@ impl LocalAgentRuntime {
                     .await?;
                 Ok(HostResult::Run { run: created })
             }
+            HostCommand::GetLegacyTerminalLaunches(command) => {
+                Ok(HostResult::LegacyTerminalLaunches {
+                    launches: self.store.legacy_terminal_launches(&command).await?,
+                    run_id: command.run_id,
+                })
+            }
             HostCommand::GetTaskRunEvidence(command) => Ok(HostResult::TaskRunEvidence {
                 evidence: self
                     .task_run_evidence(&command.owner_user_id, &command.run_id)

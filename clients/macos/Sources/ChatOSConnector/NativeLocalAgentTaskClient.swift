@@ -304,6 +304,21 @@ public struct NativeLocalAgentTaskClient: Sendable {
         return result.run
     }
 
+    func legacyTerminalLaunches(owner: String, run: String) async throws -> [LegacyTerminalLaunch] {
+        struct Result: Decodable, Sendable {
+            let type: String
+            let run_id: String
+            let launches: [LegacyTerminalLaunch]
+        }
+        let result: Result = try await host.request(GetRunCommand(
+            type: "get_legacy_terminal_launches", ownerUserID: owner, runID: run
+        ))
+        guard result.type == "legacy_terminal_launches", result.run_id == run else {
+            throw NativeLocalAgentHostError.invalidResponse
+        }
+        return result.launches
+    }
+
     func taskRunEvidence(
         ownerUserID: String, taskID: String, runID: String
     ) async throws -> NativeLocalAgentTaskRunEvidence {

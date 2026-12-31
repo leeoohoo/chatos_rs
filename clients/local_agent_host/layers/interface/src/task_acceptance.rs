@@ -3,6 +3,20 @@
 
 use serde_json::Value;
 
+/// Agent dispatches have a separate delivery and execution lifecycle. A model
+/// finishing its turn is not evidence that the delegated objective was met.
+pub fn requires_task_outcome(input: &Value) -> bool {
+    input
+        .get("agent_direct_room_id")
+        .and_then(Value::as_str)
+        .is_some()
+        && input.get("team_executor_context").is_none()
+        && input
+            .get("acceptance_report_version")
+            .and_then(Value::as_u64)
+            == Some(1)
+}
+
 pub fn completed_task_acceptance_report(continuation: Option<&Value>) -> Option<&Value> {
     continuation?
         .get("invocations")?

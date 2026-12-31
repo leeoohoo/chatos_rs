@@ -11,6 +11,7 @@ Use the optional `purpose` argument for a concise, user-facing explanation of wh
 
 - Use foreground execution when the command should finish within the requested timeout and its final exit status is needed immediately.
 - Use `background=true` for servers, watchers, interactive programs, and work whose normal duration could exceed the foreground timeout. Preserve the returned `terminal_id` and continue with the observation Skill.
+- For a local service that must outlive an Agent task, use background=true with service_name when the tool offers it. Run the server in the foreground, redirect logs into the project if needed and verify readiness. Managed services have no interactive stdin. Ordinary background commands are temporary.
 - Set a custom timeout only from evidence about expected runtime. A timeout is not proof that the underlying task failed; inspect the returned status and logs before deciding whether to retry.
 - Quote or encode dynamic arguments as data. Never interpolate untrusted text into shell syntax without validating it.
 - Do not hide failure with unconditional success operators. Report the actual command, scope, exit status, and the output that supports the conclusion.

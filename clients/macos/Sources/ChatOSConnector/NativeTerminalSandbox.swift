@@ -5,14 +5,17 @@ import Foundation
 enum NativeTerminalSandbox {
     // Do not share shell configuration between projects or let an inspection
     // task install startup files for a later writable task.
-    static func projectHome(workspace: String, readOnly: Bool) throws -> URL {
-        let manager = FileManager.default
-        let parent = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                     appropriateFor: nil, create: true)
+    static func projectHomeURL(workspace: String, readOnly: Bool) throws -> URL {
+        let parent = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: false)
             .appendingPathComponent("ChatOSSwift/NativeConnector/TerminalHomes", isDirectory: true)
         let key = ProjectCompose.rootKey(workspace) + (readOnly ? "-read" : "")
-        let home = parent.appendingPathComponent(key, isDirectory: true)
-        try manager.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return parent.appendingPathComponent(key, isDirectory: true)
+    }
+
+    static func projectHome(workspace: String, readOnly: Bool) throws -> URL {
+        let home = try projectHomeURL(workspace: workspace, readOnly: readOnly)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard NativePluginSandboxProfile.canonicalPath(home.path) == home.path else {
             throw NativeMCPTerminalError.invalidArguments("项目工具目录无效")
         }
@@ -21,7 +24,7 @@ enum NativeTerminalSandbox {
 
     static func launch(
         command: String, root: URL, readOnly: Bool, restrictToWorkspace: Bool,
-        docker: ProjectDockerSession? = nil
+        docker: ProjectDockerSession? = nil, computerFiles: Bool = false, registryDirectory: URL? = nil
     ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL, home: URL) {
         let executable = NativePluginSandboxProfile.executableURL
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -78,6 +81,16 @@ enum NativeTerminalSandbox {
             args += ["-D", "DOCKER_CLI=" + docker.cli, "-D", "PROJECT_SOCKET=" + docker.socketPath]
             profile += "\n(allow file-read* process-exec (literal (param \"DOCKER_CLI\")))"
             profile += "\n(allow network-outbound (remote unix-socket (literal (param \"PROJECT_SOCKET\"))))"
+        }
+        // Extending file access must not bypass signal isolation, the project
+        // Docker proxy or the read-only ceiling of the task.
+        if computerFiles {
+            profile += "\n(allow file-read*)"
+            if !readOnly { profile += "\n(allow file-write*)" }
+        }
+        if let registryDirectory {
+            args += ["-D", "TERMINAL_LEDGER=" + NativePluginSandboxProfile.canonicalPath(registryDirectory.path)]
+            profile += "\n(deny file-read* file-write* (subpath (param \"TERMINAL_LEDGER\")))"
         }
         args += ["-p", profile, "/bin/zsh", "-o", "PIPE_FAIL"]
         args += [restrictToWorkspace ? "-fc" : "-lc", command]

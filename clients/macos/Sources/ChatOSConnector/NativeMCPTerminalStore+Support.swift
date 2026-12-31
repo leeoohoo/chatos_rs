@@ -10,13 +10,14 @@ extension NativeMCPTerminalStore {
         let output = combinedOutput(process, kinds: ["stdout", "stderr"], maximum: 1_200)
         let busy = process.status != "exited"
         return .object([
+            "service_name": registry.records[process.id]?.service.map(NativeJSONValue.string) ?? .null,
             "terminal_id": .string(process.id),
             "process_id": .string(process.id),
             "terminal_name": .string(terminalName(process)),
             "status": .string(process.status),
             "process_status": .string(busy ? "running" : "exited"),
             "busy": .bool(busy),
-            "has_session": .bool(true),
+            "has_session": .bool(registry.records[process.id]?.service == nil),
             "command": .string(process.command),
             "pid": process.process.processIdentifier > 0 ? .number(Double(process.process.processIdentifier)) : .null,
             "started_at": .string(process.startedAt),
@@ -350,6 +351,7 @@ enum NativeMCPTerminalError: LocalizedError {
     case processNotFound
     case processExited
     case writeFailed(String)
+    case ownershipUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -358,6 +360,7 @@ enum NativeMCPTerminalError: LocalizedError {
         case let .launchFailed(message): "命令启动失败：\(message)"
         case .processNotFound: "当前项目中没有找到该命令进程"
         case .processExited: "命令进程已经结束"
+        case .ownershipUnconfirmed: "无法登记已启动的命令，已请求终止，请核实运行状态。"
         case let .writeFailed(message): "写入命令进程失败：\(message)"
         }
     }
@@ -368,7 +371,7 @@ enum NativeMCPTerminalError: LocalizedError {
         switch self {
         case .unsupportedTool, .invalidArguments, .launchFailed, .processNotFound, .processExited:
             true
-        case .writeFailed:
+        case .writeFailed, .ownershipUnconfirmed:
             false
         }
     }

@@ -56,6 +56,7 @@ impl HostCommand {
             Self::GetMessageTaskGraph(command) => Some(&command.owner_user_id),
             Self::GetTaskRuns(command) => Some(&command.owner_user_id),
             Self::GetTaskRunEvidence(command) => Some(&command.owner_user_id),
+            Self::GetLegacyTerminalLaunches(command) => Some(&command.owner_user_id),
             Self::CancelTask(command) => Some(&command.owner_user_id),
             Self::ResolveTaskFollowup(command) => Some(&command.owner_user_id),
             Self::RetryTask(command) => Some(&command.owner_user_id),

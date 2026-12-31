@@ -34,8 +34,8 @@ mod task;
 mod task_acceptance;
 mod task_evidence;
 pub use task_evidence::{
-    LocalTaskAcceptanceCheck, LocalTaskAcceptanceProgress, LocalTaskProcessEntry,
-    LocalTaskProcessKind, LocalTaskRunEvidence,
+    LegacyTerminalLaunch, LocalTaskAcceptanceCheck, LocalTaskAcceptanceProgress,
+    LocalTaskProcessEntry, LocalTaskProcessKind, LocalTaskRunEvidence,
 };
 mod task_followup;
 mod task_refresh;
@@ -47,7 +47,7 @@ mod task_write_scope;
 pub use task_input::{TaskInputSummary, TaskRetry, TaskToolOptions};
 mod tool;
 
-pub use task_acceptance::completed_task_acceptance_report;
+pub use task_acceptance::{completed_task_acceptance_report, requires_task_outcome};
 
 pub use artifact::{
     CreateArtifactCommand, DeleteArtifactCommand, GetArtifactDataCommand, GetArtifactFileCommand,

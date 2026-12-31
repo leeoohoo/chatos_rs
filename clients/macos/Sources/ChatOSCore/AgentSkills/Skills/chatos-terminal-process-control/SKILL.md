@@ -9,6 +9,7 @@ Process control changes live execution state. Before acting, confirm the exact `
 
 - Use `process_write` for raw stdin data. Set `submit=true` only when the target expects the data followed by Enter.
 - Use `process_kill` when the scoped task requires termination and graceful completion is unavailable or no longer appropriate.
+- For a managed service, confirm its name, startup time and matching project in process_list. Use its terminal_id, verify the stop and check any endpoints the user asked to preserve. Treat stop_unconfirmed as unresolved. Avoid desktop workarounds for an ownership or permission failure.
 - The compatibility `process` tool must follow the specialist for its selected action: list/poll/log/wait are observation; write/submit/kill/close are control. Prefer the dedicated tools for new flows.
 - Never send credentials, secrets, approval answers, or guessed interactive responses through stdin.
 - Never kill a process selected only by recency or a partial command match. Re-observe when identity or status may be stale.

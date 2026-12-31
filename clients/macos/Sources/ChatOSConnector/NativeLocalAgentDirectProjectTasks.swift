@@ -282,7 +282,10 @@ public actor NativeLocalAgentDirectProjectTasks {
         let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
         let supported = LocalAgentTaskTools.capabilities(for: context)
         var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "remote_target", "replaces", "keep_task_refs"]
-        if project != nil { fields.insert("project_slot") }
+        if project != nil {
+            fields.insert("project_slot")
+            if context.messageTools.contains(.personalTools) { fields.insert("file_scope") }
+        }
         if composeProjects != nil { fields.insert("compose_read_slots") }
         if supported["terminal"] == nil { fields.remove("remote_target") }
         guard capabilities.allSatisfy({ supported[$0] != nil }),
@@ -328,7 +331,14 @@ public actor NativeLocalAgentDirectProjectTasks {
         let conversationID: String
         let computerFileReadWrite: Bool
         if let project {
-            computerFileReadWrite = false
+            let fileScope = try LocalAgentChatToolProvider.optionalString(arguments, key: "file_scope") ?? "project"
+            guard ["project", "computer"].contains(fileScope) else { return .failure("文件范围无效。") }
+            computerFileReadWrite = fileScope == "computer"
+            if computerFileReadWrite {
+                guard try await store.directMessageGrants(context)?.contains(LocalAgentPermission.computerFileReadWrite) == true,
+                      predecessor == nil || predecessor?.computerFileReadWrite == true
+                else { return .failure("当前任务没有整机文件授权。") }
+            }
             kinds.insert("CodeMaintainerRead")
             let projectContext = try await projectService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
             conversationID = try await conversations.ensureBoundProject(
@@ -368,7 +378,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             let scope = try await store.taskToolScope(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
             instructions += await connector.taskCatalogSummary(owner: context.ownerUserID, scope: scope)
         }
-        if project == nil {
+        if project == nil || computerFileReadWrite {
             instructions += "\n" + LocalAgentPromptCatalog.render(
                 computerFileReadWrite ? .taskComputerFiles : .taskWorkspace, language: language
             )

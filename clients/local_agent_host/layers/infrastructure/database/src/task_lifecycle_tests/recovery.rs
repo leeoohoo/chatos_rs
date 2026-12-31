@@ -554,3 +554,72 @@ async fn private_agent_task_without_project_requires_its_own_room_and_terminal_o
         .unwrap();
     assert_eq!(ready.owner_entity_id, replacement.tasks[0].task_id);
 }
+
+#[tokio::test]
+async fn delegated_task_plain_reply_does_not_unlock_dependents() {
+    let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+    let mut graph = graph();
+    graph.tasks[0].input["agent_direct_room_id"] = json!("room");
+    graph.tasks[0].input["acceptance_report_version"] = json!(1);
+    storage
+        .create_task_graph(&command("create-unverified"), &graph, 1_000)
+        .await
+        .unwrap();
+    finish_next_with_outcome(
+        &storage,
+        "run-unverified",
+        LocalAgentRunStatus::Succeeded,
+        json!({"content":"The service is still listening."}),
+        None,
+        2_000,
+    )
+    .await;
+    let result = storage
+        .get_task_graph("user-1", "graph-lifecycle")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.tasks[0].status, LocalTaskStatus::Blocked);
+    assert_eq!(result.tasks[1].status, LocalTaskStatus::Blocked);
+}
+
+#[tokio::test]
+async fn delegated_task_needs_a_complete_success_report_to_unlock_dependents() {
+    for (response, task, dependent) in [
+        (
+            json!(null),
+            LocalTaskStatus::Blocked,
+            LocalTaskStatus::Blocked,
+        ),
+        (
+            json!("Verified shutdown."),
+            LocalTaskStatus::Succeeded,
+            LocalTaskStatus::Ready,
+        ),
+    ] {
+        let storage = PostgresClientStorage::connect_isolated().await.unwrap();
+        let mut graph = graph();
+        graph.tasks[0].input["agent_direct_room_id"] = json!("room");
+        graph.tasks[0].input["acceptance_report_version"] = json!(1);
+        storage
+            .create_task_graph(&command("create-delegated"), &graph, 1_000)
+            .await
+            .unwrap();
+        finish_next_with_outcome(
+            &storage,
+            "run-delegated",
+            LocalAgentRunStatus::Succeeded,
+            json!({"task_acceptance":{"final_response":response}}),
+            Some("succeeded"),
+            2_000,
+        )
+        .await;
+        let result = storage
+            .get_task_graph("user-1", "graph-lifecycle")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.tasks[0].status, task);
+        assert_eq!(result.tasks[1].status, dependent);
+    }
+}

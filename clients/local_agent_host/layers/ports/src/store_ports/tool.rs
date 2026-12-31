@@ -2,6 +2,11 @@ use super::*;
 
 #[async_trait]
 pub trait LocalAgentToolStore: Send + Sync {
+    async fn legacy_terminal_launches(
+        &self,
+        query: &chatos_local_agent_protocol::GetRunCommand,
+    ) -> Result<Vec<chatos_local_agent_protocol::LegacyTerminalLaunch>, ClientStorageError>;
+
     async fn save_tool_outcome(
         &self,
         claim: &LocalAgentToolClaim,

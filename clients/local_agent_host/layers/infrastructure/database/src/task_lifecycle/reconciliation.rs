@@ -13,9 +13,29 @@ pub(super) async fn reconcile_task_after_run(
     } else {
         None
     };
-    let result_status = reported_outcome
-        .as_ref()
-        .map(|outcome| outcome.result_status.as_str());
+    // Keep the final text available to the Agent, but never unlock dependents
+    // from a plain reply, an invalid report or an unverified success.
+    let missing_evidence = run.status == LocalAgentRunStatus::Succeeded
+        && chatos_local_agent_protocol::requires_task_outcome(&run.input)
+        && reported_outcome.as_ref().is_none_or(|report| {
+            report.result_status == "succeeded"
+                && (report.reason.trim().is_empty()
+                    || report
+                        .final_response
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                    || report.blocker.as_ref().is_some_and(|blocker| {
+                        blocker.get("classification").and_then(Value::as_str)
+                            != Some("handled_locally")
+                    }))
+        });
+    let result_status = if missing_evidence {
+        Some("blocked")
+    } else {
+        reported_outcome
+            .as_ref()
+            .map(|outcome| outcome.result_status.as_str())
+    };
     let Some(task_status) =
         chatos_local_agent_domain::terminal_task_status(run.status, result_status)
     else {
@@ -83,7 +103,8 @@ pub(super) async fn reconcile_task_after_run(
             "graph_id": graph_id,
             "task_id": run.owner_entity_id,
             "status": task_status,
-            "result_status": result_status
+            "result_status": result_status,
+            "missing_outcome_evidence": missing_evidence
         }),
         now_unix_ms,
     )

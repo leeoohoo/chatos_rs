@@ -56,4 +56,11 @@ int chatos_process_resource_usage(
     uint64_t *cpu_time_nanoseconds
 );
 
+/// Read-only legacy terminal recovery. No command text or environment is returned.
+int chatos_orphan_groups(pid_t *leaders, int capacity);
+int chatos_matches_legacy_terminal(pid_t leader, const char *home, const char *directory,
+                                   const char *executable, const char *arguments_sha256);
+/// Negative when descendants or sockets cannot be verified. Only TCP listeners are returned.
+int chatos_terminal_group_ports(pid_t leader, uint16_t *ports, int capacity, int *members);
+
 #endif

@@ -380,6 +380,7 @@ async fn finish_next_with_outcome(
             serde_json::to_string(&json!({
                 "reported": true,
                 "result_status": result_status,
+                "final_response": terminal_outcome["task_acceptance"]["final_response"],
                 "reason": "test fixture result gate"
             }))
             .expect("serialize outcome result"),

@@ -108,17 +108,20 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
     private let decisionJournal: NativeLocalAgentApprovalDecisionJournal
     private let reviewerID: String
     private let remoteClient: NativeLocalAgentRemoteConnectionClient?
+    private let terminalStore: NativeLocalAgentTerminalStore?
 
     init(
         host: any LocalAgentHostClientServicing,
         projects: NativeLocalProjectsService,
         connector: NativeLocalConnectorService,
         groupChat: NativeAgentGroupChatService? = nil,
+        terminalStore: NativeLocalAgentTerminalStore? = nil,
         editEvidenceProvider: (any NativeMCPCodeWriteApprovalEvidenceProviding)? = nil,
         decisionJournalURL: URL? = nil,
         reviewerID: String = "macos-local-approval"
     ) {
         remoteClient = .init(host: host)
+        self.terminalStore = terminalStore
         durableApprovals = NativeLocalAgentDurableApprovalPort(
             client: .init(host: host)
         )
@@ -143,6 +146,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         reviewerID: String = "macos-local-approval"
     ) {
         remoteClient = nil
+        terminalStore = nil
         self.durableApprovals = durableApprovals
         self.contextResolver = contextResolver
         self.humanApprovals = humanApprovals
@@ -197,7 +201,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                     ownerUserID: ownerUserID,
                     invocation: invocation,
                     approve: false,
-                    reason: "未收到有效的终端命令，请核对 command 参数。"
+                    reason: "终端命令或进程参数无效，请核对本次请求。"
                 ),
                 ownerUserID: ownerUserID,
                 invocation: invocation
@@ -252,6 +256,31 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         }
         var displayArguments = presentation.arguments
         var scopeKey = presentation.scope + ":" + context.conversationID
+        var permission = presentation.permission
+        if let scope = context.toolScope?.terminalScope,
+           NativeLocalAgentPlatformToolCatalog.taskExecutionTerminalToolNames.contains(invocation.toolName) {
+            scopeKey += ":" + scope.key(root: context.executionRootURL)
+            if invocation.toolName == "process_kill", case let .object(args) = invocation.arguments,
+               let id = Self.string(args["terminal_id"]),
+               let service = await terminalStore?.historicalService(
+                run: invocation.runID, id: id, scope: scope.key(root: context.executionRootURL)
+               ) {
+                scopeKey += ":history:" + id
+                permission = service.approval
+                displayArguments.append(permission)
+            }
+            if invocation.toolName == "execute_command" {
+                if context.directFileScope == .computer {
+                    scopeKey += ":computer"
+                    permission = context.projectID != nil && !context.toolAuthorization.allowsProjectWrite
+                        ? "执行命令并读取整机文件" : "执行命令并读写整机文件"
+                }
+                if case let .object(args) = invocation.arguments, let service = Self.string(args["service_name"]) {
+                    scopeKey += ":service:" + service
+                    permission += "，任务结束后保留本机服务 " + service
+                }
+            }
+        }
         if NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(invocation.toolName) {
             if let remoteClient {
                 guard let id = context.remoteConnectionID,
@@ -284,7 +313,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
             source: "Task",
             risk: presentation.risk,
             purpose: editEvidence?.purpose ?? presentation.purpose,
-            requestedPermissionsDescription: presentation.permission,
+            requestedPermissionsDescription: permission,
             approvalScopeKey: scopeKey,
             workspaceID: approvalScope.workspaceID,
             projectID: context.projectID,
@@ -393,6 +422,11 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
     )? {
         if invocation.toolName == "execute_command" {
             guard case let .object(arguments) = invocation.arguments else { return nil }
+            if let service = arguments["service_name"] {
+                guard case let .string(name) = service, AgentTerminalRegistry.validServiceName(name),
+                      arguments["background"] == .bool(true), arguments["timeout"] == nil,
+                      arguments["timeout_ms"] == nil else { return nil }
+            }
             guard let command = NativeLocalAgentTerminalCommandResolver.resolve(arguments) else { return nil }
             let purpose = NativeLocalAgentTerminalCommandResolver.purpose(arguments)
             let shellArguments = ["-lc", command]
@@ -427,16 +461,18 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
             )
         }
         if invocation.toolName == "process_kill" {
+            guard case let .object(args) = invocation.arguments, args.count == 1,
+                  let id = string(args["terminal_id"]), UUID(uuidString: id) != nil else { return nil }
             let evaluation = automaticApprovalEvidence(
                 arguments: [NativeJSONValue(local: invocation.arguments).canonicalJSONString],
                 operation: "进程终止参数"
             )
             return (
                 "process_kill",
-                ["task-owned process"],
+                ["terminal_id=" + id],
                 .init(level: "medium", reason: "任务请求终止运行中的命令。"),
                 nil,
-                "终止当前任务启动的命令",
+                "停止当前任务的命令或同一 Agent 在本会话和项目中启动的受管进程",
                 "local-agent-terminal",
                 evaluation.arguments,
                 evaluation.isComplete

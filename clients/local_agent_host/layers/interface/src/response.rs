@@ -171,6 +171,10 @@ pub enum HostResult {
     TaskRunEvidence {
         evidence: crate::LocalTaskRunEvidence,
     },
+    LegacyTerminalLaunches {
+        run_id: String,
+        launches: Vec<crate::LegacyTerminalLaunch>,
+    },
     TaskRuns {
         task_id: String,
         runs: Vec<LocalAgentRunRecord>,

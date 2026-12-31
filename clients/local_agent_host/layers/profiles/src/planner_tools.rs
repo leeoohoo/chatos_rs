@@ -121,6 +121,17 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
                 }
                 return Some(tool);
             }
+            if name == "execute_command" && input.get("agent_direct_room_id").is_none() {
+                if let Some(properties) = tool.pointer_mut("/parameters/properties").and_then(Value::as_object_mut) {
+                    properties.remove("service_name");
+                }
+            }
+            if name == "task_run_process_report_outcome"
+                && chatos_local_agent_protocol::requires_task_outcome(input)
+            {
+                tool["description"] = json!("Finish this Agent task with a verified outcome. Include observed evidence in reason and the complete response in final_response. Use blocked or failed when any required result remains unmet. A plain final response leaves this task blocked.");
+                tool["parameters"]["required"] = json!(["result_status", "reason", "final_response"]);
+            }
             if name.starts_with("task_run_process_") {
                 return input.get("team_executor_context").is_none().then_some(tool);
             }

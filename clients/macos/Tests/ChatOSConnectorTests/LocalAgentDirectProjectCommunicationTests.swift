@@ -372,7 +372,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         let tools = LocalAgentDirectProjectTools(
             context: context, projectsService: projects, connector: connector, productSkills: skills, groupStore: store
         )
-        let control = LocalAgentTaskTools(context: context, connector: connector, productSkills: skills, taskService: taskService)
+        let control = LocalAgentTaskTools(context: context, connector: connector, productSkills: skills, taskService: taskService,
+                                          computerFileGrant: profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite))
         let registry = try await AgentToolProviderRegistry(providers: [tools, control])
         let privateTask = try XCTUnwrap(registry.definitions.first { $0.name == LocalAgentTaskTools.startTaskName })
         XCTAssertEqual(privateTask.skillBindingID, ProductToolSkillBindingID.agentTasks)
@@ -396,6 +397,12 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertEqual(properties["project_slot"]?["maximum"] as? Int, selected.count)
         XCTAssertEqual((schema["required"] as? [String])?.contains("project_slot"), true)
         XCTAssertEqual(properties["compose_read_slots"] != nil, groupSender == nil)
+        XCTAssertEqual(properties["file_scope"] != nil, groupSender == nil)
+        if groupSender != nil {
+            let elevated = try await control.execute(.init(id: "outside-machine", name: privateTask.name,
+                arguments: #"{"project_slot":2,"title":"Other","objective":"Other","file_scope":"computer"}"#))
+            XCTAssertTrue(elevated.isError)
+        }
         let bypass = try await control.execute(.init(id: "outside-direct", name: privateTask.name,
             arguments: #"{"project_slot":3,"title":"Wrong","objective":"Wrong"}"#))
         XCTAssertTrue(bypass.isError && bypass.content.contains("项目编号不在本轮选择范围内"))
@@ -819,7 +826,7 @@ extension LocalAgentDirectProjectCommunicationTests {
                 let alphaCall = AgentToolCall(id: "live-delegate-alpha", name: call.name, arguments:
                     #"{"project_slot":1,"compose_read_slots":[2],"title":"Verify Alpha","objective":"Verify Alpha","capabilities":["project_read"]}"#)
                 let betaCall = AgentToolCall(id: "live-read-beta", name: call.name,
-                    arguments: call.arguments.replacingOccurrences(of: "Verify Beta", with: "Read Beta files"))
+                    arguments: #"{"project_slot":2,"title":"Read Beta files","objective":"Read Beta files","file_scope":"computer","capabilities":["project_read"]}"#)
                 var tasks: [(String, LocalAgentTaskRecord)] = []
                 for (index, verificationCall) in [alphaCall, betaCall].enumerated() {
                     let receipt = try await live.start(context: context, project: selected[index], call: verificationCall)
@@ -838,15 +845,27 @@ extension LocalAgentDirectProjectCommunicationTests {
                         try await Task.sleep(for: .milliseconds(50))
                     }
                     let runID = try XCTUnwrap(run).runID
+                    let previousLaunches = try await client.legacyTerminalLaunches(owner: "alice", run: runID)
+                    XCTAssertTrue(previousLaunches.isEmpty)
                     let scope = try await NativeLocalAgentProjectContextResolver(
                         host: realHost, projects: projects, connector: connector, groupChat: service
                     ).resolve(ownerUserID: "alice", runID: runID)
-                    XCTAssertEqual(scope.directFileScope, .workspace)
+                    XCTAssertEqual(scope.directFileScope, projectName == "Beta" ? .computer : .workspace)
+                    XCTAssertEqual(scope.toolScope?.terminalScope, AgentTerminalScope(
+                        owner: "alice", room: room.id, agent: profile.id, project: scope.projectID
+                    ))
                     XCTAssertEqual(scope.composeReadRoots.count, projectName == "Alpha" ? 1 : 0)
                     if projectName == "Alpha" {
                         XCTAssertTrue(try XCTUnwrap(scope.composeReadRoots.first).hasSuffix("/Beta"))
                     }
                     try await verifyPrivateTaskTools(runID: runID, projectName: projectName, executor: executor)
+                    if projectName == "Beta" {
+                        _ = try await store.updateAgentProfile(ownerUserID: "alice", agentID: profile.id, draft: .init(name: "Tester", rolePrompt: "Inspect", modelConfigID: "model"))
+                        let revoked = try await NativeLocalAgentProjectContextResolver(
+                            host: realHost, projects: projects, connector: connector, groupChat: service
+                        ).resolve(ownerUserID: "alice", runID: runID)
+                        XCTAssertEqual(revoked.directFileScope, .workspace)
+                    }
                 }
                 await realHost.stop()
             } catch {
