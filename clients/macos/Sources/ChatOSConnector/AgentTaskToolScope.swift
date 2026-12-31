@@ -4,6 +4,7 @@ import Foundation
 /// Derived from the original message or current Todo delivery, never from model arguments.
 /// An empty restriction list means that the existing agent/member policy has no extra filter.
 struct AgentTaskToolScope: Sendable, Equatable {
+    static let catalogPrefix = "\nAvailable on demand via capability_search (catalog names only): "
     let defaults: [String]
     let allowlist: [String]
     var composeReadProjects: [ProjectAgentMessageProject] = []
@@ -123,7 +124,7 @@ extension NativeLocalConnectorService {
         let catalog = scope.catalog(installed)
         guard !catalog.isEmpty else { return "" }
         let names = catalog.prefix(64).map { String($0.displayName.prefix(80)) }
-        var summary = "\nAvailable on demand via capability_search (catalog names only): " + names.joined(separator: ", ")
+        var summary = AgentTaskToolScope.catalogPrefix + names.joined(separator: ", ")
         if catalog.contains(where: \.isChatOSBrowser) {
             summary += "\nBrowser CDP offers isolated navigation, form interaction, clicks and snapshots without installing project dependencies. Search by action. Never send a password in arguments."
             if scope.loginScope != nil {

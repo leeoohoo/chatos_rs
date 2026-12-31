@@ -63,12 +63,13 @@ pub fn task_process_model_tools() -> Vec<Value> {
                             "evidence": {"type":"string", "minLength":1, "maxLength":2000},
                             "failure_fingerprint": {"type":"string", "minLength":1, "maxLength":1000},
                             "previous_method": {"type":"string", "minLength":1, "maxLength":1000},
-                            "next_method": {"type":"string", "minLength":1, "maxLength":1000},
+                            "next_method": {"type":"string", "minLength":1, "maxLength":1000,
+                                "description":"Supply only a concrete, safe, untried alternative available now. Omit this field when progress depends on an unmet prerequisite."},
                             "user_question": {"type":"string", "minLength":1, "maxLength":1000}
                         },
                         "required": ["classification", "evidence"],
                         "additionalProperties": false,
-                        "description": "For a blocker, describe the evidence and previous method. Use retry_with_changed_method or replan_required for internal tool or environment limits. Give a safe alternative in next_method. Reserve user_action_required for a concrete user-only decision or missing input and state it in user_question. If a side effect is uncertain use unknown_side_effects_needs_review."
+                        "description": "For a blocker, describe the evidence and previous method. Use retry_with_changed_method or replan_required for internal tool or environment limits. Reserve user_action_required for a concrete user-only decision or missing input and state it in user_question. If a side effect is uncertain use unknown_side_effects_needs_review."
                     }
                 },
                 "required": ["result_status"],

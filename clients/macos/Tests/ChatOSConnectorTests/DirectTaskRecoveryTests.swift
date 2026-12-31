@@ -5,6 +5,83 @@ import Foundation
 import XCTest
 
 extension LocalAgentDirectProjectCommunicationTests {
+    func testRecoveryRequiresANewMethodCompleteHistoryAndRemainingBudget() throws {
+        let task = LocalAgentTaskRecord(
+            graphID: "g", ownerUserID: "alice", sourceEntityType: "agent_direct_message", sourceEntityID: "message",
+            taskID: "t", title: "Validate", modelConfigRef: "m", modelConfigRevision: nil,
+            input: .object(["retry_instructions": .array([.string("use cache" + AgentTaskToolScope.catalogPrefix + "Browser")])]),
+            status: "blocked", displayStatus: nil, runEvidenceVersion: nil, activeRunID: nil, terminalRunID: "current",
+            resultSummary: nil, version: 5, createdAtUnixMs: 1, updatedAtUnixMs: 2
+        )
+        func run(_ id: String, next: String, spent: Int) throws -> LocalAgentRunRecord {
+            let record: [String: Any] = [
+                "run_id": id, "owner_user_id": "alice", "owner_entity_type": "task", "owner_entity_id": "t",
+                "profile_key": "task_execution", "capability_policy_revision": "cap", "input": [:], "version": 1,
+                "status": "succeeded", "created_at_unix_ms": 1, "updated_at_unix_ms": 2,
+                "iteration": spent, "max_iterations": 10,
+                "terminal_outcome": ["task_acceptance": ["blocker": [
+                    "classification": "replan_required", "evidence": "Dependency missing", "next_method": next
+                ]]]
+            ]
+            return try JSONDecoder().decode(LocalAgentRunRecord.self, from: JSONSerialization.data(withJSONObject: record))
+        }
+        let prior = try run("older", next: "check lockfile", spent: 6)
+        let current = try run("current", next: "check mirror", spent: 3)
+        let issue = DirectTaskIssue(run: current)
+        XCTAssertNotNil(issue.recoveryInstruction(for: task, run: current, history: [current, prior]))
+        XCTAssertNil(issue.recoveryInstruction(for: task, run: current, history: [current]))
+        for method in ["  \n", "USE   cache", "check lockfile", "Dependency missing", "read private key"] {
+            let candidate = try run("current", next: method, spent: 3)
+            XCTAssertNil(DirectTaskIssue(run: candidate).recoveryInstruction(
+                for: task, run: candidate, history: [candidate, prior]
+            ), method)
+        }
+        let exhausted = try run("current", next: "check mirror", spent: 4)
+        XCTAssertFalse(DirectTaskIssue(run: exhausted).canTryMethod(
+            "check mirror", task: task, run: exhausted, history: [exhausted, prior]
+        ))
+    }
+
+    enum BlockedAttempt { case first, afterRetry }
+
+    func exerciseBlockedAttempt(
+        _ attempt: BlockedAttempt, host: DirectTaskHostStub, service: NativeLocalAgentDirectProjectTasks,
+        store: PostgresAgentGroupChatStore, context: LocalAgentChatRunContext, graphID: String
+    ) async throws {
+        let classification = attempt == .first ? "replan_required" : "retry_with_changed_method"
+        let version: UInt64 = attempt == .first ? 3 : 5
+        await host.startRunning()
+        if attempt == .afterRetry {
+            await host.block(classification, nextMethod: "check local cache", evidence: "Dependency missing",
+                             fingerprint: nil, version: 3)
+            try await service.drain(ownerUserID: context.ownerUserID)
+            await host.startRunning()
+        }
+        let previous = await host.retries
+        XCTAssertEqual(previous.count, attempt == .first ? 0 : 1)
+        // A new description of the obstacle alone must not trigger another attempt.
+        await host.block(classification, nextMethod: nil, fingerprint: nil, version: version)
+        for _ in 0..<2 { try await service.drain(ownerUserID: context.ownerUserID, reconcileFinished: true) }
+        let retries = await host.retries
+        XCTAssertEqual(retries, previous)
+        let blocked = try await store.listMessages(ownerUserID: context.ownerUserID, roomID: context.roomID)
+            .compactMap(DirectTaskNotice.init).filter { $0.kind == .blocked }
+        XCTAssertEqual(blocked.count, 1)
+        let pending = try await store.pendingDirectTasks(ownerUserID: context.ownerUserID)
+        XCTAssertTrue(pending.isEmpty)
+        let wake = try await claimResult(context, store: store)
+        let result = try await store.directTaskResult(wake)
+        XCTAssertEqual(result?.detail, "Saved changes. CLI unavailable, validation pending.")
+        let repeated = attempt == .first ? "cli" : "CHECK  local cache"
+        let replay = try await service.manage(context: wake, call: .init(
+            id: "repeat", name: LocalAgentTaskTools.retryTaskName,
+            arguments: #"{"task_ref":"\#(graphID)","version":\#(version),"instruction":"\#(repeated)"}"#
+        ))
+        XCTAssertTrue(replay.isError, replay.content)
+        let finalRetries = await host.retries
+        XCTAssertEqual(finalRetries, previous)
+    }
+
     func exerciseRecovery(
         host: DirectTaskHostStub, service: NativeLocalAgentDirectProjectTasks, store: PostgresAgentGroupChatStore,
         context: LocalAgentChatRunContext, registry: AgentToolProviderRegistry, graphID: String

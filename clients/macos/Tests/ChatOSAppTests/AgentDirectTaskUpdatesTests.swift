@@ -24,11 +24,59 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
     }
 
     private func activity(
-        _ graph: String, _ run: String?, task: String? = "running", live: PetActivity? = nil
+        _ graph: String, _ run: String?, task: String? = "running", live: PetActivity? = nil, name: String? = nil
     ) -> LocalAgentDirectTaskActivity {
         .init(id: "agent-direct-graph-" + String(repeating: graph, count: 64), roomID: "room",
-              sourceMessageID: "source", projectName: "示例项目", title: title, taskStatus: task,
+              sourceMessageID: "source", projectName: "示例项目", title: name ?? title, taskStatus: task,
               runStatus: run, activity: live)
+    }
+
+    func testExecutionOverviewPrioritizesRunningTasksAcrossPages() throws {
+        let active = activity("a", "model_running", name: "发布验证")
+        let ready = activity("b", nil, task: "ready")
+        let overview = try XCTUnwrap(AgentExecutionOverview(
+            tasks: [ready, active], available: true, runningTodos: 0, language: .simplifiedChinese
+        ))
+        XCTAssertTrue(overview.running)
+        XCTAssertEqual(overview.status, "执行中 1 项 · 等待执行 1 项")
+        XCTAssertEqual(overview.detail, "发布验证")
+        let page = (0..<10).map { activity(String($0), "queued") }
+        let all = try XCTUnwrap(AgentExecutionOverview(
+            tasks: page + [active], available: true, runningTodos: 1, language: .english
+        ))
+        XCTAssertEqual(all.status, "2 running · 10 queued")
+        XCTAssertEqual(all.detail, "发布验证")
+        let todo = try XCTUnwrap(AgentExecutionOverview(
+            tasks: [ready], available: true, runningTodos: 1, language: .simplifiedChinese
+        ))
+        XCTAssertTrue(todo.running)
+        XCTAssertEqual(todo.detail, "正在执行 Todo")
+    }
+
+    func testExecutionOverviewDistinguishesWaitingAndIgnoresStaleRuns() throws {
+        for (task, label) in [
+            (activity("a", nil, task: "ready"), "等待执行 1 项"),
+            (activity("a", "paused", task: "ready"), "已暂停"),
+            (activity("a", "waiting_user"), "等待你的回复"),
+            (activity("a", "retry_scheduled"), "等待本地重试"),
+            (activity("a", "needs_review"), "需要检查执行结果"),
+            (activity("a", nil, task: nil), "正在提交任务"),
+            (activity("a", nil), "状态暂不可用")
+        ] {
+            let overview = try XCTUnwrap(AgentExecutionOverview(
+                tasks: [task], available: true, runningTodos: 0, language: .simplifiedChinese
+            ))
+            XCTAssertFalse(overview.running, label)
+            XCTAssertEqual(overview.status, label)
+        }
+        let stale = try XCTUnwrap(AgentExecutionOverview(
+            tasks: [activity("a", "model_running")], available: false, runningTodos: 0, language: .simplifiedChinese
+        ))
+        XCTAssertFalse(stale.running)
+        XCTAssertNil(stale.detail)
+        XCTAssertEqual(stale.status, "状态暂不可用")
+        let ended = ["blocked", "succeeded", "failed", "cancelled"].map { activity($0, "model_running", task: $0) }
+        XCTAssertNil(AgentExecutionOverview(tasks: ended, available: true, runningTodos: 0, language: .simplifiedChinese))
     }
 
     func testOnlyCurrentlyExecutingRunsAnimate() {

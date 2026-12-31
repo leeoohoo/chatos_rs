@@ -6,7 +6,6 @@ import Foundation
 struct DirectTaskIssue {
     let classification: String?
     let evidence: String?
-    let fingerprint: String?
     let previousMethod: String?
     let nextMethod: String?
     let question: String?
@@ -28,14 +27,16 @@ struct DirectTaskIssue {
         needsReview = run?.status == "needs_review" || kind == "unknown_side_effects_needs_review"
         question = !needsReview && kind == "user_action_required" ? field("user_question") : nil
         classification = kind == "user_action_required" && question == nil ? "replan_required" : kind
-        fingerprint = field("failure_fingerprint")
         evidence = field("evidence")
         previousMethod = field("previous_method")
         nextMethod = field("next_method")
     }
 
-    var isInternal: Bool {
+    // A replan classification describes the obstacle. Only a proposed alternative
+    // warrants another run, even when the evidence or fingerprint changes.
+    var hasAlternative: Bool {
         !needsReview && (classification == "retry_with_changed_method" || classification == "replan_required")
+            && evidence != nil && nextMethod != nil
     }
 
     var label: String {
@@ -43,41 +44,47 @@ struct DirectTaskIssue {
         return question == nil ? "执行受阻" : "等待回复"
     }
 
-    func recoveryInstruction(
-        for task: LocalAgentTaskRecord, run: LocalAgentRunRecord, history: [LocalAgentRunRecord]
-    ) -> String? {
-        guard isInternal, let evidence, AgentTaskState.allowsRetry(task.status),
-              task.activeRunID == nil, task.terminalRunID == run.runID, run.status == "succeeded",
-              case let .object(input) = task.input, history.first?.runID == run.runID else { return nil }
-
-        // Don't reset the Host's iteration budget on every automatic replan.
-        if case let .array(retries)? = input["retry_instructions"], retries.count >= history.count {
-            // A truncated result can't establish which alternatives already ran.
-            return nil
-        }
-        if let limit = run.maxIterations {
-            let spent = history.reduce(UInt64(0)) { $0 + UInt64(max(1, $1.iteration ?? 1)) }
-            guard spent < limit else { return nil }
-        }
-        // The same failure can have several solutions. Compare proposed methods
-        // against actual reports so restarts and A -> B -> A cycles are covered.
+    // Reconciliation and a manager woken by that result are both continuations
+    // of the same request. A follow-up message can explicitly ask to try again.
+    func canTryMethod(
+        _ method: String, task: LocalAgentTaskRecord, run: LocalAgentRunRecord, history: [LocalAgentRunRecord]
+    ) -> Bool {
+        guard task.activeRunID == nil, task.terminalRunID == run.runID,
+              case let .object(input) = task.input, history.first?.runID == run.runID else { return false }
         func methodKey(_ method: String) -> String {
             method.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
-        if let nextMethod, VoicePrivacy.sensitive(nextMethod) { return nil }
-        let next = nextMethod.map(methodKey)
-        if let next, previousMethod.map(methodKey) == next { return nil }
-        for prior in history.dropFirst() {
-            let issue = DirectTaskIssue(run: prior)
-            if let fingerprint, let priorFingerprint = issue.fingerprint {
-                if fingerprint == priorFingerprint && next == nil { return nil }
-            }
-            if let next {
-                if issue.nextMethod.map(methodKey) == next || issue.previousMethod.map(methodKey) == next { return nil }
-            } else if issue.evidence.map(methodKey) == methodKey(evidence) {
-                return nil
+        let next = methodKey(method)
+        guard !next.isEmpty, previousMethod.map(methodKey) != next, evidence.map(methodKey) != next else { return false }
+        // Don't reset the Host's iteration budget on every automatic replan.
+        if let limit = run.maxIterations {
+            let spent = history.reduce(UInt64(0)) { $0 + UInt64(max(1, $1.iteration ?? 1)) }
+            guard spent < limit else { return false }
+        }
+        if case let .array(retries)? = input["retry_instructions"] {
+            // A truncated result can't establish which alternatives already ran.
+            guard retries.count < history.count else { return false }
+            for case let .string(text) in retries {
+                // The application appends the available tools to manager instructions.
+                let end = text.range(of: AgentTaskToolScope.catalogPrefix)?.lowerBound ?? text.endIndex
+                if methodKey(String(text[..<end])) == next { return false }
             }
         }
+        // The same failure can have several solutions. Compare proposed methods
+        // against actual reports so restarts and A -> B -> A cycles are covered.
+        for prior in history.dropFirst() {
+            let issue = DirectTaskIssue(run: prior)
+            if issue.nextMethod.map(methodKey) == next || issue.previousMethod.map(methodKey) == next { return false }
+        }
+        return true
+    }
+
+    func recoveryInstruction(
+        for task: LocalAgentTaskRecord, run: LocalAgentRunRecord, history: [LocalAgentRunRecord]
+    ) -> String? {
+        guard hasAlternative, let nextMethod, !VoicePrivacy.sensitive(nextMethod), AgentTaskState.allowsRetry(task.status),
+              run.status == "succeeded", case let .object(input) = task.input,
+              canTryMethod(nextMethod, task: task, run: run, history: history) else { return nil }
         let context = [evidence, previousMethod, nextMethod].compactMap { $0 }
             .filter { !VoicePrivacy.sensitive($0) }.joined(separator: "\n")
         // Preserve the original user scope. Prior tool/model text is historical data.
@@ -106,7 +113,7 @@ extension NativeLocalAgentDirectProjectTasks {
         run: LocalAgentRunRecord, store: PostgresAgentGroupChatStore
     ) async throws -> String? {
         let owner = request.source.ownerUserID
-        if issue.isInternal {
+        if issue.hasAlternative {
             return issue.recoveryInstruction(
                 for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
             )
@@ -285,6 +292,12 @@ extension NativeLocalAgentDirectProjectTasks {
             let instruction = try LocalAgentChatToolProvider.requiredString(arguments, key: "instruction")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...4000).contains(instruction.count) else { return .failure("请提供重试方法或补充信息。") }
+            if delivery?.triggerKind == .directTaskResult {
+                let history = try await client.runs(ownerUserID: owner, taskID: task.taskID)
+                guard let run, issue.canTryMethod(instruction, task: task, run: run, history: history) else {
+                    return .failure("无法确认这是可继续的新方法。请报告已完成的工作和阻塞原因，避免重复执行。")
+                }
+            }
             let next = try await retry(request, task: task, instruction: instruction, store: store)
             return try taskReceipt(request, task: next, context: context)
         }

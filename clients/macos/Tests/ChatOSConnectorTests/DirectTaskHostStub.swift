@@ -57,11 +57,13 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     }
 
     func block(_ classification: String, question: String? = nil, review: Bool = false,
-               nextMethod: String = "inspect output files", version: UInt64) {
+               nextMethod: String? = "inspect output files", evidence: String = "CLI unavailable",
+               fingerprint: String? = "same-missing-dependency", version: UInt64) {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         self.review = review
-        blocker = ["classification": classification, "evidence": "CLI unavailable", "previous_method": "CLI",
-                   "next_method": nextMethod, "failure_fingerprint": "same-missing-dependency"]
+        blocker = ["classification": classification, "evidence": evidence, "previous_method": "CLI"]
+        blocker?["next_method"] = nextMethod
+        blocker?["failure_fingerprint"] = fingerprint
         blocker?["user_question"] = question
         tasks[0]["status"] = "blocked"
         tasks[0].removeValue(forKey: "active_run_id")

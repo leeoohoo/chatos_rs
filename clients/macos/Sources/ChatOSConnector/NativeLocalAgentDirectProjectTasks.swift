@@ -720,7 +720,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             run = nil
         }
         let issue = DirectTaskIssue(run: run)
-        if !publication.finished, let run, !issue.needsReview, issue.isInternal || issue.question != nil,
+        if !publication.finished, let run, issue.hasAlternative || issue.question != nil,
            AgentTaskState.allowsRetry(task.status),
            try await canResume(request, store: store),
            let instruction = try await continuation(issue, request: request, task: task, run: run, store: store) {

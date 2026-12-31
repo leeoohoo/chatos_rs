@@ -3,6 +3,55 @@ import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
+/// Todo runs and background tasks have separate histories. Only live work
+/// takes precedence over the executor's last recorded trigger.
+struct AgentExecutionOverview {
+    let running: Bool
+    let status: String
+    let detail: String?
+
+    init?(tasks: [LocalAgentDirectTaskActivity], available: Bool, runningTodos: Int, language: ChatOSLanguage) {
+        var count = runningTodos
+        var queued = 0
+        var executingTitle: String?
+        var queuedTitle: String?
+        var other: LocalAgentDirectTaskActivity?
+        if available {
+            for task in tasks where !task.isTerminal {
+                if task.isExecuting && task.runStatus != "pausing" {
+                    count += 1
+                    if executingTitle == nil { executingTitle = task.title }
+                } else if task.isWaitingToRun {
+                    queued += 1
+                    if queuedTitle == nil { queuedTitle = task.title }
+                } else if other == nil {
+                    other = task
+                }
+            }
+        }
+        running = count > 0
+        var labels: [String] = []
+        if running {
+            labels.append(language.localized("执行中 \(count) 项", english: "\(count) running"))
+        }
+        if queued > 0 {
+            labels.append(language.localized("等待执行 \(queued) 项", english: "\(queued) queued"))
+        }
+        if labels.isEmpty {
+            guard other != nil || !available else { return nil }
+            status = other?.statusTitle(language, available: available)
+                ?? language.localized("状态暂不可用", english: "Status unavailable")
+        } else {
+            status = labels.joined(separator: " · ")
+        }
+        if running {
+            detail = executingTitle ?? language.localized("正在执行 Todo", english: "Running Todo")
+        } else {
+            detail = queuedTitle ?? other?.title
+        }
+    }
+}
+
 enum AgentRunUsagePresentation {
     static func label(_ usage: AgentUsage?, modelCalls: Int) -> String {
         guard let usage, usage.requests > 0 || usage.inputTokens > 0 || usage.outputTokens > 0 else {
@@ -49,6 +98,9 @@ struct AgentManagementView<Chat: View>: View {
     @State private var archiveUnavailable = false
     @State private var archiveTotal = 0
     @State private var activityScope: [String] = []
+    private var currentTasks: [LocalAgentDirectTaskActivity] {
+        activityScope == [ownerUserID, agent.id] ? directTasks : []
+    }
     private var taskHistory: [LocalAgentDirectTaskActivity] {
         let ids = Set(directTasks.map(\.id))
         return directTasks.agentPage(index: directTaskPage, size: activityPageSize)
@@ -62,7 +114,7 @@ struct AgentManagementView<Chat: View>: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            chat(activityScope == [ownerUserID, agent.id] ? directTasks : [])
+            chat(currentTasks)
                 .tabItem { Text("聊天") }
                 .tag(Tab.chat)
 
@@ -105,6 +157,7 @@ struct AgentManagementView<Chat: View>: View {
             taskRefreshGeneration += 1
             if activityScope != [ownerUserID, agent.id] {
                 directTasks = []
+                taskStatusUnavailable = false
                 archivedTasks = []
                 archiveTotal = 0
                 directTaskPage = 0
@@ -588,21 +641,29 @@ struct AgentManagementView<Chat: View>: View {
         systemImage: String
     ) -> some View {
         let latest = viewModel.triggerRuns.first(where: { $0.summary.lane == lane })
+        let overview = lane == .executor ? AgentExecutionOverview(
+            tasks: currentTasks, available: !taskStatusUnavailable,
+            runningTodos: viewModel.triggerRuns.count { $0.summary.lane == .executor && $0.summary.status == .running },
+            language: model.interfaceLanguage
+        ) : nil
+        let color = overview.map { $0.running ? Color.accentColor : .secondary }
+            ?? latest.map { triggerColor($0.summary.status) } ?? .secondary
+        let status = overview?.status ?? latest.map { runStatusLabel($0.summary.status) } ?? "暂无运行"
+        let detail = overview.map { $0.detail ?? subtitle }
+            ?? latest.map { "\(subtitle) · \(formattedTime($0.summary.updatedAtUnixMs))" } ?? subtitle
         return HStack(spacing: 10) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .foregroundStyle(latest.map { triggerColor($0.summary.status) } ?? .secondary)
+                .foregroundStyle(color)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(title).font(.callout.weight(.semibold))
-                    Text(latest.map { runStatusLabel($0.summary.status) } ?? "暂无运行")
+                    Text(status)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                Text(latest.map {
-                    "\(subtitle) · \(formattedTime($0.summary.updatedAtUnixMs))"
-                } ?? subtitle)
+                Text(detail)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

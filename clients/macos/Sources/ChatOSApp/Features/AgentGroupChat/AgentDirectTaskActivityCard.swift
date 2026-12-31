@@ -25,6 +25,37 @@ extension LocalAgentDirectTaskActivity {
         default: return nil
         }
     }
+
+    var isWaitingToRun: Bool {
+        guard !isTerminal, let taskStatus else { return false }
+        if let runStatus { return runStatus == "queued" }
+        return taskStatus == "pending" || taskStatus == "ready"
+    }
+
+    func statusTitle(_ language: ChatOSLanguage, available: Bool) -> String {
+        if !available && !isTerminal || taskStatus == "unavailable" {
+            return language.localized("状态暂不可用", english: "Status unavailable")
+        }
+        if let title = pauseTitle(language) { return title }
+        guard let state = taskStatus else {
+            return language.localized("正在提交任务", english: "Submitting Task")
+        }
+        if runStatus == "needs_review" {
+            return language.localized("需要检查执行结果", english: "Execution Review Required")
+        }
+        if !isTerminal {
+            switch runStatus {
+            case "queued": return language.localized("排队中", english: "Queued")
+            case "waiting_user": return language.localized("等待你的回复", english: "Waiting for Your Reply")
+            case "waiting_tool_result": return language.localized("正在执行本地工具", english: "Running Local Tools")
+            case "retry_scheduled": return language.localized("等待本地重试", english: "Waiting to Retry")
+            default: break
+            }
+        }
+        if state == "running", !isExecuting { return language.localized("状态暂不可用", english: "Status unavailable") }
+        if state == "succeeded" { return language.localized("执行已结束", english: "Execution ended") }
+        return MessageTaskStatusPresentation.title(forRawStatus: state) { language.localized($0, english: $1) }
+    }
 }
 
 struct AgentDirectTaskSpinner: View {
@@ -150,27 +181,7 @@ struct AgentDirectTaskActivityCard: View {
     }
 
     private var status: String {
-        if !statusAvailable && !task.isTerminal {
-            return model.localized("状态暂不可用", english: "Status unavailable")
-        }
-        if let title = task.pauseTitle(model.interfaceLanguage) { return title }
-        guard let state = task.taskStatus else {
-            return model.localized("正在提交任务", english: "Submitting Task")
-        }
-        if task.runStatus == "needs_review" {
-            return model.localized("需要检查执行结果", english: "Execution Review Required")
-        }
-        if !task.isTerminal {
-            switch task.runStatus {
-            case "queued": return model.localized("排队中", english: "Queued")
-            case "waiting_user": return model.localized("等待你的回复", english: "Waiting for Your Reply")
-            case "waiting_tool_result": return model.localized("正在执行本地工具", english: "Running Local Tools")
-            case "retry_scheduled": return model.localized("等待本地重试", english: "Waiting to Retry")
-            default: break
-            }
-        }
-        if state == "succeeded" { return model.localized("执行已结束", english: "Execution ended") }
-        return MessageTaskStatusPresentation.title(forRawStatus: state) { model.localized($0, english: $1) }
+        task.statusTitle(model.interfaceLanguage, available: statusAvailable)
     }
 }
 

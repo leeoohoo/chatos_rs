@@ -212,6 +212,14 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, recovery: true)
     }
 
+    func testNoAutomaticRequeueWithoutANewMethod() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .first)
+    }
+
+    func testGroupTaskStopsWhenEvidenceChangesWithoutANewMethod() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, groupSender: .agent, noAlternative: .afterRetry)
+    }
+
     func testFirstAttemptWaitsForActualUserInputOrUncertainEffectsWithoutRetrying() async throws {
         for classification in ["user_action_required", "unknown_side_effects_needs_review", "replan_required"] {
             try await exerciseProjectTask(overlappingReconcile: false, waitingFor: classification)
@@ -272,7 +280,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false,
         followUp: FollowUp? = nil, deliverDocument: Bool = false, checkPause: Bool = false,
         groupSender: ProjectAgentMessageSenderKind? = nil, cancelDuringRead: Bool = false,
-        switchProject: Bool = false
+        switchProject: Bool = false, noAlternative: BlockedAttempt? = nil
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -450,6 +458,11 @@ extension LocalAgentDirectProjectCommunicationTests {
         let facts = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(submitted.content.utf8))
         XCTAssertEqual(facts["project_slot"], .number(2))
         XCTAssertEqual(facts["project"], .string("Beta"))
+        if let noAlternative {
+            try await exerciseBlockedAttempt(noAlternative, host: host, service: taskService, store: store,
+                                             context: context, graphID: directTaskReference(submitted.content))
+            return
+        }
         if switchProject {
             let taskRef = try directTaskReference(submitted.content)
             let newSelection = groupSender == .agent ? [] : [selected[0]]
