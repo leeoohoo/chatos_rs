@@ -10,6 +10,199 @@ import XCTest
 
 @MainActor
 final class AgentGroupChatErrorPresentationTests: XCTestCase {
+    func testCancelledDirectAndGroupOpenSkipReadsAndCanReopen() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Agent", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Test", agentIDs: [agent.id])
+        let direct = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: room.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        let team = AgentGroupChatViewModel(
+            projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        #if DEBUG
+        let before = await store.preparedStatementCountForTesting()
+        #endif
+        let cancelled = Task { @MainActor in
+            await direct.activate()
+            await team.activate()
+        }
+        cancelled.cancel()
+        await cancelled.value
+        #if DEBUG
+        let after = await store.preparedStatementCountForTesting()
+        XCTAssertEqual(before, after)
+        #endif
+        XCTAssertFalse(direct.hasCompletedInitialLoad)
+        XCTAssertNil(team.room)
+        XCTAssertNil(direct.errorMessage)
+        XCTAssertNil(team.errorMessage)
+
+        await direct.activate()
+        direct.deactivate()
+        await team.activate()
+        team.deactivate()
+        await direct.activate()
+        XCTAssertEqual(direct.conversation?.id, room.id)
+        XCTAssertEqual(team.room?.id, group.id)
+        XCTAssertTrue(direct.hasCompletedInitialLoad)
+        direct.deactivate()
+    }
+
+    func testClosingActivityStopsRefreshAndIgnoresOldTabDisappearance() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let workspace = AgentGroupChatWorkspaceViewModel(
+            ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService
+        )
+        await workspace.selectAgent("a")
+        workspace.closeActivity(for: "a")
+        var updates = 0
+        let observation = workspace.objectWillChange.sink { updates += 1 }
+        await workspace.loadTriggerRuns()
+        XCTAssertEqual(updates, 0)
+        XCTAssertNil(workspace.selectedAgentID)
+        await workspace.selectAgent("b")
+        workspace.closeActivity(for: "a")
+        XCTAssertEqual(workspace.selectedAgentID, "b")
+        XCTAssertFalse(workspace.isLoadingTriggerRuns)
+        XCTAssertNil(workspace.errorMessage)
+        withExtendedLifetime(observation) {}
+    }
+
+    func testWorkspaceScopesActivityAndCatchesUpWhenReopened() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let service = fixture.groupChatService
+        let store = try await service.store()
+        let first = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "First", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let second = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Second", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let other = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: second.id)
+        let workspace = AgentGroupChatWorkspaceViewModel(
+            ownerUserID: "alice", service: service, scheduler: fixture.scheduler, builderService: fixture.builderService
+        )
+        await workspace.activate()
+        defer { workspace.deactivate() }
+        await workspace.selectAgent(first.id)
+        var updates = 0
+        let observation = workspace.objectWillChange.sink { updates += 1 }
+        #if DEBUG
+        let start = await store.preparedStatementCountForTesting()
+        await workspace.load()
+        let before = await store.preparedStatementCountForTesting()
+        #endif
+        let change = NativeAgentGroupChatChange(
+            ownerUserID: "alice", roomID: other.id, agentID: second.id, kind: .roomUpdated
+        )
+        await service.publishChange(change)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(updates, 0)
+        #if DEBUG
+        let after = await store.preparedStatementCountForTesting()
+        XCTAssertEqual(after - before, before - start, "Only the directory should be refreshed")
+        #endif
+        // An obsolete checkpoint must not sort and republish an unchanged list.
+        await service.publishChange(.init(ownerUserID: "alice", roomID: other.id, runID: UUID(), kind: .runUpdated))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(updates, 0)
+        workspace.deactivate()
+        let newAgent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Created while away", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        #if DEBUG
+        let hidden = await store.preparedStatementCountForTesting()
+        #endif
+        await service.publishChange(change)
+        try await Task.sleep(for: .milliseconds(300))
+        #if DEBUG
+        let stillHidden = await store.preparedStatementCountForTesting()
+        XCTAssertEqual(hidden, stillHidden)
+        #endif
+        XCTAssertNil(workspace.selectedAgentID)
+        XCTAssertFalse(workspace.agents.contains { $0.id == newAgent.id })
+        await workspace.activate()
+        XCTAssertTrue(workspace.agents.contains { $0.id == newAgent.id })
+        XCTAssertNil(workspace.errorMessage)
+        withExtendedLifetime(observation) {}
+    }
+
+    #if DEBUG
+    func testRevisitingCachedHistoryImageSkipsPayloadRead() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let attachment = ProjectAgentMessageAttachment(id: "snapshot", name: "snapshot.png", mimeType: "image/png",
+            size: 180, kind: .image, origin: .file, sha256: String(repeating: "a", count: 64))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
+            bytesPerRow: 256, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let thumbnail = AgentMessageAttachmentThumbnail(
+            attachment: attachment, decoded: .init(image: try XCTUnwrap(context.makeImage()))
+        )
+        let cache = AgentHistoryThumbnailCache()
+        let key = AgentHistoryThumbnailCache.Key(owner: "alice", room: "room", message: "old", identity: thumbnail.identity)
+        cache.insert(thumbnail, for: key)
+        var appearances = 0
+        let row = AnyView(AgentMessageAttachmentChips(
+            ownerUserID: "alice", roomID: "room", messageID: "old", creatorName: "Agent", isAgent: true,
+            attachments: [attachment], thumbnailsByID: [:], historyThumbnails: cache, service: fixture.groupChatService
+        ).onAppear { appearances += 1 })
+        let hosting = NSHostingView(rootView: row)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 420),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let before = await store.preparedStatementCountForTesting()
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        hosting.rootView = AnyView(EmptyView())
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        hosting.rootView = row
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(550))
+        let after = await store.preparedStatementCountForTesting()
+        XCTAssertEqual(appearances, 2)
+        XCTAssertEqual(after, before)
+    }
+    #endif
+
+    func testLeavingDuringReadDoesNotRestartStaleWaitersOrBlockReopening() async throws {
+        let loader = AgentChatSnapshotLoader()
+        var resume: CheckedContinuation<Void, Never>?
+        var reads = 0
+        let first = Task {
+            await loader.load {
+                reads += 1
+                await withCheckedContinuation { resume = $0 }
+            }
+        }
+        for _ in 0..<100 where resume == nil { await Task.yield() }
+        let suspended = try XCTUnwrap(resume)
+        let waiter = Task { await loader.load { reads += 1 } }
+        for _ in 0..<100 where !loader.reloadRequested { await Task.yield() }
+        XCTAssertTrue(loader.reloadRequested)
+        loader.cancel()
+        let reopened = Task { await loader.load { reads += 1 } }
+        suspended.resume()
+        let completed = await [first.value, waiter.value, reopened.value]
+        XCTAssertEqual(completed, [false, false, true])
+        XCTAssertEqual(reads, 2)
+        XCTAssertFalse(loader.isLoading)
+    }
+
     func testDirectComposerSwitchesBetweenSendPauseAndResumeWithoutSendingDraft() async throws {
         try await exercisePausedComposer(revise: false)
     }
@@ -166,6 +359,63 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         XCTAssertEqual(messageChanges, 1)
         XCTAssertEqual(chat.messages.last?.content, "new message")
         withExtendedLifetime((messages, agents)) {}
+    }
+
+    func testDirectChatKeepsTeamNamesOnlyForPendingInvitations() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let proposer = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "A", rolePrompt: "Test", modelConfigID: "model",
+            permissionIDs: [LocalAgentPermission.staffHire, LocalAgentPermission.staffTerminate]
+        ))
+        let invitee = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "B", rolePrompt: "Test", modelConfigID: "model"
+        ))
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: proposer.id)
+        let team = try await store.createGroupChat(ownerUserID: "alice", name: "Target", agentIDs: [proposer.id])
+        _ = try await store.createGroupChat(ownerUserID: "alice", name: "Other", agentIDs: [proposer.id])
+        let message = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Invite B"
+        ))
+        let now = message.message.createdAtUnixMs
+        let delivery = try await store.claimNextDelivery(ownerUserID: "alice", agentID: proposer.id, nowUnixMs: now + 1)
+        let proposal = try await store.createMembershipProposal(
+            ownerUserID: "alice", sourceRoomID: room.id, proposerAgentID: proposer.id,
+            sourceDeliveryID: XCTUnwrap(delivery?.id), requestKey: "invite",
+            draft: .init(targetTeamRoomID: team.id, targetAgentID: invitee.id, role: "Member"), nowUnixMs: now + 2
+        )
+        let chat = AgentDirectChatViewModel(
+            ownerUserID: "alice", conversationID: room.id, service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService
+        )
+        await chat.load()
+        for _ in 0..<100 where chat.pendingMembershipProposals.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(chat.teams.map(\.id), [team.id])
+        XCTAssertEqual(chat.teamsByID[team.id]?.draft.name, "Target")
+        _ = try await store.rejectMembershipProposal(
+            ownerUserID: "alice", sourceRoomID: room.id, proposalID: proposal.id, nowUnixMs: now + 3
+        )
+        await chat.load()
+        for _ in 0..<100 where !chat.pendingMembershipProposals.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(chat.teams.isEmpty)
+        XCTAssertNil(chat.errorMessage)
+    }
+
+    func testUnchangedDirectoryRefreshDoesNotInvalidateChat() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let workspace = AgentGroupChatWorkspaceViewModel(
+            ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService
+        )
+        await workspace.load()
+        XCTAssertTrue(workspace.hasLoadedInitialSnapshot)
+        var changes = 0
+        let observation = workspace.objectWillChange.sink { changes += 1 }
+        await workspace.load()
+        XCTAssertEqual(changes, 0)
+        withExtendedLifetime(observation) {}
     }
 
     func testComposerDraftDoesNotPublishTeamWorkspaceUpdates() throws {
@@ -579,6 +829,16 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         XCTAssertFalse(chat.hasOlderMessages)
         XCTAssertTrue(chat.hasNewerMessages)
         XCTAssertEqual(chat.messages, Array(all.prefix(limit)))
+        let cancelled = Task {
+            await chat.loadNewerMessages()
+            await chat.returnToLatest()
+        }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertEqual(chat.messages, Array(all.prefix(limit)))
+        XCTAssertEqual(chat.scrollToLatestRequest, 0)
+        XCTAssertFalse(chat.isLoadingHistory)
+        XCTAssertNil(chat.errorMessage)
         try await post(limit + 25)
         await chat.load()
         XCTAssertEqual(chat.messages, Array(all.prefix(limit)), "A detached window cannot splice in a nonadjacent page")

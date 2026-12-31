@@ -35,17 +35,12 @@ struct AgentDirectTaskSpinner: View {
             if reduceMotion {
                 Image(systemName: "play.circle.fill")
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30)) { frame in
-                    let turn = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
-                    Circle()
-                        .stroke(Color.accentColor.opacity(0.2), lineWidth: 2)
-                        .overlay {
-                            Circle().trim(from: 0, to: 0.32)
-                                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                .rotationEffect(.degrees(turn * 360))
-                        }
-                        .padding(1)
-                }
+                // Keep animation inside the native indicator. A TimelineView here
+                // repeatedly invalidates the enclosing chat tab's size constraints.
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                    .tint(.accentColor)
             }
         }
         .foregroundStyle(Color.accentColor)

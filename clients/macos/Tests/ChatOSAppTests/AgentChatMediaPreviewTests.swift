@@ -1,11 +1,43 @@
 import ChatOSCore
 import CryptoKit
+import SwiftUI
 import WebKit
 import XCTest
 @testable import ChatOSApp
 
 @MainActor
 final class AgentChatMediaPreviewTests: XCTestCase {
+    func testScrollingPastPreviewSkipsLoadingButReturningLoadsIt() async throws {
+        let attachment = ProjectAgentMessageAttachment(
+            id: "page", name: "page.html", mimeType: AgentChatMediaFormat.html.rawValue,
+            size: 1, kind: .file, origin: .file
+        )
+        var loads = 0
+        var appeared = false
+        let row = AnyView(AgentChatInlineMedia(attachment: attachment, format: .html, load: {
+            loads += 1
+            throw AgentAttachmentPresentationError.notFound
+        }, save: {}).onAppear { appeared = true })
+        let hosting = NSHostingView(rootView: row)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(appeared)
+        hosting.rootView = AnyView(EmptyView())
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(loads, 0)
+
+        hosting.rootView = row
+        hosting.layoutSubtreeIfNeeded()
+        for _ in 0..<50 where loads == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(loads, 1)
+    }
+
     func testInlinePageExecutesLocallyInAnOpaqueFrameAndBlocksFetch() async throws {
         let coordinator = AgentChatWebPreview.Coordinator { XCTFail("Could not load standalone HTML") }
         let web = AgentChatWebPreview.makeWebView(coordinator: coordinator)

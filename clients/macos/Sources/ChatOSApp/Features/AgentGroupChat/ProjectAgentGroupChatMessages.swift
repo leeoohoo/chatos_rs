@@ -11,10 +11,9 @@ extension ProjectAgentGroupChatView {
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingHistory,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
-            rowState: .init(
-                profiles: viewModel.agents,
-                attachmentThumbnails: viewModel.attachmentThumbnailsByID
-            ),
+            rowState: { message in
+                .message(message, profiles: viewModel.profilesByID, thumbnails: viewModel.attachmentThumbnailsByID)
+            },
             loadOlderItems: { await viewModel.loadOlderMessages() },
             hasNewerItems: viewModel.hasNewerMessages,
             loadNewerItems: { await viewModel.loadNewerMessages() },
@@ -62,12 +61,8 @@ extension ProjectAgentGroupChatView {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !message.content.isEmpty {
-                        MarkdownDocumentView(
-                            markdown: message.content,
-                            allowsTextSelection: true,
-                            widthBehavior: .fitContent
-                        )
-                        .projectFileLinks(projectIDs: message.selectedProjects?.map(\.id) ?? [])
+                        AgentChatMessageText(markdown: message.content)
+                            .projectFileLinks(projectIDs: message.selectedProjects?.map(\.id) ?? [])
                     }
                     if !message.attachmentItems.isEmpty {
                         AgentMessageAttachmentChips(
@@ -77,6 +72,7 @@ extension ProjectAgentGroupChatView {
                             creatorName: displayName, isAgent: message.senderKind == .agent,
                             attachments: message.attachmentItems,
                             thumbnailsByID: viewModel.attachmentThumbnailsByID,
+                            historyThumbnails: viewModel.historyThumbnails,
                             service: model.agentGroupChatService
                         )
                     }

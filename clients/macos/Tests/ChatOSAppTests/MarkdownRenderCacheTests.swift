@@ -4,6 +4,47 @@ import Testing
 @testable import ChatOSApp
 
 struct MarkdownRenderCacheTests {
+    @Test @MainActor
+    func staticChatLayoutReusesExactWidthsAndMatchesIndependentLayout() throws {
+        let source = "**宽度测试** " + String(repeating: "中英文 mixed layout. ", count: 90)
+        let cache = MarkdownRenderCache.shared
+        let blocks = cache.blocks(for: source)
+        let expected = MarkdownLayoutTextView()
+        expected.setDocument(source: source, blocks: blocks, allowsTextSelection: true)
+        let layout = try #require(cache.chatLayout(for: source, blocks: blocks))
+        var heights: [CGFloat] = []
+        for limit: CGFloat in [700, 320, 700] {
+            let view = MarkdownLayoutTextView()
+            view.setDocument(source: source, blocks: blocks, allowsTextSelection: true, reuseChatLayout: true)
+            let width = view.width(fittingMaxWidth: limit)
+            let height = view.height(fittingWidth: width)
+            #expect(width == expected.width(fittingMaxWidth: limit))
+            #expect(height == expected.height(fittingWidth: width))
+            #expect(layout.heights[Double(width).bitPattern] == height)
+            #expect(view.string == expected.string)
+            heights.append(height)
+        }
+        #expect(heights[1] > heights[0])
+        #expect(heights[2] == heights[0])
+        #expect(layout.widths.count == 2)
+    }
+
+    @Test @MainActor
+    func chatLayoutsEvictWithParsedDocumentsAndExcludeDynamicContent() throws {
+        let cache = MarkdownRenderCache()
+        let source = "ordinary text"
+        let blocks = cache.blocks(for: source)
+        let first = try #require(cache.chatLayout(for: source, blocks: blocks))
+        #expect(first === cache.chatLayout(for: source, blocks: blocks))
+        cache.removeAll()
+        #expect(cache.chatLayout(for: source, blocks: blocks) == nil)
+        for input in ["![image](test.png)", "```mermaid\ngraph TD\nA-->B\n```", "```swift\nlet a = 1\n```",
+                      String(repeating: "a", count: 16_385)] {
+            let parsed = cache.blocks(for: input)
+            #expect(cache.chatLayout(for: input, blocks: parsed) == nil)
+        }
+    }
+
     @Test
     func markdownLayoutRejectsNonFiniteAndNonPositiveWidths() {
         #expect(MarkdownLayoutGeometry.finitePositiveWidth(nil) == nil)

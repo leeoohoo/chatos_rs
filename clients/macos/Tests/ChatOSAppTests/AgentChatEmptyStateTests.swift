@@ -1,4 +1,5 @@
 import AppKit
+import ChatOSCore
 import SwiftUI
 import XCTest
 @testable import ChatOSApp
@@ -242,6 +243,205 @@ final class AgentChatEmptyStateTests: XCTestCase {
         XCTAssertLessThan(measurement.constructedIDs.count, 80)
     }
 
+    func testLongReplyExpandsAndCollapsesInsideOneScrollView() async throws {
+        let text = "**开头** " + String(repeating: "中文 abc ", count: 730) + "最后一行"
+        let measurement = EmptyStateMeasurement()
+        func conversation(_ items: [EmptyStateItem]) -> some View {
+            AgentChatTimelineView(
+                items: items, hasOlderItems: false,
+                isLoadingOlderItems: false, scrollToLatestRequest: 0, loadOlderItems: { nil },
+                readingHistoryChanged: { measurement.readingHistory = $0 },
+                rowContent: { item in
+                    if item.id == "long" { AgentChatMessageText(markdown: text) }
+                    else { Text(item.id).frame(height: item.height) }
+                },
+                emptyContent: { EmptyView() }
+            )
+        }
+        let first = EmptyStateItem(id: "long")
+        let hosting = NSHostingView(rootView: conversation([first]))
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+        let scroll = try XCTUnwrap(findScrollView(in: hosting))
+        func renderedText() throws -> String {
+            let view = try XCTUnwrap(descendant(MarkdownLayoutTextView.self, in: hosting))
+            XCTAssertTrue(view.enclosingScrollView === scroll)
+            return view.string
+        }
+        let preview = try renderedText()
+        XCTAssertFalse(preview.contains("最后一行"))
+        try XCTUnwrap(descendant(NSButton.self, in: hosting)).performClick(nil)
+        try await settle(hosting)
+        XCTAssertTrue(try renderedText().hasSuffix("最后一行"))
+        XCTAssertTrue(measurement.readingHistory)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, 0, accuracy: 2)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, 600)
+        try XCTUnwrap(descendant(NSButton.self, in: hosting)).performClick(nil)
+        try await settle(hosting)
+        XCTAssertEqual(try renderedText(), preview)
+        XCTAssertFalse(measurement.readingHistory, "Collapsing back to a fully visible timeline should follow replies")
+        hosting.rootView = conversation([first, .init(id: "reply", height: 720)])
+        try await settle(hosting)
+        assertAtBottom(hosting)
+    }
+
+    func testManualScrollWinsOverDelayedPageAnchor() async throws {
+        try await checkPageAnchor(scrollDuringLoad: true)
+    }
+
+    func testPageAnchorKeepsOldBoundaryVisibleWithoutManualScroll() async throws {
+        try await checkPageAnchor(scrollDuringLoad: false)
+    }
+
+    private func checkPageAnchor(scrollDuringLoad: Bool) async throws {
+        var pending: CheckedContinuation<String?, Never>?
+        let measurement = EmptyStateMeasurement()
+        defer { pending?.resume(returning: nil) }
+        func conversation(_ count: Int) -> some View {
+            AgentChatTimelineView(
+                items: (0..<count).map { EmptyStateItem(id: "row-\($0)") }, hasOlderItems: false,
+                isLoadingOlderItems: count > 30, scrollToLatestRequest: 0, loadOlderItems: { nil },
+                hasNewerItems: true, loadNewerItems: { await withCheckedContinuation { pending = $0 } },
+                rowContent: { item in
+                    Text(item.id).frame(height: 100)
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("page")) }) {
+                            measurement.rowFrames[item.id] = $0
+                        }
+                }, emptyContent: { EmptyView() }
+            ).buttonStyle(.link).coordinateSpace(name: "page")
+        }
+        let hosting = NSHostingView(rootView: conversation(30))
+        let window = mount(hosting, width: 950, height: 805)
+        defer { window.close() }
+        try await settle(hosting)
+        let scroll = try XCTUnwrap(findScrollView(in: hosting))
+        let bottom = try XCTUnwrap(scroll.documentView).bounds.maxY - scroll.documentVisibleRect.height
+        scroll.contentView.scroll(to: .init(x: 0, y: bottom))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle(hosting)
+        try XCTUnwrap(descendant(NSButton.self, in: scroll)).performClick(nil)
+        try await settle(hosting)
+        let response = try XCTUnwrap(pending)
+        hosting.rootView = conversation(40)
+        try await settle(hosting)
+
+        let position = scroll.documentVisibleRect.minY - 620
+        if scrollDuringLoad {
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                              wheelCount: 1, wheel1: 620, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+            try await settle(hosting)
+            XCTAssertEqual(scroll.documentVisibleRect.minY, position, accuracy: 2)
+        }
+        pending = nil
+        response.resume(returning: "row-29")
+        try await settle(hosting)
+        if scrollDuringLoad {
+            XCTAssertEqual(scroll.documentVisibleRect.minY, position, accuracy: 2)
+        } else {
+            let boundary = try XCTUnwrap(measurement.rowFrames["row-29"])
+            XCTAssertEqual(boundary.maxY, scroll.documentVisibleRect.height, accuracy: 20)
+        }
+    }
+
+    func testLeavingTimelineCancelsPendingHistoryNavigation() async throws {
+        var started = false
+        var cancelled = false
+        func read() async {
+            started = true
+            try? await Task.sleep(for: .seconds(2))
+            cancelled = Task.isCancelled
+        }
+        let hosting = NSHostingView(rootView: AnyView(AgentChatTimelineView(
+            items: [EmptyStateItem(id: "old")], hasOlderItems: false,
+            isLoadingOlderItems: false, scrollToLatestRequest: 0, loadOlderItems: { nil },
+            hasNewerItems: true, loadNewerItems: { await read(); return "old" },
+            returnToLatest: { await read() },
+            rowContent: { Text($0.id) }, emptyContent: { EmptyView() }
+        ).buttonStyle(.link))) // Expose a native button to performClick in the test host.
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+        try XCTUnwrap(descendant(NSButton.self, in: hosting)).performClick(nil)
+        try await settle(hosting)
+        XCTAssertTrue(started)
+        hosting.rootView = AnyView(EmptyView())
+        try await settle(hosting)
+        XCTAssertTrue(cancelled)
+    }
+
+    func testMessagePreviewBoundsCodeAndLeavesOrdinaryMessagesIntact() throws {
+        XCTAssertNil(AgentChatMessageText.preview(for: String(repeating: "中", count: 600)))
+        let code = String(repeating: "abc\n", count: 50)
+        let preview = try XCTUnwrap(AgentChatMessageText.preview(for: code))
+        XCTAssertEqual(preview.split(separator: "\n").count, 12)
+        let emoji = String(repeating: "👨‍👩‍👧‍👦", count: 500)
+        XCTAssertEqual(AgentChatMessageText.preview(for: emoji), String(emoji.prefix(360)) + "…")
+        XCTAssertNil(AgentChatMessageText.preview(for: String(emoji.prefix(200))))
+    }
+
+    func testRunningIndicatorDoesNotContinuouslyRelayoutChat() async throws {
+        let items = (0..<20).map { EmptyStateItem(id: "row-\($0)", height: 120) }
+        let hosting = CountingChatHost(rootView: VStack {
+            timeline(items: items, measurement: .init())
+            AgentDirectTaskSpinner()
+        })
+        hosting.sizingOptions = []
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+        hosting.layoutCount = 0
+        try await Task.sleep(for: .milliseconds(250))
+        // Allow incidental system layout passes, but catch an unbounded layout loop.
+        XCTAssertLessThan(hosting.layoutCount, 30)
+    }
+
+    func testTimelineRebuildsOnlyChangedRowsIncludingActions() async throws {
+        let measurement = EmptyStateMeasurement()
+        var items = [EmptyStateItem(id: "first"), EmptyStateItem(id: "second")]
+        let hosting = NSHostingView(rootView: timeline(items: items, measurement: measurement))
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+        let initial = measurement.rowBuilds
+        XCTAssertEqual(initial.count, 2)
+
+        hosting.rootView = timeline(items: items, request: 1, measurement: measurement)
+        try await settle(hosting)
+        XCTAssertEqual(measurement.rowBuilds, initial)
+
+        items[1].height = 120
+        hosting.rootView = timeline(items: items, request: 1, measurement: measurement)
+        try await settle(hosting)
+        XCTAssertEqual(measurement.rowBuilds["first"], initial["first"])
+        XCTAssertEqual(measurement.rowFrames["second"]?.height, 120)
+
+        let beforeAction = measurement.rowBuilds
+        hosting.rootView = timeline(items: items, request: 1, actionIDs: ["first"], measurement: measurement)
+        try await settle(hosting)
+        XCTAssertEqual(measurement.rowFrames["first"]?.height, 40)
+        XCTAssertEqual(measurement.rowBuilds["second"], beforeAction["second"])
+    }
+
+    func testThumbnailOnlyInvalidatesItsMessage() throws {
+        let attachment = ProjectAgentMessageAttachment(
+            id: "image", name: "image.png", mimeType: "image/png", size: 300, kind: .image, origin: .file
+        )
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8,
+            bytesPerRow: 16, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let thumbnail = AgentMessageAttachmentThumbnail(
+            attachment: attachment, decoded: .init(image: try XCTUnwrap(context.makeImage()))
+        )
+        for hasImage in [false, true] {
+            let message = ProjectAgentMessage(id: "id", ownerUserID: "owner", roomID: "room",
+                draft: .init(senderKind: .agent, senderID: "agent", content: "hi"),
+                rootMessageID: "root", attachments: hasImage ? [attachment] : [], createdAtUnixMs: 1)
+            let state = AgentChatTimelineRowState.message(message, profiles: [:], thumbnails: ["image": thumbnail])
+            XCTAssertEqual(state.thumbnails, hasImage ? [thumbnail] : [])
+        }
+    }
+
     func testRepeatedMarkdownTimelinePresentationDoesNotReenterWindowConstraints() async throws {
         let state = TimelinePresentationState()
         let hosting = NSHostingView(rootView: TimelinePresentationHarness(state: state))
@@ -261,17 +461,19 @@ final class AgentChatEmptyStateTests: XCTestCase {
 
     private func timeline(
         items: [EmptyStateItem] = [], hasOlder: Bool = false, hasNewer: Bool = false,
-        request: Int = 0, measurement: EmptyStateMeasurement
+        request: Int = 0, actionIDs: Set<String> = [], measurement: EmptyStateMeasurement
     ) -> some View {
         AgentChatTimelineView(
             items: items, hasOlderItems: hasOlder,
-            isLoadingOlderItems: false, scrollToLatestRequest: request, loadOlderItems: { nil },
+            isLoadingOlderItems: false, scrollToLatestRequest: request,
+            rowState: { .init(isActing: actionIDs.contains($0.id)) }, loadOlderItems: { nil },
             hasNewerItems: hasNewer,
             readingHistoryChanged: { measurement.readingHistory = $0 },
             rowContent: { item in
+                let _ = measurement.rowBuilds[item.id, default: 0] += 1
                 Text(item.id)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: item.height)
+                    .frame(height: actionIDs.contains(item.id) ? 40 : item.height)
                     .onAppear { measurement.constructedIDs.insert(item.id) }
                     .onGeometryChange(
                         for: CGRect.self,
@@ -305,8 +507,12 @@ final class AgentChatEmptyStateTests: XCTestCase {
     }
 
     private func findScrollView(in view: NSView) -> NSScrollView? {
-        if let scrollView = view as? NSScrollView { return scrollView }
-        return view.subviews.lazy.compactMap { self.findScrollView(in: $0) }.first
+        descendant(NSScrollView.self, in: view)
+    }
+
+    private func descendant<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        if let match = view as? T { return match }
+        return view.subviews.lazy.compactMap { self.descendant(type, in: $0) }.first
     }
 }
 
@@ -346,6 +552,15 @@ private struct TimelinePresentationHarness: View {
     }
 }
 
+private final class CountingChatHost<Content: View>: NSHostingView<Content> {
+    var layoutCount = 0
+
+    override func layout() {
+        layoutCount += 1
+        super.layout()
+    }
+}
+
 private struct EmptyStateItem: Identifiable, Equatable {
     let id: String
     var height: CGFloat = 20
@@ -356,5 +571,6 @@ private final class EmptyStateMeasurement {
     var frame: CGRect?
     var readingHistory = false
     var rowFrames: [String: CGRect] = [:]
+    var rowBuilds: [String: Int] = [:]
     var constructedIDs: Set<String> = []
 }

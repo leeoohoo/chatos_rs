@@ -7,6 +7,35 @@ import XCTest
 
 @MainActor
 final class AgentMessageAttachmentImageLoaderTests: XCTestCase {
+    func testHistoryThumbnailReuseIsScopedAndEvictsLeastRecentWithinBudget() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let decoded = try XCTUnwrap(AppImageThumbnailLoader.decode(
+            fixture.data, maximumSourcePixelCount: 1_000_000, maximumDisplayPixelSize: 64
+        ))
+        func image(_ id: String) -> AgentMessageAttachmentThumbnail {
+            .init(attachment: .init(id: id, name: "test.png", mimeType: "image/png", size: fixture.data.count,
+                                    kind: .image, origin: .file, sha256: fixture.sha256), decoded: decoded)
+        }
+        func key(_ id: String, owner: String = "alice", room: String = "room") -> AgentHistoryThumbnailCache.Key {
+            .init(owner: owner, room: room, message: "message", identity: image(id).identity)
+        }
+        let cache = AgentHistoryThumbnailCache(limit: decoded.memoryCost * 2)
+        cache.insert(image("a"), for: key("a"))
+        cache.insert(image("b"), for: key("b"))
+        XCTAssertNil(cache.thumbnail(for: key("a", owner: "bob")))
+        XCTAssertNil(cache.thumbnail(for: key("a", room: "other")))
+        XCTAssertEqual(cache.thumbnail(for: key("a")), image("a"))
+        cache.insert(image("c"), for: key("c"))
+        XCTAssertNil(cache.thumbnail(for: key("b")))
+        XCTAssertEqual(cache.thumbnail(for: key("a")), image("a"))
+        XCTAssertEqual(cache.cost, decoded.memoryCost * 2)
+        cache.reserveSpace(for: ["a": image("a")])
+        XCTAssertNil(cache.thumbnail(for: key("a")))
+        XCTAssertEqual(cache.thumbnail(for: key("c")), image("c"))
+        XCTAssertEqual(cache.cost, decoded.memoryCost)
+    }
+
     func testVerifiedImageDecodesWithoutRemovingSource() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

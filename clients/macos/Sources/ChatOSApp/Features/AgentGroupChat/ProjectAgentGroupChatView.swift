@@ -48,6 +48,7 @@ struct ProjectAgentGroupChatView: View {
             }
         }
         .task { await viewModel.activate() }
+        .onDisappear { viewModel.deactivate() }
         .sheet(isPresented: $showsCreateAgent) {
             CreateLocalAgentSheet(viewModel: viewModel)
         }

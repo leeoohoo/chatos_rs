@@ -78,6 +78,7 @@ struct AgentDirectChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await viewModel.activate() }
+        .onDisappear { viewModel.deactivate() }
         .task(id: viewModel.checkingPause) {
             if viewModel.checkingPause { await viewModel.waitForPause() }
         }
@@ -158,11 +159,7 @@ struct AgentDirectChatView: View {
             isLoadingOlderItems: viewModel.isLoadingHistory,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
             latestMessageID: viewModel.messages.last?.id,
-            rowState: .init(
-                profiles: viewModel.agents,
-                attachmentThumbnails: viewModel.attachmentThumbnailsByID,
-                teams: viewModel.teams, actionIDs: viewModel.proposalActionIDs
-            ),
+            rowState: viewModel.rowState(for:),
             loadOlderItems: {
                 guard let anchor = await viewModel.loadOlderMessages() else { return nil }
                 return viewModel.timelineItems.first { $0.containsMessage(anchor) }?.id
@@ -225,11 +222,7 @@ struct AgentDirectChatView: View {
                         .lineLimit(2)
                 }
                 if !message.content.isEmpty {
-                    MarkdownDocumentView(
-                        markdown: message.content,
-                        allowsTextSelection: true,
-                        widthBehavior: .fitContent
-                    )
+                    AgentChatMessageText(markdown: message.content)
                         .projectFileLinks(projectIDs: message.selectedProjects?.map(\.id) ?? [])
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -252,6 +245,7 @@ struct AgentDirectChatView: View {
                         creatorName: displayName, isAgent: message.senderKind == .agent,
                         attachments: message.attachmentItems,
                         thumbnailsByID: viewModel.attachmentThumbnailsByID,
+                        historyThumbnails: viewModel.historyThumbnails,
                         service: model.agentGroupChatService
                     )
                 }

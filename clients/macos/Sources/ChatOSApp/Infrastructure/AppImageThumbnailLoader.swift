@@ -2,6 +2,7 @@ import AppKit
 import ChatOSAPI
 import ChatOSMediaWorkerClient
 import ChatOSMediaWorkerProtocol
+import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
@@ -371,15 +372,15 @@ enum AppImageDataThumbnailCache {
     }()
     private static let taskPool = AppSharedThumbnailTaskPool()
 
-    static func dataIdentity(
+    nonisolated static func dataIdentity(
         _ data: Data,
         identity: String,
         maximumSourcePixelCount: Int,
         maximumDisplayPixelSize: Int
     ) -> String {
-        let head = data.prefix(8).map { String(format: "%02x", $0) }.joined()
-        let tail = data.suffix(8).map { String(format: "%02x", $0) }.joined()
-        return "data|\(identity)|\(data.count)|\(head)|\(tail)|\(maximumSourcePixelCount)|\(maximumDisplayPixelSize)"
+        // Normalized JPEGs commonly share the same length, header and trailer.
+        let digest = Data(SHA256.hash(data: data)).base64EncodedString()
+        return "data|\(identity)|\(digest)|\(maximumSourcePixelCount)|\(maximumDisplayPixelSize)"
     }
 
     static func base64Identity(
@@ -398,10 +399,10 @@ enum AppImageDataThumbnailCache {
         maximumSourcePixelCount: Int,
         maximumDisplayPixelSize: Int
     ) async -> NSImage? {
+        guard !data.isEmpty, data.count <= maximumBytes else { return nil }
         if let cached = cache.object(forKey: cacheKey as NSString) {
             return cached
         }
-        guard !data.isEmpty, data.count <= maximumBytes else { return nil }
         return await resolve(cacheKey: cacheKey) {
             AppImageThumbnailLoader.decode(
                 data,
@@ -491,6 +492,22 @@ struct AppAsyncLocalFileImage<Content: View, Placeholder: View>: View {
     }
 }
 
+private struct AppImageDataRequest: Equatable, Sendable {
+    let data: Data
+    let identity: String
+    let maximumBytes: Int
+    let sourcePixels: Int
+    let displayPixels: Int
+
+    func cacheKey() async throws -> String {
+        try await AppCancellableDetachedWork.run {
+            AppImageDataThumbnailCache.dataIdentity(
+                data, identity: identity, maximumSourcePixelCount: sourcePixels, maximumDisplayPixelSize: displayPixels
+            )
+        }
+    }
+}
+
 struct AppAsyncDataImage<Content: View, Placeholder: View>: View {
     let data: Data
     let identity: String
@@ -519,16 +536,9 @@ struct AppAsyncDataImage<Content: View, Placeholder: View>: View {
         self.placeholder = placeholder
     }
 
-    private var loadIdentity: String {
-        AppImageDataThumbnailCache.dataIdentity(
-            data,
-            identity: identity,
-            maximumSourcePixelCount: maximumSourcePixelCount,
-            maximumDisplayPixelSize: maximumDisplayPixelSize
-        )
-    }
-
     var body: some View {
+        let request = AppImageDataRequest(data: data, identity: identity, maximumBytes: maximumBytes,
+                                          sourcePixels: maximumSourcePixelCount, displayPixels: maximumDisplayPixelSize)
         Group {
             if let image {
                 content(Image(nsImage: image))
@@ -536,11 +546,15 @@ struct AppAsyncDataImage<Content: View, Placeholder: View>: View {
                 placeholder()
             }
         }
-        .task(id: loadIdentity) {
-            image = nil
+        .task(id: request) {
+            if image != nil { image = nil }
+            // Compare immutable inputs in SwiftUI. Hash the bytes only on an
+            // actual load and keep that work outside the main layout pass.
+            guard !data.isEmpty, data.count <= maximumBytes,
+                  let key = try? await request.cacheKey(), !Task.isCancelled else { return }
             let loaded = await AppImageDataThumbnailCache.image(
                 for: data,
-                cacheKey: loadIdentity,
+                cacheKey: key,
                 maximumBytes: maximumBytes,
                 maximumSourcePixelCount: maximumSourcePixelCount,
                 maximumDisplayPixelSize: maximumDisplayPixelSize

@@ -11,8 +11,12 @@ struct AgentMessageAttachmentThumbnail: Sendable, Equatable {
     var memoryCost: Int { decoded.memoryCost }
 
     init(attachment: ProjectAgentMessageAttachment, decoded: AppDecodedThumbnail) {
-        identity = "\(attachment.id)|\(attachment.size)|\(attachment.sha256 ?? "")"
+        identity = Self.identity(for: attachment)
         self.decoded = decoded
+    }
+
+    static func identity(for attachment: ProjectAgentMessageAttachment) -> String {
+        "\(attachment.id)|\(attachment.size)|\(attachment.sha256 ?? "")"
     }
 
     static func == (

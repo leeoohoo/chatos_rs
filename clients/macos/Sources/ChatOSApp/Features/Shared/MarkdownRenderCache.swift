@@ -1,5 +1,18 @@
 import Foundation
 
+/// TextKit measurements belong to the exact rendered document and proposed
+/// width. Only static chat text can share them between successive text views.
+@MainActor
+final class MarkdownTextLayout {
+    let rendered: NSAttributedString?
+    var widths: [UInt64: CGFloat] = [:]
+    var heights: [UInt64: CGFloat] = [:]
+
+    init(rendered: NSAttributedString? = nil) {
+        self.rendered = rendered
+    }
+}
+
 struct MarkdownRenderCacheMetrics: Equatable {
     var blockHits = 0
     var blockMisses = 0
@@ -14,6 +27,7 @@ final class MarkdownRenderCache: @unchecked Sendable {
 
     private final class BlockEntry {
         let value: [MarkdownBlock]
+        @MainActor var chatLayout: MarkdownTextLayout?
 
         init(_ value: [MarkdownBlock]) {
             self.value = value
@@ -68,6 +82,24 @@ final class MarkdownRenderCache: @unchecked Sendable {
         guard let cached = blockCache.object(forKey: key) else { return nil }
         updateMetrics { $0.blockHits += 1 }
         return cached.value
+    }
+
+    /// Use the existing bounded document cache so eviction and removeAll also
+    /// release layout data. Keep mutable TextKit tables and media view-local.
+    @MainActor
+    func chatLayout(for source: String, blocks: [MarkdownBlock]) -> MarkdownTextLayout? {
+        guard source.utf8.count <= 16_384,
+              let entry = blockCache.object(forKey: source as NSString), entry.value == blocks else { return nil }
+        if let layout = entry.chatLayout { return layout }
+        for block in blocks {
+            switch block {
+            case .image, .mermaid, .svg, .code, .table: return nil
+            case .heading, .paragraph, .quote, .list, .divider: continue
+            }
+        }
+        let layout = MarkdownTextLayout(rendered: NSAttributedString(attributedString: MarkdownAttributedRenderer.render(blocks)))
+        entry.chatLayout = layout
+        return layout
     }
 
     func attributedInline(for source: String) -> AttributedString {

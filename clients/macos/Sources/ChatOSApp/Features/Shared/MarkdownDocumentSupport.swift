@@ -26,6 +26,7 @@ enum MarkdownLayoutPolicy {
 }
 
 enum MarkdownViewport: Equatable {
+    case natural
     case bounded(maximumHeight: CGFloat)
     case reader
 

@@ -61,9 +61,11 @@ struct AgentGroupChatWorkspaceView: View {
         .navigationTitle("Agent")
         .task {
             await viewModel.activate()
+            guard !Task.isCancelled else { return }
             selectAvailableAgent()
             applyRequestedNavigation()
         }
+        .onDisappear { viewModel.deactivate() }
         .onChange(of: viewModel.agents.map(\.id)) { _, _ in
             selectAvailableAgent()
         }
@@ -195,12 +197,13 @@ struct AgentGroupChatWorkspaceView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
-                        directorySection("置顶", group: 0)
-                        directorySection("我的私聊", group: 1)
-                        directorySection("群聊成员", group: 2)
-                        if sidebarAgents.contains(where: { directoryGroup($0) == 3 }) {
+                        let groups = Dictionary(grouping: sidebarAgents, by: directoryGroup)
+                        directorySection("置顶", members: groups[0] ?? [])
+                        directorySection("我的私聊", members: groups[1] ?? [])
+                        directorySection("群聊成员", members: groups[2] ?? [])
+                        if let collapsed = groups[3] {
                             DisclosureGroup("已收起", isExpanded: $showCollapsed) {
-                                directorySection("已归档群聊的成员", group: 3)
+                                directorySection("已归档群聊的成员", members: collapsed)
                             }.padding(.horizontal, 10)
                         }
 
@@ -301,8 +304,7 @@ struct AgentGroupChatWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func directorySection(_ title: LocalizedStringKey, group: Int) -> some View {
-        let members = sidebarAgents.filter { directoryGroup($0) == group }
+    private func directorySection(_ title: LocalizedStringKey, members: [LocalAgentProfile]) -> some View {
         if !members.isEmpty {
             sidebarSectionTitle(title)
             ForEach(members) { agent in

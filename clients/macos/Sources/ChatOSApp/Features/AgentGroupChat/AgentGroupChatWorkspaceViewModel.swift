@@ -8,7 +8,9 @@ struct AgentWorkspaceRefreshPlan: Equatable {
     private(set) var reloadTriggerRuns = false
     private(set) var updatedRunIDs: Set<UUID> = []
 
-    mutating func record(_ change: NativeAgentGroupChatChange) {
+    mutating func record(_ change: NativeAgentGroupChatChange, refreshActivity: Bool = true) {
+        if change.kind == .roomUpdated { reloadWorkspace = true }
+        guard refreshActivity else { return }
         switch change.kind {
         case .deliveryClaimed, .runUpdated:
             if let runID = change.runID {
@@ -17,9 +19,13 @@ struct AgentWorkspaceRefreshPlan: Equatable {
                 reloadTriggerRuns = true
             }
         case .roomUpdated:
-            reloadWorkspace = true
             reloadTriggerRuns = true
         }
+    }
+
+    mutating func clearActivity() {
+        reloadTriggerRuns = false
+        updatedRunIDs.removeAll()
     }
 
     mutating func take() -> Self {
@@ -31,7 +37,7 @@ struct AgentWorkspaceRefreshPlan: Equatable {
 
 @MainActor
 final class AgentGroupChatWorkspaceViewModel: ObservableObject {
-    struct TriggerRunPresentation: Identifiable {
+    struct TriggerRunPresentation: Identifiable, Equatable {
         var id: UUID { summary.id }
         let summary: LocalAgentRunHistorySummary
         let delivery: ProjectAgentDelivery?
@@ -56,7 +62,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     @Published private(set) var runActionDeliveryIDs: Set<String> = []
     @Published private(set) var deletingAgentIDs: Set<String> = []
     @Published var selectedRoomID: String?
-    @Published private(set) var isLoading = false
+    private let directoryLoader = AgentChatSnapshotLoader()
     @Published private(set) var isCreating = false
     @Published private(set) var isSavingAgent = false
     @Published private(set) var hasLoadedInitialSnapshot = false
@@ -74,7 +80,10 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     private var changeObservationTask: Task<Void, Never>?
     private var changeRefreshCoalescer: AgentChangeRefreshCoalescer?
     private var pendingRefreshPlan = AgentWorkspaceRefreshPlan()
+    private var observationRevision = 0
+    private var readingTriggerRuns = false
     private var triggerRunsReloadRequested = false
+    private var activityRevision = 0
     private var requestedTriggerRunDetailIDs: Set<UUID> = []
     private var loadingTriggerRunDetailIDs: Set<UUID> = []
 
@@ -100,15 +109,33 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     }
 
     func activate() async {
+        guard !Task.isCancelled else { return }
+        let revision = observationRevision
+        let resuming = changeObservationTask == nil
         await startChangeObservation()
-        guard !hasLoadedInitialSnapshot else { return }
+        guard !Task.isCancelled, revision == observationRevision,
+              resuming || !hasLoadedInitialSnapshot else { return }
         await load()
+    }
+
+    // The account retains this model when a different module is visible.
+    // Re-read the directory on return to include changes missed while away.
+    func deactivate() {
+        observationRevision &+= 1
+        changeObservationTask?.cancel()
+        changeObservationTask = nil
+        changeRefreshCoalescer?.cancel()
+        changeRefreshCoalescer = nil
+        pendingRefreshPlan = .init()
+        directoryLoader.cancel()
+        if let selectedAgentID { closeActivity(for: selectedAgentID) }
     }
 
     private func startChangeObservation() async {
         guard changeObservationTask == nil else { return }
+        let revision = observationRevision
         let changes = await service.changes(ownerUserID: ownerUserID)
-        guard changeObservationTask == nil else { return }
+        guard !Task.isCancelled, revision == observationRevision, changeObservationTask == nil else { return }
         let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
             await self?.refreshPendingChanges()
         }
@@ -116,54 +143,57 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
         changeObservationTask = Task { [weak self] in
             defer { refreshCoalescer.cancel() }
             for await change in changes {
-                guard !Task.isCancelled else { break }
-                guard change.kind == .roomUpdated
-                        || change.kind == .deliveryClaimed
-                        || change.kind == .runUpdated else {
-                    continue
-                }
-                if change.kind != .roomUpdated,
-                   let changedAgentID = change.agentID,
-                   changedAgentID != self?.selectedAgentID {
-                    continue
-                }
-                self?.pendingRefreshPlan.record(change)
+                guard !Task.isCancelled, let self else { break }
+                let affectsActivity = selectedAgentID != nil && (
+                    change.requiresFullRefresh || change.agentID == nil || change.agentID == selectedAgentID
+                    || (change.kind == .roomUpdated && triggerRuns.contains { $0.summary.roomID == change.roomID })
+                )
+                guard change.kind == .roomUpdated || affectsActivity else { continue }
+                pendingRefreshPlan.record(change, refreshActivity: affectsActivity)
                 refreshCoalescer.signal()
             }
         }
     }
 
     private func refreshPendingChanges() async {
-        guard !isLoading, !isLoadingTriggerRuns else {
+        guard !directoryLoader.isLoading, !readingTriggerRuns else {
             changeRefreshCoalescer?.signal()
             return
         }
         let plan = pendingRefreshPlan.take()
+        let revision = activityRevision
         if plan.reloadWorkspace {
             await load()
         }
+        guard !Task.isCancelled, revision == activityRevision else { return }
         if plan.reloadTriggerRuns {
-            await loadTriggerRuns()
+            await loadTriggerRuns(showLoading: false)
         } else if !plan.updatedRunIDs.isEmpty {
             await refreshTriggerRuns(plan.updatedRunIDs)
         }
     }
 
     func load() async {
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
+        await directoryLoader.load { await self.readDirectory() }
+    }
+
+    private func readDirectory() async {
         do {
             let store = try await resolveStore()
+            try Task.checkCancellation()
             let rooms = try await store.listRooms(ownerUserID: ownerUserID)
+            try Task.checkCancellation()
             let directConversations = try await store.listDirectConversations(
                 ownerUserID: ownerUserID,
                 includeArchived: false
             )
+            try Task.checkCancellation()
             let snapshot = try await store.profileSnapshot(ownerUserID: ownerUserID, previous: profileSnapshot)
-            profileSnapshot = snapshot
+            try Task.checkCancellation()
             let agents = snapshot.profiles
             let directory = try await store.agentDirectory(owner: ownerUserID)
+            try Task.checkCancellation()
+            profileSnapshot = snapshot
             if self.rooms != rooms { self.rooms = rooms }
             if self.directConversations != directConversations { self.directConversations = directConversations }
             if self.directory != directory { self.directory = directory }
@@ -171,10 +201,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             if !hasLoadedInitialSnapshot { hasLoadedInitialSnapshot = true }
             if let selectedAgentID,
                !agents.contains(where: { $0.id == selectedAgentID }) {
-                self.selectedAgentID = nil
-                triggerRuns = []
-                triggerRunDetailsByID = [:]
-                requestedTriggerRunDetailIDs = []
+                closeActivity(for: selectedAgentID)
             }
             if let selectedRoomID, !rooms.contains(where: { $0.id == selectedRoomID }) {
                 self.selectedRoomID = nil
@@ -183,7 +210,7 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
             // an error. Keep that error visible until the Human dismisses it or a later explicit
             // action succeeds; otherwise the SwiftUI alert closes itself before it can be read.
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
@@ -319,18 +346,23 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
 
     func openDirect(with agent: LocalAgentProfile) async -> ProjectAgentRoom? {
         do {
+            try Task.checkCancellation()
             let store = try await resolveStore()
+            try Task.checkCancellation()
             let conversation = try await store.openHumanAgentDirect(
                 ownerUserID: ownerUserID,
                 agentID: agent.id
             )
-            directConversations = try await store.listDirectConversations(
+            let conversations = try await store.listDirectConversations(
                 ownerUserID: ownerUserID,
                 includeArchived: false
             )
+            if directConversations != conversations { directConversations = conversations }
+            guard !Task.isCancelled else { return nil }
             errorMessage = nil
             return conversation
         } catch {
+            guard !Task.isCancelled else { return nil }
             errorMessage = error.localizedDescription
             return nil
         }
@@ -362,37 +394,61 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
     }
 
     func selectAgent(_ agentID: String) async {
-        if selectedAgentID != agentID {
-            triggerRunDetailsByID = [:]
-            requestedTriggerRunDetailIDs = []
-            triggerRuns = []
+        guard !Task.isCancelled else { return }
+        if let previous = selectedAgentID, previous != agentID {
+            closeActivity(for: previous)
         }
-        selectedAgentID = agentID
+        if selectedAgentID != agentID { selectedAgentID = agentID }
         await loadTriggerRuns()
     }
 
-    func loadTriggerRuns() async {
-        guard selectedAgentID != nil else { return }
-        if isLoadingTriggerRuns {
+    /// The workspace outlives individual tabs. Retire only the visible history
+    /// request, including outstanding reads if this same agent is reopened.
+    func closeActivity(for agentID: String) {
+        guard selectedAgentID == agentID else { return }
+        activityRevision &+= 1
+        selectedAgentID = nil
+        pendingRefreshPlan.clearActivity()
+        readingTriggerRuns = false
+        triggerRunsReloadRequested = false
+        if isLoadingTriggerRuns { isLoadingTriggerRuns = false }
+        if !triggerRuns.isEmpty { triggerRuns = [] }
+        if !triggerRunDetailsByID.isEmpty { triggerRunDetailsByID = [:] }
+        requestedTriggerRunDetailIDs.removeAll()
+        loadingTriggerRunDetailIDs.removeAll()
+    }
+
+    func loadTriggerRuns(showLoading: Bool = true) async {
+        guard !Task.isCancelled, let selectedAgentID else { return }
+        if readingTriggerRuns {
             triggerRunsReloadRequested = true
             return
         }
-        isLoadingTriggerRuns = true
-        defer { isLoadingTriggerRuns = false }
+        let revision = activityRevision
+        readingTriggerRuns = true
+        if showLoading { isLoadingTriggerRuns = true }
+        defer {
+            if revision == activityRevision {
+                readingTriggerRuns = false
+                if showLoading { isLoadingTriggerRuns = false }
+            }
+        }
         repeat {
             triggerRunsReloadRequested = false
-            guard let selectedAgentID else { return }
             do {
                 let store = try await resolveStore()
+                guard !Task.isCancelled, revision == activityRevision else { return }
                 let summaries = try await store.listAgentRunHistorySummaries(
                     ownerUserID: ownerUserID,
                     agentID: selectedAgentID,
                     limit: 100
                 )
+                guard !Task.isCancelled, revision == activityRevision else { return }
                 let deliveriesByID = try await store.deliveries(
                     ownerUserID: ownerUserID,
                     deliveryIDs: summaries.map(\.deliveryID)
                 )
+                guard !Task.isCancelled, revision == activityRevision else { return }
                 let roomsByID = Dictionary(uniqueKeysWithValues:
                     (rooms + directConversations).map { ($0.id, $0) }
                 )
@@ -403,81 +459,87 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                         room: roomsByID[summary.roomID]
                     )
                 }
-                guard self.selectedAgentID == selectedAgentID else { continue }
-                triggerRuns = presentations
-                let summariesByID = Dictionary(uniqueKeysWithValues: summaries.map { ($0.id, $0) })
-                triggerRunDetailsByID = triggerRunDetailsByID.filter { runID, details in
-                    summariesByID[runID]?.updatedAtUnixMs == details.run.updatedAtUnixMs
-                }
+                applyTriggerRuns(presentations)
             } catch {
+                guard !Task.isCancelled, revision == activityRevision else { return }
                 errorMessage = error.localizedDescription
             }
         } while triggerRunsReloadRequested
     }
 
+    private func applyTriggerRuns(_ presentations: [TriggerRunPresentation]) {
+        guard triggerRuns != presentations else { return }
+        let versions = Dictionary(uniqueKeysWithValues: presentations.map { ($0.id, $0.summary.updatedAtUnixMs) })
+        let retained = triggerRunDetailsByID.filter { id, details in
+            versions[id] == details.run.updatedAtUnixMs
+        }
+        requestedTriggerRunDetailIDs.formIntersection(versions.keys)
+        if retained.count != triggerRunDetailsByID.count { triggerRunDetailsByID = retained }
+        triggerRuns = presentations
+    }
+
     private func refreshTriggerRuns(_ runIDs: Set<UUID>) async {
         guard let selectedAgentID else { return }
+        let revision = activityRevision
         do {
             let store = try await resolveStore()
             let roomsByID = Dictionary(uniqueKeysWithValues:
                 (rooms + directConversations).map { ($0.id, $0) }
             )
+            var updates: [UUID: TriggerRunPresentation] = [:]
             for runID in runIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
-                guard self.selectedAgentID == selectedAgentID,
-                      let run = try await store.run(ownerUserID: ownerUserID, runID: runID),
+                guard !Task.isCancelled, revision == activityRevision else { return }
+                guard let run = try await store.run(ownerUserID: ownerUserID, runID: runID),
+                      revision == activityRevision,
                       run.context.agentID == selectedAgentID,
                       let delivery = try await store.delivery(
                           ownerUserID: ownerUserID,
                           deliveryID: run.context.deliveryID
                       ) else { continue }
+                guard !Task.isCancelled, revision == activityRevision else { return }
                 let summary = LocalAgentRunHistorySummary(
                     run: run,
                     triggerKind: delivery.triggerKind
                 )
-                let presentation = TriggerRunPresentation(
+                updates[runID] = TriggerRunPresentation(
                     summary: summary,
                     delivery: delivery,
                     room: roomsByID[summary.roomID]
                 )
-                if let index = triggerRuns.firstIndex(where: { $0.id == runID }) {
-                    triggerRuns[index] = presentation
-                } else {
-                    triggerRuns.append(presentation)
-                }
-                if triggerRunDetailsByID[runID]?.run.updatedAtUnixMs
-                    != summary.updatedAtUnixMs {
-                    triggerRunDetailsByID.removeValue(forKey: runID)
-                }
             }
-            triggerRuns.sort {
+            guard !Task.isCancelled, revision == activityRevision, !updates.isEmpty else { return }
+            // Merge against the latest rows after the reads. Publish the sorted
+            // batch once, even if many checkpoints arrived in the same burst.
+            var rows = Dictionary(uniqueKeysWithValues: triggerRuns.map { ($0.id, $0) })
+            rows.merge(updates) { current, next in
+                current.summary.updatedAtUnixMs > next.summary.updatedAtUnixMs ? current : next
+            }
+            let sorted = rows.values.sorted {
                 if $0.summary.updatedAtUnixMs != $1.summary.updatedAtUnixMs {
                     return $0.summary.updatedAtUnixMs > $1.summary.updatedAtUnixMs
                 }
                 return $0.id.uuidString > $1.id.uuidString
             }
-            if triggerRuns.count > 100 {
-                let removedIDs = Set(triggerRuns.dropFirst(100).map(\.id))
-                triggerRuns.removeSubrange(100...)
-                for runID in removedIDs {
-                    triggerRunDetailsByID.removeValue(forKey: runID)
-                    requestedTriggerRunDetailIDs.remove(runID)
-                }
-            }
+            applyTriggerRuns(Array(sorted.prefix(100)))
         } catch {
+            guard !Task.isCancelled, revision == activityRevision else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadTriggerRunDetails(_ runID: UUID) async {
-        requestedTriggerRunDetailIDs.insert(runID)
-        guard triggerRunDetailsByID[runID] == nil,
+        guard !Task.isCancelled, triggerRunDetailsByID[runID] == nil,
               let summary = triggerRuns.first(where: { $0.id == runID })?.summary,
               selectedAgentID == summary.agentID else { return }
+        let revision = activityRevision
+        requestedTriggerRunDetailIDs.insert(runID)
         guard loadingTriggerRunDetailIDs.insert(runID).inserted else { return }
-        defer { loadingTriggerRunDetailIDs.remove(runID) }
+        defer { if revision == activityRevision { loadingTriggerRunDetailIDs.remove(runID) } }
         do {
             let store = try await resolveStore()
+            guard revision == activityRevision else { return }
             guard let run = try await store.run(ownerUserID: ownerUserID, runID: runID),
+                  revision == activityRevision,
                   run.context.agentID == summary.agentID,
                   run.context.roomID == summary.roomID,
                   let current = triggerRuns.first(where: { $0.id == runID })?.summary,
@@ -488,14 +550,14 @@ final class AgentGroupChatWorkspaceViewModel: ObservableObject {
                 ownerUserID: ownerUserID,
                 messageIDs: [summary.triggerMessageID]
             )[summary.triggerMessageID]
-            guard requestedTriggerRunDetailIDs.contains(runID),
+            guard revision == activityRevision, requestedTriggerRunDetailIDs.contains(runID),
                   selectedAgentID == summary.agentID else { return }
             triggerRunDetailsByID[runID] = TriggerRunDetails(
                 run: run,
                 triggerMessage: message
             )
         } catch {
-            guard selectedAgentID == summary.agentID else { return }
+            guard !Task.isCancelled, revision == activityRevision else { return }
             errorMessage = error.localizedDescription
         }
     }

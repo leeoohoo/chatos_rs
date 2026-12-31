@@ -3,6 +3,21 @@ import XCTest
 
 @MainActor
 final class AgentChangeRefreshCoalescerTests: XCTestCase {
+    func testImmediateClaimRefreshCombinesTrailingSignalsAndResetsAfterIdle() async throws {
+        var reads = 0
+        let coalescer = AgentChangeRefreshCoalescer(delay: .milliseconds(100), immediate: true) { reads += 1 }
+        defer { coalescer.cancel() }
+        coalescer.signal()
+        for _ in 0..<100 where reads == 0 { await Task.yield() }
+        XCTAssertEqual(reads, 1)
+        for _ in 0..<20 { coalescer.signal() }
+        try await Task.sleep(for: .milliseconds(270))
+        XCTAssertEqual(reads, 2)
+        coalescer.signal()
+        for _ in 0..<100 where reads == 2 { await Task.yield() }
+        XCTAssertEqual(reads, 3)
+    }
+
     func testCancelledLoopCannotClearReplacementDuringDebounce() async throws {
         var count = 0
         let coalescer = AgentChangeRefreshCoalescer(delay: .milliseconds(80)) { count += 1 }

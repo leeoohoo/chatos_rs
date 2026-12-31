@@ -68,12 +68,16 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
     @Published var todoRunPresentationsByTodoID: [String: TeamTodoRunPresentation] = [:]
     @Published private(set) var isLoadingRunHistory = false
     private(set) var composerState = AgentChatComposerState()
-    @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
+    let historyThumbnails = AgentHistoryThumbnailCache()
+    @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:] {
+        didSet { historyThumbnails.reserveSpace(for: attachmentThumbnailsByID) }
+    }
     @Published var isLoading = false
     @Published var isLoadingModels = false
     @Published var isLoadingHistory = false
     @Published var historyEdges = AgentChatHistory.Edges()
     var historyRevision = 0
+    var historyThumbnailTask: Task<Void, Never>?
     var readingHistory = false
     var historySource: AgentChatHistory.Source? {
         room.map { .init(owner: ownerUserID, room: $0.id, direct: false) }
@@ -111,8 +115,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
     var supplementaryLoadTask: Task<Void, Never>?
     var runRefreshTasks: [UUID: Task<Void, Never>] = [:]
     var modelLoadTask: Task<LocalAgentBuilderResources, Error>?
-    private var loadTask: Task<Void, Never>?
-    private var reloadRequested = false
+    private let snapshotLoader = AgentChatSnapshotLoader()
     var hasLoadedRunHistory = false
 
     var draftMessage: String {
@@ -154,7 +157,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
     }
 
     deinit {
-        loadTask?.cancel()
+        historyThumbnailTask?.cancel()
         communicationSchedulerTask?.cancel()
         changeObservationTask?.cancel()
         supplementaryLoadTask?.cancel()
@@ -185,10 +188,10 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
         let revision = activityRevision
         do {
             let snapshot = try await scheduler.roomActivity(ownerUserID: ownerUserID, roomID: roomID)
-            guard revision == activityRevision, room?.id == roomID else { return }
+            guard !Task.isCancelled, revision == activityRevision, room?.id == roomID else { return }
             if activity != snapshot { activity = snapshot }
         } catch {
-            if revision == activityRevision, room?.id == roomID { errorMessage = error.localizedDescription }
+            if !Task.isCancelled, revision == activityRevision, room?.id == roomID { errorMessage = error.localizedDescription }
         }
     }
 
@@ -219,31 +222,27 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
         }
     }
 
+    func deactivate() {
+        cancelHistoryThumbnails()
+        changeObservationTask?.cancel()
+        changeObservationTask = nil
+        supplementaryLoadTask?.cancel()
+        supplementaryLoadTask = nil
+        snapshotLoader.cancel()
+        cancelScheduledRunRefreshes()
+    }
+
     func load() async {
-        if let loadTask {
-            reloadRequested = true
-            await loadTask.value
-            return
-        }
-        let task = Task { [weak self] in
-            guard let self else { return }
-            if self.room == nil { self.isLoading = true }
-            defer {
-                self.loadTask = nil
-                if self.isLoading { self.isLoading = false }
-            }
-            repeat {
-                self.reloadRequested = false
-                await self.loadSnapshot()
-            } while self.reloadRequested && !Task.isCancelled
-        }
-        loadTask = task
-        await task.value
+        guard !Task.isCancelled else { return }
+        if room == nil, !isLoading { isLoading = true }
+        await snapshotLoader.load { await self.loadSnapshot() }
+        if isLoading, !snapshotLoader.isLoading { isLoading = false }
     }
 
     private func loadSnapshot() async {
         do {
             let store = try await resolveStore()
+            try Task.checkCancellation()
             let teams: [ProjectAgentRoom]
             let room: ProjectAgentRoom?
             let members: [ProjectAgentRoomMember]
@@ -256,6 +255,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
             case .project(let projectID):
                 (teams, room, members) = try await store.activeProjectTeams(ownerUserID: ownerUserID, projectID: projectID)
             }
+            try Task.checkCancellation()
             if let room {
                 profileSnapshot = try await store.profileSnapshot(
                     ownerUserID: ownerUserID, roomID: room.id, previous: profileSnapshot
@@ -263,6 +263,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
             } else {
                 profileSnapshot = nil
             }
+            try Task.checkCancellation()
             let agents = profileSnapshot?.profiles ?? []
             let isSameRoom = self.room?.id == room?.id
             let messagePage: ProjectAgentMessagePage?
@@ -274,16 +275,19 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
             } else {
                 messagePage = nil
             }
+            try Task.checkCancellation()
             publishIfChanged(agents, at: \.agents)
             if !isSameRoom {
                 resetHistoryNavigation()
                 schedulerIssues.removeAll()
                 issueReducer = AgentSchedulerIssueReducer()
                 if let room {
-                    composerState = await AgentChatComposerState.open(
+                    let draft = await AgentChatComposerState.open(
                         root: service.composerDraftsURL, owner: ownerUserID, room: room.id,
                         projects: selectedProjectIDs, store: store
                     )
+                    try Task.checkCancellation()
+                    composerState = draft
                     if selectedProjectIDs != composerState.projects { selectedProjectIDs = composerState.projects }
                 } else {
                     composerState = AgentChatComposerState()
@@ -303,8 +307,9 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
             // Preserve removed recipients until explicitly dismissed. An empty
             // recipient list would otherwise turn a targeted draft into a broadcast.
             if let room { await refreshActivity(roomID: room.id) }
+            try Task.checkCancellation()
             try await reconcilePersistedSchedulerIssue(store: store, roomID: room?.id)
-            guard !reloadRequested else { return }
+            guard !Task.isCancelled, !snapshotLoader.reloadRequested else { return }
             // Background room updates must not dismiss an action error. The alert owner clears
             // it explicitly after the Human acknowledges it, while successful user actions can
             // still clear their own stale error state.
@@ -316,7 +321,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
                 mergeAttachments: isSameRoom
             )
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
@@ -327,6 +332,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
         let issues = schedulerIssues
         guard !issues.isEmpty else { return }
         let result = try await AgentSchedulerIssueReducer.refreshed(issues, store: store, owner: ownerUserID, room: roomID)
+        try Task.checkCancellation()
         if schedulerIssues == issues, issues != result { schedulerIssues = result }
     }
 
@@ -377,6 +383,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
         let projectID = projectID
 
         supplementaryLoadTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 async let loadedAttachmentThumbnails = source.thumbnails(
                     store: store, messages: messages, cached: cached

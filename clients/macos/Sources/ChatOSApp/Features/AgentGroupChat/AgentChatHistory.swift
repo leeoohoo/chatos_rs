@@ -22,6 +22,7 @@ enum AgentChatHistory {
         func recent(store: PostgresAgentGroupChatStore, through last: ProjectAgentMessage?,
                     detached: Bool) async throws -> ProjectAgentMessagePage? {
             guard !detached else { return nil }
+            try Task.checkCancellation()
             return try await store.recentTimelinePage(
                 ownerUserID: owner, roomID: room, through: last, limit: pageSize,
                 excludingTaskReceipts: direct, maximumMessages: maximumMessages
@@ -41,6 +42,7 @@ enum AgentChatHistory {
 
         func thumbnails(store: PostgresAgentGroupChatStore, messages: [ProjectAgentMessage],
                         cached: [String: AgentMessageAttachmentThumbnail]) async throws -> [String: AgentMessageAttachmentThumbnail] {
+            try Task.checkCancellation()
             let plan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
             let retained = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(cached, for: plan)
             let loaded = try await AgentMessageAttachmentThumbnailLoader.load(
@@ -90,6 +92,50 @@ enum AgentChatHistory {
     }
 }
 
+/// Coalesce concurrent refreshes without dropping a write that lands during
+/// a read. Only the caller that starts a read owns its cancellation.
+@MainActor
+final class AgentChatSnapshotLoader {
+    private var task: Task<Void, Never>?
+    private var revision = 0
+    private(set) var reloadRequested = false
+    var isLoading: Bool { task != nil }
+
+    func cancel() {
+        revision &+= 1
+        task?.cancel()
+    }
+
+    @discardableResult
+    func load(_ read: @escaping @MainActor () async -> Void) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let start = revision
+        while let task {
+            if !task.isCancelled { reloadRequested = true }
+            await task.value
+            // Waiters from the previous appearance must not restart a cancelled
+            // read. A returning tab may still see that same read unwinding.
+            guard !Task.isCancelled, revision == start else { return false }
+            if !task.isCancelled { return true }
+        }
+        let next = Task { @MainActor in
+            defer { self.task = nil }
+            while !Task.isCancelled {
+                self.reloadRequested = false
+                await read()
+                if !self.reloadRequested { break }
+            }
+        }
+        task = next
+        await withTaskCancellationHandler {
+            await next.value
+        } onCancel: {
+            next.cancel()
+        }
+        return !Task.isCancelled && !next.isCancelled && revision == start
+    }
+}
+
 @MainActor
 protocol AgentChatHistoryHost: AnyObject {
     var historySource: AgentChatHistory.Source? { get }
@@ -98,6 +144,7 @@ protocol AgentChatHistoryHost: AnyObject {
     var isLoadingHistory: Bool { get set }
     var readingHistory: Bool { get set }
     var historyRevision: Int { get set }
+    var historyThumbnailTask: Task<Void, Never>? { get set }
     var scrollToLatestRequest: Int { get set }
     var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] { get set }
     var errorMessage: String? { get set }
@@ -141,15 +188,16 @@ extension AgentChatHistoryHost {
 
     private func loadPage(_ direction: AgentChatHistory.Direction) async -> String? {
         let older = direction == .older
-        guard !isLoadingHistory, let source = historySource, older ? hasOlderMessages : hasNewerMessages,
+        guard !Task.isCancelled, !isLoadingHistory, let source = historySource, older ? hasOlderMessages : hasNewerMessages,
               let anchor = older ? messages.first?.id : messages.last?.id else { return nil }
         let revision = historyRevision
         isLoadingHistory = true
         defer { if historyRevision == revision { isLoadingHistory = false } }
         do {
             let store = try await resolveStore()
+            try Task.checkCancellation()
             let page = try await source.page(store: store, direction: direction, anchor: anchor)
-            guard historySource == source, historyRevision == revision,
+            guard !Task.isCancelled, historySource == source, historyRevision == revision,
                   anchor == (older ? messages.first?.id : messages.last?.id) else { return nil }
             let merged = AgentChatHistory.merge(messages, with: page.messages)
             let limit = AgentChatHistory.maximumMessages
@@ -160,29 +208,51 @@ extension AgentChatHistoryHost {
             )
             let rows = older ? Array(merged.prefix(limit)) : Array(merged.suffix(limit))
             applyWindow(rows, edges: edges)
-            do {
-                let thumbnails = try await source.thumbnails(store: store, messages: rows, cached: attachmentThumbnailsByID)
-                guard historySource == source, historyRevision == revision else { return nil }
-                if messages == rows, attachmentThumbnailsByID != thumbnails { attachmentThumbnailsByID = thumbnails }
-            } catch {
-                // The page is already visible. Keep its scroll anchor even if a preview failed.
-                guard historySource == source, historyRevision == revision else { return nil }
-                errorMessage = error.localizedDescription
-            }
+            // Restore the visible message as soon as its page is available.
+            // Image I/O must never delay positioning or lock the page buttons.
+            loadHistoryThumbnails(store: store, source: source, rows: rows)
             return anchor
         } catch {
-            if historySource == source, historyRevision == revision { errorMessage = error.localizedDescription }
+            if !Task.isCancelled, historySource == source, historyRevision == revision { errorMessage = error.localizedDescription }
             return nil
         }
     }
 
+    private func loadHistoryThumbnails(
+        store: PostgresAgentGroupChatStore, source: AgentChatHistory.Source, rows: [ProjectAgentMessage]
+    ) {
+        cancelHistoryThumbnails()
+        let cached = attachmentThumbnailsByID
+        guard !cached.isEmpty || rows.contains(where: { $0.attachmentItems.contains { $0.kind == .image } })
+        else { return }
+        historyThumbnailTask = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.historyThumbnailTask = nil } }
+            do {
+                let thumbnails = try await source.thumbnails(store: store, messages: rows, cached: cached)
+                guard !Task.isCancelled, let self, historySource == source, messages == rows,
+                      attachmentThumbnailsByID != thumbnails else { return }
+                attachmentThumbnailsByID = thumbnails
+            } catch {
+                guard !Task.isCancelled, let self, historySource == source, messages == rows else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelHistoryThumbnails() {
+        historyThumbnailTask?.cancel()
+        historyThumbnailTask = nil
+    }
+
     func resetHistoryNavigation() {
+        cancelHistoryThumbnails()
         historyRevision &+= 1
         readingHistory = false
         if isLoadingHistory { isLoadingHistory = false }
     }
 
     func returnToLatest() async {
+        guard !Task.isCancelled else { return }
         let source = historySource
         // Sending takes precedence over a pending history read. An older read
         // must not keep the window detached or clear a newer read's busy state.
@@ -193,15 +263,16 @@ extension AgentChatHistoryHost {
             do {
                 guard let source else { return }
                 let store = try await resolveStore()
+                try Task.checkCancellation()
                 let page = try await source.recent(store: store, through: nil, detached: false)
-                guard historySource == source, historyRevision == revision else { return }
+                guard !Task.isCancelled, historySource == source, historyRevision == revision else { return }
                 applyRecent(page, replacing: true)
             } catch {
-                if historySource == source { errorMessage = error.localizedDescription }
+                if !Task.isCancelled, historySource == source, historyRevision == revision { errorMessage = error.localizedDescription }
                 return
             }
         }
         await load()
-        if historySource == source, historyRevision == revision { scrollToLatestRequest &+= 1 }
+        if !Task.isCancelled, historySource == source, historyRevision == revision { scrollToLatestRequest &+= 1 }
     }
 }

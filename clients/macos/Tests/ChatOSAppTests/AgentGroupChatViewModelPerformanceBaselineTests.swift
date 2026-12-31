@@ -194,17 +194,23 @@ final class AgentGroupChatViewModelPerformanceBaselineTests: XCTestCase {
             )
         }
 
+        // Seed history with final-hop replies, so opening the fixture won't
+        // schedule hundreds of new deliveries while measuring UI refreshes.
         for index in 0..<500 {
-            _ = try await store.postMessage(
+            let result = try await store.postMessage(
                 ownerUserID: Self.ownerUserID,
                 roomID: rooms[0].id,
                 draft: .init(
                     senderKind: group ? .agent : .human,
                     senderID: group ? agents[index % agents.count].id : Self.ownerUserID,
-                    content: "UI baseline message \(index)"
+                    content: "UI baseline message \(index)",
+                    // Broadcasting to 19 peers exceeds the normal per-message run limit.
+                    mentionedAgentIDs: group ? [agents[(index + 1) % agents.count].id] : [],
+                    hopCount: group ? 1 : 0
                 ),
-                limits: .init()
+                limits: .init(maximumHopCount: 0)
             )
+            XCTAssertTrue(result.deliveries.isEmpty)
         }
         return Fixture(rootURL: rootURL, service: service, projectID: rooms[0].projectID)
     }

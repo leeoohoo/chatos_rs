@@ -61,8 +61,8 @@ struct MarkdownDocumentView: View {
     var body: some View {
         Group {
             if let loadedDocument {
-                if viewport.fillsAvailableHeight
-                    || MarkdownLayoutPolicy.shouldUseBoundedViewport(loadedDocument.source) {
+                if viewport.fillsAvailableHeight || (viewport != .natural
+                    && MarkdownLayoutPolicy.shouldUseBoundedViewport(loadedDocument.source)) {
                     MarkdownNativeScrollView(
                         source: loadedDocument.source,
                         blocks: loadedDocument.blocks,
@@ -82,7 +82,8 @@ struct MarkdownDocumentView: View {
                         blocks: loadedDocument.blocks,
                         showDiagram: showDiagram,
                         allowsTextSelection: allowsTextSelection,
-                        widthBehavior: widthBehavior
+                        widthBehavior: widthBehavior,
+                        reuseChatLayout: viewport == .natural
                     )
                     .frame(
                         maxWidth: widthBehavior == .fill ? .infinity : nil,
@@ -144,6 +145,11 @@ struct MarkdownDocumentView: View {
             maxHeight: viewport.fillsAvailableHeight ? .infinity : nil,
             alignment: .topLeading
         )
+    }
+
+    /// The surrounding conversation owns scrolling, including for expanded replies.
+    static func chatMessage(_ markdown: String) -> Self {
+        Self(markdown: markdown, widthBehavior: .fitContent, viewport: .natural)
     }
 
     fileprivate static func reader(
@@ -211,6 +217,7 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
     let showDiagram: (MarkdownDiagram) -> Void
     let allowsTextSelection: Bool
     let widthBehavior: MarkdownDocumentView.WidthBehavior
+    let reuseChatLayout: Bool
 
     func makeNSView(context: Context) -> MarkdownLayoutTextView {
         MarkdownLayoutTextView()
@@ -224,7 +231,8 @@ private struct MarkdownNativeTextView: NSViewRepresentable {
             blocks: blocks,
             allowsTextSelection: allowsTextSelection,
             dark: colorScheme == .dark,
-            language: language
+            language: language,
+            reuseChatLayout: reuseChatLayout
         )
     }
 
@@ -321,6 +329,8 @@ enum MarkdownLayoutGeometry {
     ) -> CGFloat {
         let safeContentHeight = finitePositiveWidth(contentHeight) ?? 1
         switch viewport {
+        case .natural:
+            return safeContentHeight
         case let .bounded(maximumHeight):
             let safeMaximumHeight = finitePositiveWidth(maximumHeight)
                 ?? MarkdownLayoutPolicy.maximumInlineHeight
@@ -418,8 +428,7 @@ final class MarkdownLayoutTextView: NSTextView {
         return cache
     }()
     private var source = ""
-    private var measuredHeights: [UInt64: CGFloat] = [:]
-    private var measuredWidths: [UInt64: CGFloat] = [:]
+    private var measurements = MarkdownTextLayout()
     private var imageLoadTask: Task<Void, Never>?
     private var imageScope: ProjectMarkdownImageLoader.Scope?
     private var diagramTask: Task<Void, Never>?
@@ -469,7 +478,8 @@ final class MarkdownLayoutTextView: NSTextView {
         projectImages: ProjectMarkdownImageLoader? = nil,
         allowsTextSelection: Bool,
         dark: Bool = false,
-        language: ChatOSLanguage = .simplifiedChinese
+        language: ChatOSLanguage = .simplifiedChinese,
+        reuseChatLayout: Bool = false
     ) {
         isSelectable = allowsTextSelection
         guard source != nextSource || imageScope != projectImages?.scope
@@ -482,8 +492,12 @@ final class MarkdownLayoutTextView: NSTextView {
         imageLoadTask?.cancel()
         imageScope = projectImages?.scope
         source = nextSource
-        textStorage?.setAttributedString(MarkdownAttributedRenderer.render(blocks))
-        invalidateMeasurements(notifyContainer: false)
+        let shared = reuseChatLayout && projectImages == nil
+            ? MarkdownRenderCache.shared.chatLayout(for: nextSource, blocks: blocks) : nil
+        measurements = shared ?? MarkdownTextLayout()
+        textStorage?.setAttributedString(measurements.rendered ?? MarkdownAttributedRenderer.render(blocks))
+        needsDisplay = true
+        if shared != nil { return }
 
         var seen = Set<String>()
         let diagrams = blocks.compactMap { block -> String? in
@@ -542,7 +556,7 @@ final class MarkdownLayoutTextView: NSTextView {
               let widthKey = MarkdownLayoutGeometry.widthCacheKey(fittingWidth: safeWidth) else {
             return 1
         }
-        if let cached = measuredHeights[widthKey] { return cached }
+        if let cached = measurements.heights[widthKey] { return cached }
         // Measurement must be pure. Mutating NSTextContainer from NSViewRepresentable's
         // sizeThatFits invalidates the platform view while SwiftUI is placing a lazy stack,
         // producing an endless size/place cycle for very tall messages.
@@ -551,10 +565,10 @@ final class MarkdownLayoutTextView: NSTextView {
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         ).height ?? 1
         let result = max(ceil(measured), 1)
-        if measuredHeights.count >= 8 {
-            measuredHeights.removeAll(keepingCapacity: true)
+        if measurements.heights.count >= 8 {
+            measurements.heights.removeAll(keepingCapacity: true)
         }
-        measuredHeights[widthKey] = result
+        measurements.heights[widthKey] = result
         return result
     }
 
@@ -563,16 +577,16 @@ final class MarkdownLayoutTextView: NSTextView {
               let widthKey = MarkdownLayoutGeometry.widthCacheKey(fittingWidth: safeMaxWidth) else {
             return 1
         }
-        if let cached = measuredWidths[widthKey] { return cached }
+        if let cached = measurements.widths[widthKey] { return cached }
         let measured = textStorage?.boundingRect(
             with: NSSize(width: safeMaxWidth, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         ).width ?? 1
         let result = min(max(ceil(measured), 1), safeMaxWidth)
-        if measuredWidths.count >= 8 {
-            measuredWidths.removeAll(keepingCapacity: true)
+        if measurements.widths.count >= 8 {
+            measurements.widths.removeAll(keepingCapacity: true)
         }
-        measuredWidths[widthKey] = result
+        measurements.widths[widthKey] = result
         return result
     }
 
@@ -604,15 +618,13 @@ final class MarkdownLayoutTextView: NSTextView {
             textStorage.replaceCharacters(in: range, with: replacement)
         }
         textStorage.endEditing()
-        invalidateMeasurements(notifyContainer: true)
+        measurements = MarkdownTextLayout()
+        invalidateAfterReplacement()
         enclosingScrollView?.needsLayout = true
     }
 
-    private func invalidateMeasurements(notifyContainer: Bool) {
-        measuredHeights.removeAll(keepingCapacity: true)
-        measuredWidths.removeAll(keepingCapacity: true)
+    private func invalidateAfterReplacement() {
         needsDisplay = true
-        guard notifyContainer else { return }
         // `updateNSView` runs inside SwiftUI's constraint pass. Invalidating intrinsic size from
         // there recursively asks the top-level NSHostingView to update constraints and AppKit
         // eventually aborts the process. Only asynchronous image replacement needs a new size

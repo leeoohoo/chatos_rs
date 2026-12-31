@@ -47,6 +47,7 @@ enum AgentAttachmentThumbnailCachePolicy {
         var remainingMemoryCost = maximumMemoryCost
         for request in plan {
             guard let thumbnail = thumbnailsByID[request.attachment.id],
+                  thumbnail.identity == AgentMessageAttachmentThumbnail.identity(for: request.attachment),
                   thumbnail.memoryCost <= remainingMemoryCost else { continue }
             retained[request.attachment.id] = thumbnail
             remainingMemoryCost -= thumbnail.memoryCost
@@ -70,5 +71,58 @@ enum AgentAttachmentThumbnailCachePolicy {
         cachedThumbnailsByID: [String: AgentMessageAttachmentThumbnail]
     ) -> [AgentAttachmentThumbnailLoadRequest] {
         plan.filter { cachedThumbnailsByID[$0.attachment.id] == nil }
+    }
+}
+
+/// One conversation's recently viewed screenshots. The newest images have
+/// priority and both sets share the same decoded-pixel budget.
+@MainActor
+final class AgentHistoryThumbnailCache {
+    struct Key: Equatable {
+        let owner: String
+        let room: String
+        let message: String
+        let identity: String
+    }
+
+    private let limit: Int
+    private var available: Int
+    private var entries: [(key: Key, image: AgentMessageAttachmentThumbnail)] = []
+    private(set) var cost = 0
+
+    init(limit: Int = 16 * 1_024 * 1_024) {
+        self.limit = limit
+        available = limit
+    }
+
+    func reserveSpace(for recent: [String: AgentMessageAttachmentThumbnail]) {
+        available = min(limit, AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(after: recent))
+        let promoted = Set(recent.values.map(\.identity))
+        entries.removeAll { promoted.contains($0.image.identity) }
+        cost = entries.reduce(0) { $0 + $1.image.memoryCost }
+        trim()
+    }
+
+    func thumbnail(for key: Key) -> AgentMessageAttachmentThumbnail? {
+        guard let index = entries.firstIndex(where: { $0.key == key }) else { return nil }
+        let entry = entries.remove(at: index)
+        entries.append(entry)
+        return entry.image
+    }
+
+    func insert(_ image: AgentMessageAttachmentThumbnail, for key: Key) {
+        guard key.identity == image.identity, image.memoryCost <= available else { return }
+        if let index = entries.firstIndex(where: { $0.key == key }) {
+            cost -= entries.remove(at: index).image.memoryCost
+        }
+        entries.append((key, image))
+        cost += image.memoryCost
+        trim()
+    }
+
+    private func trim() {
+        while !entries.isEmpty && (entries.count > 32 || cost > available) {
+            cost -= entries.removeFirst().image.memoryCost
+        }
     }
 }

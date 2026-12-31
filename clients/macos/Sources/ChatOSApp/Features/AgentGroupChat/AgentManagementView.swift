@@ -66,7 +66,6 @@ struct AgentManagementView<Chat: View>: View {
                 .tag(Tab.chat)
 
             triggerRunsPanel
-                .task { await viewModel.selectAgent(agent.id) }
                 .tabItem { Text("运行状态") }
                 .tag(Tab.activity)
 
@@ -91,7 +90,17 @@ struct AgentManagementView<Chat: View>: View {
                 }
             }
         ))
+        .task(id: selectedTab) {
+            guard !Task.isCancelled else { return }
+            if selectedTab == .activity {
+                await viewModel.selectAgent(agent.id)
+            } else {
+                viewModel.closeActivity(for: agent.id)
+            }
+        }
+        .onDisappear { viewModel.closeActivity(for: agent.id) }
         .task(id: [ownerUserID, agent.id, String(describing: selectedTab), String(directTaskPage)]) {
+            guard !Task.isCancelled else { return }
             taskRefreshGeneration += 1
             if activityScope != [ownerUserID, agent.id] {
                 directTasks = []
@@ -321,6 +330,7 @@ struct AgentManagementView<Chat: View>: View {
     }
 
     private func reloadDirectTasks() async {
+        guard !Task.isCancelled, selectedTab != .details else { return }
         taskRefreshGeneration += 1
         let generation = taskRefreshGeneration
         let page = directTaskPage
@@ -328,11 +338,11 @@ struct AgentManagementView<Chat: View>: View {
             do {
                 let rows = try await service.activity(ownerUserID: ownerUserID, agentID: agent.id, includeHistory: false)
                 guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
-                directTasks = rows
-                taskStatusUnavailable = false
+                if directTasks != rows { directTasks = rows }
+                if taskStatusUnavailable { taskStatusUnavailable = false }
             } catch {
                 guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
-                taskStatusUnavailable = true
+                if !taskStatusUnavailable { taskStatusUnavailable = true }
             }
         }
         guard selectedTab == .activity else { return }
@@ -340,8 +350,10 @@ struct AgentManagementView<Chat: View>: View {
         let live = min(activityPageSize, max(0, directTasks.count - start))
         do {
             let store = try await model.agentGroupChatService.store()
+            guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
             let archive = try await store.directTaskArchivePage(ownerUserID: ownerUserID, agentID: agent.id,
                 offset: max(0, start - directTasks.count), limit: activityPageSize - live)
+            guard !Task.isCancelled, taskRefreshGeneration == generation else { return }
             let refreshed = try? await model.directProjectTasks?.refreshBlockedActivities(
                 archive.items, owner: ownerUserID, agent: agent.id
             )

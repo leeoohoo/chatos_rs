@@ -53,7 +53,7 @@ struct AgentChatInlineMedia: View {
             Divider()
             switch preview {
             case .loading:
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: initialHeight)
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: previewHeight)
             case .failed:
                 VStack(spacing: 8) {
                     Text(language.localized("无法预览此附件", english: "Preview unavailable"))
@@ -63,7 +63,7 @@ struct AgentChatInlineMedia: View {
                 .frame(maxWidth: .infinity).frame(height: 110)
             case .page(let page):
                 AgentChatWebPreview(page: page) { preview = .failed }
-                    .frame(maxWidth: .infinity).frame(height: expanded ? 680 : initialHeight)
+                    .frame(maxWidth: .infinity).frame(height: previewHeight)
             case .diagram(let markdown):
                 MarkdownDocumentView(markdown: markdown, allowsTextSelection: true, widthBehavior: .fitContent)
                     .padding(12)
@@ -79,10 +79,13 @@ struct AgentChatInlineMedia: View {
         .overlay { RoundedRectangle(cornerRadius: 10).stroke(AppPalette.border, lineWidth: 1) }
         .task(id: reload) { await loadPreview() }
         .onDisappear {
+            if case .loading = preview { return }
             if case let .video(player) = preview { player.pause() }
             preview = .loading
         }
     }
+
+    private var previewHeight: CGFloat { expanded ? 680 : initialHeight }
 
     private var initialHeight: CGFloat {
         switch format {
@@ -94,13 +97,22 @@ struct AgentChatInlineMedia: View {
     }
 
     private func loadPreview() async {
-        preview = .loading
         do {
+            // Lazy stacks can briefly mount a row while scrolling or positioning
+            // a newly opened conversation. Don't start a web view or player then.
+            if case .failed = preview {
+                preview = .loading
+            } else {
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            try Task.checkCancellation()
             let payload = try await load()
+            try Task.checkCancellation()
             guard payload.attachment == attachment else { throw AgentAttachmentPresentationError.notFound }
             let next: Preview
             if isVideo {
                 let asset = try await AgentChatMediaLoader.video(payload, format: format)
+                try Task.checkCancellation()
                 next = .video(AVPlayer(playerItem: AVPlayerItem(asset: asset)))
             } else {
                 let body = try await AgentChatMediaLoader.document(payload, format: format)

@@ -37,23 +37,33 @@ extension AgentGroupChatViewModel {
     }
 
     func activate() async {
+        guard !Task.isCancelled else { return }
         await startChangeObservation()
+        guard !Task.isCancelled else { return }
         await load()
+        guard !Task.isCancelled, changeObservationTask != nil else { return }
         if !selectedProjectIDs.isEmpty { await refreshProjectOptions() }
-        if room != nil {
+        if !Task.isCancelled, room != nil {
             startScheduler()
         }
     }
 
     func startChangeObservation() async {
-        guard changeObservationTask == nil else { return }
+        guard !Task.isCancelled, changeObservationTask == nil else { return }
         let changes = await service.changes(ownerUserID: ownerUserID, roomID: scope.roomID)
-        guard changeObservationTask == nil else { return }
+        guard !Task.isCancelled, changeObservationTask == nil else { return }
         changeObservationTask = Task { [weak self] in
             let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
                 await self?.load()
             }
-            defer { refreshCoalescer.cancel() }
+            let activityCoalescer = AgentChangeRefreshCoalescer(immediate: true) { [weak self] in
+                guard let self, let roomID = self.room?.id else { return }
+                await self.refreshActivity(roomID: roomID)
+            }
+            defer {
+                refreshCoalescer.cancel()
+                activityCoalescer.cancel()
+            }
             for await change in changes {
                 guard !Task.isCancelled else { break }
                 guard let self else { break }
@@ -71,7 +81,7 @@ extension AgentGroupChatViewModel {
                     // Group transcripts refresh on room changes. Checkpoints are
                     // internal to the scheduler and have no rows in the chat.
                     if change.kind == .deliveryClaimed, self.room?.id == change.roomID {
-                        await self.refreshActivity(roomID: change.roomID)
+                        activityCoalescer.signal()
                     }
                     if self.room?.isGroupChat == true { continue }
                     guard let runID = change.runID else {

@@ -27,9 +27,14 @@ extension AgentMessageProjectSelecting {
 
     func refreshProjectOptions() async {
         do {
+            try Task.checkCancellation()
             let registry = try await projectsService.registry()
-            availableProjects = try await registry.list(ownerUserID: ownerUserID)
+            try Task.checkCancellation()
+            let projects = try await registry.list(ownerUserID: ownerUserID)
+            guard !Task.isCancelled else { return }
+            if availableProjects != projects { availableProjects = projects }
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }

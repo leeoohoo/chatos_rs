@@ -12,6 +12,7 @@ struct AgentMessageAttachmentChips: View {
     let isAgent: Bool
     let attachments: [ProjectAgentMessageAttachment]
     let thumbnailsByID: [String: AgentMessageAttachmentThumbnail]
+    var historyThumbnails: AgentHistoryThumbnailCache? = nil
     let service: NativeAgentGroupChatService
     @State private var visibleThumbnails: [String: AgentMessageAttachmentThumbnail] = [:]
     @State private var previewedImage: AgentImagePreviewItem?
@@ -19,6 +20,18 @@ struct AgentMessageAttachmentChips: View {
     @State private var loadingAttachmentIDs: Set<String> = []
     @State private var retryingAttachmentIDs: Set<String> = []
     @State private var operationError: String?
+
+    private func historyKey(_ attachment: ProjectAgentMessageAttachment) -> AgentHistoryThumbnailCache.Key {
+        .init(owner: ownerUserID, room: roomID, message: messageID,
+              identity: AgentMessageAttachmentThumbnail.identity(for: attachment))
+    }
+
+    private func thumbnail(_ attachment: ProjectAgentMessageAttachment) -> AgentMessageAttachmentThumbnail? {
+        let key = historyKey(attachment)
+        if let recent = thumbnailsByID[attachment.id], recent.identity == key.identity { return recent }
+        if let visible = visibleThumbnails[attachment.id], visible.identity == key.identity { return visible }
+        return historyThumbnails?.thumbnail(for: key)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -30,8 +43,7 @@ struct AgentMessageAttachmentChips: View {
                         load: { try await attachmentPayload(attachment) },
                         save: { saveAttachment(attachment) }
                     )
-                } else if attachment.kind == .image,
-                   let thumbnail = thumbnailsByID[attachment.id] ?? visibleThumbnails[attachment.id] {
+                } else if attachment.kind == .image, let thumbnail = thumbnail(attachment) {
                     Button {
                         loadImagePreview(attachment)
                     } label: {
@@ -82,19 +94,27 @@ struct AgentMessageAttachmentChips: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(loadingAttachmentIDs.contains(attachment.id))
-                    .task(id: attachment.id) {
-                        // The shared thumbnail cache covers only the newest images.
-                        // Decode earlier Agent screenshots while their row is visible.
+                    .task(id: historyKey(attachment)) {
+                        // Only a cache miss needs delayed disk I/O and decoding.
                         guard isAgent else { return }
                         do {
                             try await Task.sleep(for: .milliseconds(400))
+                            let key = historyKey(attachment)
+                            if let cached = historyThumbnails?.thumbnail(for: key) {
+                                visibleThumbnails[attachment.id] = cached
+                                return
+                            }
                             let payload = try await attachmentPayload(attachment)
+                            try Task.checkCancellation()
+                            guard historyKey(payload.attachment) == key else { return }
                             let decoded = try await AgentMessageAttachmentImageLoader.load(
                                 payload, ownerUserID: ownerUserID,
                                 maximumDisplayPixelSize: AgentMessageAttachmentThumbnailLoader.maximumDisplayPixelSize
                             )
                             try Task.checkCancellation()
-                            visibleThumbnails[attachment.id] = .init(attachment: attachment, decoded: decoded)
+                            let image = AgentMessageAttachmentThumbnail(attachment: attachment, decoded: decoded)
+                            historyThumbnails?.insert(image, for: key)
+                            visibleThumbnails[attachment.id] = image
                         } catch {
                             // Preserve the manual retry button for a missing or damaged file.
                         }
@@ -158,7 +178,9 @@ struct AgentMessageAttachmentChips: View {
                 }
             }
         }
-        .onDisappear { visibleThumbnails.removeAll() }
+        .onDisappear {
+            if !visibleThumbnails.isEmpty { visibleThumbnails.removeAll() }
+        }
         .sheet(item: $previewedImage) { item in
             AgentLocalImagePreview(
                 name: item.attachment.name,

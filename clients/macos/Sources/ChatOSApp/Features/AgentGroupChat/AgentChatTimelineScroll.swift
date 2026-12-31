@@ -1,5 +1,6 @@
 import AppKit
 import ChatOSCore
+import Combine
 import SwiftUI
 
 private enum AgentChatTimelineViewConstants {
@@ -28,10 +29,19 @@ private final class AgentChatTimelineScroll {
     private var lastLayout: AgentChatTimelineLayout?
     private var followsLatest = true
     private var pendingScroll: Task<Void, Never>?
+    private var historyNavigation: Task<Void, Never>?
+    private var pageAnchorPending = false
 
     func observe(_ layout: AgentChatTimelineLayout, hasNewerItems: Bool, readingHistoryChanged: (Bool) -> Void) {
         let previous = lastLayout
         lastLayout = layout
+        // A detached page also receives scroll gestures. A page insertion can
+        // move the viewport by itself, so only compare offsets at stable size.
+        if pageAnchorPending, let previous, previous.contentHeight == layout.contentHeight,
+           previous.viewport.size == layout.viewport.size,
+           abs(previous.viewport.minY - layout.viewport.minY) > 0.5 {
+            pageAnchorPending = false
+        }
         guard !hasNewerItems else {
             follow(false, readingHistoryChanged)
             return
@@ -53,6 +63,12 @@ private final class AgentChatTimelineScroll {
                 }
             }
         } else if resized {
+            // After collapsing a reply the newest message may be fully visible
+            // again without a scroll event. Leave readers farther up in place.
+            let shrank = previous.map { $0.contentHeight > layout.contentHeight } ?? false
+            if layout.contentHeight <= layout.viewport.height || (shrank && abs(layout.bottomGap) <= 1) {
+                follow(true, readingHistoryChanged)
+            }
             requestBottom()
         } else if pendingScroll == nil {
             follow(layout.bottomGap <= 24, readingHistoryChanged)
@@ -87,7 +103,50 @@ private final class AgentChatTimelineScroll {
         }
     }
 
-    func cancelPendingScroll() {
+    // Button tasks, unlike SwiftUI's .task, outlive the view by default.
+    func navigate(_ action: @escaping @MainActor () async -> Void) {
+        guard historyNavigation == nil else { return }
+        historyNavigation = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            await action()
+            if !Task.isCancelled { self?.historyNavigation = nil }
+        }
+    }
+
+    func page(
+        _ load: @escaping () async -> String?, proxy: ScrollViewProxy, anchor: UnitPoint,
+        readingHistoryChanged: @escaping (Bool) -> Void
+    ) {
+        navigate { [weak self] in
+            self?.follow(false, readingHistoryChanged)
+            self?.pageAnchorPending = true
+            // The wheel can move in the same pass that inserts rows. Observe
+            // that gesture directly while this page is in flight.
+            let gesture = self?.marker?.enclosingScrollView.map { view in
+                NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification, object: view)
+                    .sink { [weak self] _ in self?.discardPageAnchor() }
+            }
+            defer {
+                gesture?.cancel()
+                if !Task.isCancelled { self?.discardPageAnchor() }
+            }
+            guard let id = await load() else { return }
+            await Task.yield()
+            guard !Task.isCancelled, self?.pageAnchorPending == true else { return }
+            proxy.scrollTo(id, anchor: anchor)
+        }
+    }
+
+    func discardPageAnchor() { pageAnchorPending = false }
+
+    func disappear() {
+        discardPageAnchor()
+        historyNavigation?.cancel()
+        historyNavigation = nil
+        cancelPendingScroll()
+    }
+
+    private func cancelPendingScroll() {
         pendingScroll?.cancel()
         pendingScroll = nil
     }
@@ -107,26 +166,54 @@ private struct AgentChatScrollMarker: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// Only changes that affect message rows may update their hosted content. Scheduler activity,
-/// drafts and task-board changes must not recreate historical Markdown documents.
+/// Only snapshot the external values rendered by this row. A newly decoded
+/// thumbnail or a pending proposal must not rebuild neighboring messages.
 struct AgentChatTimelineRowState: Equatable {
-    var profiles: [LocalAgentProfile] = []
-    var attachmentThumbnails: [String: AgentMessageAttachmentThumbnail] = [:]
-    var teams: [ProjectAgentRoom] = []
-    var actionIDs: Set<String> = []
+    var name: String?
+    var avatar: Data?
+    var mentions: [String] = []
+    var thumbnails: [AgentMessageAttachmentThumbnail] = []
+    var teamName: String?
+    var isActing = false
+
+    static func message(
+        _ message: ProjectAgentMessage, profiles: [String: LocalAgentProfile],
+        thumbnails: [String: AgentMessageAttachmentThumbnail]
+    ) -> Self {
+        let sender = profiles[message.senderID]?.draft
+        return .init(
+            name: sender?.name, avatar: sender?.avatarData,
+            mentions: message.mentionedAgentIDs.compactMap { profiles[$0]?.draft.name },
+            thumbnails: message.attachmentItems.compactMap { thumbnails[$0.id] }
+        )
+    }
+}
+
+/// A conversation owns its row actions for the lifetime of the timeline. Keep
+/// the builder behind the equality check so parent updates skip Markdown setup.
+private struct AgentChatTimelineRow<Item: Equatable & Sendable, Content: View>: View, Equatable {
+    let item: Item
+    let state: AgentChatTimelineRowState
+    let content: (Item) -> Content
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item && lhs.state == rhs.state
+    }
+
+    var body: some View { content(item) }
 }
 
 /// The shared timeline for team rooms and direct conversations. The loaded page is intentionally
 /// bounded. LazyVStack is the system virtualization layer: it gives every visible message its
 /// natural height without estimated AppKit rows or layout-time geometry feedback.
-struct AgentChatTimelineView<Item: Identifiable & Equatable, RowContent: View, EmptyContent: View>: View
+struct AgentChatTimelineView<Item: Identifiable & Equatable & Sendable, RowContent: View, EmptyContent: View>: View
 where Item.ID == String {
     let items: [Item]
     let hasOlderItems: Bool
     let isLoadingOlderItems: Bool
     let scrollToLatestRequest: Int
     var latestMessageID: String? = nil
-    var rowState = AgentChatTimelineRowState()
+    var rowState: (Item) -> AgentChatTimelineRowState = { _ in .init() }
     let loadOlderItems: () async -> String?
     var hasNewerItems = false
     var loadNewerItems: () async -> String? = { nil }
@@ -159,19 +246,16 @@ where Item.ID == String {
                     }
 
                     ForEach(items) { item in
-                        rowContent(item)
+                        AgentChatTimelineRow(item: item, state: rowState(item), content: rowContent)
+                            .equatable()
                             .id(item.id)
                     }
                     if hasNewerItems {
                         HStack(spacing: 18) {
                             Spacer()
                             Button("加载后续消息") {
-                                Task {
-                                    scroll.follow(false, readingHistoryChanged)
-                                    guard let anchor = await loadNewerItems() else { return }
-                                    await Task.yield()
-                                    proxy.scrollTo(anchor, anchor: .bottom)
-                                }
+                                scroll.page(loadNewerItems, proxy: proxy, anchor: .bottom,
+                                            readingHistoryChanged: readingHistoryChanged)
                             }
                             Spacer()
                         }
@@ -188,16 +272,20 @@ where Item.ID == String {
                                    readingHistoryChanged: readingHistoryChanged)
                 }
             }
+            .environment(\.agentChatWillExpandMessage, AgentChatExpansionAction(timeline: ObjectIdentifier(scroll)) {
+                scroll.discardPageAnchor()
+                scroll.follow(false, readingHistoryChanged)
+            })
             .overlay(alignment: .bottomTrailing) {
                 if hasNewerItems {
                     Button("回到最新", systemImage: "arrow.down.to.line") {
-                        Task { await returnToLatest() }
+                        scroll.navigate { await returnToLatest() }
                     }
                     .disabled(isLoadingOlderItems)
                     .padding(12)
                 }
             }
-            .onDisappear { scroll.cancelPendingScroll() }
+            .onDisappear { scroll.disappear() }
             .onChange(of: hasNewerItems) {
                 if hasNewerItems { scroll.follow(false, readingHistoryChanged) }
             }
@@ -205,6 +293,7 @@ where Item.ID == String {
                 if !hasNewerItems { scroll.requestBottom() }
             }
             .onChange(of: scrollToLatestRequest) {
+                scroll.discardPageAnchor()
                 scroll.follow(true, readingHistoryChanged)
                 scroll.requestBottom()
             }
@@ -215,12 +304,8 @@ where Item.ID == String {
         HStack {
             Spacer()
             Button {
-                Task {
-                    scroll.follow(false, readingHistoryChanged)
-                    guard let anchorID = await loadOlderItems() else { return }
-                    await Task.yield()
-                    proxy.scrollTo(anchorID, anchor: .top)
-                }
+                scroll.page(loadOlderItems, proxy: proxy, anchor: .top,
+                            readingHistoryChanged: readingHistoryChanged)
             } label: {
                 if isLoadingOlderItems {
                     ProgressView().controlSize(.small)

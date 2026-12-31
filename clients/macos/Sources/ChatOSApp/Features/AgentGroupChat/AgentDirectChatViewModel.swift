@@ -29,12 +29,16 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
         didSet { composerState.projects = selectedProjectIDs }
     }
     private(set) var composerState = AgentChatComposerState()
-    @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
-    var isLoading: Bool { loadTask != nil }
+    let historyThumbnails = AgentHistoryThumbnailCache()
+    @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:] {
+        didSet { historyThumbnails.reserveSpace(for: attachmentThumbnailsByID) }
+    }
+    var isLoading: Bool { snapshotLoader.isLoading }
     @Published private(set) var hasCompletedInitialLoad = false
     @Published var isLoadingHistory = false
     @Published var historyEdges = AgentChatHistory.Edges()
     var historyRevision = 0
+    var historyThumbnailTask: Task<Void, Never>?
     var readingHistory = false
     var historySource: AgentChatHistory.Source? {
         .init(owner: ownerUserID, room: conversationID, direct: true)
@@ -69,8 +73,7 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
     private var communicationSchedulerNeedsAnotherPass = false
     private var profileSnapshot: AgentProfileSnapshot?
     private var changeObservationTask: Task<Void, Never>?
-    private var loadTask: Task<Void, Never>?
-    private var reloadRequested = false
+    private let snapshotLoader = AgentChatSnapshotLoader()
     private var supplementaryLoadTask: Task<Void, Never>?
 
     var draftMessage: String {
@@ -108,10 +111,10 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
     }
 
     deinit {
+        historyThumbnailTask?.cancel()
         schedulerTask?.cancel()
         communicationSchedulerTask?.cancel()
         changeObservationTask?.cancel()
-        loadTask?.cancel()
         supplementaryLoadTask?.cancel()
     }
 
@@ -120,6 +123,21 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
 
     var teamsByID: [String: ProjectAgentRoom] {
         Dictionary(uniqueKeysWithValues: teams.map { ($0.id, $0) })
+    }
+
+    func rowState(for item: AgentDirectTimelineItem) -> AgentChatTimelineRowState {
+        switch item {
+        case let .message(message):
+            .message(message, profiles: profilesByID, thumbnails: attachmentThumbnailsByID)
+        case let .agentProposal(proposal):
+            .init(isActing: proposalActionIDs.contains(proposal.id))
+        case let .teamProposal(proposal):
+            .init(isActing: proposalActionIDs.contains(proposal.id))
+        case let .membershipProposal(proposal):
+            .init(name: profilesByID[proposal.draft.targetAgentID]?.draft.name,
+                  teamName: teamsByID[proposal.draft.targetTeamRoomID]?.draft.name,
+                  isActing: proposalActionIDs.contains(proposal.id))
+        }
     }
 
     var title: String {
@@ -154,18 +172,24 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
     }
 
     func activate() async {
+        guard !Task.isCancelled else { return }
         await startChangeObservation()
+        guard !Task.isCancelled else { return }
         await load()
+        guard !Task.isCancelled, changeObservationTask != nil else { return }
         startScheduler()
     }
 
     private func startChangeObservation() async {
-        guard changeObservationTask == nil else { return }
+        guard !Task.isCancelled, changeObservationTask == nil else { return }
         let changes = await service.changes(ownerUserID: ownerUserID, roomID: conversationID)
-        guard changeObservationTask == nil else { return }
+        guard !Task.isCancelled, changeObservationTask == nil else { return }
         changeObservationTask = Task { [weak self] in
             let refreshCoalescer = AgentChangeRefreshCoalescer { [weak self] in
                 await self?.load()
+            }
+            let workCoalescer = AgentChangeRefreshCoalescer(immediate: true) { [weak self] in
+                await self?.refreshRoomWork()
             }
             let issueCoalescer = AgentChangeRefreshCoalescer { [weak self] in
                 guard let self, !self.schedulerIssues.isEmpty,
@@ -174,6 +198,7 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
             }
             defer {
                 refreshCoalescer.cancel()
+                workCoalescer.cancel()
                 issueCoalescer.cancel()
             }
             for await change in changes {
@@ -184,7 +209,7 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
                     }
                     refreshCoalescer.signal()
                 } else if change.kind == .deliveryClaimed {
-                    await self?.refreshRoomWork()
+                    workCoalescer.signal()
                 } else if change.kind == .runUpdated, self?.schedulerIssues.isEmpty == false {
                     issueCoalescer.signal()
                 }
@@ -192,29 +217,25 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
         }
     }
 
+    func deactivate() {
+        cancelHistoryThumbnails()
+        changeObservationTask?.cancel()
+        changeObservationTask = nil
+        supplementaryLoadTask?.cancel()
+        supplementaryLoadTask = nil
+        snapshotLoader.cancel()
+    }
+
     func load() async {
-        if let loadTask {
-            // A write may have landed after the running read took its snapshot.
-            reloadRequested = true
-            await loadTask.value
-            return
-        }
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer { self.loadTask = nil }
-            repeat {
-                self.reloadRequested = false
-                await self.loadSnapshot()
-            } while self.reloadRequested && !Task.isCancelled
-            if !self.hasCompletedInitialLoad { self.hasCompletedInitialLoad = true }
-        }
-        loadTask = task
-        await task.value
+        guard !Task.isCancelled else { return }
+        let completed = await snapshotLoader.load { await self.loadSnapshot() }
+        if completed, !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
     }
 
     private func loadSnapshot() async {
         do {
             let store = try await resolveStore()
+            try Task.checkCancellation()
             async let loadedConversation = store.room(
                 ownerUserID: ownerUserID,
                 roomID: conversationID
@@ -232,28 +253,32 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
             }
             let messagePage = try await loadedMessages
             let snapshot = try await loadedAgents
+            try Task.checkCancellation()
             profileSnapshot = snapshot
             let profiles = snapshot.profiles
             try await reconcilePersistedSchedulerIssue(store: store)
             if self.conversation == nil, conversation.conversationKind == .humanAgentDirect {
-                composerState = await AgentChatComposerState.open(
+                let draft = await AgentChatComposerState.open(
                     root: service.composerDraftsURL, owner: ownerUserID, room: conversationID,
                     projects: selectedProjectIDs, store: store
                 )
+                try Task.checkCancellation()
+                composerState = draft
                 if selectedProjectIDs != composerState.projects { selectedProjectIDs = composerState.projects }
             }
             if self.conversation != conversation { self.conversation = conversation }
             await refreshRoomWork()
+            try Task.checkCancellation()
             if agents != profiles { agents = profiles }
             applyRecent(messagePage)
-            guard !reloadRequested else { return }
+            guard !Task.isCancelled, !snapshotLoader.reloadRequested else { return }
             startSupplementaryLoad(
                 conversation: conversation,
                 messages: messages,
                 store: store
             )
         } catch {
-            if !reloadRequested { errorMessage = error.localizedDescription }
+            if !Task.isCancelled, !snapshotLoader.reloadRequested { errorMessage = error.localizedDescription }
         }
     }
 
@@ -268,6 +293,7 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
         let ownerUserID = ownerUserID
         let conversationID = conversationID
         supplementaryLoadTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 async let loadedAttachmentThumbnails = source.thumbnails(
                     store: store, messages: messages, cached: cached
@@ -298,14 +324,16 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
                     sourceRoomID: conversationID,
                     status: .pending
                 )
-                async let loadedTeams = store.listRooms(
-                    ownerUserID: ownerUserID,
-                    includeArchived: false
-                )
                 let teamProposals = try await loadedProposals
                 let agentProposals = try await loadedAgentProposals
                 let membershipProposals = try await loadedMembershipProposals
-                let rooms = try await loadedTeams
+                guard !Task.isCancelled else { return }
+                // Only pending invitations display an existing team's name.
+                // Avoid another query and a second transcript update on normal opens.
+                let teamIDs = Set(membershipProposals.map(\.draft.targetTeamRoomID))
+                let rooms = teamIDs.isEmpty ? [] : try await store.listRooms(ownerUserID: ownerUserID)
+                    .filter { teamIDs.contains($0.id) }
+                try Task.checkCancellation()
                 let extra = Set(membershipProposals.map(\.draft.targetAgentID))
                 if !extra.isEmpty, let self, !extra.isSubset(of: self.profilesByID.keys) {
                     let snapshot = try await store.profileSnapshot(
@@ -338,6 +366,7 @@ final class AgentDirectChatViewModel: ObservableObject, AgentChatHistoryHost {
         let issues = schedulerIssues
         guard !issues.isEmpty else { return }
         let result = try await AgentSchedulerIssueReducer.refreshed(issues, store: store, owner: ownerUserID, room: conversationID)
+        try Task.checkCancellation()
         if schedulerIssues == issues, issues != result { schedulerIssues = result }
     }
 

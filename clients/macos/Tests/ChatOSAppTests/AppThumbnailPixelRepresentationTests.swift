@@ -5,6 +5,19 @@ import XCTest
 
 @MainActor
 final class AppThumbnailPixelRepresentationTests: XCTestCase {
+    func testAvatarCacheDistinguishesEqualLengthImagesWithIdenticalEnds() {
+        let first = Data(repeating: 0, count: 1_985)
+        var second = first
+        second[500] = 42
+        func key(_ bytes: Data) -> String {
+            AppImageDataThumbnailCache.dataIdentity(
+                bytes, identity: "agent-avatar|A", maximumSourcePixelCount: 64_000_000, maximumDisplayPixelSize: 256
+            )
+        }
+        XCTAssertEqual(key(first), key(first))
+        XCTAssertNotEqual(key(first), key(second))
+    }
+
     func testDrawingAtHighDPIKeepsTheDecodedPixelBound() throws {
         let decoded = try XCTUnwrap(AppImageThumbnailLoader.decode(
             try png(), maximumSourcePixelCount: 128 * 64, maximumDisplayPixelSize: 24
