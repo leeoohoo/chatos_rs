@@ -101,7 +101,7 @@ pub(super) async fn cancel_task(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn cancel_one_task(
+pub(super) async fn cancel_one_task(
     connection: &mut PgConnection,
     task_id: &str,
     version: u64,
@@ -365,7 +365,7 @@ pub(super) async fn retry_task(
         return Ok(replay);
     }
     let row = sqlx::query(
-        "SELECT t.graph_id, t.status, t.version, t.input_json FROM local_tasks t \
+        "SELECT t.graph_id, (g.source_entity_type = 'agent_direct_message' AND t.replacement_task_ids_json <> '[]') AS superseded, t.status, t.version, t.input_json FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          WHERE t.task_id = $1 AND g.owner_user_id = $2",
     )
@@ -380,6 +380,11 @@ pub(super) async fn retry_task(
         .map_err(ClientStorageError::InvalidState)?;
     let version = u64::try_from(row.try_get::<i64, _>("version").db()?)
         .map_err(|_| ClientStorageError::InvalidState("invalid task version".to_string()))?;
+    if row.try_get::<bool, _>("superseded").db()? {
+        return Err(ClientStorageError::Conflict(
+            "A superseded private task cannot be resumed".into(),
+        ));
+    }
     if version != expected_version {
         return Err(ClientStorageError::Conflict(format!(
             "task version changed: {task_id}"
@@ -562,7 +567,7 @@ pub(super) async fn restart_task(
         return Ok(replay);
     }
     let row = sqlx::query(
-        "SELECT t.graph_id, t.status, t.active_run_id, t.version FROM local_tasks t \
+        "SELECT t.graph_id, (g.source_entity_type = 'agent_direct_message' AND t.replacement_task_ids_json <> '[]') AS superseded, t.status, t.active_run_id, t.version FROM local_tasks t \
          JOIN local_task_graphs g ON g.graph_id = t.graph_id \
          WHERE t.task_id = $1 AND g.owner_user_id = $2",
     )
@@ -577,6 +582,11 @@ pub(super) async fn restart_task(
         .map_err(ClientStorageError::InvalidState)?;
     let version = u64::try_from(row.try_get::<i64, _>("version").db()?)
         .map_err(|_| ClientStorageError::InvalidState("invalid task version".to_string()))?;
+    if row.try_get::<bool, _>("superseded").db()? {
+        return Err(ClientStorageError::Conflict(
+            "A superseded private task cannot be resumed".into(),
+        ));
+    }
     if version != expected_version {
         return Err(ClientStorageError::Conflict(format!(
             "task version changed: {task_id}"

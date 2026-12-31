@@ -55,7 +55,7 @@ struct VoiceToolAccess: Sendable {
             notes = reader
         } else { notes = nil }
         member = try await store.readMember(ownerUserID: owner, roomID: room, agentID: profile.id)
-        if let connector, let member, let plugin = NativeAgentCapabilityToolProvider.directChat(
+        if let connector, let member, let plugin = NativeAgentCapabilityToolProvider.forMessage(
             service: connector, context: scope, profile: profile, member: member, catalog: plugins
         ) {
             broker = plugin
@@ -119,12 +119,12 @@ struct VoiceToolAccess: Sendable {
               schema: Data(#"{"type":"object","properties":{"watch":{"type":"array","items":{"type":"string"},"maxItems":16},"covered":{"type":"array","items":{"type":"string"},"maxItems":16}},"additionalProperties":false}"#.utf8)),
         .init(name: "voice_control", description: "Stop or replace a temporary job by exact ref/version. For a delegated objective use revise with the corrected objective and exact authorization. The call verifies cancellation and performs the handoff. Do not start another task. For a delegation with multiple graphs, list the exact active graph IDs to change in task_refs. Leave unrelated work alone.",
               schema: Data(#"{"type":"object","properties":{"task_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"ref":{"type":"string"},"version":{"type":"integer","minimum":1},"action":{"type":"string","enum":["stop","revise"]},"objective":{"type":"string","minLength":1,"maxLength":1500},"authorization":{"type":"string","minLength":1}},"required":["ref","version","action"],"additionalProperties":false}"#.utf8)),
-        .init(name: LocalAgentDirectProjectTools.startTaskName,
+        .init(name: LocalAgentTaskTools.startTaskName,
               description: "Delegate one explicit user objective through private chat for durable delivery. Include constraints, verified evidence and remaining work. Omit unrelated conversation.",
               schema: Data(#"{"type":"object","properties":{"objective":{"type":"string","minLength":1,"maxLength":8000},"constraints":{"type":"string","maxLength":1500},"evidence":{"type":"string","maxLength":1500},"project_slot":{"type":"integer","minimum":1,"maximum":32}},"required":["objective"],"additionalProperties":false}"#.utf8), effect: .write),
-        .init(name: LocalAgentDirectProjectTools.getTaskName, description: "Inspect a specific execution receipt when more evidence is needed.",
+        .init(name: LocalAgentTaskTools.getTaskName, description: "Inspect a specific execution receipt when more evidence is needed.",
               schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128}},"required":["task_ref"],"additionalProperties":false}"#.utf8)),
-        .init(name: LocalAgentDirectProjectTools.retryTaskName, description: "Ask private chat to retry a verified, stopped attempt on explicit user instruction.",
+        .init(name: LocalAgentTaskTools.retryTaskName, description: "Ask private chat to retry a verified, stopped attempt on explicit user instruction.",
               schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"integer","minimum":1},"instruction":{"type":"string","minLength":1,"maxLength":4000}},"required":["task_ref","version","instruction"],"additionalProperties":false}"#.utf8), effect: .write)
     ]
 }

@@ -240,7 +240,11 @@ struct NativeLocalAgentTaskToolAuthorization: Sendable {
             return capabilityBrokerEnabled
         }
         if NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(toolName) {
-            return enabledBuiltinKinds.contains("RemoteConnectionController")
+            guard enabledBuiltinKinds.contains("RemoteConnectionController") else { return false }
+            if toolName == NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix + "import_staged_file" {
+                return allowsProjectWrite && enabledBuiltinKinds.contains("TerminalController") && ownedPaths.isEmpty
+            }
+            return requiresExecution || NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteReadOnlyToolNames.contains(toolName)
         }
         return false
     }
@@ -460,6 +464,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     private let codeReadWorker: any CodeReadWorkerExecuting
     private let fileReads = NativeTaskFileReadCache()
     private let pluginTools: NativeLocalAgentPluginToolExecutor
+    private let remoteJobs = NativeRemoteJobs()
     private let remoteConnections: NativeMCPRemoteConnectionController?
     private let remoteClient: NativeLocalAgentRemoteConnectionClient
     private let gitService: NativeProjectGitService
@@ -569,7 +574,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 let upstreamName = String(invocation.toolName.dropFirst(
                     NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix.count
                 ))
-                if ["run_command", "upload_file", "upload_project_file"].contains(upstreamName) {
+                if !NativeMCPRemoteConnectionController.readOnlyNames.contains(upstreamName) {
                     guard invocation.requiresApproval,
                           invocation.approvalStatus == "approved" else {
                         throw NativeLocalAgentPlatformToolError.approvalRequired
@@ -577,16 +582,21 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 }
                 var boundArguments = nativeArguments
                 boundArguments["connection_id"] = .string(remoteConnectionID)
-                if upstreamName == "upload_project_file" {
-                    result = try await remoteConnections.uploadProjectFile(
-                        boundArguments,
-                        projectRoot: context.executionRootURL
+                if upstreamName == "import_staged_file" { _ = try context.requireProject() }
+                do {
+                    result = try await remoteConnections.callScoped(
+                        name: upstreamName, arguments: boundArguments,
+                        scope: .init(owner: ownerUserID, workspace: context.workspaceScopeID,
+                                     run: invocation.runID, connection: remoteConnectionID,
+                                     version: context.toolScope?.remoteTarget?.version),
+                        project: context.executionRootURL, jobs: remoteJobs
                     )
-                } else {
-                    result = try await remoteConnections.call(
-                        name: upstreamName,
-                        arguments: boundArguments
-                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as NativeMCPRemoteConnectionError {
+                    throw error
+                } catch {
+                    throw NativeRemoteFailure.classify(error)
                 }
             } else if NativeMCPProjectGitReadTools.toolNames.contains(invocation.toolName) {
                 result = try await NativeMCPProjectGitReadTools.call(
@@ -618,6 +628,8 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             return .init(native: result)
         } catch let error as NativeLocalAgentPlatformToolError {
             throw error
+        } catch let error as NativeRemoteFailure {
+            throw error
         } catch let error as NativeMCPCodeWriteError {
             // Staging and pre-commit validation failures have no filesystem side effect.
             // Return the actionable diagnostic to the model so it can re-read and retry
@@ -645,12 +657,14 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     }
 
     func reset() async {
+        await remoteJobs.release()
         await fileReads.reset()
         await terminalStore.cancelAll()
         await pluginTools.reset()
     }
 
     func release(runID: String) async {
+        await remoteJobs.release(runID: runID)
         await fileReads.release(runID: runID)
         _ = await terminalStore.cancel(ownerRunID: runID)
         _ = await writeStore.discard(runID: runID)

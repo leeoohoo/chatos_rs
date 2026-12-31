@@ -40,7 +40,10 @@ public struct RemoteDirectoryListing: Sendable, Equatable {
     public var parentPath: String?
     public var entries: [RemoteFileEntry]
 
-    public init(path: String, parentPath: String?, entries: [RemoteFileEntry]) {
+    public var nextOffset: Int?
+
+    public init(path: String, parentPath: String?, entries: [RemoteFileEntry], nextOffset: Int? = nil) {
+        self.nextOffset = nextOffset
         self.path = path
         self.parentPath = parentPath
         self.entries = entries
@@ -51,6 +54,7 @@ public protocol RemoteFileServicing: Sendable {
     func authenticate(connectionID: String, verificationCode: String?) async throws
     func initialDirectory(connectionID: String) async throws -> String
     func listDirectory(connectionID: String, path: String) async throws -> RemoteDirectoryListing
+    func listDirectory(connectionID: String, path: String, offset: Int) async throws -> RemoteDirectoryListing
     func uploadFile(
         connectionID: String,
         localURL: URL,
@@ -69,5 +73,9 @@ public protocol RemoteFileServicing: Sendable {
 }
 
 public extension RemoteFileServicing {
+    func listDirectory(connectionID: String, path: String, offset: Int) async throws -> RemoteDirectoryListing {
+        guard offset == 0 else { throw CocoaError(.featureUnsupported) }
+        return try await listDirectory(connectionID: connectionID, path: path)
+    }
     func authenticate(connectionID: String, verificationCode: String?) async throws {}
 }

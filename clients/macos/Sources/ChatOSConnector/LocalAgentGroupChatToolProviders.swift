@@ -1,6 +1,31 @@
 import ChatOSAgentRuntime
 import ChatOSCore
 
+/// A conversation supplies a delivery and its grants, never a different Agent.
+/// Providers share one assembly path and recheck dynamic grants when invoked.
+enum AgentMessageTool: Sendable {
+    case projectRead, tasks, terminal, personalTools, projectManagement, plugins, privateLogin
+}
+
+extension LocalAgentChatRunContext {
+    var pluginWorkspaceID: String {
+        guard isGroupChat else { return roomID }
+        return "group-" + NativePluginManifestLoader.sha256(roomID + "\n" + agentID)
+    }
+
+    var messageTools: Set<AgentMessageTool> {
+        guard lane == .manager else { return [] }
+        guard let selection = selectedProjects else { return [.projectManagement] }
+        var tools: Set<AgentMessageTool> = selection.isEmpty ? [] : [.projectRead]
+        let personal = projectID == "direct:" + roomID
+        guard personal || isGroupChat else { return tools }
+        tools.insert(.plugins)
+        if personal { tools.formUnion([.terminal, .personalTools, .projectManagement, .privateLogin]) }
+        if tools.contains(.projectRead) || tools.contains(.terminal) { tools.insert(.tasks) }
+        return tools
+    }
+}
+
 extension PostgresAgentGroupChatStore {
     /// Recheck the stored run, trigger and membership together on the store actor.
     func directMessageGrants(_ context: LocalAgentChatRunContext) throws -> [String]? {
@@ -27,22 +52,22 @@ extension LocalAgentGroupChatScheduler {
     ) -> AdditionalToolProviderFactory {
         { profile, member, runContext, productSkillSession in
             var providers: [any AgentToolProvider] = []
-            if runContext.isGroupChat {
-                guard runContext.lane == .manager, let selection = runContext.selectedProjects,
-                      !selection.isEmpty else { return [] }
-                let store = try await agentGroupChatService.store()
-                return [LocalAgentDirectProjectTools(context: runContext, projectsService: localProjectsService,
-                    connector: localConnectorService, productSkills: productSkillSession, groupStore: store)]
+            let grants = runContext.messageTools
+            if grants.contains(.tasks), let directProjectTasks {
+                providers.append(LocalAgentTaskTools(context: runContext, connector: localConnectorService,
+                    productSkills: productSkillSession, taskService: directProjectTasks))
             }
-            if runContext.lane == .manager, let selection = runContext.selectedProjects {
+            if grants.contains(.projectRead) || grants.contains(.personalTools) {
                 let store = try await agentGroupChatService.store()
                 providers.append(LocalAgentDirectProjectTools(
-                    context: runContext,
-                    projectsService: localProjectsService,
-                    connector: localConnectorService,
-                    productSkills: productSkillSession,
-                    taskService: directProjectTasks
+                    context: runContext, projectsService: localProjectsService, connector: localConnectorService,
+                    productSkills: productSkillSession, workspaceID: {
+                        try await directProjectTasks?.workspaceConversationID(owner: runContext.ownerUserID, room: runContext.roomID)
+                    }, groupStore: store
                 ))
+            }
+            if grants.contains(.personalTools), let selection = runContext.selectedProjects {
+                let store = try await agentGroupChatService.store()
                 if selection.isEmpty,
                    profile.draft.permissionIDs.contains(LocalAgentPermission.computerFileReadWrite) {
                     providers.append(LocalAgentDirectComputerFiles(
@@ -55,7 +80,7 @@ extension LocalAgentGroupChatScheduler {
                 ))
             }
             // Project management requires an explicit grant even when file tools are available.
-            if runContext.lane == .manager,
+            if grants.contains(.projectManagement),
                LocalAgentPermission.canAccessLocalProjects(profile.draft.permissionIDs) {
                 let store = try await agentGroupChatService.store()
                 let registry = try await localProjectsService.registry()

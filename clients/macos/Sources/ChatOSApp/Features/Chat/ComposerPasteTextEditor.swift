@@ -73,6 +73,7 @@ private struct NativeComposerTextEditor: NSViewRepresentable {
         scrollView.contentInsets = NSEdgeInsets()
 
         let textView = ComposerNativeTextView()
+        textView.isEditable = context.environment.isEnabled
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.importsGraphics = false
@@ -114,6 +115,7 @@ private struct NativeComposerTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? ComposerNativeTextView else { return }
         context.coordinator.parent = self
+        if textView.isEditable != context.environment.isEnabled { textView.isEditable = context.environment.isEnabled }
         textView.placeholder = placeholder
         configureTransparentBackground(scrollView: scrollView, textView: textView)
         let fontChanged = configure(textView, coordinator: context.coordinator)
@@ -272,7 +274,7 @@ private final class ComposerNativeTextView: NSTextView {
         let isCommandPaste = event.type == .keyDown
             && modifiers == .command
             && event.charactersIgnoringModifiers?.lowercased() == "v"
-        if isCommandPaste, onPaste?(.general) == true {
+        if isEditable, isCommandPaste, onPaste?(.general) == true {
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -282,7 +284,7 @@ private final class ComposerNativeTextView: NSTextView {
         // Let the active input method consume Return, arrows, Tab and Escape.
         // Intercepting these first can hide the preedit or send an unfinished
         // Pinyin sequence as a message.
-        if hasMarkedText() {
+        if !isEditable || hasMarkedText() {
             super.keyDown(with: event)
             return
         }
@@ -306,6 +308,7 @@ private final class ComposerNativeTextView: NSTextView {
     }
 
     override func paste(_ sender: Any?) {
+        guard isEditable else { return }
         if onPaste?(.general) == true { return }
         super.paste(sender)
     }

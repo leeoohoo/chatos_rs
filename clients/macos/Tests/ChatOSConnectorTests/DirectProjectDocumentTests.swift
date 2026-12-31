@@ -21,7 +21,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         let wake = try await claimResult(context, store: store)
         let skills = ProductToolSkillSession()
         var providers: [any AgentToolProvider] = [LocalAgentDirectProjectTools(
-            context: wake, projectsService: projects, connector: connector, productSkills: skills, taskService: tasks
+            context: wake, projectsService: projects, connector: connector, productSkills: skills
         )]
         let server = LocalAgentRelayMCPServer(service: service)
         let relay = try await server.connect(context: wake, progressiveCommunication: true, productSkillSession: skills)

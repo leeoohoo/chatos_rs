@@ -33,16 +33,41 @@ extension LocalAgentDirectTaskRequest {
 enum DirectTaskFileScope: Sendable { case workspace, computer }
 
 extension PostgresAgentGroupChatStore {
-    // A background task can outlive the manager delivery. Validate its durable
-    // receipt, originating human message and current room membership.
+    func taskAgentProfile(_ context: LocalAgentChatRunContext) throws -> LocalAgentProfile {
+        let owner = context.ownerUserID
+        guard context.messageTools.contains(.tasks) else { throw AgentGroupChatError.permissionDenied }
+        if !context.isGroupChat {
+            return try activeDirectProfile(owner: owner, room: context.roomID, agent: context.agentID)
+        }
+        guard try canReadAgentHistory(context: context, roomID: context.roomID),
+              let profile = try readAgent(ownerUserID: owner, agentID: context.agentID), profile.status == .active
+        else { throw AgentGroupChatError.permissionDenied }
+        return profile
+    }
+
+    func canManageAgentTasks(_ context: LocalAgentChatRunContext) throws -> Bool {
+        guard context.messageTools.contains(.tasks) else { return false }
+        if !context.isGroupChat { return try directMessageGrants(context) != nil }
+        _ = try messageToolScope(context)
+        return true
+    }
+
+    // A background task can outlive its source delivery. Recheck its durable
+    // receipt, original message, current membership and grant ceiling.
     func activeDirectTaskProfile(_ request: LocalAgentDirectTaskRequest) throws -> LocalAgentProfile? {
         let source = request.source
         guard request.matchesSelection, source.lane == .manager else { return nil }
         do {
-            let profile = try activeDirectProfile(owner: source.ownerUserID, room: source.roomID, agent: source.agentID)
+            let profile = try taskAgentProfile(source)
+            if !source.messageTools.contains(.terminal) {
+                guard request.project != nil, request.remoteTarget == nil, request.computerFileReadWrite != true,
+                      case let .object(options)? = request.input?["tool_options"],
+                      options["enabled_builtin_kinds"] == .array([.string("CodeMaintainerRead")])
+                else { return nil }
+            }
             guard let trigger = try message(ownerUserID: source.ownerUserID, roomID: source.roomID,
                                             messageID: source.triggerMessageID),
-                  trigger.senderKind == .human, trigger.senderID == source.ownerUserID,
+                  source.isGroupChat || (trigger.senderKind == .human && trigger.senderID == source.ownerUserID),
                   trigger.selectedProjects == source.selectedProjects, request.input?["source_user_message"] == .string(trigger.content)
             else { return nil }
             return profile

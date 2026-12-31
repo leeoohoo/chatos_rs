@@ -14,8 +14,8 @@ struct NativeMCPRemoteConnectionControllerTests {
         let report = try NativeMCPRemoteConnectionController.skillCoverageReport()
 
         #expect(definitionNames == NativeMCPRemoteConnectionController.toolNames)
-        #expect(report.totalTools == 7)
-        #expect(report.coveredTools == 7)
+        #expect(report.totalTools == 15)
+        #expect(report.coveredTools == 15)
         #expect(report.isComplete)
         #expect(report.issues.isEmpty)
     }
@@ -112,6 +112,7 @@ struct NativeMCPRemoteConnectionControllerTests {
         #expect(serialized.contains(Data("remote-file".utf8).base64EncodedString()))
         #expect(serialized.contains("uploaded"))
         #expect(!serialized.contains("connection_id"))
+        #expect(await ssh.lastOverwrite == false)
         #expect(await ssh.lastUploadPath() == "/srv/app/output.txt")
     }
 
@@ -142,6 +143,7 @@ struct NativeMCPRemoteConnectionControllerTests {
         #expect(result.jsonObject?["uploaded"] == .bool(true))
         #expect(result.jsonObject?["size_bytes"] == .number(14))
         #expect(await ssh.lastProjectUploadPath() == "/srv/app/app.tar.gz")
+        #expect(await ssh.lastOverwrite == false)
         #expect(await ssh.lastProjectUploadSource() == artifact.path)
     }
 
@@ -229,6 +231,7 @@ actor RemoteRuntimeStub: NativeRemoteConnectionRuntimeProviding {
 private actor RemoteSSHStub: NativeRemoteSSHExecuting {
     private var command: String?
     private var uploadPath: String?
+    private(set) var lastOverwrite: Bool?
     private var projectUploadPath: String?
     private var projectUploadSource: String?
 
@@ -252,6 +255,7 @@ private actor RemoteSSHStub: NativeRemoteSSHExecuting {
     func listDirectory(
         draft: RemoteConnectionDraft,
         path: String,
+        offset: Int,
         limit: Int
     ) async throws -> [NativeRemoteDirectoryEntry] {
         [
@@ -284,6 +288,7 @@ private actor RemoteSSHStub: NativeRemoteSSHExecuting {
         createParentDirectories: Bool,
         overwrite: Bool
     ) async throws {
+        lastOverwrite = overwrite
         uploadPath = path
     }
 
@@ -293,6 +298,7 @@ private actor RemoteSSHStub: NativeRemoteSSHExecuting {
         remotePath: String,
         overwrite: Bool
     ) async throws {
+        lastOverwrite = overwrite
         projectUploadSource = localURL.path
         projectUploadPath = remotePath
     }

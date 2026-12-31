@@ -5,6 +5,7 @@ public enum ProductToolProviderID {
     public static let commandApproval = "chatos.auxiliary.command-approval"
     public static let capabilityBroker = "chatos.local.capability-broker"
     public static let localAgentChat = "chatos.local.agent-chat"
+    public static let agentTasks = "chatos.local.agent-tasks"
     public static let mainChatTask = "chatos.local.main-chat-task"
     public static let requirementSurvey = "chatos.local.requirement-survey"
     public static let localProjectTeam = "chatos.local.project-team"
@@ -31,7 +32,7 @@ public enum ProductToolSkillBindingID {
     public static let teamKnowledge = "agent-chat.team-knowledge"
     public static let projectDashboard = "agent-chat.project-dashboard"
     public static let taskOrchestration = "main-chat.task-orchestration"
-    public static let directProjectTask = "agent-chat.direct-project-task"
+    public static let agentTasks = "agent-tasks.control"
     public static let requirementDiscovery = "project.requirement-discovery"
     public static let projectTeamCatalog = "project-team.catalog"
     public static let projectTeamProposal = "project-team.proposal"
@@ -86,6 +87,8 @@ public extension ToolSkillCoverageCatalog {
                     toolNames: [
                         "test_connection", "run_command", "list_directory", "read_file",
                         "download_file", "upload_file", "upload_project_file",
+                        "stat_file", "read_file_range", "download_to_staging", "export_to_staging",
+                        "import_staged_file", "start_command", "job_status", "cancel_job",
                     ],
                     routerSkillName: "chatos-remote-connection",
                     specialistSkillName: "chatos-remote-connection",
@@ -106,9 +109,9 @@ public extension ToolSkillCoverageCatalog {
                     activationPolicy: .onDemand
                 ),
                 .init(
-                    id: ProductToolSkillBindingID.directProjectTask,
-                    providerID: ProductToolProviderID.localAgentChat,
-                    toolNames: ["agent_project_start_task", "agent_project_get_task", "agent_project_retry_task"],
+                    id: ProductToolSkillBindingID.agentTasks,
+                    providerID: ProductToolProviderID.agentTasks,
+                    toolNames: ["agent_project_start_task", "agent_project_get_task", "agent_project_retry_task", "agent_project_cancel_task"],
                     routerSkillName: "chatos-direct-tasks",
                     specialistSkillName: "chatos-direct-tasks",
                     activationPolicy: .onDemand

@@ -274,6 +274,17 @@ extension PostgresAgentGroupChatStore {
         afterMessageID: String? = nil,
         limit: Int = 100
     ) throws -> ProjectAgentMessagePage {
+        try pageMessages(ownerUserID: ownerUserID, roomID: roomID, afterMessageID: afterMessageID,
+                         limit: limit, excludingTaskReceipts: false)
+    }
+
+    public func pageMessages(
+        ownerUserID: String,
+        roomID: String,
+        afterMessageID: String?,
+        limit: Int,
+        excludingTaskReceipts: Bool
+    ) throws -> ProjectAgentMessagePage {
         try AgentGroupChatValidation.identifier(ownerUserID, field: "ownerUserID")
         try AgentGroupChatValidation.identifier(roomID, field: "roomID")
         guard (1...500).contains(limit) else {
@@ -300,6 +311,7 @@ extension PostgresAgentGroupChatStore {
             roomID: roomID,
             after: messageCursor,
             limit: limit,
+            excludingTaskReceipts: excludingTaskReceipts,
             preparedStatement: recordPreparedStatement,
             row: readMessageBase
         ), ownerUserID: ownerUserID)
@@ -324,18 +336,23 @@ extension PostgresAgentGroupChatStore {
     /// for scrolling into history, which can advance while this read is in flight.
     public func recentTimelinePage(
         ownerUserID: String, roomID: String, through latest: ProjectAgentMessage?,
-        limit: Int, excludingTaskReceipts: Bool
+        limit: Int, excludingTaskReceipts: Bool, maximumMessages: Int = 500
     ) async throws -> ProjectAgentMessagePage {
+        guard maximumMessages > 0, (1...500).contains(limit) else {
+            throw AgentGroupChatError.invalidField("limit")
+        }
+        var remaining = maximumMessages
         var cursor: String?
         var pages: [[ProjectAgentMessage]] = []
         while true {
             try Task.checkCancellation()
             let page = try pageRecentMessages(
                 ownerUserID: ownerUserID, roomID: roomID, beforeMessageID: cursor,
-                limit: limit, excludingTaskReceipts: excludingTaskReceipts
+                limit: min(limit, remaining), excludingTaskReceipts: excludingTaskReceipts
             )
             pages.append(page.messages)
-            guard let latest, page.hasMore, let first = page.messages.first,
+            remaining -= page.messages.count
+            guard remaining > 0, let latest, page.hasMore, let first = page.messages.first,
                   (first.createdAtUnixMs, first.id) > (latest.createdAtUnixMs, latest.id),
                   let next = page.nextCursorMessageID, next != cursor else {
                 if pages.count == 1 { return page }

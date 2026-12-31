@@ -197,10 +197,12 @@ enum AgentMessageRepository {
         roomID: String,
         after cursor: Cursor?,
         limit: Int,
+        excludingTaskReceipts: Bool = false,
         preparedStatement: () -> Void,
         row: (PGRow) throws -> ProjectAgentMessage
     ) throws -> [ProjectAgentMessage] {
         var predicate = historyPredicate
+        if excludingTaskReceipts { predicate += " AND " + conversationPredicate() }
         var values: [AgentGroupChatDatabase.Value] = [.text(ownerUserID), .text(roomID)]
         if let cursor {
             predicate += " AND (created_at_unix_ms > ? OR (created_at_unix_ms = ? AND id > ?))"

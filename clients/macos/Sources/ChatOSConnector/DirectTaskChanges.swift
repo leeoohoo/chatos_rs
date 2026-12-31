@@ -142,6 +142,9 @@ extension NativeLocalAgentDirectProjectTasks {
             try await store.finishChange(key, command: command, confirmed: false)
             throw AgentGroupChatError.conflict
         }
+        if command.mode == "cancel" {
+            _ = try await confirmCancellation(request, store: store)
+        }
         try await store.finishChange(key, command: command, confirmed: true)
         await wakeWorker()
     }

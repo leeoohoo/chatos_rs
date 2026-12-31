@@ -277,6 +277,42 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         withExtendedLifetime(cancellable) {}
     }
 
+    func testReportedTokenUsageIncludesCachedInputOnlyOnce() {
+        XCTAssertEqual(AgentRunUsagePresentation.label(nil, modelCalls: 1), "未返回用量")
+        XCTAssertEqual(AgentRunUsagePresentation.label(.init(), modelCalls: 1), "未返回用量")
+        let usage = AgentUsage(inputTokens: 120, cachedTokens: 80, outputTokens: 10, requests: 2)
+        XCTAssertEqual(AgentRunUsagePresentation.label(usage, modelCalls: 2), "130 · 输入 120（含缓存 80） · 输出 10")
+        XCTAssertTrue(AgentRunUsagePresentation.label(usage, modelCalls: 3).contains("仅 2 次"))
+    }
+
+    func testConcurrentFailuresAreIndependentAndScopedToCurrentRoom() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "A", rolePrompt: "R", modelConfigID: "m"))
+        let room = try await store.createGroupChat(ownerUserID: "alice", name: "G", agentIDs: [agent.id])
+        let team = AgentGroupChatViewModel(projectID: room.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+            scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService)
+        await team.load()
+        typealias Receipt = LocalAgentGroupChatScheduler.DeliveryAttemptReceipt
+        let failure = Receipt(deliveryID: "a", agentID: "first", outcome: .failed, detail: "failed")
+        let suspended = Receipt(deliveryID: "b", agentID: "second", outcome: .suspended, detail: "paused")
+        let other = Receipt(deliveryID: "c", agentID: "third", outcome: .failed, detail: "other")
+        let mapping = ["a": room.id, "b": room.id, "c": "elsewhere"]
+        team.applySchedulerResults([failure, failure, other, suspended], roomIDByDeliveryID: mapping, roomID: room.id)
+        XCTAssertEqual(team.schedulerIssues.map(\.deliveryID), ["a", "b"])
+        team.dismissSchedulerIssue(.init(suspended))
+        XCTAssertEqual(team.schedulerIssues, [.init(failure)])
+        team.applySchedulerResults([suspended], roomIDByDeliveryID: mapping, roomID: room.id)
+        XCTAssertEqual(team.schedulerIssues, [.init(failure)], "A duplicate report must not reopen a dismissed issue")
+        let newFailure = Receipt(deliveryID: "b", agentID: "second", outcome: .failed, detail: "new")
+        team.applySchedulerResults([newFailure, .init(deliveryID: "a", agentID: "first", outcome: .completed, detail: nil)],
+                                   roomIDByDeliveryID: mapping, roomID: room.id)
+        XCTAssertEqual(team.schedulerIssues, [.init(newFailure)])
+        await team.load()
+        XCTAssertTrue(team.schedulerIssues.isEmpty)
+    }
+
     func testSchedulerIssueIgnoresAnotherConversation() {
         let result = LocalAgentGroupChatScheduler.DeliveryAttemptReceipt(
             deliveryID: "delivery-1",
@@ -285,14 +321,15 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
             detail: "另一个会话暂停"
         )
 
-        let issue = AgentSchedulerIssueReducer.reconcile(
-            current: nil,
+        var reducer = AgentSchedulerIssueReducer()
+        let issue = reducer.reconcile(
+            current: [],
             receipts: [result],
             roomIDByDeliveryID: ["delivery-1": "other-room"],
             roomID: "visible-room"
         )
 
-        XCTAssertNil(issue)
+        XCTAssertTrue(issue.isEmpty)
     }
 
     func testSchedulerIssueClearsWhenSameDeliveryCompletes() throws {
@@ -302,12 +339,14 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
             outcome: .suspended,
             detail: "暂时暂停"
         )
-        let current = try XCTUnwrap(AgentSchedulerIssueReducer.reconcile(
-            current: nil,
+        var reducer = AgentSchedulerIssueReducer()
+        let current = reducer.reconcile(
+            current: [],
             receipts: [suspended],
             roomIDByDeliveryID: ["delivery-1": "visible-room"],
             roomID: "visible-room"
-        ))
+        )
+        XCTAssertEqual(current.count, 1)
         let completed = LocalAgentGroupChatScheduler.DeliveryAttemptReceipt(
             deliveryID: "delivery-1",
             agentID: "agent-1",
@@ -315,14 +354,14 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
             detail: nil
         )
 
-        let issue = AgentSchedulerIssueReducer.reconcile(
+        let issue = reducer.reconcile(
             current: current,
             receipts: [completed],
             roomIDByDeliveryID: ["delivery-1": "visible-room"],
             roomID: "visible-room"
         )
 
-        XCTAssertNil(issue)
+        XCTAssertTrue(issue.isEmpty)
     }
 
     func testWorkspaceRefreshDoesNotDismissRunActionError() async throws {
@@ -496,6 +535,79 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         }
     }
 
+    func testBoundedTimelinePagesBothWaysAndKeepsReaderPosition() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "A", rolePrompt: "R", modelConfigID: "m"))
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let chat = AgentDirectChatViewModel(ownerUserID: "alice", conversationID: room.id,
+            service: fixture.groupChatService, scheduler: fixture.scheduler,
+            builderService: fixture.builderService, projectsService: fixture.projectsService)
+        let limit = AgentChatHistory.maximumMessages
+        func post(_ index: Int) async throws {
+            _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: "line \(index)", selectedProjects: []
+            ))
+        }
+        try await post(0)
+        await chat.load()
+        let start = try XCTUnwrap(chat.messages.first)
+        for index in 1...limit { try await post(index) }
+        // This envelope falls across a forward page boundary.
+        _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .agent, senderID: agent.id, content: "**Progress**", replyToMessageID: start.id,
+            sourceRunID: UUID().uuidString, causationID: "agent-direct-graph-" + String(repeating: "a", count: 64) + "-running-v1",
+            selectedProjects: []
+        ))
+        for index in (limit + 1)...(limit + 24) { try await post(index) }
+        let bounded = try await store.recentTimelinePage(ownerUserID: "alice", roomID: room.id, through: start,
+            limit: 20, excludingTaskReceipts: true, maximumMessages: 37)
+        XCTAssertEqual(bounded.messages.count, 37)
+        XCTAssertEqual(bounded.nextCursorMessageID, bounded.messages.first?.id)
+        XCTAssertTrue(bounded.hasMore)
+        let all = try await store.pageRecentMessages(ownerUserID: "alice", roomID: room.id, limit: 500,
+                                                     excludingTaskReceipts: true).messages
+        await chat.load()
+        XCTAssertEqual(chat.messages, Array(all.suffix(limit)))
+        XCTAssertTrue(chat.hasOlderMessages)
+        XCTAssertFalse(chat.hasNewerMessages)
+        let anchor = await chat.loadOlderMessages()
+        XCTAssertEqual(anchor, all[25].id)
+        XCTAssertEqual(chat.messages, Array(all.dropFirst(5).prefix(limit)))
+        await chat.loadOlderMessages()
+        XCTAssertFalse(chat.hasOlderMessages)
+        XCTAssertTrue(chat.hasNewerMessages)
+        XCTAssertEqual(chat.messages, Array(all.prefix(limit)))
+        try await post(limit + 25)
+        await chat.load()
+        XCTAssertEqual(chat.messages, Array(all.prefix(limit)), "A detached window cannot splice in a nonadjacent page")
+        await chat.loadNewerMessages()
+        XCTAssertEqual(chat.messages, Array(all.dropFirst(20).prefix(limit)))
+        await chat.loadNewerMessages()
+        XCTAssertFalse(chat.hasNewerMessages)
+        XCTAssertEqual(chat.messages.last?.content, "line \(limit + 25)")
+        XCTAssertEqual(chat.messages.count, limit)
+        // A send can finish while an older page is still loading its previews.
+        chat.isLoadingHistory = true
+        try await post(limit + 26)
+        await chat.returnToLatest()
+        XCTAssertFalse(chat.isLoadingHistory)
+        XCTAssertFalse(chat.hasNewerMessages)
+        XCTAssertEqual(chat.messages.last?.content, "line \(limit + 26)")
+        let reading = chat.messages
+        chat.readingHistory = true
+        try await post(limit + 27)
+        await chat.load()
+        XCTAssertEqual(chat.messages, reading)
+        XCTAssertTrue(chat.hasNewerMessages)
+        await chat.returnToLatest()
+        XCTAssertFalse(chat.hasNewerMessages)
+        XCTAssertTrue(chat.hasOlderMessages)
+        XCTAssertEqual(chat.messages.last?.content, "line \(limit + 27)")
+        XCTAssertEqual(chat.scrollToLatestRequest, 2)
+    }
+
     func testGroupMembershipRefreshesDirectoryAndRejectsAmbiguousMentions() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
@@ -617,6 +729,78 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         }
     }
 
+    func testUnsentQueueReleasesOnlySavedAttachmentsAndCanRestoreDeferredFiles() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        let root = fixture.groupChatService.composerDraftsURL
+        let path = AgentChatDraftStorage.directory(root: root, owner: "alice", room: "full")
+        let composer = await AgentChatComposerState.open(root: root, owner: "alice", room: "full", projects: [], store: store)
+        composer.draftMessage = "newer"
+        let limit = AgentChatDraftStorage.maximumCount
+        for index in 0...limit {
+            let attachment = ConversationAttachmentDraft(name: "a", mimeType: "text/plain", kind: .file, origin: .file,
+                                                         data: Data([UInt8(index)]))
+            composer.recover(.init(text: "draft \(index)", attachments: [attachment], mentions: [], projects: []),
+                             currentProjects: [])
+        }
+        await composer.flush()
+        XCTAssertEqual(composer.unsent.count, limit)
+        XCTAssertEqual(composer.unsentCount, limit + 1)
+        let disk = try await AgentChatDraftStorage.shared.read(path)
+        XCTAssertEqual(disk?.unsent.count, limit)
+        XCTAssertEqual(disk?.deferred.count, 1)
+        XCTAssertFalse(composer.reservesEditor)
+        let pending = composer.beginSubmission(projects: [])
+        XCTAssertTrue(composer.reservesEditor)
+        composer.recover(pending, currentProjects: [])
+        XCTAssertFalse(composer.reservesEditor)
+        XCTAssertEqual(composer.draftMessage, "newer")
+        for index in 0...limit {
+            composer.draftMessage = ""
+            composer.attachments = []
+            let projects = await composer.restoreAvailable()
+            XCTAssertEqual(projects, [])
+            XCTAssertEqual(composer.draftMessage, "draft \(index)")
+            XCTAssertEqual(composer.attachments.first?.data, Data([UInt8(index)]))
+            await composer.flush()
+        }
+        XCTAssertEqual(composer.unsentCount, 0)
+    }
+
+    func testLegacyFailedFilesAreBudgetedBeforeDecodingAndSurviveResave() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let data = Data(repeating: 7, count: AgentChatDraftStorage.maximumBytes / 2)
+        let file = ConversationAttachmentDraft(name: "a", mimeType: "application/octet-stream", kind: .file, origin: .file, data: data)
+        let old = AgentChatComposerState.Submission(text: "one", attachments: [file], mentions: [], projects: [])
+        let next = AgentChatComposerState.Submission(text: "two", attachments: [file], mentions: [], projects: [])
+        let storage = AgentChatDraftStorage.shared
+        try await storage.save(.init(current: nil, pending: nil, unsent: [old, next]), to: path)
+        let read = try await storage.read(path)
+        let snapshot = try XCTUnwrap(read)
+        XCTAssertEqual(snapshot.unsent.map(\.id), [old.id])
+        XCTAssertEqual(snapshot.deferred.map(\.id), [next.id])
+        try await storage.save(.init(current: nil, pending: nil, unsent: [], deferred: snapshot.deferred), to: path)
+        let restored = try await storage.read(path)
+        XCTAssertEqual(restored?.unsent.first?.id, next.id)
+        XCTAssertEqual(restored?.unsent.first?.attachments.first?.data, data)
+    }
+
+    func testQueuedBytesLimitReservesEditorOnlyWhileSending() {
+        let composer = AgentChatComposerState()
+        let data = Data(repeating: 1, count: AgentChatDraftStorage.maximumBytes / 2)
+        let file = ConversationAttachmentDraft(name: "a", mimeType: "text/plain", kind: .file, origin: .file, data: data)
+        composer.draftMessage = "next"
+        composer.recover(.init(text: "first", attachments: [file], mentions: [], projects: []), currentProjects: [])
+        composer.attachments = [file]
+        let pending = composer.beginSubmission(projects: [])
+        XCTAssertTrue(composer.reservesEditor)
+        composer.recover(pending, currentProjects: [])
+        XCTAssertFalse(composer.reservesEditor)
+        XCTAssertEqual(composer.unsent.count, 1)
+    }
+
     func testMissingCachedFileKeepsTextAndBlocksPartialSendAfterRestart() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
@@ -678,6 +862,53 @@ final class AgentGroupChatErrorPresentationTests: XCTestCase {
         let directory = AgentChatDraftStorage.directory(root: fixture.groupChatService.composerDraftsURL,
                                                          owner: "alice", room: group.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testTypedRecipientCannotFallBackToPrefixOrReplacementAfterRestart() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let store = try await fixture.groupChatService.store()
+        func agent(_ name: String) async throws -> LocalAgentProfile {
+            try await store.createAgent(ownerUserID: "alice", draft: .init(name: name, rolePrompt: "Role", modelConfigID: "m"))
+        }
+        let short = try await agent("产品")
+        let original = try await agent("产品-经理")
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "G", agentIDs: [short.id, original.id])
+        func makeTeam() -> AgentGroupChatViewModel {
+            AgentGroupChatViewModel(projectID: group.projectID, ownerUserID: "alice", service: fixture.groupChatService,
+                scheduler: fixture.scheduler, builderService: fixture.builderService, projectsService: fixture.projectsService)
+        }
+        let text = "@产品-经理 请核对报价"
+        var first: AgentGroupChatViewModel? = makeTeam()
+        await first?.load()
+        first?.draftMessage = text
+        await first?.composerState.flush()
+        first = nil
+        _ = try await store.archiveAgent(ownerUserID: "alice", agentID: original.id, nowUnixMs: group.createdAtUnixMs + 100)
+        let team = makeTeam()
+        await team.load()
+        XCTAssertEqual(team.composerState.typedTargets["产品-经理"], [original.id])
+        await team.sendMessage()
+        XCTAssertNotNil(team.errorMessage)
+        XCTAssertEqual(team.draftMessage, text)
+        let replacement = try await agent("产品-经理")
+        let invited = await team.inviteAgent(agentID: replacement.id)
+        XCTAssertTrue(invited)
+        XCTAssertNil(team.resolvedMentionAgentIDs(in: text))
+        let messages = try await store.listMessages(ownerUserID: "alice", roomID: group.id)
+        XCTAssertTrue(messages.isEmpty)
+        team.draftMessage = ""
+        team.draftMessage = text
+        XCTAssertEqual(team.resolvedMentionAgentIDs(in: text), [replacement.id])
+        await team.composerState.flush()
+    }
+
+    func testRosterChangeFreezesTypedNamesIncludingSpaces() {
+        let composer = AgentChatComposerState()
+        composer.updateRoster(["alex": ["short"], "alex chen": ["original"]])
+        composer.draftMessage = "@Alex Chen 核对"
+        composer.updateRoster(["alex": ["short"]])
+        XCTAssertEqual(composer.typedTargets, ["alex chen": ["original"]])
     }
 
     func testRemovingRecipientCannotTurnTargetedMessageIntoBroadcast() async throws {

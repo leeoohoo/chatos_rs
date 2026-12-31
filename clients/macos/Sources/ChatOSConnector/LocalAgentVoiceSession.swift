@@ -235,8 +235,12 @@ public actor LocalAgentVoiceSession {
         let state = try await store.voiceTaskStatus(delivery, route: route, modelID: profile.draft.modelConfigID,
                                                     cancelPending: cancelPending)
         guard state == .completed || state == .running else { return state }
-        let active = try await store.voicePublications(delivery, route: route, activeOnly: true)
-        guard !active.isEmpty else { return state }
+        let attempts = try await store.voicePublications(delivery, route: route, activeOnly: false)
+        let active = attempts.filter { !$0.finished }
+        // The manager may have finished before its delegated tasks were cancelled.
+        guard !active.isEmpty else {
+            return !attempts.isEmpty && attempts.allSatisfy { $0.status == "cancelled" } ? .cancelled : state
+        }
         // Only an explicit, reviewed cancellation may stop a delegated project.
         // An interruption, query correction or ambiguous "算了" never does so.
         if cancelPending, cancelProject, active.count == 1, let directTasks {

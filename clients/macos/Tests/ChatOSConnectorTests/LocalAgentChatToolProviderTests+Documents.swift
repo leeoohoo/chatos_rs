@@ -176,7 +176,7 @@ extension LocalAgentChatToolProviderTests {
                                        releaseID: $0.releaseID, version: $0.version, artifactSHA256: $0.artifactSHA256)
         }
         let context = chat.provider.context
-        let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.directChat(
+        let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.forMessage(
             service: service, context: context, profile: chat.profile, member: .init(
                 ownerUserID: "alice", roomID: context.roomID, agentID: chat.profile.id,
                 draft: .init(role: "assistant"), joinedAtUnixMs: 1

@@ -5,6 +5,23 @@ import Foundation
 import XCTest
 
 final class LocalAgentGroupChatSchedulerTests: XCTestCase {
+    func testRoomInvalidationsPreserveIndependentDeliveryFailuresAcrossOverflow() async throws {
+        let service = NativeAgentGroupChatService(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let stream = await service.changes(ownerUserID: "alice", roomID: "room")
+        for id in ["a", "b"] {
+            await service.publishChange(.init(ownerUserID: "alice", roomID: "room", kind: .roomUpdated,
+                deliveryIssue: .init(deliveryID: id, agentID: id, outcome: .failed, detail: "error")))
+        }
+        for _ in 0..<128 {
+            await service.publishChange(.init(ownerUserID: "alice", roomID: "room", kind: .roomUpdated))
+        }
+        var failures = Set<String>()
+        for await change in stream.prefix(64) {
+            if let id = change.deliveryIssue?.deliveryID { failures.insert(id) }
+        }
+        XCTAssertEqual(failures, ["a", "b"])
+    }
+
     func testLocalChangeStreamPreservesRoomUpdateAcrossCheckpointOverflow() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

@@ -36,53 +36,6 @@ extension AgentGroupChatViewModel {
         }
     }
 
-    @discardableResult
-    func loadOlderMessages() async -> String? {
-        guard !isLoadingOlderMessages,
-              let room,
-              let firstMessageID = olderCursor else { return nil }
-        isLoadingOlderMessages = true
-        defer { isLoadingOlderMessages = false }
-        do {
-            let store = try await resolveStore()
-            let page = try await store.pageRecentMessages(
-                ownerUserID: ownerUserID,
-                roomID: room.id,
-                beforeMessageID: firstMessageID,
-                limit: messagePageSize
-            )
-            guard self.room?.id == room.id, olderCursor == firstMessageID else { return nil }
-            messages = AgentChatHistory.merge(messages, with: page.messages)
-            olderCursor = page.historyCursor
-            let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
-            let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
-                attachmentThumbnailsByID,
-                for: attachmentPlan
-            )
-            let loadedAttachmentThumbnails = try await AgentMessageAttachmentThumbnailLoader.load(
-                requests: AgentAttachmentThumbnailCachePolicy.missingRequests(
-                    in: attachmentPlan,
-                    cachedThumbnailsByID: retainedAttachmentThumbnails
-                ),
-                roomID: room.id,
-                ownerUserID: ownerUserID,
-                store: store,
-                maximumMemoryCost: AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(
-                    after: retainedAttachmentThumbnails
-                )
-            )
-            var nextAttachmentThumbnails = retainedAttachmentThumbnails
-            nextAttachmentThumbnails.merge(loadedAttachmentThumbnails) { _, new in new }
-            guard self.room?.id == room.id else { return nil }
-            attachmentThumbnailsByID = nextAttachmentThumbnails
-            errorMessage = nil
-            return firstMessageID
-        } catch {
-            errorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
     func activate() async {
         await startChangeObservation()
         await load()
@@ -108,7 +61,7 @@ extension AgentGroupChatViewModel {
                    !change.requiresFullRefresh, change.roomID != roomID { continue }
                 switch change.kind {
                 case .roomUpdated:
-                    if let failure = change.modelFailure {
+                    if let failure = change.deliveryIssue {
                         self.applySchedulerResults([failure], roomIDByDeliveryID: [failure.deliveryID: change.roomID],
                                                    roomID: change.roomID)
                     }

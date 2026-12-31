@@ -9,13 +9,17 @@ extension ProjectAgentGroupChatView {
         AgentChatTimelineView(
             items: viewModel.messages,
             hasOlderItems: viewModel.hasOlderMessages,
-            isLoadingOlderItems: viewModel.isLoadingOlderMessages,
+            isLoadingOlderItems: viewModel.isLoadingHistory,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
             rowState: .init(
                 profiles: viewModel.agents,
                 attachmentThumbnails: viewModel.attachmentThumbnailsByID
             ),
             loadOlderItems: { await viewModel.loadOlderMessages() },
+            hasNewerItems: viewModel.hasNewerMessages,
+            loadNewerItems: { await viewModel.loadNewerMessages() },
+            returnToLatest: { await viewModel.returnToLatest() },
+            readingHistoryChanged: { viewModel.readingHistory = $0 },
             rowContent: { message in messageRow(message) },
             emptyContent: {
                 ContentUnavailableView(

@@ -212,6 +212,7 @@ actor LocalAgentCommunicationToolDisclosure {
         guard name != LocalAgentChatToolProvider.createMediaToolName, let tool = index.tools[name] else { return false }
         return Self.coreNames.contains(name) || tool.providerID == ProductToolProviderID.notepad
             || (tool.effect == .readOnly && tool.providerID == ProductToolProviderID.localAgentChat)
+            || (tool.effect == .readOnly && tool.providerID == ProductToolProviderID.agentTasks)
             || name == Broker.searchToolName
     }
 
@@ -219,7 +220,7 @@ actor LocalAgentCommunicationToolDisclosure {
     // Resolve the old name only when this registry actually provides private task tools.
     private func currentSkillRef(_ ref: String) -> String {
         guard ref == "product-skill:chatos-async-task-orchestration", skills[ref] == nil,
-              let direct = skillsByTool[LocalAgentDirectProjectTools.startTaskName]?.first else { return ref }
+              let direct = skillsByTool[LocalAgentTaskTools.startTaskName]?.first else { return ref }
         return direct
     }
 
@@ -289,17 +290,24 @@ actor LocalAgentCommunicationToolDisclosure {
             current.formUnion(pluginTools)
         }
         if visibility.hasSkillResources { current.insert(LocalAgentChatToolProvider.agentSkillReadResourceToolName) }
-        if chat.context.selectedProjects != nil {
+        if chat.context.messageTools.contains(.tasks) {
             // Switching the active skill replaces openedNames. A manager must still
             // be able to inspect a live receipt without opening a write tool.
-            let lookup = LocalAgentDirectProjectTools.getTaskName
-            if let tool = index.tools[lookup], tool.providerID == ProductToolProviderID.localAgentChat,
-               tool.skillBindingID == ProductToolSkillBindingID.directProjectTask,
+            let lookup = LocalAgentTaskTools.getTaskName
+            if let tool = index.tools[lookup], tool.providerID == ProductToolProviderID.agentTasks,
+               tool.skillBindingID == ProductToolSkillBindingID.agentTasks,
                tool.effect == .readOnly, tool.unavailableReason == nil {
                 try await activateRequiredSkills(for: [lookup])
                 current.insert(lookup)
+                // Keep the stop action discoverable when the manager opens delegation.
+                let cancel = LocalAgentTaskTools.cancelTaskName
+                if current.contains(LocalAgentTaskTools.startTaskName),
+                   let stop = index.tools[cancel], stop.providerID == tool.providerID,
+                   stop.skillBindingID == tool.skillBindingID, stop.effect == .write, stop.unavailableReason == nil {
+                    current.insert(cancel)
+                }
             }
-        } else {
+        } else if chat.context.selectedProjects == nil {
             let context = chat.context
             let start = LocalAgentChatToolProvider.todoStartNextToolName
             let reviews = LocalAgentChatToolProvider.teamAssetReviewListToolName

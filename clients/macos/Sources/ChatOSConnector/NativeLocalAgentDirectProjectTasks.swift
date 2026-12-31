@@ -26,6 +26,7 @@ public struct LocalAgentDirectTaskActivity: Identifiable, Equatable, Sendable {
     public let taskStatus: String?
     public let runStatus: String?
     public let activity: PetActivity?
+    public var version: UInt64? = nil
 
     public var isTerminal: Bool { Self.isTerminal(taskStatus) }
 
@@ -168,6 +169,7 @@ public actor NativeLocalAgentDirectProjectTasks {
     let projectService: NativeLocalProjectsService
     let connector: NativeLocalConnectorService?
     let groupChat: NativeAgentGroupChatService
+    let releaseRun: @Sendable (String) async -> Void
     let wakeWorker: @Sendable () async -> Void
     private struct DrainRequest {
         var includeFinished = false
@@ -190,6 +192,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         projects: NativeLocalProjectsService,
         groupChat: NativeAgentGroupChatService,
         connector: NativeLocalConnectorService? = nil,
+        releaseRun: @escaping @Sendable (String) async -> Void = { _ in },
         wakeWorker: @escaping @Sendable () async -> Void
     ) {
         client = .init(host: host)
@@ -199,6 +202,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         projectService = projects
         self.connector = connector
         self.groupChat = groupChat
+        self.releaseRun = releaseRun
         self.wakeWorker = wakeWorker
     }
 
@@ -206,7 +210,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         context: LocalAgentChatRunContext, project: ProjectAgentMessageProject?, call: AgentToolCall
     ) async throws -> AgentToolOutcome {
         let store = try await groupChat.store()
-        guard call.name == LocalAgentDirectProjectTools.startTaskName, context.lane == .manager,
+        guard call.name == LocalAgentTaskTools.startTaskName, context.messageTools.contains(.tasks),
               let selection = context.selectedProjects,
               selection.isEmpty ? project == nil : project.map(selection.contains) == true,
               let run = try await store.run(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
@@ -216,11 +220,14 @@ public actor NativeLocalAgentDirectProjectTasks {
               delivery.roomID == context.roomID, delivery.messageID == context.triggerMessageID,
               let trigger = try await store.message(
                 ownerUserID: context.ownerUserID, roomID: context.roomID, messageID: context.triggerMessageID
-              ), trigger.senderKind == .human, trigger.senderID == context.ownerUserID,
+              ), context.isGroupChat || (trigger.senderKind == .human && trigger.senderID == context.ownerUserID),
               trigger.selectedProjects == selection else {
-            return .failure("任务范围与当前私聊消息不匹配。")
+            return .failure("任务范围与当前消息不匹配。")
         }
 
+        if context.isGroupChat {
+            guard try await store.canManageAgentTasks(context) else { return .failure("任务授权已变化。") }
+        }
         let key = NativePluginManifestLoader.sha256(context.runID + "\n" + call.id)
         let graphID = "agent-direct-graph-\(key)"
         let signature = NativePluginManifestLoader.sha256((project?.id ?? "") + "\n" + call.arguments)
@@ -235,9 +242,7 @@ public actor NativeLocalAgentDirectProjectTasks {
                     "task_ref": graphID, "instruction": "该任务已提交过。用 agent_project_get_task 核实当前状态。"
                 ])
             }
-            let graph = try await ensureGraph(saved)
-            await wakeWorker()
-            return try taskReceipt(saved, task: graph.tasks[0], context: context)
+            return try await submitDirectTask(saved, store: store)
         }
 
         let arguments = try LocalAgentChatToolProvider.arguments(call)
@@ -252,15 +257,23 @@ public actor NativeLocalAgentDirectProjectTasks {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard suggestion.count <= 2000 else { return .failure("实现建议过长。") }
         let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
-        let supported = LocalAgentDirectProjectTools.capabilities(hasProject: project != nil)
-        var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "remote_target"]
+        let supported = LocalAgentTaskTools.capabilities(for: context)
+        var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "remote_target", "replaces", "keep_task_refs"]
         if project != nil { fields.insert("project_slot") }
+        if supported["terminal"] == nil { fields.remove("remote_target") }
         guard capabilities.allSatisfy({ supported[$0] != nil }),
               Set(arguments.keys).isSubset(of: fields) else {
             return .failure("任务请求超出了本轮授权范围。")
         }
+        let targets: [DirectReplacement]
+        do {
+            let decisions = try DirectTaskDecisions(arguments)
+            targets = try await replacementTargets(decisions, context: context, project: project, store: store)
+        } catch let error as DirectTaskDecisionError {
+            return .failure(error.message)
+        }
         var kinds = Set(capabilities.compactMap { supported[$0] })
-        kinds.insert("TerminalController")
+        if let terminal = supported["terminal"] { kinds.insert(terminal) }
         var remoteTarget: DirectTaskRemoteTarget?
         var remoteLabel = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target")?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -321,6 +334,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         var instructions = LocalAgentPromptCatalog.render(
             .directTask, language: language, values: ["limit": String(AgentChatMediaFormat.maximumMessageMiB)]
         )
+        if supported["terminal"] == nil {
+            instructions += "\n" + LocalAgentPromptCatalog.render(.projectReadTask, language: language)
+        }
         if let connector {
             let scope = try await store.taskToolScope(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
             instructions += await connector.taskCatalogSummary(owner: context.ownerUserID, scope: scope)
@@ -352,6 +368,10 @@ public actor NativeLocalAgentDirectProjectTasks {
             input["project_id"] = .string(project.id)
             input["project_name"] = .string(project.name)
         }
+        if !targets.isEmpty {
+            input["supersedes_task_ids"] = .array(targets.map { .string($0.taskID) })
+            input["direct_replacement_versions"] = .array(targets.map { .number(Double($0.version)) })
+        }
         if let remoteTarget { input["remote_connection_id"] = .string(remoteTarget.id) }
         let command: LocalAgentJSONValue = .object([
             "type": .string("create_direct_project_task_graph"), "owner_user_id": .string(context.ownerUserID),
@@ -377,9 +397,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         await groupChat.publishChange(.init(
             ownerUserID: context.ownerUserID, roomID: context.roomID, agentID: context.agentID, kind: .roomUpdated
         ))
-        let graph = try await ensureGraph(saved)
-        await wakeWorker()
-        return try taskReceipt(saved, task: graph.tasks[0], context: context)
+        return try await submitDirectTask(saved, store: store)
     }
 
     public func activity(ownerUserID: String, agentID: String, includeHistory: Bool = true) async throws -> [LocalAgentDirectTaskActivity] {
@@ -434,13 +452,8 @@ public actor NativeLocalAgentDirectProjectTasks {
         case "cancelled": return .cancelled
         default: break
         }
-        try Task.checkCancellation()
-        if let expectedVersion, expectedVersion != task.version { throw AgentGroupChatError.conflict }
-        let changed = try await client.cancel(ownerUserID: request.source.ownerUserID, taskID: task.taskID,
-                                              expectedVersion: task.version, reason: "user_cancelled_voice_task")
-        guard changed.ownerUserID == graph.ownerUserID, changed.graphID == graph.graphID,
-              changed.tasks.count == 1, changed.tasks[0].taskID == task.taskID,
-              changed.tasks[0].status == "cancelled" else { throw NativeLocalAgentHostError.invalidResponse }
+        let store = try await groupChat.store()
+        _ = try await cancelVerified(request, version: expectedVersion ?? task.version, origin: .voice, store: store)
         return .cancelled
     }
 
@@ -452,7 +465,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         do {
             graph = try await client.graph(ownerUserID: owner, graphID: request.graphID)
         } catch NativeLocalAgentHostError.hostError("not_found", _, _) where createIfMissing {
-            if request.project == nil {
+            if request.project == nil || request.source.isGroupChat {
                 let store = try await groupChat.store()
                 guard try await store.activeDirectTaskProfile(request) != nil else {
                     throw AgentGroupChatError.permissionDenied
@@ -460,6 +473,16 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
             do {
                 graph = try await client.createGraph(request.command)
+            } catch NativeLocalAgentHostError.hostError("conflict", _, _) where request.input?["supersedes_task_ids"] != nil {
+                // A concurrent submit can win. Only discard an unpublished intent on a
+                // definitive conflict AND a confirmed missing graph, never on transport loss.
+                do {
+                    graph = try await client.graph(ownerUserID: owner, graphID: request.graphID)
+                } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
+                    let store = try await groupChat.store()
+                    try await store.discardRejectedReplacement(request)
+                    throw AgentGroupChatError.conflict
+                }
             } catch {
                 // A concurrent drain or response loss may happen after the Host commits.
                 guard let existing = try? await client.graph(ownerUserID: owner, graphID: request.graphID) else {
@@ -577,7 +600,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         } catch NativeLocalAgentHostError.hostError("not_found", _, _) where publication.finished {
             // The versioned report remains available locally after Host retention.
             return
-        } catch AgentGroupChatError.permissionDenied where request.project == nil {
+        } catch AgentGroupChatError.permissionDenied where request.project == nil || request.source.isGroupChat {
             // An archived room cannot receive a cancellation message.
             try await store.recordDirectTaskPublication(
                 ownerUserID: owner, graphID: request.graphID, status: "cancelled", version: 1, finished: true
@@ -712,7 +735,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         await notifyRoom(source)
     }
 
-    private func notifyRoom(_ source: LocalAgentChatRunContext) async {
+    func notifyRoom(_ source: LocalAgentChatRunContext) async {
         await groupChat.publishChange(.init(ownerUserID: source.ownerUserID, roomID: source.roomID,
                                             agentID: source.agentID, kind: .roomUpdated))
     }

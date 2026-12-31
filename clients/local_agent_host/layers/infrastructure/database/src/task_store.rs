@@ -90,8 +90,12 @@ impl LocalAgentTaskStore for PostgresClientStorage {
             }
             super::task_followup_gate::cancel_replaced_tasks(&mut connection, graph, now_unix_ms)
                 .await?;
-            super::task_replacement_validation::validate_stopped_sources(&mut connection, graph)
-                .await?;
+            super::task_replacement_validation::validate_stopped_sources(
+                &mut connection,
+                graph,
+                now_unix_ms,
+            )
+            .await?;
             let mut frozen_graph = graph.clone();
             super::requirement_plan_store::freeze_for_graph(
                 &mut connection,

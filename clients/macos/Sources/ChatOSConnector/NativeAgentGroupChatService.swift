@@ -14,7 +14,10 @@ public struct NativeAgentGroupChatChange: Sendable, Equatable {
     public let agentID: String?
     public let runID: UUID?
     public let kind: Kind
-    public let modelFailure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt?
+    public let deliveryIssue: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt?
+    public var modelFailure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt? {
+        deliveryIssue?.modelFailureID == nil ? nil : deliveryIssue
+    }
     public fileprivate(set) var requiresFullRefresh = false
 
     public init(
@@ -23,14 +26,15 @@ public struct NativeAgentGroupChatChange: Sendable, Equatable {
         agentID: String? = nil,
         runID: UUID? = nil,
         kind: Kind,
-        modelFailure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt? = nil
+        modelFailure: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt? = nil,
+        deliveryIssue: LocalAgentGroupChatScheduler.DeliveryAttemptReceipt? = nil
     ) {
         self.ownerUserID = ownerUserID
         self.roomID = roomID
         self.agentID = agentID
         self.runID = runID
         self.kind = kind
-        self.modelFailure = modelFailure
+        self.deliveryIssue = deliveryIssue ?? modelFailure
     }
 }
 
@@ -232,15 +236,23 @@ public actor NativeAgentGroupChatService {
             && (observer.roomID == nil || observer.roomID == change.roomID) {
             var signal = change
             var carriedRooms: Set<String> = []
+            var carriedDeliveries: Set<String> = []
             // Reinserting a displaced room may itself displace a different room.
             // Carry the entire chain until we discard a checkpoint or a duplicate.
             while case let .dropped(displaced) = observer.continuation.yield(signal) {
                 if signal.requiresFullRefresh { break }
                 if signal.kind == .roomUpdated { carriedRooms.insert(signal.roomID) }
+                if let issue = signal.deliveryIssue { carriedDeliveries.insert(issue.deliveryID) }
                 guard displaced.kind == .roomUpdated else { break }
-                if !displaced.requiresFullRefresh, carriedRooms.contains(displaced.roomID) { break }
+                // A generic room invalidation cannot replace the reason for
+                // another delivery's failure, even within the same room.
+                if !displaced.requiresFullRefresh {
+                    if let issue = displaced.deliveryIssue {
+                        if carriedDeliveries.contains(issue.deliveryID) { break }
+                    } else if carriedRooms.contains(displaced.roomID) { break }
+                }
                 signal = displaced
-                if carriedRooms.count >= Self.changeCapacity {
+                if max(carriedRooms.count, carriedDeliveries.count) >= Self.changeCapacity {
                     signal.requiresFullRefresh = true
                 }
             }

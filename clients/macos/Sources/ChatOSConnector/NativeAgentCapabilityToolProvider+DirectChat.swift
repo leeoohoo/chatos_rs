@@ -25,12 +25,12 @@ enum BrowserDiscovery {
 }
 
 extension NativeAgentCapabilityToolProvider {
-    func directPluginMatches(terms: [String], offset: Int) throws -> SearchResponse {
+    func messagePluginMatches(terms: [String], offset: Int, scope: AgentTaskToolScope?) throws -> SearchResponse {
         guard offset >= 0 else { throw CapabilityUnavailable(message: "请使用搜索返回的 next_offset。") }
         let webTerms = ["联网", "网页", "浏览器", "上网", "网站", "搜索", "新闻", "查最新", "web", "search"]
         let needsBrowser = BrowserDiscovery.matches(terms) || terms.contains { term in webTerms.contains(where: term.contains) }
         let ranked = options.compactMap { option -> (Int, CapabilityOption)? in
-            guard case let .plugin(plugin) = option.kind else { return nil }
+            guard case let .plugin(plugin) = option.kind, scope?.permits(plugin.pluginID) != false else { return nil }
             let names = "\(option.name) \(plugin.pluginKey) \(plugin.componentKey)".lowercased()
             let description = option.description.lowercased()
             let browser = plugin.componentKey == NativeBrowserPluginIdentity.componentKey
@@ -49,22 +49,22 @@ extension NativeAgentCapabilityToolProvider {
         return SearchResponse(matches: matches, nextOffset: next < ranked.count ? next : nil)
     }
 
-    static func directChat(
+    static func forMessage(
         service: NativeLocalConnectorService,
         context: LocalAgentChatRunContext,
         profile: LocalAgentProfile,
         member: ProjectAgentRoomMember,
-        catalog: [LocalAgentTodoPluginOption]
+        catalog: [LocalAgentTodoPluginOption], store: PostgresAgentGroupChatStore? = nil
     ) -> NativeAgentCapabilityToolProvider? {
-        guard context.lane == .manager, context.selectedProjects != nil,
-              context.projectID == "direct:\(context.roomID)",
+        guard context.messageTools.contains(.plugins), !context.isGroupChat || store != nil,
               profile.ownerUserID == context.ownerUserID, profile.id == context.agentID,
               profile.status == .active, member.status == .active,
               member.ownerUserID == context.ownerUserID, member.agentID == context.agentID,
               member.roomID == context.roomID else { return nil }
+        let scope = AgentTaskToolScope(defaults: profile.draft.defaultPluginIDs,
+                                       allowlist: member.draft.pluginAllowlist, selectedProjects: context.selectedProjects ?? [])
         let plugins = catalog.compactMap { item -> NativeInstalledAgentPlugin? in
-            guard (profile.draft.defaultPluginIDs.isEmpty || profile.draft.defaultPluginIDs.contains(item.pluginID)),
-                  (member.draft.pluginAllowlist.isEmpty || member.draft.pluginAllowlist.contains(item.pluginID)),
+            guard scope.permits(item.pluginID),
                   item.componentKey != NativeInstalledAgentPlugin.skillsOnlyComponentKey,
                   !item.releaseID.isEmpty, !item.artifactSHA256.isEmpty else { return nil }
             return .init(
@@ -79,11 +79,12 @@ extension NativeAgentCapabilityToolProvider {
         return .init(
             service: service, ownerUserID: context.ownerUserID, runContext: context,
             projectContext: .device, resolvedProject: nil, builtinCapabilities: [],
-            installedPlugins: plugins, executionPresentation: .init(
+            installedPlugins: plugins, messageStore: store,
+            executionPresentation: context.messageTools.contains(.privateLogin) ? .init(
                 approvalSource: "plugin_agent_direct",
-                approvalReasonPrefix: "私聊 Agent 请求执行 Plugin 操作", taskTitlePrefix: "Agent 私聊",
+                approvalReasonPrefix: "Agent 请求执行 Plugin 操作", taskTitlePrefix: "Agent 私聊",
                 loginScope: .init(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
-            ),
+            ) : .agentGroupChat,
             skillToolNames: .agentGroupChat
         )
     }
@@ -97,7 +98,7 @@ extension NativeLocalConnectorService {
               record.releaseID == plugin.releaseID, record.version == plugin.version,
               record.artifactSHA256 == plugin.artifactSHA256,
               (record.pluginKey ?? record.pluginID) == plugin.pluginKey else {
-            throw NativePluginRuntimeError.permissionDenied("私聊插件已停用或版本发生变化，请在新消息中重新搜索。")
+            throw NativePluginRuntimeError.permissionDenied("插件已停用或版本发生变化，请在新消息中重新搜索。")
         }
     }
 }

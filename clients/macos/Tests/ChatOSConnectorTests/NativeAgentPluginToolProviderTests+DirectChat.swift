@@ -37,7 +37,7 @@ extension NativeAgentPluginToolProviderTests {
             )
         }
         func broker(_ catalog: [LocalAgentTodoPluginOption], allowed: [String] = []) -> NativeAgentCapabilityToolProvider? {
-            .directChat(service: service, context: context, profile: profile, member: .init(
+            .forMessage(service: service, context: context, profile: profile, member: .init(
                 ownerUserID: "alice", roomID: room.id, agentID: profile.id,
                 draft: .init(role: "assistant", pluginAllowlist: allowed), joinedAtUnixMs: 1
             ), catalog: catalog)
@@ -107,5 +107,48 @@ extension NativeAgentPluginToolProviderTests {
         XCTAssertFalse(activation.isError, activation.content)
         let result = try await call("capability_invoke", invoke)
         XCTAssertTrue(result.content.contains("local-plugin-ok"), result.content)
+
+        let peer = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Peer", rolePrompt: "Send", modelConfigID: "model"))
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Shared", agentIDs: [peer.id, profile.id])
+        let members = try await store.listMembers(ownerUserID: "alice", roomID: group.id)
+        let member = try XCTUnwrap(members.first { $0.agentID == profile.id })
+        for isPeer in [false, true] {
+            let sent = try await store.postMessage(ownerUserID: "alice", roomID: group.id, draft: .init(
+                senderKind: isPeer ? .agent : .human, senderID: isPeer ? peer.id : "alice",
+                content: "Check", mentionedAgentIDs: [profile.id], selectedProjects: []))
+            let claim = try await store.claimNextDelivery(ownerUserID: "alice", roomID: group.id, agentID: profile.id, nowUnixMs: 100)
+            let claimed = try XCTUnwrap(claim)
+            let id = UUID()
+            let message = try LocalAgentChatRunContext(ownerUserID: "alice", projectID: group.projectID, roomID: group.id,
+                agentID: profile.id, deliveryID: claimed.id, triggerMessageID: sent.message.id,
+                rootMessageID: sent.message.id, runID: id.uuidString.lowercased(), hopCount: 0, selectedProjects: [])
+            var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: message), messages: [])
+            checkpoint.id = id
+            checkpoint.toolVisibility = .init(names: LocalAgentCommunicationToolDisclosure.coreNames)
+            try await store.saveRun(.init(id: id, context: message, modelConfigID: "model", policy: .init(),
+                                           checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
+            XCTAssertNotEqual(message.pluginWorkspaceID, context.pluginWorkspaceID)
+            let scope = try await store.messageToolScope(message)
+            XCTAssertNil(scope.loginScope)
+            let provider = try XCTUnwrap(NativeAgentCapabilityToolProvider.forMessage(service: service, context: message,
+                profile: profile, member: member, catalog: [option], store: store))
+            func invokeGroup(_ name: String, _ args: String) async throws -> AgentToolOutcome {
+                try await provider.execute(.init(id: UUID().uuidString, name: name, arguments: args))
+            }
+            let search = try await invokeGroup("capability_search", #"{"query":"test-agent-plugin"}"#)
+            let ref = try XCTUnwrap(try matches(search).first?.jsonObject?["plugin_option"]?.jsonString)
+            let detail = try await invokeGroup("capability_describe", #"{"plugin_option":"\#(ref)","tool_option":"tool_1"}"#)
+            XCTAssertFalse(detail.isError, detail.content)
+            let activated = try await invokeGroup("capability_skill_activate", #"{"skill_ref":"plugin-skill:\#(ref):test-agent-plugin"}"#)
+            XCTAssertFalse(activated.isError, activated.content)
+            let args = #"{"plugin_option":"\#(ref)","tool_option":"tool_1","arguments":{"value":"hello"}}"#
+            let reply = try await invokeGroup("capability_invoke", args)
+            XCTAssertTrue(reply.content.contains("local-plugin-ok"), reply.content)
+            _ = try await store.completeManagerCycleDelivery(ownerUserID: "alice", deliveryID: claimed.id,
+                agentID: profile.id, readThroughMessageIDsByRoom: [group.id: sent.message.id], nowUnixMs: 200)
+            let denied = try await invokeGroup("capability_invoke", args)
+            XCTAssertTrue(denied.isError)
+        }
     }
 }

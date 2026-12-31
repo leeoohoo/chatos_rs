@@ -4,7 +4,7 @@ import Combine
 import Foundation
 
 @MainActor
-final class AgentGroupChatViewModel: ObservableObject {
+final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
     struct MemberPresentation: Identifiable {
         var id: String { member.agentID }
         let member: ProjectAgentRoomMember
@@ -71,9 +71,13 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var attachmentThumbnailsByID: [String: AgentMessageAttachmentThumbnail] = [:]
     @Published var isLoading = false
     @Published var isLoadingModels = false
-    @Published var isLoadingOlderMessages = false
-    @Published var olderCursor: String?
-    var hasOlderMessages: Bool { olderCursor != nil }
+    @Published var isLoadingHistory = false
+    @Published var historyEdges = AgentChatHistory.Edges()
+    var historyRevision = 0
+    var readingHistory = false
+    var historySource: AgentChatHistory.Source? {
+        room.map { .init(owner: ownerUserID, room: $0.id, direct: false) }
+    }
     @Published var isSending = false
     @Published private(set) var activity = AgentRoomActivity()
     var isRunningAgents: Bool { activity.executing > 0 || activity.queued > 0 }
@@ -85,7 +89,13 @@ final class AgentGroupChatViewModel: ObservableObject {
     @Published var teamProposalActionIDs: Set<String> = []
     @Published var membershipProposalActionIDs: Set<String> = []
     @Published var errorMessage: String?
-    @Published private(set) var schedulerIssue: AgentSchedulerIssue?
+    @Published private(set) var schedulerIssues: [AgentSchedulerIssue] = []
+    private var issueReducer = AgentSchedulerIssueReducer()
+
+    func dismissSchedulerIssue(_ issue: AgentSchedulerIssue) {
+        issueReducer.dismiss(issue)
+        schedulerIssues.removeAll { $0 == issue }
+    }
     @Published var scrollToLatestRequest = 0
 
     let service: NativeAgentGroupChatService
@@ -103,7 +113,6 @@ final class AgentGroupChatViewModel: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var reloadRequested = false
     var hasLoadedRunHistory = false
-    let messagePageSize = 50
 
     var draftMessage: String {
         get { composerState.draftMessage }
@@ -163,15 +172,11 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     var presentedErrorMessage: String? {
-        errorMessage ?? (schedulerIssue?.modelFailureID == nil ? schedulerIssue?.message : nil)
+        errorMessage
     }
 
     func dismissPresentedError() {
-        if errorMessage != nil {
-            errorMessage = nil
-        } else {
-            schedulerIssue = nil
-        }
+        errorMessage = nil
     }
 
     func refreshActivity(roomID: String) async {
@@ -187,7 +192,7 @@ final class AgentGroupChatViewModel: ObservableObject {
     }
 
     func clearStoppedIssue() {
-        if schedulerIssue != nil { schedulerIssue = nil }
+        schedulerIssues.removeAll { $0.outcome == .suspended }
     }
 
     func applySchedulerResults(
@@ -196,12 +201,13 @@ final class AgentGroupChatViewModel: ObservableObject {
         roomID: String
     ) {
         guard room?.id == roomID else { return }
-        schedulerIssue = AgentSchedulerIssueReducer.reconcile(
-            current: schedulerIssue,
+        let updated = issueReducer.reconcile(
+            current: schedulerIssues,
             receipts: receipts,
             roomIDByDeliveryID: roomIDByDeliveryID,
             roomID: roomID
         )
+        if updated != schedulerIssues { schedulerIssues = updated }
     }
 
     func displayName(senderID: String, kind: ProjectAgentMessageSenderKind) -> String {
@@ -260,17 +266,18 @@ final class AgentGroupChatViewModel: ObservableObject {
             let isSameRoom = self.room?.id == room?.id
             let messagePage: ProjectAgentMessagePage?
             if let room {
-                messagePage = try await store.recentTimelinePage(
-                    ownerUserID: ownerUserID,
-                    roomID: room.id,
-                    through: isSameRoom ? messages.last : nil,
-                    limit: messagePageSize, excludingTaskReceipts: false
+                let source = AgentChatHistory.Source(owner: ownerUserID, room: room.id, direct: false)
+                messagePage = try await source.recent(
+                    store: store, through: isSameRoom ? messages.last : nil, detached: isSameRoom && hasNewerMessages
                 )
             } else {
                 messagePage = nil
             }
             publishIfChanged(agents, at: \.agents)
             if !isSameRoom {
+                resetHistoryNavigation()
+                schedulerIssues.removeAll()
+                issueReducer = AgentSchedulerIssueReducer()
                 if let room {
                     composerState = await AgentChatComposerState.open(
                         root: service.composerDraftsURL, owner: ownerUserID, room: room.id,
@@ -285,13 +292,8 @@ final class AgentGroupChatViewModel: ObservableObject {
             }
             publishIfChanged(room, at: \.room)
             publishIfChanged(members, at: \.members)
-            let messages = messagePage?.messages ?? []
-            if isSameRoom, !self.messages.isEmpty {
-                publishIfChanged(AgentChatHistory.merge(self.messages, with: messages), at: \.messages)
-            } else {
-                publishIfChanged(messages, at: \.messages)
-                publishIfChanged(messagePage?.historyCursor, at: \.olderCursor)
-            }
+            composerState.updateRoster(mentionRoster)
+            applyRecent(messagePage, replacing: !isSameRoom)
             if room == nil {
                 publishIfChanged([:], at: \.attachmentThumbnailsByID)
                 if activity.canStop { activity = .init() }
@@ -321,13 +323,14 @@ final class AgentGroupChatViewModel: ObservableObject {
         store: PostgresAgentGroupChatStore,
         roomID: String?
     ) async throws {
-        guard let issue = schedulerIssue else { return }
-        let result = try await AgentSchedulerIssueReducer.refreshed(issue, store: store, owner: ownerUserID, room: roomID)
-        if schedulerIssue == issue, issue != result { schedulerIssue = result }
+        let issues = schedulerIssues
+        guard !issues.isEmpty else { return }
+        let result = try await AgentSchedulerIssueReducer.refreshed(issues, store: store, owner: ownerUserID, room: roomID)
+        if schedulerIssues == issues, issues != result { schedulerIssues = result }
     }
 
     func retryModel(_ issue: AgentSchedulerIssue) async {
-        guard let id = issue.modelFailureID, schedulerIssue == issue, !isStoppingAgents,
+        guard let id = issue.modelFailureID, schedulerIssues.contains(issue), !isStoppingAgents,
               let roomID = room?.id, runActionDeliveryIDs.insert(issue.deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(issue.deliveryID) }
         do {
@@ -367,35 +370,20 @@ final class AgentGroupChatViewModel: ObservableObject {
             return
         }
 
-        let attachmentPlan = AgentAttachmentThumbnailCachePolicy.loadPlan(messages: messages)
-        let retainedAttachmentThumbnails = AgentAttachmentThumbnailCachePolicy.retainedThumbnails(
-            mergeAttachments ? attachmentThumbnailsByID : [:],
-            for: attachmentPlan
-        )
-        let missingAttachmentRequests = AgentAttachmentThumbnailCachePolicy.missingRequests(
-            in: attachmentPlan,
-            cachedThumbnailsByID: retainedAttachmentThumbnails
-        )
-        let availableThumbnailMemory = AgentAttachmentThumbnailCachePolicy.remainingMemoryCost(
-            after: retainedAttachmentThumbnails
-        )
+        let cached = mergeAttachments ? attachmentThumbnailsByID : [:]
+        let source = AgentChatHistory.Source(owner: ownerUserID, room: room.id, direct: false)
         let ownerUserID = ownerUserID
         let projectID = projectID
 
         supplementaryLoadTask = Task { [weak self] in
             do {
-                async let loadedAttachmentThumbnails = AgentMessageAttachmentThumbnailLoader.load(
-                    requests: missingAttachmentRequests,
-                    roomID: room.id,
-                    ownerUserID: ownerUserID,
-                    store: store,
-                    maximumMemoryCost: availableThumbnailMemory
+                async let loadedAttachmentThumbnails = source.thumbnails(
+                    store: store, messages: messages, cached: cached
                 )
                 if room.isGroupChat {
-                    var thumbnails = retainedAttachmentThumbnails
-                    thumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
+                    let thumbnails = try await loadedAttachmentThumbnails
                     guard !Task.isCancelled, let self, self.room?.id == room.id else { return }
-                    self.publishIfChanged(thumbnails, at: \.attachmentThumbnailsByID)
+                    if self.messages == messages { self.publishIfChanged(thumbnails, at: \.attachmentThumbnailsByID) }
                     self.supplementaryLoadTask = nil
                     return
                 }
@@ -489,15 +477,13 @@ final class AgentGroupChatViewModel: ObservableObject {
                         return ($0.id, delivery)
                     }
                 )
-                var nextAttachmentThumbnails = retainedAttachmentThumbnails
-                nextAttachmentThumbnails.merge(try await loadedAttachmentThumbnails) { _, new in new }
+                let nextAttachmentThumbnails = try await loadedAttachmentThumbnails
                 guard !Task.isCancelled,
                       let self,
                       self.room?.id == room.id else { return }
-                self.publishIfChanged(
-                    nextAttachmentThumbnails,
-                    at: \.attachmentThumbnailsByID
-                )
+                if self.messages == messages {
+                    self.publishIfChanged(nextAttachmentThumbnails, at: \.attachmentThumbnailsByID)
+                }
                 self.publishIfChanged(interruptedRuns, at: \.interruptedRuns)
                 self.publishIfChanged(pendingProposals, at: \.pendingProposals)
                 self.publishIfChanged(pendingRemovalProposals, at: \.pendingRemovalProposals)

@@ -24,6 +24,17 @@ struct AgentChatMentionTests {
     }
 
     @Test
+    func missingLongNameIsNotAShortMentionOrAnEmail() {
+        for suffix in ["-经理", "_经理", ".经理", "·经理"] {
+            let parsed = AgentChatMentionSyntax.parse("@产品\(suffix) 请核对", candidates: ["产品"])
+            #expect(parsed.unresolved)
+            #expect(parsed.names.isEmpty)
+        }
+        #expect(!AgentChatMentionSyntax.parse("a+@example.org mail@example.org", candidates: []).unresolved)
+        #expect(AgentChatMentionSyntax.parse("@产品 @陌生人", candidates: ["产品"]).unresolved)
+    }
+
+    @Test
     func exactTypedMentionHonorsFollowingBoundary() {
         #expect(AgentChatMentionSyntax.containsMention(named: "玄德", in: "@玄德，请处理一下"))
         #expect(AgentChatMentionSyntax.containsMention(named: "玄德", in: "请 @玄德") == true)

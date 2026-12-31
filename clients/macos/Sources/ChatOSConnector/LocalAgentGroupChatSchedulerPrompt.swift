@@ -18,17 +18,6 @@ extension LocalAgentGroupChatScheduler {
         }
         let inbox = LocalAgentChatToolProvider.inboxName(progressive: progressiveCommunication)
         let inboxValues = ["inbox_tool": inbox]
-        if groupChat {
-            let labels = try JSONEncoder().encode((directProjects ?? []).map(\.name))
-            let system = [
-                profile.draft.name, profile.draft.rolePrompt, render(.group, values: inboxValues),
-                render(.visualReply), String(decoding: labels, as: UTF8.self),
-            ].joined(separator: "\n")
-            return [
-                .init(role: .system, content: system),
-                .init(role: .user, content: render(.groupWake), attachments: attachments),
-            ]
-        }
         var guidance = [render(.autonomy)]
         if delivery.lane == .manager {
             guidance.append(render(.delegation))
@@ -48,21 +37,24 @@ extension LocalAgentGroupChatScheduler {
             projectInstructions = render(.permissionLocalProjects)
         }
         let inboxGuidance = render(.inbox)
-        if delivery.lane == .manager, let directProjects {
-            let labels = try JSONEncoder().encode(directProjects.map(\.name))
+        if delivery.lane == .manager, directProjects != nil || groupChat {
+            let labels = try JSONEncoder().encode((directProjects ?? []).map(\.name))
             var sections = [
                 render(.directIdentity, values: [
                     "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt,
                 ]),
-                work, inboxGuidance, render(.directConversationStyle), render(.direct, values: inboxValues),
+                render(.messageTools), inboxGuidance, render(.directConversationStyle),
+                work,
+                render(groupChat ? .group : .direct, values: inboxValues),
                 render(.directProjects, values: ["projects": String(decoding: labels, as: UTF8.self)]),
-                staffingInstructions, projectInstructions,
             ]
+            if !groupChat || directProjects?.isEmpty == false { sections.append(render(.messageTasks)) }
+            if !groupChat { sections += [staffingInstructions, projectInstructions] }
             let isResult = delivery.triggerKind == .directTaskResult
             if isResult { sections.append(render(.directResult, values: inboxValues)) }
             return [
                 .init(role: .system, content: sections.filter { !$0.isEmpty }.joined(separator: "\n\n")),
-                .init(role: .user, content: render(isResult ? .directResultWake : .directWake), attachments: attachments),
+                .init(role: .user, content: render(isResult ? .directResultWake : (groupChat ? .groupWake : .directWake)), attachments: attachments),
             ]
         }
         let discovery = render(.discovery)

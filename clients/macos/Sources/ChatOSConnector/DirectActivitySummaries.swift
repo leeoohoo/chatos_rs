@@ -90,7 +90,7 @@ extension NativeLocalAgentDirectProjectTasks {
                 )
                 result.append(.init(id: request.graphID, roomID: source.roomID, sourceMessageID: source.triggerMessageID,
                     projectName: request.displayName, title: row.title, taskStatus: row.status,
-                    runStatus: runStatus, activity: activity))
+                    runStatus: runStatus, activity: activity, version: UInt64(exactly: row.version)))
             }
         }
         return result

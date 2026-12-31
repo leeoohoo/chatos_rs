@@ -2,16 +2,27 @@
 // Required Notice: Copyright (c) 2025 AI Chat Team
 
 use super::{task_store::SCOPED_TASK_SELECT, ClientStorageError, PgResultExt};
-use chatos_local_agent_protocol::CreateTaskGraphCommand;
+use chatos_local_agent_protocol::{CreateTaskGraphCommand, LocalTaskStatus};
 use sqlx::{PgConnection, Row};
 use std::collections::HashSet;
+use std::str::FromStr;
 
 /// Recheck stop-before-replace under the graph creation write transaction.
 /// The earlier application check alone can race a user retry of the old task.
 pub(super) async fn validate_stopped_sources(
     connection: &mut PgConnection,
     graph: &CreateTaskGraphCommand,
+    now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
+    if graph.source_entity_type == "agent_direct_message" {
+        if graph.tasks.iter().any(|t| {
+            t.input.get("supersedes_task_ids").is_some()
+                || t.input.get("direct_replacement_versions").is_some()
+        }) {
+            replace_direct_tasks(connection, graph, now_unix_ms).await?;
+        }
+        return Ok(());
+    }
     let query = format!("{SCOPED_TASK_SELECT} AND t.task_id = $5");
     for task in &graph.tasks {
         let Some(value) = task.input.get("supersedes_task_ids") else {
@@ -62,6 +73,66 @@ pub(super) async fn validate_stopped_sources(
     Ok(())
 }
 
+// Private tasks are single-node graphs. Cancel each run and record its successor
+// under the same write transaction as insertion. A stale target rolls back the set.
+async fn replace_direct_tasks(
+    connection: &mut PgConnection,
+    graph: &CreateTaskGraphCommand,
+    now_unix_ms: i64,
+) -> Result<(), ClientStorageError> {
+    graph
+        .validate_direct_project_task()
+        .map_err(ClientStorageError::InvalidState)?;
+    let replacement = &graph.tasks[0];
+    let targets = graph
+        .direct_replacements()
+        .map_err(ClientStorageError::InvalidState)?;
+    for (index, (id, version)) in targets.into_iter().enumerate() {
+        let conflict = || {
+            ClientStorageError::Conflict("Private task changed or outside replacement scope".into())
+        };
+        let row = sqlx::query(
+            "SELECT t.input_json, t.active_run_id, t.status FROM local_tasks t \
+             JOIN local_task_graphs g ON g.graph_id = t.graph_id \
+             WHERE g.owner_user_id = $1 AND g.source_entity_type = 'agent_direct_message' \
+               AND g.source_entity_id <> $2 AND t.task_id = $3 AND t.version = $4 \
+               AND t.replacement_task_ids_json = '[]' AND t.status IN ('pending','ready','running','blocked') \
+             FOR UPDATE OF t",
+        ).bind(&graph.owner_user_id).bind(&graph.source_entity_id).bind(id).bind(version as i64)
+        .fetch_optional(&mut *connection).await.db()?.ok_or_else(conflict)?;
+        let input: serde_json::Value =
+            serde_json::from_str(&row.try_get::<String, _>("input_json").db()?)?;
+        if [
+            "agent_id",
+            "agent_direct_room_id",
+            "source_conversation_id",
+            "project_id",
+        ]
+        .iter()
+        .any(|key| input.get(*key) != replacement.input.get(*key))
+        {
+            return Err(conflict());
+        }
+        let status = LocalTaskStatus::from_str(&row.try_get::<String, _>("status").db()?)
+            .map_err(ClientStorageError::InvalidState)?;
+        super::task_commands::cancel_one_task(
+            connection,
+            id,
+            version,
+            status,
+            row.try_get("active_run_id").db()?,
+            "Superseded by a newer private message",
+            std::slice::from_ref(&replacement.task_id),
+            None,
+            None,
+            &format!("{}:replace:{index}", graph.graph_id),
+            now_unix_ms,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Persists the reverse edge in the same transaction that creates the new
 /// Task Graph. `supersedes_task_ids` remains the forward, immutable intent;
 /// `replacement_task_ids_json` is the query index on each historical Task.
@@ -70,6 +141,10 @@ pub(super) async fn link_replacements(
     graph: &CreateTaskGraphCommand,
     now_unix_ms: i64,
 ) -> Result<(), ClientStorageError> {
+    // cancel_one_task already recorded these edges. Private chats have their own receipts.
+    if graph.source_entity_type == "agent_direct_message" {
+        return Ok(());
+    }
     for replacement in &graph.tasks {
         let Some(superseded) = replacement
             .input

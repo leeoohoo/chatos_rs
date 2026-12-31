@@ -136,6 +136,26 @@ final class AgentChatEmptyStateTests: XCTestCase {
         assertAtBottom(hosting)
     }
 
+    func testDetachedWindowKeepsScrollPositionUntilReturnToLatest() async throws {
+        let measurement = EmptyStateMeasurement()
+        let items = (0..<300).map { EmptyStateItem(id: "row-\($0)", height: 100) }
+        let hosting = NSHostingView(rootView: timeline(items: items, hasOlder: true, measurement: measurement))
+        let window = mount(hosting, width: 900, height: 600)
+        defer { window.close() }
+        try await settle(hosting)
+        let scroll = try XCTUnwrap(findScrollView(in: hosting))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 520))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle(hosting)
+        let position = scroll.documentVisibleRect.minY
+        hosting.rootView = timeline(items: items, hasOlder: true, hasNewer: true, measurement: measurement)
+        try await settle(hosting)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, position, accuracy: 2)
+        hosting.rootView = timeline(items: Array(items.suffix(20)), hasOlder: true, request: 1, measurement: measurement)
+        try await settle(hosting)
+        assertAtBottom(hosting)
+    }
+
     private func assertAtBottom(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) {
         guard let scroll = findScrollView(in: view), let document = scroll.documentView else {
             return XCTFail("Expected a scrollable transcript", file: file, line: line)
@@ -182,12 +202,13 @@ final class AgentChatEmptyStateTests: XCTestCase {
     }
 
     private func timeline(
-        items: [EmptyStateItem] = [], hasOlder: Bool = false,
+        items: [EmptyStateItem] = [], hasOlder: Bool = false, hasNewer: Bool = false,
         request: Int = 0, measurement: EmptyStateMeasurement
     ) -> some View {
         AgentChatTimelineView(
             items: items, hasOlderItems: hasOlder,
             isLoadingOlderItems: false, scrollToLatestRequest: request, loadOlderItems: { nil },
+            hasNewerItems: hasNewer,
             rowContent: { item in
                 Text(item.id)
                     .frame(maxWidth: .infinity, alignment: .leading)

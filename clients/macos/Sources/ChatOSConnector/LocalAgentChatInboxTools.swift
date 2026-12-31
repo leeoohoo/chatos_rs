@@ -528,7 +528,8 @@ extension LocalAgentChatToolProvider {
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent.reversed(),
             omittedPriorReplies: omittedPriorReplies > 0 ? omittedPriorReplies : nil,
-            recentTasks: deviceHistory || taskResult != nil ? try await store.directTaskInbox(context) : nil,
+            recentTasks: context.messageTools.contains(.tasks) && (deviceHistory || context.isGroupChat || taskResult != nil)
+                ? try await store.directTaskInbox(context) : nil,
             taskResult: taskResult,
             quotedMessage: quote,
             voiceContext: try await store.voiceReference(context: context, trigger: trigger)

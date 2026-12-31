@@ -77,17 +77,17 @@ extension LocalAgentGroupChatScheduler {
             executionTodo = nil
         }
 
-        let scopedDirectMessage = if (room.conversationKind == .humanAgentDirect || room.isGroupChat), delivery.lane == .manager {
+        let scopedMessage = if (room.conversationKind == .humanAgentDirect || room.isGroupChat), delivery.lane == .manager {
             try await store.message(ownerUserID: ownerUserID, roomID: room.id, messageID: delivery.messageID)
         } else {
             nil as ProjectAgentMessage?
         }
         if room.isGroupChat {
-            guard delivery.lane == .manager, scopedDirectMessage?.selectedProjects != nil,
-                  [.mention, .agentMention, .defaultAgent].contains(delivery.triggerKind)
+            guard delivery.lane == .manager, scopedMessage?.selectedProjects != nil,
+                  [.mention, .agentMention, .defaultAgent, .directTaskResult].contains(delivery.triggerKind)
             else { throw AgentGroupChatError.conflict }
         }
-        let selectedProjects = scopedDirectMessage?.selectedProjects
+        let selectedProjects = scopedMessage?.selectedProjects
         let run: LocalAgentGroupChatRun
         if let savedRun {
             guard savedRun.context.ownerUserID == ownerUserID,
@@ -448,7 +448,7 @@ extension LocalAgentGroupChatScheduler {
         let relay = try await relayMCP.connect(
             context: context,
             progressiveCommunication: checkpoint.toolVisibility != nil,
-            todoPluginOptions: context.lane == .manager && !room.isGroupChat
+            todoPluginOptions: context.lane == .manager
                 ? try await todoPluginCatalogProvider(ownerUserID)
                 : [],
             productSkillSession: productSkillSession
@@ -466,19 +466,18 @@ extension LocalAgentGroupChatScheduler {
         if context.lane == .manager, savedRun != nil {
             try await chatProvider.restoreManagerInbox(from: checkpoint)
         }
-        // Only a Human's scoped direct message can open plugins in the communication lane.
-        // Reuse the verified catalog already loaded for this delivery.
-        if !room.isGroupChat, checkpoint.toolVisibility != nil, scopedDirectMessage?.senderKind == .human,
+        // Tools belong to the receiving Agent. The sender never contributes grants.
+        if context.messageTools.contains(.plugins), checkpoint.toolVisibility != nil,
            let directPluginConnector,
-           let broker = NativeAgentCapabilityToolProvider.directChat(
+           let broker = NativeAgentCapabilityToolProvider.forMessage(
                service: directPluginConnector, context: context, profile: profile,
-               member: member, catalog: chatProvider.todoPluginOptions
+               member: member, catalog: chatProvider.todoPluginOptions, store: store
            ) {
             chatProvider.documentPlugin = ChatAttachmentDocument.authorizedPlugin(
-                service: directPluginConnector, context: context, options: broker.options
+                service: directPluginConnector, context: context, options: broker.options, store: store
             )
             extraProviders.append(broker)
-        } else if !room.isGroupChat, checkpoint.toolVisibility != nil, delivery.lane == .manager {
+        } else if checkpoint.toolVisibility != nil, delivery.lane == .manager {
             extraProviders.append(LocalAgentBuiltinSearchProvider())
         }
         let toolRegistry = try await AgentToolProviderRegistry(
@@ -488,7 +487,7 @@ extension LocalAgentGroupChatScheduler {
             var handoff: LocalAgentReplyHandoff?
             if AgentReplyControl.current != nil {
                 var snapshot = try await store.replyHandoff(run: run, catalog: toolRegistry.definitions)
-                if !snapshot.sourceIDs.isEmpty, let trigger = scopedDirectMessage {
+                if !snapshot.sourceIDs.isEmpty, let trigger = scopedMessage {
                     await snapshot.bindDrafts(to: chatProvider.references, room: room.id)
                     let previous = try await store.replyInputs(context)
                     await chatProvider.managerInboxSession.bindPreviousInputs(previous)

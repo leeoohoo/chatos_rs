@@ -231,10 +231,28 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
             ) {
                 return skill_controls_enabled.then_some(tool);
             }
-            if name.starts_with("remote_connection_controller_") {
-                return (has_bound_remote_connection
-                    && enabled.contains("RemoteConnectionController"))
-                .then_some(tool);
+            if let Some(operation) = name.strip_prefix("remote_connection_controller_") {
+                if !has_bound_remote_connection || !enabled.contains("RemoteConnectionController") {
+                    return None;
+                }
+                let allowed = match operation {
+                    "test_connection" | "list_directory" | "stat_file" | "read_file"
+                    | "read_file_range" | "download_file" | "job_status" => true,
+                    "import_staged_file" => {
+                        requires_execution
+                            && enabled.contains("TerminalController")
+                            && enabled.contains("CodeMaintainerWrite")
+                            && input
+                                .get("project_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| !id.trim().is_empty())
+                            && input
+                                .get("owned_paths")
+                                .is_none_or(|paths| paths.as_array().is_some_and(Vec::is_empty))
+                    }
+                    _ => requires_execution,
+                };
+                return allowed.then_some(tool);
             }
             None
         })

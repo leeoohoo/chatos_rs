@@ -614,6 +614,14 @@ public actor NativeLocalAgentPlatformToolWorker {
         return .failed(error: "native_tool_reported_error", detail: output)
       }
       return .succeeded(output)
+    } catch let failure as NativeRemoteFailure {
+      let detail = LocalAgentJSONValue.object([
+        "tool_name": .string(claim.invocation.toolName), "error_code": .string(failure.rawValue),
+        "success": .bool(false), "message": .string(failure.localizedDescription),
+      ])
+      return failure == .uncertain
+        ? .needsReview(reason: failure.localizedDescription, detail: detail)
+        : .failed(error: failure.rawValue, detail: detail)
     } catch {
       let summary = Self.safeErrorSummary(error)
       var fields: [String: LocalAgentJSONValue] = [

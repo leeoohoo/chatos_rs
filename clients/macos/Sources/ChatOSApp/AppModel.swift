@@ -335,7 +335,9 @@ final class AppModel: ObservableObject, LocalConnectorCompanionRuntimeProviding 
             projectConversationService.map { conversations in
                 NativeLocalAgentDirectProjectTasks(
                     host: host, conversations: conversations, projects: localProjectsService,
-                    groupChat: agentGroupChatService, connector: localConnectorService, wakeWorker: { await localAgentPlatformToolWorker?.wake() }
+                    groupChat: agentGroupChatService, connector: localConnectorService,
+                    releaseRun: { await localAgentPlatformToolWorker?.releaseRun($0) },
+                    wakeWorker: { await localAgentPlatformToolWorker?.wake() }
                 )
             }
         }

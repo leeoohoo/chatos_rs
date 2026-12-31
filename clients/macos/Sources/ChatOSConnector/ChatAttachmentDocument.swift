@@ -36,13 +36,16 @@ enum ChatAttachmentDocument: String {
     // A separate read-only workspace prevents plugins from seeing sibling attachments or projects.
     static func authorizedPlugin(
         service: NativeLocalConnectorService, context: LocalAgentChatRunContext,
-        options: [NativeAgentCapabilityToolProvider.CapabilityOption]
+        options: [NativeAgentCapabilityToolProvider.CapabilityOption], store: PostgresAgentGroupChatStore? = nil
     ) -> Plugin? {
         for option in options {
             guard case let .plugin(plugin) = option.kind,
                   plugin.pluginKey == NativeDocumentPluginIdentity.marketplaceKey,
                   plugin.componentKey == NativeDocumentPluginIdentity.componentKey else { continue }
             return { workspace, inputPath in
+                if let scope = try await store?.messageToolScope(context), !scope.permits(plugin.pluginID) {
+                    throw AgentGroupChatError.permissionDenied
+                }
                 let providers = try await service.makeAgentPluginSkillToolProviders(
                     ownerUserID: context.ownerUserID, runContext: context, plugins: [plugin],
                     projectContext: .device, fallbackWorkspaceID: workspace.lastPathComponent,

@@ -172,7 +172,7 @@ extension LocalAgentGroupChatScheduler {
             roomID: room.id,
             agentID: delivery.targetAgentID,
             kind: .roomUpdated,
-            modelFailure: receipt.modelFailureID == nil ? nil : receipt
+            deliveryIssue: receipt.outcome == .completed ? nil : receipt
         ))
         await publishTodoWakeupChange(store: store, delivery: delivery)
         return receipt
@@ -448,7 +448,7 @@ extension LocalAgentGroupChatScheduler {
                 ownerUserID: context.ownerUserID,
                 identity: LocalAgentChatToolProvider.sendIdentity(context: context, call: call)
             ) != nil
-        case LocalAgentDirectProjectTools.startTaskName:
+        case LocalAgentTaskTools.startTaskName:
             let key = NativePluginManifestLoader.sha256(context.runID + "\n" + callID)
             canRecover = try await store.directTaskRequest(
                 ownerUserID: context.ownerUserID, graphID: "agent-direct-graph-\(key)"

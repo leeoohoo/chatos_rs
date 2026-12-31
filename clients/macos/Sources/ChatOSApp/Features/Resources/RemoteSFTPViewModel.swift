@@ -7,6 +7,7 @@ final class RemoteSFTPViewModel: ObservableObject {
 
     @Published private(set) var remotePath = "."
     @Published private(set) var remoteParentPath: String?
+    @Published private(set) var nextRemoteOffset: Int?
     @Published private(set) var remoteEntries: [RemoteFileEntry] = []
     @Published var selectedRemotePath: String?
     @Published private(set) var localPath: URL
@@ -153,7 +154,12 @@ final class RemoteSFTPViewModel: ObservableObject {
         }
     }
 
-    func loadRemote(path: String) {
+    func loadMoreRemote() {
+        guard !isLoadingRemote, let nextRemoteOffset else { return }
+        loadRemote(path: remotePath, offset: nextRemoteOffset)
+    }
+
+    func loadRemote(path: String, offset: Int = 0) {
         guard let token = beginRemoteLoad(target: .remote(path: path)) else { return }
         let useCase = useCase
         let connectionID = connectionID
@@ -162,7 +168,7 @@ final class RemoteSFTPViewModel: ObservableObject {
             do {
                 result = .success(try await useCase.list(
                     connectionID: connectionID,
-                    path: path
+                    path: path, offset: offset
                 ))
             } catch {
                 result = .failure(error)
@@ -172,7 +178,13 @@ final class RemoteSFTPViewModel: ObservableObject {
                   self.lifecycle.acceptsRemoteLoad(token) else { return }
             switch result {
             case let .success(listing):
-                self.applyRemoteListing(listing)
+                if offset > 0, listing.path == self.remotePath {
+                    var seen = Set(self.remoteEntries.map(\.path))
+                    self.remoteEntries += listing.entries.filter { seen.insert($0.path).inserted }
+                    self.nextRemoteOffset = listing.nextOffset
+                } else {
+                    self.applyRemoteListing(listing)
+                }
             case let .failure(error):
                 self.errorMessage = error.localizedDescription
             }
@@ -466,6 +478,7 @@ final class RemoteSFTPViewModel: ObservableObject {
     private func applyRemoteListing(_ listing: RemoteDirectoryListing) {
         remotePath = listing.path
         remoteParentPath = listing.parentPath
+        nextRemoteOffset = listing.nextOffset
         remoteEntries = listing.entries
         selectedRemotePath = nil
     }

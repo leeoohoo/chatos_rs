@@ -3,6 +3,18 @@ import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 
+enum AgentRunUsagePresentation {
+    static func label(_ usage: AgentUsage?, modelCalls: Int) -> String {
+        guard let usage, usage.requests > 0 || usage.inputTokens > 0 || usage.outputTokens > 0 else {
+            return "未返回用量"
+        }
+        // Provider input counts include cached tokens.
+        let total = usage.inputTokens + usage.outputTokens
+        let coverage = usage.requests > 0 && usage.requests < modelCalls ? " · 仅 \(usage.requests) 次请求返回用量" : ""
+        return "\(total) · 输入 \(usage.inputTokens)（含缓存 \(usage.cachedTokens)） · 输出 \(usage.outputTokens)\(coverage)"
+    }
+}
+
 enum AgentProfileEditorTarget: Identifiable {
     case create
     case edit(LocalAgentProfile)
@@ -213,7 +225,9 @@ struct AgentManagementView<Chat: View>: View {
                             if !tasks.isEmpty {
                                 activitySectionHeader("后台任务", count: directTasks.count + archiveTotal, page: $directTaskPage)
                                 ForEach(tasks) { task in
-                                    AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id)
+                                    AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id) {
+                                        await reloadDirectTasks()
+                                    }
                                 }
                             }
                             if !viewModel.triggerRuns.isEmpty {
@@ -431,6 +445,9 @@ struct AgentManagementView<Chat: View>: View {
                 runFact("模型请求", "\(item.summary.modelCalls) 次")
                 Spacer(minLength: 0)
             }
+            runFact("Token 消耗", AgentRunUsagePresentation.label(
+                details.run.checkpoint.usage, modelCalls: item.summary.modelCalls
+            ))
             if let content = details.triggerMessage?.content,
                !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 GroupBox("收到的内容") {

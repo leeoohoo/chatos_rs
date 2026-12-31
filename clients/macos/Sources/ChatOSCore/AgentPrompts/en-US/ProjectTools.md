@@ -44,11 +44,17 @@ Terminal and selected project read access are included. Choose project_write exp
 
 # Project.TaskStart
 
-Each call creates an independent task. Delegate the requested outcome with its scope and delivery method. The background task reports automatically. When remaining work depends on the result, call agent_cycle_complete. Check existing work with {{get_task}}.
+Create a background task and optionally replace earlier work. Delegate the requested outcome with its scope and delivery method. The background task reports automatically. When remaining work depends on the result, call agent_cycle_complete. Check existing work with {{get_task}}.
+
+For existing tasks in scope, pass conflicting task_ref and version pairs in replaces and independent task references in keep_task_refs. Replacement cancels the old tasks and creates the new one atomically.
 
 # Project.LocalTask
 
 For commands and file operations use terminal with the goal, scope and full paths. A project is optional.
+
+# Project.ReadTask
+
+Project access is read-only for this request. Choose one selected project by number and use project_read.
 
 # Project.BoundTask
 
@@ -57,6 +63,10 @@ Select one project by number. Use project_read for file access and terminal for 
 # Project.TaskGet
 
 Read progress and results within this chat. Use task_ref from the receipt for status, version and blockers. Omit it to list tasks newest first, including those with no progress yet. For the next page pass only next_before_task_ref as before_task_ref.
+
+# Project.TaskCancel
+
+Cancel a running or queued task within the current authorized scope on explicit user instruction. Fetch its task_ref and latest version first. Cancellation stops scheduling and cannot undo issued commands.
 
 # Project.TaskRetry
 

@@ -17,7 +17,11 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         try await exercise(computerFiles: false, remote: true)
     }
 
-    private func exercise(computerFiles: Bool, remote: Bool = false) async throws {
+    func testNewHumanTurnCanReplaceOrCancelScopedWorkWithoutDuplicatingReplies() async throws {
+        try await exercise(computerFiles: false, control: true)
+    }
+
+    private func exercise(computerFiles: Bool, remote: Bool = false, control: Bool = false) async throws {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
             throw XCTSkip("Requires a built Local Agent Host")
         }
@@ -30,7 +34,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         do {
             try await host.startForBootstrap(ownerUserID: "alice")
-            try await verifyTask(host: host, root: root, computerFiles: computerFiles, remote: remote)
+            try await verifyTask(host: host, root: root, computerFiles: computerFiles, remote: remote, control: control)
             await host.stop()
         } catch {
             await host.stop()
@@ -38,10 +42,26 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         }
     }
 
-    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool, remote: Bool) async throws {
+    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool, remote: Bool, control: Bool) async throws {
         let owner = "alice"
         let controls = NativeLocalAgentControlPlaneClient(host: host)
-        try await controls.publishModel(directTaskModel)
+        let probe = AgentWorkerHTTPRequestProbe()
+        let gate = AgentWorkerHTTPResponseGate()
+        let fixture = control ? try AgentWorkerHTTPFixture(probe: probe, responseGate: gate) : nil
+        defer {
+            fixture?.close()
+            Task { await gate.release() }
+        }
+        if let fixture {
+            try await controls.publishModel(.init(
+                ownerUserID: owner, modelConfigRef: "model", modelConfigRevision: "model-rev",
+                modelCapabilityRevision: "model-cap", contextWindowTokens: 200_000, outputReserveTokens: 2_000,
+                protocolOverheadEstimatorID: "responses-json-v1", credentialRef: "env:CHATOS_LOCAL_AGENT_MODEL_FIXTURE",
+                baseURL: fixture.baseURL.absoluteString, model: "fixture", provider: "openai", supportsResponses: true
+            ))
+        } else {
+            try await controls.publishModel(directTaskModel)
+        }
         try await controls.publishCapabilities(.init(
             ownerUserID: owner, profileKey: "task_execution", capabilityPolicyRevision: "cap"
         ))
@@ -119,7 +139,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         checkpoint.toolVisibility = initial
         try await store.saveRun(.init(id: id, context: context, modelConfigID: "model", policy: .init(),
                                       checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
-        let name = LocalAgentDirectProjectTools.startTaskName
+        let name = LocalAgentTaskTools.startTaskName
         let call = AgentToolCall(id: "run-local", name: name,
             arguments: remote ? #"{"title":"Check","objective":"Test remote connection","remote_target":"stage-1","capabilities":["terminal"]}"# :
                 #"{"title":"Check","objective":"Test temporary file\n","capabilities":["terminal"]}"#)
@@ -128,19 +148,24 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let relay = try await LocalAgentRelayMCPServer(service: service).connect(
             context: context, progressiveCommunication: true, productSkillSession: skills
         )
-        let registry = try await AgentToolProviderRegistry(providers: [relay] + providers)
+        let registry = try await AgentToolProviderRegistry(providers: [relay, LocalAgentBuiltinSearchProvider()] + providers)
         XCTAssertFalse(registry.definitions.contains { $0.name == "execute_command" || $0.name == "read_file_range" })
         let taskTool = try XCTUnwrap(registry.definitions.first { $0.name == name })
         XCTAssertNil(taskTool.unavailableReason)
         XCTAssertNil(taskTool.unavailableAction)
         XCTAssertEqual(registry.definitions.contains { $0.providerID == ProductToolProviderID.computerFiles }, computerFiles)
-        XCTAssertEqual(taskTool.skillBindingID, ProductToolSkillBindingID.directProjectTask)
+        XCTAssertEqual(taskTool.skillBindingID, ProductToolSkillBindingID.agentTasks)
         let disclosure = try await LocalAgentCommunicationToolDisclosure(registry: registry, chat: relay, saved: initial)
         _ = try await disclosure.restore()
+        for query in ["agent_project_stop_task", "agent_project_cancel_task", "cancel_task", "停止任务"] {
+            let match = try await disclosure.execute(.init(id: UUID().uuidString, name: "capability_search",
+                arguments: #"{"query":"\#(query)"}"#))
+            XCTAssertTrue(match.content.contains(LocalAgentTaskTools.cancelTaskName), match.content)
+        }
         let opened = try await disclosure.execute(.init(id: "open", name: "agent_skill_activate",
-            arguments: #"{"skill_ref":"product-skill:chatos-direct-tasks","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task"]}"#))
+            arguments: #"{"skill_ref":"product-skill:chatos-direct-tasks","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task","agent_project_cancel_task"]}"#))
         XCTAssertTrue(opened.toolVisibility?.names.contains(name) == true, opened.content)
-        for tool in [LocalAgentDirectProjectTools.getTaskName, LocalAgentDirectProjectTools.retryTaskName] {
+        for tool in [LocalAgentTaskTools.getTaskName, LocalAgentTaskTools.retryTaskName, LocalAgentTaskTools.cancelTaskName] {
             XCTAssertTrue(opened.toolVisibility?.names.contains(tool) == true, opened.content)
         }
         let injected = try await tasks.start(context: context, project: .init(id: "outside", name: "outside"), call: call)
@@ -172,6 +197,30 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         XCTAssertFalse(cancelReceipt.isError, cancelReceipt.content)
         let cancelID = try directTaskReference(cancelReceipt.content)
+        if control {
+            let keep = try await tasks.start(context: context, project: nil, call: .init(
+                id: "keep", name: name, arguments: #"{"title":"Independent","objective":"Read docs"}"#
+            ))
+            let extra = try await tasks.start(context: context, project: nil, call: .init(
+                id: "extra", name: name, arguments: #"{"title":"Extra","objective":"Old check"}"#
+            ))
+            try await verifyControl(context, store: store, tasks: tasks, client: client,
+                                    connector: connector, replace: [graphID, cancelID],
+                                    stop: directTaskReference(extra.content), keep: directTaskReference(keep.content))
+            // Let the sole survivor run against the local fixture, then stop
+            // the live run via the same action exposed on its activity card.
+            try await tasks.setPaused(false, ownerUserID: owner, roomID: room.id)
+            try await host.restart(ownerUserID: owner, credentialEnvironment: ["CHATOS_LOCAL_AGENT_MODEL_FIXTURE": "fixture"])
+            let requests = await probe.waitForCount(1)
+            XCTAssertEqual(requests.count, 1)
+            let current = try await tasks.activity(ownerUserID: owner, agentID: profile.id, includeHistory: false)
+            let card = try XCTUnwrap(current.first { $0.taskStatus == "running" })
+            let runID = try XCTUnwrap(card.activity?.route.runID)
+            try await tasks.cancelActivity(ownerUserID: owner, agentID: profile.id, activity: card)
+            let stopped = try await client.run(ownerUserID: owner, runID: runID)
+            XCTAssertEqual(stopped.status, "cancelled")
+            return
+        }
         try await tasks.setPaused(true, ownerUserID: owner, roomID: room.id)
         if remote || computerFiles {
             // Provoke both restart windows against the real two stores. The

@@ -47,7 +47,7 @@ struct DirectTaskInboxItem: Codable, Sendable {
 extension PostgresAgentGroupChatStore {
     func directTaskInbox(_ context: LocalAgentChatRunContext) throws -> [DirectTaskInboxItem]? {
         guard let selected = context.selectedProjects, context.lane == .manager else { return nil }
-        _ = try activeDirectProfile(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
+        _ = try taskAgentProfile(context)
         // A graph can publish many updates, including retries after a blocked
         // result. Match the app-owned dispatch, then pick only its newest receipt.
         let rows = try query("""
@@ -148,7 +148,7 @@ extension PostgresAgentGroupChatStore {
                         limit: Int = 12) throws -> [String: LocalAgentJSONValue] {
         guard let selected = context.selectedProjects, context.lane == .manager, (1...50).contains(limit)
         else { throw AgentGroupChatError.permissionDenied }
-        _ = try activeDirectProfile(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
+        _ = try taskAgentProfile(context)
         let rows: [[String: LocalAgentJSONValue]] = try query("""
             WITH scoped AS (
               SELECT d.graph_id, d.published_status, d.finished, m.insertion_order, m.created_at_unix_ms, m.id,
@@ -160,7 +160,8 @@ extension PostgresAgentGroupChatStore {
               JOIN project_agent_messages m ON m.owner_user_id = d.owner_user_id
                AND m.id = d.request_json::json #>> '{source,triggerMessageID}'
                AND m.room_id = d.request_json::json #>> '{source,roomID}'
-              WHERE d.owner_user_id = ?1 AND m.room_id = ?2 AND m.sender_kind = 'human' AND m.sender_id = ?1
+              WHERE d.owner_user_id = ?1 AND m.room_id = ?2 AND d.request_json::json #>> '{source,roomID}' = ?2
+                AND ((m.sender_kind = 'human' AND m.sender_id = ?1) OR m.sender_kind = 'agent')
                 AND m.voice_call_id IS NULL AND d.request_json::json #>> '{source,agentID}' = ?3
                 AND CASE WHEN json_array_length(?4::json) = 0
                   THEN d.request_json::json #>> '{project,id}' IS NULL AND m.project_selection_json::jsonb = '[]'::jsonb

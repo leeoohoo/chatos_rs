@@ -26,16 +26,20 @@ struct AgentChatComposerView<LeadingControl: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             controls
-            if !state.unsent.isEmpty {
+            if state.unsentCount > 0 {
                 HStack {
-                    Label(language.localized("未发送的草稿（\(state.unsent.count)）", english: "Unsent drafts (\(state.unsent.count))"),
+                    Label(language.localized("未发送的草稿（\(state.unsentCount)）", english: "Unsent drafts (\(state.unsentCount))"),
                           systemImage: "exclamationmark.triangle")
-                    if !state.canRestore {
+                    if state.reservesEditor {
+                        Text(language.localized("暂存草稿已达上限，发送结束后可继续输入", english: "Draft limit reached. Editing resumes after this send."))
+                    } else if !state.canRestore {
                         Text(language.localized("发送或清空当前输入后可恢复", english: "Send or clear the current draft to restore"))
                     }
                     Spacer()
                     Button(language.localized("恢复草稿", english: "Restore draft")) {
-                        if let projects = state.restoreNext() { onRestoreProjects(projects) }
+                        Task {
+                            if let projects = await state.restoreAvailable() { onRestoreProjects(projects) }
+                        }
                     }
                     .disabled(!state.canRestore || isSending || !state.readyForSubmission || isRevising)
                 }
@@ -57,6 +61,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             }
             inputWithMentionSuggestions
         }
+        .disabled(state.reservesEditor)
         .onDisappear { Task { await state.flush() } }
         .padding(12)
         .background(AppPalette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 13))
@@ -77,6 +82,7 @@ struct AgentChatComposerView<LeadingControl: View>: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
+            guard !state.reservesEditor else { return false }
             state.importFiles(urls)
             return !urls.isEmpty
         } isTargeted: { isDropTargeted = $0 }

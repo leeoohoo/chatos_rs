@@ -283,6 +283,13 @@ struct RemoteSFTPWorkspaceView: View {
                     }
                 }
             }
+            if viewModel.nextRemoteOffset != nil {
+                Button(model.localized("加载更多文件", english: "Load more files")) {
+                    viewModel.loadMoreRemote()
+                }
+                .disabled(viewModel.isLoadingRemote)
+                .padding(6)
+            }
             transferBar(direction: .download)
         }
         .background(AppPalette.surface)

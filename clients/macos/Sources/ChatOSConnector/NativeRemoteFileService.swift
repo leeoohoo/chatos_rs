@@ -46,14 +46,20 @@ public actor NativeRemoteFileService: RemoteFileServicing {
         connectionID: String,
         path: String
     ) async throws -> RemoteDirectoryListing {
+        try await listDirectory(connectionID: connectionID, path: path, offset: 0)
+    }
+
+    public func listDirectory(
+        connectionID: String, path: String, offset: Int
+    ) async throws -> RemoteDirectoryListing {
         let draft = try await runtime.resolvedDraft(id: connectionID)
         let resolvedPath = try await ssh.resolveDirectory(draft: draft, path: path)
         let rawEntries = try await ssh.listDirectory(
             draft: draft,
             path: resolvedPath,
-            limit: 1_000
+            offset: offset, limit: 1_000
         )
-        let entries = rawEntries.map { raw in
+        let entries = rawEntries.prefix(1_000).map { raw in
             let kind = RemoteFileKind(rawValue: raw.type) ?? .other
             return RemoteFileEntry(
                 name: raw.name,
@@ -71,7 +77,7 @@ public actor NativeRemoteFileService: RemoteFileServicing {
         return RemoteDirectoryListing(
             path: resolvedPath,
             parentPath: Self.parentPath(of: resolvedPath),
-            entries: entries
+            entries: entries, nextOffset: rawEntries.count > 1_000 ? offset + 1_000 : nil
         )
     }
 

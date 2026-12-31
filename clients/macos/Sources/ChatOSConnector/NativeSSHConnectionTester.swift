@@ -287,10 +287,10 @@ struct NativeSSHConnectionTester: NativeRemoteConnectionTesting {
                 await discard(sessionID: sessionID)
                 if prompts.nonEmptySSHField != nil {
                     throw NativeRemoteConnectionError(
-                        "已连接到 SSH 服务器，但认证等待超时。请确认使用最新短信验证码后重试。"
+                        "已连接到 SSH 服务器，但认证等待超时。请确认使用最新短信验证码后重试。", failure: .timeout
                     )
                 }
-                throw NativeRemoteConnectionError("SSH 连接超时，请检查主机地址、端口和网络。")
+                throw NativeRemoteConnectionError("SSH 连接超时，请检查主机地址、端口和网络。", failure: .timeout)
             }
 
             session.stdout.finish()
@@ -538,9 +538,11 @@ private final class NativeSSHSessionActivity: @unchecked Sendable {
 
 struct NativeRemoteConnectionError: LocalizedError {
     let message: String
+    let failure: NativeRemoteFailure
 
-    init(_ message: String) {
+    init(_ message: String, failure: NativeRemoteFailure = .unavailable) {
         self.message = message
+        self.failure = failure
     }
 
     var errorDescription: String? { message }

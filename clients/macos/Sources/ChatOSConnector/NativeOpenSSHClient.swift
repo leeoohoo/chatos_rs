@@ -23,6 +23,7 @@ protocol NativeRemoteSSHExecuting: Sendable {
     func listDirectory(
         draft: RemoteConnectionDraft,
         path: String,
+        offset: Int,
         limit: Int
     ) async throws -> [NativeRemoteDirectoryEntry]
 
@@ -186,37 +187,49 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         }
     }
 
+    static func directoryScript(path: String, offset: Int, limit: Int) -> String {
+        let quotedPath = shellQuote(path)
+        let script = """
+        export LC_ALL=C
+        dir=\(quotedPath)
+        [ -d "$dir" ] || exit 66
+        [ -r "$dir" ] && [ -x "$dir" ] || exit 77
+        count=0
+        for item in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+          [ -e "$item" ] || [ -L "$item" ] || continue
+          count=$((count + 1))
+          [ "$count" -gt \(offset) ] || continue
+          if [ -L "$item" ]; then kind=symlink
+          elif [ -d "$item" ]; then kind=directory
+          elif [ -f "$item" ]; then kind=file
+          else kind=other
+          fi
+          name=${item##*/}
+          metadata=$(stat -c '%s %Y %A' -- "$item" 2>/dev/null || stat -f '%z %m %Sp' "$item" 2>/dev/null || true)
+          size=${metadata%% *}
+          remainder=${metadata#* }
+          modified=${remainder%% *}
+          permissions=${remainder#* }
+          printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "$kind" "$name" "$size" "$modified" "$permissions"
+          [ "$count" -gt \(offset + limit) ] && break
+        done
+        exit 0
+        """
+        // ssh invokes the login shell. Keep glob semantics (including unmatched dots) POSIX.
+        return "sh -c " + shellQuote(script)
+    }
+
     func listDirectory(
         draft: RemoteConnectionDraft,
         path: String,
+        offset: Int,
         limit: Int
     ) async throws -> [NativeRemoteDirectoryEntry] {
         try await Self.performBlockingWork { controller in
             try Self.withRuntime(draft: draft) { runtime in
+                guard (0...Int(Int32.max)).contains(offset) else { throw NativeRemoteFailure.invalidArgument }
                 let normalizedLimit = min(max(limit, 1), 1_000)
-                let quotedPath = Self.shellQuote(path)
-                let script = """
-                dir=\(quotedPath)
-                [ -d "$dir" ] || exit 66
-                count=0
-                for item in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-                  [ -e "$item" ] || [ -L "$item" ] || continue
-                  if [ -L "$item" ]; then kind=symlink
-                  elif [ -d "$item" ]; then kind=directory
-                  elif [ -f "$item" ]; then kind=file
-                  else kind=other
-                  fi
-                  name=${item##*/}
-                  metadata=$(stat -c '%s %Y %A' -- "$item" 2>/dev/null || stat -f '%z %m %Sp' "$item" 2>/dev/null || true)
-                  size=${metadata%% *}
-                  remainder=${metadata#* }
-                  modified=${remainder%% *}
-                  permissions=${remainder#* }
-                  printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "$kind" "$name" "$size" "$modified" "$permissions"
-                  count=$((count + 1))
-                  [ "$count" -ge \(normalizedLimit) ] && break
-                done
-                """
+                let script = Self.directoryScript(path: path, offset: offset, limit: normalizedLimit)
                 let captured = try Self.run(
                     executable: "/usr/bin/ssh",
                     arguments: ["-F", runtime.config.path, "chatos-target", script],
@@ -227,12 +240,16 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
                     controller: controller
                 )
                 guard captured.exitCode == 0, !captured.timedOut else {
-                    throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
+                    throw NativeRemoteFailure.readError(captured)
                 }
+                guard !captured.outputDiscarded else { throw NativeRemoteFailure.outputLimit }
                 let fields = captured.stdout.split(separator: 0, omittingEmptySubsequences: false)
+                guard fields.count % 5 == 1, fields.last?.isEmpty == true else {
+                    throw NativeRemoteFailure.invalidResponse
+                }
                 var entries: [NativeRemoteDirectoryEntry] = []
                 var index = 0
-                while index + 4 < fields.count, entries.count < normalizedLimit {
+                while index + 4 < fields.count, entries.count <= normalizedLimit {
                     let type = String(decoding: fields[index], as: UTF8.self)
                     let name = String(decoding: fields[index + 1], as: UTF8.self)
                     let size = Int64(String(decoding: fields[index + 2], as: UTF8.self))
@@ -412,9 +429,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             maximumCapturedBytes: 64 * 1_024,
             controller: controller
         )
-        guard captured.exitCode == 0, !captured.timedOut else {
-            throw NativeOpenSSHError.remoteFileExists(path)
-        }
+        if captured.exitCode == 1, !captured.timedOut { throw NativeOpenSSHError.remoteFileExists(path) }
+        guard captured.exitCode == 0, !captured.timedOut else { throw NativeRemoteFailure.readError(captured) }
     }
 
     static func validLeafName(_ name: String) -> Bool {
@@ -465,6 +481,9 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
 
     static func persistentControlPath(for draft: RemoteConnectionDraft) throws -> URL {
         let identity = [
+            draft.localConnectorDeviceID, draft.localConnectorWorkspaceID,
+            draft.localCredentialReferenceID ?? "", draft.hostKeyPolicy.rawValue,
+            String(draft.jumpEnabled), draft.jumpConnectionID ?? "",
             draft.host,
             String(draft.port),
             draft.username,
@@ -478,8 +497,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             draft.jumpPassword ?? "",
             draft.jumpPrivateKeyPath ?? "",
             draft.jumpCertificatePath ?? "",
-        ].joined(separator: "\u{1F}")
-        let digest = SHA256.hash(data: Data(identity.utf8))
+        ]
+        let digest = SHA256.hash(data: try JSONEncoder().encode(identity))
             .prefix(16)
             .map { String(format: "%02x", $0) }
             .joined()
@@ -492,12 +511,8 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             isDirectory: true
         )
         let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: directory.path) {
-            try fileManager.createDirectory(
-                at: directory,
-                withIntermediateDirectories: false,
-                attributes: [.posixPermissions: 0o700]
-            )
+        if mkdir(directory.path, 0o700) != 0, errno != EEXIST {
+            throw NativeOpenSSHError.launchFailed("无法创建 SSH 复用目录")
         }
         let attributes = try fileManager.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory,
@@ -518,7 +533,9 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         input: Data?,
         timeout: TimeInterval,
         maximumCapturedBytes: Int,
-        controller: NativeOpenSSHProcessController
+        controller: NativeOpenSSHProcessController,
+        inputFile: FileHandle? = nil,
+        output: (@Sendable (Data) -> Void)? = nil
     ) throws -> CapturedProcessResult {
         try controller.throwIfCancelled()
         let deadline = ProcessInfo.processInfo.systemUptime + max(timeout, 0)
@@ -527,7 +544,11 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         let inputPipe: Pipe?
         let nullInput: Int32
         let standardInput: Int32
-        if input != nil {
+        if let inputFile {
+            inputPipe = nil
+            nullInput = -1
+            standardInput = inputFile.fileDescriptor
+        } else if input != nil {
             let pipe = Pipe()
             let fd = pipe.fileHandleForWriting.fileDescriptor
             let flags = fcntl(fd, F_GETFL)
@@ -547,7 +568,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             standardInput = nullInput
         }
         defer { if nullInput >= 0 { _ = Darwin.close(nullInput) } }
-        let stdoutPipe = try NativeProcessOutputPipe(onData: stdout.append)
+        let stdoutPipe = try NativeProcessOutputPipe(onData: output ?? stdout.append)
         let stderrPipe = try NativeProcessOutputPipe(onData: stderr.append)
         let processArguments = [executable] + arguments
         var processID: pid_t = 0

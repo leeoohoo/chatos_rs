@@ -214,9 +214,10 @@ public struct RemoteFileUseCase: Sendable {
 
     public func list(
         connectionID: String,
-        path: String
+        path: String,
+        offset: Int = 0
     ) async throws -> RemoteDirectoryListing {
-        try await service.listDirectory(connectionID: connectionID, path: path)
+        try await service.listDirectory(connectionID: connectionID, path: path, offset: offset)
     }
 
     public func upload(

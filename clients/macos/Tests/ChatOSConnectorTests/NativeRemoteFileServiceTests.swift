@@ -163,6 +163,7 @@ private actor RemoteFileSSHSpy: NativeRemoteSSHExecuting {
     func listDirectory(
         draft: RemoteConnectionDraft,
         path: String,
+        offset: Int,
         limit: Int
     ) async throws -> [NativeRemoteDirectoryEntry] {
         [

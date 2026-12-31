@@ -38,8 +38,7 @@ final class ProjectDockerSession: Sendable {
         }
     }
 
-    static func local(project: URL, writable: Bool = false, peers: [String] = [],
-                      cleanup: ProjectDockerCleanup = .init()) -> ProjectDockerSession? {
+    static func localEndpoint() -> (cli: String, engine: String)? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let binaries = ["/Applications/Docker.app/Contents/Resources/bin/docker",
                         "/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
@@ -49,6 +48,12 @@ final class ProjectDockerSession: Sendable {
                   var info = stat()
                   return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
               }) else { return nil }
+        return (cli, engine)
+    }
+
+    static func local(project: URL, writable: Bool = false, peers: [String] = [],
+                      cleanup: ProjectDockerCleanup = .init()) -> ProjectDockerSession? {
+        guard let (cli, engine) = localEndpoint() else { return nil }
         let api = ProjectDockerAPI(project: project, engine: engine, writable: writable, peers: peers)
         let compose = ProjectCompose(root: api.root, peers: peers, cli: cli, engine: engine, writable: writable, cleanup: cleanup)
         return try? ProjectDockerSession(cli: cli, api: api, compose: compose)

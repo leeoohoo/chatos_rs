@@ -192,7 +192,7 @@ final class NativeBrowserPluginUsageContractTests: XCTestCase {
         let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
         let plugin = try XCTUnwrap(installed.first)
         try await verifyBackgroundDiscovery(service: service, plugin: plugin, root: installation.deletingLastPathComponent())
-        let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.directChat(
+        let broker = try XCTUnwrap(NativeAgentCapabilityToolProvider.forMessage(
             service: service, context: .init(
                 ownerUserID: "alice", projectID: "direct:room", roomID: "room", agentID: "agent",
                 deliveryID: "d", triggerMessageID: "m", rootMessageID: "m", runID: "r", hopCount: 0,

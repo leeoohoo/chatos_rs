@@ -4,6 +4,44 @@
 use super::{validate_identifier, CreateTaskGraphCommand, Value};
 
 impl CreateTaskGraphCommand {
+    pub fn direct_replacements(&self) -> Result<Vec<(&str, u64)>, String> {
+        let [task] = self.tasks.as_slice() else {
+            return Err("Expected one private Task".into());
+        };
+        let (ids, versions) = match (
+            task.input.get("supersedes_task_ids"),
+            task.input.get("direct_replacement_versions"),
+        ) {
+            (None, None) => return Ok(Vec::new()),
+            (Some(Value::Array(ids)), Some(Value::Array(versions)))
+                if (1..=50).contains(&ids.len()) && ids.len() == versions.len() =>
+            {
+                (ids, versions)
+            }
+            _ => return Err("Expected paired private Task IDs and versions".into()),
+        };
+        let mut seen = std::collections::HashSet::new();
+        ids.iter()
+            .zip(versions)
+            .map(|(id, version)| {
+                let id = id
+                    .as_str()
+                    .filter(|id| {
+                        id.strip_prefix("agent-direct-task-").is_some_and(|key| {
+                            key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        }) && *id != task.task_id
+                            && seen.insert(*id)
+                    })
+                    .ok_or("Invalid replacement target")?;
+                let version = version
+                    .as_i64()
+                    .filter(|v| *v > 0)
+                    .ok_or("Invalid replacement version")?;
+                Ok((id, version as u64))
+            })
+            .collect()
+    }
+
     pub fn validate_direct_project_task(&self) -> Result<(), String> {
         self.validate()?;
         let [task] = self.tasks.as_slice() else {
@@ -26,6 +64,8 @@ impl CreateTaskGraphCommand {
             return Err("Invalid private Task identity".to_string());
         }
         let fields = [
+            "supersedes_task_ids",
+            "direct_replacement_versions",
             "objective",
             "prompt",
             "prompt_language",
@@ -56,6 +96,7 @@ impl CreateTaskGraphCommand {
         for key in ["source_conversation_id", "agent_direct_room_id", "agent_id"] {
             validate_identifier(key, input.get(key).and_then(Value::as_str).unwrap_or(""))?;
         }
+        self.direct_replacements()?;
         let project = input.get("project_id");
         if let Some(id) = project {
             validate_identifier("project_id", id.as_str().unwrap_or(""))?;

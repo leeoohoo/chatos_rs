@@ -59,9 +59,13 @@ struct AgentDirectTaskActivityCard: View {
     @Environment(\.directTaskStatusAvailable) private var statusAvailable
     @State private var showsProcess = false
     @State private var showsReport = false
+    @State private var cancelTarget: LocalAgentDirectTaskActivity?
+    @State private var cancelling = false
+    @State private var cancellationFailed = false
     let task: LocalAgentDirectTaskActivity
     let owner: String
     let agentID: String
+    let reload: () async -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -83,6 +87,16 @@ struct AgentDirectTaskActivityCard: View {
                 }
             }
             Spacer(minLength: 10)
+            if statusAvailable, task.version != nil, !task.isTerminal, model.directProjectTasks != nil {
+                Button(role: .destructive) { cancelTarget = task } label: {
+                    Text(cancelling ? model.localized("取消中…", english: "Cancelling…") :
+                        (task.taskStatus == "running" ? model.localized("停止并取消", english: "Stop and Cancel")
+                                                     : model.localized("取消任务", english: "Cancel Task")))
+                }
+                .disabled(cancelling)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
             if task.isTerminal {
                 Button("报告") { showsReport = true }
                     .buttonStyle(.bordered)
@@ -96,6 +110,24 @@ struct AgentDirectTaskActivityCard: View {
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .alert(model.localized("确认取消任务？", english: "Cancel Task?"),
+               isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } }),
+               presenting: cancelTarget) { target in
+            Button(model.localized("取消任务", english: "Cancel Task"), role: .destructive) {
+                cancel(target)
+            }
+            Button(model.localized("保留任务", english: "Keep Task"), role: .cancel) {}
+        } message: { target in
+            Text(target.title + "\n\n" + model.localized(
+                "只停止这条任务，其他任务的状态保持不变。已发出的命令和已完成的操作不会自动撤销。",
+                english: "Only this task will stop. Commands already issued and completed actions cannot be undone automatically."
+            ))
+        }
+        .alert(model.localized("无法确认取消", english: "Cancellation Unconfirmed"), isPresented: $cancellationFailed) {
+            Button(model.localized("知道了", english: "OK"), role: .cancel) {}
+        } message: {
+            Text(model.localized("任务状态可能已变化，请核对刷新后的状态。", english: "The task may have changed. Check its refreshed status."))
+        }
         .sheet(isPresented: $showsReport) {
             AgentDirectReportSheet(task: task, owner: owner, agentID: agentID)
         }
@@ -103,6 +135,24 @@ struct AgentDirectTaskActivityCard: View {
             if let activity = task.activity {
                 AgentDirectTaskProcessSheet(activity: activity)
             }
+        }
+    }
+
+    private func cancel(_ target: LocalAgentDirectTaskActivity) {
+        guard !cancelling, statusAvailable, target.id == task.id, target.version == task.version,
+              model.authenticatedUserID == owner, let service = model.directProjectTasks else {
+            cancellationFailed = true
+            return
+        }
+        cancelling = true
+        Task {
+            defer { cancelling = false }
+            do {
+                try await service.cancelActivity(ownerUserID: owner, agentID: agentID, activity: target)
+            } catch {
+                cancellationFailed = true
+            }
+            await reload()
         }
     }
 

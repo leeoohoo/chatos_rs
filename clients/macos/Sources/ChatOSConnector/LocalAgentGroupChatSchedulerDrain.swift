@@ -227,9 +227,8 @@ extension LocalAgentGroupChatScheduler {
               ) else {
             return []
         }
-        let executionPriority: LocalAgentExecutionPriority = lane == .manager
-            ? .interactive
-            : .background
+        // Account heartbeats also scan the manager lane. Only a visible room's
+        // first waiter should receive the governor's interactive priority.
         var claimContext = try await accountDrainClaimContext(
             store: store,
             ownerUserID: ownerUserID
@@ -269,9 +268,7 @@ extension LocalAgentGroupChatScheduler {
                     }
                     let executionPermit: LocalAgentExecutionPermit?
                     if inFlightCount == 0 {
-                        executionPermit = await executionGovernor.acquire(
-                            priority: executionPriority
-                        )
+                        executionPermit = await executionGovernor.acquire(priority: .background)
                     } else {
                         executionPermit = await executionGovernor.tryAcquire()
                     }
@@ -694,7 +691,7 @@ extension LocalAgentGroupChatScheduler {
             roomID: work.room.id,
             agentID: work.delivery.targetAgentID,
             kind: .roomUpdated,
-            modelFailure: completed.receipt.modelFailureID == nil ? nil : completed.receipt
+            deliveryIssue: completed.receipt.outcome == .completed ? nil : completed.receipt
         ))
         await publishTodoWakeupChange(store: store, delivery: work.delivery)
         return completed

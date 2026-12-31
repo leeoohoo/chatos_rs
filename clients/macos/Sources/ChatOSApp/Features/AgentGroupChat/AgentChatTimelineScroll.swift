@@ -41,6 +41,10 @@ where Item.ID == String {
     var latestMessageID: String? = nil
     var rowState = AgentChatTimelineRowState()
     let loadOlderItems: () async -> String?
+    var hasNewerItems = false
+    var loadNewerItems: () async -> String? = { nil }
+    var returnToLatest: () async -> Void = {}
+    var readingHistoryChanged: (Bool) -> Void = { _ in }
     @ViewBuilder let rowContent: (Item) -> RowContent
     @ViewBuilder let emptyContent: () -> EmptyContent
 
@@ -72,6 +76,21 @@ where Item.ID == String {
                         rowContent(item)
                             .id(item.id)
                     }
+                    if hasNewerItems {
+                        HStack(spacing: 18) {
+                            Spacer()
+                            Button("加载后续消息") {
+                                Task {
+                                    followsLatest = false
+                                    guard let anchor = await loadNewerItems() else { return }
+                                    await Task.yield()
+                                    proxy.scrollTo(anchor, anchor: .bottom)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .disabled(isLoadingOlderItems)
+                    }
                 }
                 .scrollTargetLayout()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,15 +104,27 @@ where Item.ID == String {
                     let resized = lastLayout?.viewportSize != layout.viewportSize
                         || lastLayout?.contentHeight != layout.contentHeight
                     lastLayout = layout
-                    if resized && followsLatest && layout.contentHeight > layout.viewportSize.height {
+                    if hasNewerItems {
+                        followsLatest = false
+                    } else if resized && followsLatest && layout.contentHeight > layout.viewportSize.height {
                         proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
                     } else {
                         followsLatest = layout.nearBottom
                     }
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if hasNewerItems {
+                    Button("回到最新", systemImage: "arrow.down.to.line") {
+                        Task { await returnToLatest() }
+                    }
+                    .disabled(isLoadingOlderItems)
+                    .padding(12)
+                }
+            }
+            .onChange(of: followsLatest) { readingHistoryChanged(!followsLatest) }
             .onChange(of: [items.last?.id, latestMessageID]) {
-                if followsLatest {
+                if followsLatest && !hasNewerItems {
                     proxy.scrollTo(AgentChatTimelineViewConstants.contentID, anchor: .bottom)
                 }
             }
@@ -109,6 +140,7 @@ where Item.ID == String {
             Spacer()
             Button {
                 Task {
+                    followsLatest = false
                     guard let anchorID = await loadOlderItems() else { return }
                     await Task.yield()
                     proxy.scrollTo(anchorID, anchor: .top)

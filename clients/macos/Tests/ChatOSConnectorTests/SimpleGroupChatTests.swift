@@ -78,7 +78,7 @@ final class SimpleGroupChatTests: XCTestCase {
         } catch AgentGroupChatError.invalidField {}
     }
 
-    func testGroupReadsOnlyTheChosenFileAndCannotStartTasks() async throws {
+    func testGroupWithoutTaskServiceReadsOnlyTheChosenFile() async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Requires the Code Read Worker")
         }

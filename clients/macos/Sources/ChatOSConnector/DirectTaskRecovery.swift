@@ -189,15 +189,17 @@ extension NativeLocalAgentDirectProjectTasks {
     func manage(context: LocalAgentChatRunContext, call: AgentToolCall) async throws -> AgentToolOutcome {
         let store = try await groupChat.store()
         let owner = context.ownerUserID
-        let denied = AgentToolOutcome.failure("任务不可用或不在当前私聊和所选项目范围内。")
-        guard try await store.directMessageGrants(context) != nil, let selection = context.selectedProjects else {
+        let denied = AgentToolOutcome.failure("任务不可用或不在当前会话和所选项目范围内。")
+        guard context.messageTools.contains(.tasks), try await store.canManageAgentTasks(context),
+              let selection = context.selectedProjects else {
             return denied
         }
         let arguments = try LocalAgentChatToolProvider.arguments(call)
-        let retryRequested = call.name == LocalAgentDirectProjectTools.retryTaskName
-        guard retryRequested || call.name == LocalAgentDirectProjectTools.getTaskName else { return denied }
+        let retryRequested = call.name == LocalAgentTaskTools.retryTaskName
+        let cancelRequested = call.name == LocalAgentTaskTools.cancelTaskName
+        guard cancelRequested || retryRequested || call.name == LocalAgentTaskTools.getTaskName else { return denied }
         guard let reference = try LocalAgentChatToolProvider.optionalString(arguments, key: "task_ref") else {
-            guard !retryRequested else { return denied }
+            guard !retryRequested, !cancelRequested else { return denied }
             let before = try LocalAgentChatToolProvider.optionalString(arguments, key: "before_task_ref")
             return try LocalAgentChatToolProvider.outcome(try await store.directTaskPage(context, before: before))
         }
@@ -206,6 +208,19 @@ extension NativeLocalAgentDirectProjectTasks {
               request.source.roomID == context.roomID, request.source.agentID == context.agentID,
               request.project.map({ project in selection.contains { $0.id == project.id } }) ?? selection.isEmpty,
               try await store.activeDirectTaskProfile(request) != nil else { return denied }
+        if cancelRequested {
+            guard Set(arguments.keys) == ["task_ref", "version"],
+                  let expected = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "version"),
+                  expected > 0, try await store.canControlDirectTask(request, from: context) else { return denied }
+            do {
+                let task = try await cancelVerified(request, version: UInt64(expected), origin: .message(context), store: store)
+                var facts = taskFacts(request, task: task, context: context)
+                facts["cancellation_verified"] = .bool(true)
+                facts["instruction"] = .string("已核实任务取消。已发出的命令和外部服务需单独核实。")
+                return try LocalAgentChatToolProvider.outcome(facts)
+            } catch is CancellationError { throw CancellationError() }
+            catch { return .failure("未能确认取消，任务状态或版本可能已变化。请用 agent_project_get_task 重新核实，不要声称已停止。") }
+        }
         let graph: LocalAgentTaskGraph
         do {
             graph = try await ensureGraph(request, createIfMissing: false)
@@ -247,7 +262,7 @@ extension NativeLocalAgentDirectProjectTasks {
             guard retryable,
                   let version = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "version"),
                   UInt64(exactly: version) == task.version,
-                  try await store.directMessageGrants(context) != nil else {
+                  try await store.canManageAgentTasks(context) else {
                 return .failure("当前任务不能重试或版本已变化，请重新查询原任务。")
             }
             let instruction = try LocalAgentChatToolProvider.requiredString(arguments, key: "instruction")
@@ -257,6 +272,8 @@ extension NativeLocalAgentDirectProjectTasks {
             return try taskReceipt(request, task: next, context: context)
         }
         var result = taskFacts(request, task: task, context: context)
+        let controllable = task.directCancellable ? try await store.canControlDirectTask(request, from: context) : false
+        result["cancellable"] = .bool(controllable)
         result["retryable"] = .bool(retryable)
         result["needs_review"] = .bool(issue.needsReview)
         func include(_ key: String, _ value: String?) {
@@ -266,7 +283,7 @@ extension NativeLocalAgentDirectProjectTasks {
         include("remote_target", request.remoteLabel)
         if case let .object(options)? = request.input?["tool_options"],
            case let .array(kinds)? = options["enabled_builtin_kinds"] {
-            let allowed = LocalAgentDirectProjectTools.capabilities(hasProject: request.project != nil)
+            let allowed = LocalAgentTaskTools.capabilities(for: request.source)
             result["capabilities"] = .array(allowed.keys.sorted().compactMap { key in
                 guard let kind = allowed[key], kinds.contains(.string(kind)) else { return nil }
                 return .string(key)

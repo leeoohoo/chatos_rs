@@ -144,7 +144,7 @@ extension NativeLocalConnectorService {
             resolvedProject = try resolveProjectPath(rawProjectRoot)
         } else {
             guard projectContext.projectID == nil,
-                  runContext.projectID.hasPrefix("direct:") else {
+                  runContext.projectID.hasPrefix("direct:") || (runContext.isGroupChat && runContext.messageTools.contains(.plugins)) else {
                 throw NativePluginRuntimeError.invalidRequest("Agent Plugin 缺少项目上下文")
             }
             resolvedProject = nil

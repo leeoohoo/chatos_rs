@@ -5,10 +5,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
     static let providerID = ProductToolProviderID.remoteConnection
     static let skillBindingID = ProductToolSkillBindingID.remoteConnection
 
-    static let toolNames: Set<String> = [
-        "test_connection", "run_command", "list_directory",
-        "read_file", "download_file", "upload_file", "upload_project_file",
-    ]
+    static let toolNames = Set(toolDefinitions.compactMap { $0.jsonObject?["name"]?.jsonString })
 
     static let toolDefinitions: [NativeJSONValue] = [
         definition(
@@ -34,6 +31,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
             properties: [
                 "path": .object(["type": .string("string")]),
                 "limit": integer(minimum: 1, maximum: 1_000),
+                "offset": integer(minimum: 0, maximum: Int(Int32.max)),
             ],
             required: []
         ),
@@ -45,7 +43,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
         ),
         definition(
             name: "download_file",
-            description: "通过 SSH 下载远程文件内容。",
+            description: "读取最多 256 KiB 到工具记录。敏感内容或下载到本机请使用 download_to_staging。",
             properties: fileReadProperties(includeEncoding: true),
             required: ["path"]
         ),
@@ -57,7 +55,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
                 "content": .object(["type": .string("string")]),
                 "encoding": .object(["type": .string("string"), "enum": .array([.string("text"), .string("base64")])]),
                 "create_parent_dirs": .object(["type": .string("boolean")]),
-                "overwrite": .object(["type": .string("boolean")]),
+                "overwrite": .object(["type": .string("boolean"), "default": .bool(false)]),
             ],
             required: ["path", "content"]
         ),
@@ -73,11 +71,11 @@ struct NativeMCPRemoteConnectionController: Sendable {
                     "type": .string("string"),
                     "description": .string("远端目标路径"),
                 ]),
-                "overwrite": .object(["type": .string("boolean")]),
+                "overwrite": .object(["type": .string("boolean"), "default": .bool(false)]),
             ],
             required: ["local_path", "path"]
         ),
-    ]
+    ] + extendedDefinitions
 
     static func skillCoverageReport() throws -> ToolSkillCoverageReport {
         let tools = try toolDefinitions.map { definition -> ToolSkillCoverageInput in
@@ -126,13 +124,13 @@ struct NativeMCPRemoteConnectionController: Sendable {
         let localPath = try requiredString(arguments, "local_path")
         let remotePath = try requiredString(arguments, "path")
         let localURL = try Self.resolveProjectFile(localPath, root: projectRoot)
+        let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try await ssh.uploadFile(
             draft: provider.resolvedDraft(id: id),
             localURL: localURL,
             remotePath: remotePath,
-            overwrite: arguments.bool("overwrite") ?? true
+            overwrite: arguments.bool("overwrite") ?? false
         )
-        let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         return .object([
             "local_path": .string(localPath),
             "path": .string(remotePath),
@@ -146,6 +144,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
         let result = try await provider.testSaved(id: id, verificationCode: nil)
         return .object([
             "success": .bool(result.success),
+            "is_error": .bool(!result.success),
             "message": result.message.map(NativeJSONValue.string) ?? .null,
         ])
     }
@@ -184,11 +183,16 @@ struct NativeMCPRemoteConnectionController: Sendable {
         let id = try requiredString(arguments, "connection_id")
         let draft = try await provider.resolvedDraft(id: id)
         let path = arguments.string("path")?.trimmedNonEmpty ?? draft.defaultRemotePath?.trimmedNonEmpty ?? "."
-        let entries = try await ssh.listDirectory(
+        guard !path.utf8.contains(0) else { throw NativeRemoteFailure.invalidArgument }
+        let offset = arguments.integer("offset") ?? 0
+        guard (0...Int(Int32.max)).contains(offset) else { throw NativeRemoteFailure.invalidArgument }
+        let limit = clamp(arguments.integer("limit") ?? 200, 1, 1_000)
+        let page = try await ssh.listDirectory(
             draft: draft,
             path: path,
-            limit: clamp(arguments.integer("limit") ?? 200, 1, 1_000)
+            offset: offset, limit: limit
         )
+        let entries = page.prefix(limit)
         let dateFormatter = ISO8601DateFormatter()
         return .object([
             "path": .string(path),
@@ -206,6 +210,8 @@ struct NativeMCPRemoteConnectionController: Sendable {
                 ])
             }),
             "count": .number(Double(entries.count)),
+            "has_more": .bool(page.count > limit),
+            "next_offset": page.count > limit ? .number(Double(offset + limit)) : .null,
         ])
     }
 
@@ -259,12 +265,13 @@ struct NativeMCPRemoteConnectionController: Sendable {
         } else {
             throw NativeMCPRemoteConnectionError.invalidArguments("encoding 仅支持 text 或 base64")
         }
+        guard data.count <= 256 * 1024 else { throw NativeRemoteFailure.outputLimit }
         try await ssh.upload(
             draft: provider.resolvedDraft(id: id),
             path: path,
             data: data,
             createParentDirectories: arguments.bool("create_parent_dirs") ?? true,
-            overwrite: arguments.bool("overwrite") ?? true
+            overwrite: arguments.bool("overwrite") ?? false
         )
         return .object([
             "path": .string(path),
@@ -274,8 +281,8 @@ struct NativeMCPRemoteConnectionController: Sendable {
         ])
     }
 
-    private func requiredString(_ values: [String: NativeJSONValue], _ key: String) throws -> String {
-        guard let value = values.string(key)?.trimmedNonEmpty else {
+    func requiredString(_ values: [String: NativeJSONValue], _ key: String) throws -> String {
+        guard let value = values.string(key)?.trimmedNonEmpty, !value.utf8.contains(0) else {
             throw NativeMCPRemoteConnectionError.invalidArguments("缺少参数：\(key)")
         }
         return value
@@ -285,7 +292,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
         min(max(value, minimum), maximum)
     }
 
-    private static func isDangerous(_ command: String) -> Bool {
+    static func isDangerous(_ command: String) -> Bool {
         let normalized = command.lowercased()
         return normalized.contains("rm -rf /")
             || normalized.contains("mkfs")
@@ -294,7 +301,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
             || normalized.contains(":(){ :|:& };:")
     }
 
-    private static func resolveProjectFile(_ path: String, root: URL) throws -> URL {
+    static func resolveProjectFile(_ path: String, root: URL) throws -> URL {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !trimmed.hasPrefix("/"),
@@ -345,7 +352,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
         return values
     }
 
-    private static func integer(minimum: Int, maximum: Int) -> NativeJSONValue {
+    static func integer(minimum: Int, maximum: Int) -> NativeJSONValue {
         return .object([
             "type": .string("integer"),
             "minimum": .number(Double(minimum)),
@@ -353,7 +360,7 @@ struct NativeMCPRemoteConnectionController: Sendable {
         ])
     }
 
-    private static func definition(
+    static func definition(
         name: String,
         description: String,
         properties: [String: NativeJSONValue],
@@ -407,7 +414,7 @@ private extension Dictionary where Key == String, Value == NativeJSONValue {
 
     func integer(_ key: String) -> Int? {
         guard case let .number(value)? = self[key] else { return nil }
-        return Int(value)
+        return Int(exactly: value)
     }
 }
 

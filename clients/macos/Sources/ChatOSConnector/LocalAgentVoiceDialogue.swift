@@ -138,7 +138,7 @@ extension LocalAgentVoiceSession {
             guard call.name.hasPrefix("notepad_"), !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   user.contains(quote), !VoicePrivacy.sensitive(call.arguments) else { throw AgentGroupChatError.permissionDenied }
         }
-        if call.name == LocalAgentDirectProjectTools.getTaskName {
+        if call.name == LocalAgentTaskTools.getTaskName {
             try await access.verify()
             let args = try LocalAgentChatToolProvider.arguments(call)
             let graphID = try LocalAgentChatToolProvider.requiredString(args, key: "task_ref")
@@ -186,7 +186,7 @@ extension LocalAgentVoiceSession {
 
     package func delegate(_ call: AgentToolCall, user: String, operation: UUID, handoff: String? = nil, revision: VoiceRevision? = nil) async throws -> AgentGroupChatIdempotentPostResult {
         guard !closed, let access, let definition = liveTools.first(where: { $0.name == call.name }),
-              [LocalAgentDirectProjectTools.startTaskName, LocalAgentDirectProjectTools.retryTaskName].contains(call.name)
+              [LocalAgentTaskTools.startTaskName, LocalAgentTaskTools.retryTaskName].contains(call.name)
         else { throw AgentGroupChatError.permissionDenied }
         try AgentSchemaValidator.validate(arguments: call.arguments, schema: definition.schema)
         try await access.verify()
@@ -196,7 +196,7 @@ extension LocalAgentVoiceSession {
               !VoicePrivacy.sensitive(call.arguments), !VoicePrivacy.sensitive(user) else { throw AgentGroupChatError.permissionDenied }
         if let slot = try LocalAgentChatToolProvider.optionalInteger(args, key: "project_slot"),
            !(slot > 0 && slot <= route.projects.count) { throw AgentGroupChatError.invalidField("project_slot") }
-        if call.name == LocalAgentDirectProjectTools.retryTaskName {
+        if call.name == LocalAgentTaskTools.retryTaskName {
             // A stale retry must not become a fresh request to the manager.
             let ref = try LocalAgentChatToolProvider.requiredString(args, key: "task_ref")
             guard let directTasks, let request = try await store.directTaskRequest(ownerUserID: route.owner, graphID: ref),

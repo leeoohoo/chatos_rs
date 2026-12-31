@@ -28,6 +28,19 @@ extension PostgresAgentGroupChatStore {
         return .init(message: message, deliveries: deliveries, routingStopReason: stopReason)
     }
 
+    private func recordSend(
+        owner: String, identity: ProjectAgentMessageSendIdentity, messageID: String,
+        deliveries: [ProjectAgentDelivery], stopReason: String?
+    ) throws {
+        let deliveriesJSON = String(decoding: try JSONEncoder().encode(deliveries), as: UTF8.self)
+        try execute("""
+            INSERT INTO local_agent_message_send_receipts
+                (owner_user_id, send_key, signature, message_id, deliveries_json, routing_stop_reason)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """, [.text(owner), .text(identity.key), .text(identity.signature),
+                   .text(messageID), .text(deliveriesJSON), .optionalText(stopReason)])
+    }
+
     public func postMessageIdempotently(
         ownerUserID: String,
         roomID: String,
@@ -121,6 +134,27 @@ extension PostgresAgentGroupChatStore {
                !draft.mentionedAgentIDs.allSatisfy({ activeMemberIDSet?.contains($0) == true }) {
                 throw AgentGroupChatError.notMember
             }
+
+            // checkReplyAuthority locked the delivery. A second tool call in the
+            // same turn can get a new call ID even when sending an identical reply.
+            let replyIdentity: ProjectAgentMessageSendIdentity?
+            if (room.conversationKind == .humanAgentDirect || room.isGroupChat), draft.senderKind == .agent,
+               voiceRoute == nil, draft.attachmentItems.isEmpty, draft.mentionedAgentIDs.isEmpty,
+               let run = draft.sourceRunID, let delivery = draft.causationID,
+               !delivery.hasPrefix("agent-direct-graph-"), !delivery.hasPrefix("voice-task-") {
+                let fields = [roomID, draft.senderID, run, delivery, draft.replyToMessageID ?? "",
+                              draft.content.trimmingCharacters(in: .whitespacesAndNewlines)]
+                let digest = NativePluginManifestLoader.sha256(String(decoding: try JSONEncoder().encode(fields), as: UTF8.self))
+                let key = ProjectAgentMessageSendIdentity(key: "direct-reply:" + digest, signature: digest)
+                if let prior = try replayAgentSend(ownerUserID: ownerUserID, identity: key) {
+                    if let identity = draft.sendIdentity {
+                        try recordSend(owner: ownerUserID, identity: identity, messageID: prior.message.id,
+                                       deliveries: [], stopReason: prior.routingStopReason)
+                    }
+                    return .init(message: prior.message, deliveries: [], routingStopReason: prior.routingStopReason)
+                }
+                replyIdentity = key
+            } else { replyIdentity = nil }
 
             let messageID = UUID().uuidString.lowercased()
             let rootMessageID = draft.rootMessageID ?? messageID
@@ -268,14 +302,9 @@ extension PostgresAgentGroupChatStore {
                     }
                 }
             }
-            if let identity = draft.sendIdentity {
-                let deliveriesJSON = String(decoding: try JSONEncoder().encode(deliveries), as: UTF8.self)
-                try execute("""
-                    INSERT INTO local_agent_message_send_receipts
-                        (owner_user_id, send_key, signature, message_id, deliveries_json, routing_stop_reason)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, [.text(ownerUserID), .text(identity.key), .text(identity.signature),
-                           .text(messageID), .text(deliveriesJSON), .optionalText(stopReason)])
+            for identity in [draft.sendIdentity, replyIdentity].compactMap({ $0 }) {
+                try recordSend(owner: ownerUserID, identity: identity, messageID: messageID,
+                               deliveries: deliveries, stopReason: stopReason)
             }
             return AgentGroupChatPostResult(
                 message: message,

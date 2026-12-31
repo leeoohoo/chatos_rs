@@ -34,10 +34,19 @@ enum AgentChatMentionSyntax {
     /// Each @ consumes a single name. A space or a hyphen can be both part of
     /// a longer display name and a valid boundary for a shorter one.
     static func matchedNames(in text: String, candidates: [String]) -> Set<String> {
-        guard text.contains("@") else { return [] }
+        parse(text, candidates: candidates).names
+    }
+
+    struct Parsed {
+        var names: Set<String> = []
+        var unresolved = false
+    }
+
+    static func parse(_ text: String, candidates: [String]) -> Parsed {
+        guard text.contains("@") else { return Parsed() }
         let names = candidates.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        var matches: Set<String> = []
+        var result = Parsed()
         var cursor = text.startIndex
         while let at = text[cursor...].firstIndex(of: "@") {
             cursor = text.index(after: at)
@@ -46,16 +55,28 @@ enum AgentChatMentionSyntax {
             for name in names {
                 guard let found = text.range(of: name, options: [.anchored, .caseInsensitive, .diacriticInsensitive],
                                              range: cursor..<text.endIndex),
-                      found.upperBound == text.endIndex || isBoundary(text[found.upperBound]),
+                      endsMention(at: found.upperBound, in: text),
                       found.upperBound > (best?.end ?? cursor) else { continue }
                 best = (name, found.upperBound)
             }
             if let best {
-                matches.insert(best.name)
+                result.names.insert(best.name)
                 cursor = best.end
+            } else if cursor == text.endIndex || !text[cursor].isWhitespace {
+                result.unresolved = true
             }
         }
-        return matches
+        return result
+    }
+
+    private static func endsMention(at end: String.Index, in text: String) -> Bool {
+        guard end < text.endIndex else { return true }
+        let next = text[end]
+        if "-_.·".contains(next) {
+            let suffix = text.index(after: end)
+            if suffix < text.endIndex, !text[suffix].isWhitespace { return false }
+        }
+        return isBoundary(next)
     }
 
     static func removingTrailingQuery(

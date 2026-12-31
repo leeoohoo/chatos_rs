@@ -21,6 +21,7 @@ struct DirectTaskTicketProvider: LocalConnectorPairingTicketProviding {
 
 actor DirectTaskHostStub: LocalAgentHostClientServicing {
     let projectID: String
+    let readOnly: Bool
     private var graph: [String: Any]?
     private var activitySizes: [Int] = []
     private var runStatus = "waiting_tool_result"
@@ -77,7 +78,10 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         nextGraphRead = callback
     }
 
-    init(projectID: String) { self.projectID = projectID }
+    init(projectID: String, readOnly: Bool = false) {
+        self.projectID = projectID
+        self.readOnly = readOnly
+    }
     func start(ownerUserID: String) async throws {}
     func stop() async {}
 
@@ -182,7 +186,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             let remote = taskInput["remote_connection_id"] as? String
             if let remote { XCTAssertEqual(remote, "saved-server") }
             XCTAssertEqual((taskInput["tool_options"] as? [String: Any])?["enabled_builtin_kinds"] as? [String],
-                remote == nil ? ["CodeMaintainerRead", "TerminalController"] :
+                readOnly ? ["CodeMaintainerRead"] : remote == nil ? ["CodeMaintainerRead", "TerminalController"] :
                     ["CodeMaintainerRead", "RemoteConnectionController", "TerminalController"])
             let graphID = try XCTUnwrap(input["graph_id"] as? String)
             let source = try XCTUnwrap(input["source_entity_id"] as? String)

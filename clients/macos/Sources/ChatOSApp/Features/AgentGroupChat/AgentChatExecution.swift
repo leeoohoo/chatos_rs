@@ -25,12 +25,45 @@ struct AgentSchedulerIssue: Equatable {
     }
 }
 
-enum AgentSchedulerIssueReducer {
+/// One foreground room pass or one background account pass. Keep database
+/// lookups and the mapping from receipts to conversations out of both views.
+struct AgentChatSchedulerPass: Sendable {
+    let receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt]
+    let rooms: [String: String]
+
+    static func run(scheduler: LocalAgentGroupChatScheduler, service: NativeAgentGroupChatService,
+                    owner: String, roomID: String?) async throws -> Self {
+        let receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt]
+        if let roomID {
+            receipts = try await scheduler.drainCommunication(ownerUserID: owner, roomID: roomID)
+        } else {
+            receipts = try await scheduler.drainAccount(ownerUserID: owner)
+        }
+        try Task.checkCancellation()
+        guard !receipts.isEmpty else { return .init(receipts: [], rooms: [:]) }
+        let store = try await service.store()
+        let rooms = try await store.deliveries(
+            ownerUserID: owner, deliveryIDs: receipts.map(\.deliveryID)
+        ).mapValues(\.roomID)
+        try Task.checkCancellation()
+        return .init(receipts: receipts, rooms: rooms)
+    }
+}
+
+struct AgentSchedulerIssueReducer {
+    // A scheduler pass can return long after the same issue arrived via
+    // the room stream. Keep recent dismissals through that duplicate report.
+    private var dismissed: [AgentSchedulerIssue] = []
+
+    mutating func dismiss(_ issue: AgentSchedulerIssue) {
+        dismissed.removeAll { $0.deliveryID == issue.deliveryID }
+        dismissed.append(issue)
+        if dismissed.count > 64 { dismissed.removeFirst() }
+    }
+
     /// Both chat views reconcile delayed scheduler notifications against the same durable state.
-    static func refreshed(_ issue: AgentSchedulerIssue, store: PostgresAgentGroupChatStore,
-                          owner: String, room: String?) async throws -> AgentSchedulerIssue? {
-        guard let delivery = try await store.delivery(ownerUserID: owner, deliveryID: issue.deliveryID),
-              delivery.roomID == room else { return nil }
+    private static func refreshed(_ issue: AgentSchedulerIssue, delivery: ProjectAgentDelivery,
+                                  store: PostgresAgentGroupChatStore, owner: String) async throws -> AgentSchedulerIssue? {
         switch delivery.status {
         case .completed, .cancelled, .superseded: return nil
         case .failed:
@@ -48,71 +81,85 @@ enum AgentSchedulerIssueReducer {
         return issue
     }
 
-    nonisolated static func loadSchedulerRoomIDs(
-        receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
-        ownerUserID: String,
-        service: NativeAgentGroupChatService
-    ) async throws -> [String: String] {
-        guard !receipts.isEmpty else { return [:] }
-        let store = try await service.store()
-        return try await store.deliveries(
-            ownerUserID: ownerUserID,
-            deliveryIDs: receipts.map(\.deliveryID)
-        ).mapValues(\.roomID)
-    }
-
-    /// Account draining is intentionally global so Relay deliveries continue in conversations
-    /// that are not visible. Presentation is local: only results for the visible room may change
-    /// its issue, and a later completion clears the issue for that same delivery.
-    static func reconcile(
-        current: AgentSchedulerIssue?,
+    mutating func reconcile(
+        current: [AgentSchedulerIssue],
         receipts: [LocalAgentGroupChatScheduler.DeliveryAttemptReceipt],
         roomIDByDeliveryID: [String: String],
         roomID: String
-    ) -> AgentSchedulerIssue? {
-        var issues: [String: (order: Int, issue: AgentSchedulerIssue)] = [:]
-        if let current {
-            issues[current.deliveryID] = (-1, current)
+    ) -> [AgentSchedulerIssue] {
+        var issues = current
+        for receipt in receipts where roomIDByDeliveryID[receipt.deliveryID] == roomID {
+            let issue = AgentSchedulerIssue(receipt)
+            if dismissed.contains(issue) || issues.contains(issue) { continue }
+            dismissed.removeAll { $0.deliveryID == receipt.deliveryID }
+            issues.removeAll { $0.deliveryID == receipt.deliveryID }
+            if receipt.outcome != .completed { issues.append(issue) }
         }
-        for (order, receipt) in receipts.enumerated()
-        where roomIDByDeliveryID[receipt.deliveryID] == roomID {
-            switch receipt.outcome {
-            case .completed:
-                issues.removeValue(forKey: receipt.deliveryID)
-            case .failed, .suspended:
-                issues[receipt.deliveryID] = (order, AgentSchedulerIssue(receipt))
+        return issues
+    }
+
+    static func refreshed(_ current: [AgentSchedulerIssue], store: PostgresAgentGroupChatStore,
+                          owner: String, room: String?) async throws -> [AgentSchedulerIssue] {
+        var result: [AgentSchedulerIssue] = []
+        // The store accepts at most 500 delivery IDs per query.
+        for offset in stride(from: 0, to: current.count, by: 500) {
+            let batch = current[offset...].prefix(500)
+            try Task.checkCancellation()
+            let deliveries = try await store.deliveries(ownerUserID: owner, deliveryIDs: batch.map(\.deliveryID))
+            for issue in batch {
+                guard let delivery = deliveries[issue.deliveryID], delivery.roomID == room else { continue }
+                if let live = try await refreshed(issue, delivery: delivery, store: store, owner: owner) {
+                    result.append(live)
+                }
             }
         }
-        return issues.values.max(by: { $0.order < $1.order })?.issue
+        return result
     }
 }
 
-struct AgentModelFailureBanner: View {
-    let issue: AgentSchedulerIssue
-    var name: String? = nil
-    let retry: () async -> Void
-    let dismiss: () -> Void
-    @State private var busy = false
+struct AgentSchedulerIssuesBanner: View {
+    let issues: [AgentSchedulerIssue]
+    let name: (String) -> String
+    let retry: (AgentSchedulerIssue) async -> Void
+    let dismiss: (AgentSchedulerIssue) -> Void
+    @State private var selectedID: String?
+    @State private var busyID: String?
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text([name, issue.message].compactMap { $0 }.joined(separator: " · "))
-                .textSelection(.enabled).lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if busy {
-                ProgressView().controlSize(.small)
-            } else {
-                Button("重试模型请求") {
-                    busy = true
-                    Task { await retry(); busy = false }
-                }.help("从中断处继续，保留已完成的工具结果。")
-                Button("关闭", systemImage: "xmark", action: dismiss)
-                    .labelStyle(.iconOnly).buttonStyle(.plain)
+        if let issue = issues.first(where: { $0.deliveryID == selectedID }) ?? issues.last {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                if issues.count > 1 {
+                    Menu("全部异常（\(issues.count)）") {
+                        ForEach(issues, id: \.deliveryID) { item in
+                            Button("\(name(item.agentID)) · \(item.message.prefix(70))") {
+                                selectedID = item.deliveryID
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
+                Text("\(name(issue.agentID)) · \(issue.message)")
+                    .textSelection(.enabled).lineLimit(3).help(issue.message)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if busyID == issue.deliveryID {
+                    ProgressView().controlSize(.small)
+                } else {
+                    if issue.modelFailureID != nil {
+                        Button("重试模型请求") {
+                            busyID = issue.deliveryID
+                            Task { await retry(issue); busyID = nil }
+                        }
+                        .disabled(busyID != nil)
+                        .help("从中断处继续，保留已完成的工具结果。")
+                    }
+                    Button("关闭当前异常", systemImage: "xmark") { dismiss(issue) }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                }
             }
+            .font(.callout)
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            .background(Color.orange.opacity(0.08))
         }
-        .font(.callout)
-        .padding(.horizontal, 18).padding(.vertical, 10)
-        .background(Color.orange.opacity(0.08))
     }
 }

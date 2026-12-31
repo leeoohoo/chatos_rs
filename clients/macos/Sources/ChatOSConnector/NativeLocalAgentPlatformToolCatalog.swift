@@ -43,7 +43,7 @@ public enum NativeLocalAgentPlatformToolCatalog {
   ]
   static let remoteConnectionToolPrefix = "remote_connection_controller_"
   static let taskExecutionRemoteReadOnlyToolNames: Set<String> = Set(
-    ["test_connection", "list_directory", "read_file", "download_file"]
+    NativeMCPRemoteConnectionController.readOnlyNames
       .map { remoteConnectionToolPrefix + $0 }
   )
   static let taskExecutionRemoteToolNames: Set<String> = Set(

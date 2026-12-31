@@ -4,15 +4,12 @@ import Foundation
 
 public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     static let readToolNames: Set<String> = ["list_dir", "search_text", "read_file_range"]
-    public static let startTaskName = "agent_project_start_task"
-    static let getTaskName = "agent_project_get_task"
-    static let retryTaskName = "agent_project_retry_task"
     let context: LocalAgentChatRunContext
     let projectsService: NativeLocalProjectsService
     let connector: NativeLocalConnectorService
     let productSkills: ProductToolSkillSession
     let groupStore: PostgresAgentGroupChatStore?
-    let taskService: NativeLocalAgentDirectProjectTasks?
+    let workspaceID: (@Sendable () async throws -> String?)?
     var documentReferences: LocalAgentRunReferenceVault?
 
     public init(
@@ -20,7 +17,7 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         projectsService: NativeLocalProjectsService,
         connector: NativeLocalConnectorService,
         productSkills: ProductToolSkillSession,
-        taskService: NativeLocalAgentDirectProjectTasks? = nil,
+        workspaceID: (@Sendable () async throws -> String?)? = nil,
         groupStore: PostgresAgentGroupChatStore? = nil
     ) {
         self.context = context
@@ -28,74 +25,12 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         self.connector = connector
         self.productSkills = productSkills
         self.groupStore = groupStore
-        self.taskService = context.isGroupChat ? nil : taskService
+        self.workspaceID = workspaceID
     }
-
-    static let taskCapabilities = [
-        "project_read": "CodeMaintainerRead",
-        "project_write": "CodeMaintainerWrite",
-        "terminal": "TerminalController",
-    ]
 
     public func definitions() async throws -> [AgentToolDefinition] {
-        guard let selection = context.selectedProjects else { return [] }
-        func text(_ key: LocalAgentPromptTemplate) -> String {
-            LocalAgentPromptCatalog.render(key, language: productSkills.promptLanguage)
-        }
-        var tools = selection.isEmpty ? [] : try await projectReadDefinitions()
-        guard taskService != nil else { return tools }
-        let binding = ProductToolSkillBindingID.directProjectTask
-        try await productSkills.register(providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding)
-        let options = Self.capabilities(hasProject: !selection.isEmpty).keys.sorted()
-        var properties: [String: Any] = [
-            "remote_target": ["type": "string", "minLength": 1, "maxLength": 256,
-                              "description": text(.projectRemoteTarget)],
-            "title": ["type": "string", "minLength": 1, "maxLength": 160],
-            "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
-                          "description": text(.projectObjective)],
-            "suggested_method": ["type": "string", "maxLength": 2000,
-                                 "description": text(.projectSuggestion)],
-            "capabilities": ["type": "array", "description": text(.projectCapabilities),
-                             "items": ["type": "string", "enum": options]]
-        ]
-        if !selection.isEmpty {
-            properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": 32]
-        }
-        let schema = try JSONSerialization.data(withJSONObject: [
-            "type": "object", "properties": properties, "required": ["title", "objective"],
-            "additionalProperties": false
-        ], options: .sortedKeys)
-        var task = AgentToolDefinition(
-            name: Self.startTaskName,
-            description: LocalAgentPromptCatalog.render(
-                .projectTaskStart, language: productSkills.promptLanguage, values: ["get_task": Self.getTaskName]
-            ) + " " + text(selection.isEmpty ? .projectLocalTask : .projectBoundTask),
-            schema: schema, effect: .write,
-            providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
-        )
-        task.discoveryKeywords = ["任务", "执行", "终端", "命令", "文件", "远程", "服务器", "SSH", "remote", "server", "task", "terminal", "command", "files"]
-        tools.append(task)
-        var get = AgentToolDefinition(
-            name: Self.getTaskName,
-            description: text(.projectTaskGet),
-            schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"before_task_ref":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}"#.utf8),
-            providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
-        )
-        get.discoveryKeywords = ["任务", "进度", "状态", "结果", "task", "status", "progress"]
-        tools.append(get)
-        var retry = AgentToolDefinition(
-            name: Self.retryTaskName,
-            description: text(.projectTaskRetry),
-            schema: Data(#"{"type":"object","properties":{"task_ref":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"integer","minimum":1},"instruction":{"type":"string","minLength":1,"maxLength":4000}},"required":["task_ref","version","instruction"],"additionalProperties":false}"#.utf8),
-            effect: .write, providerID: ProductToolProviderID.localAgentChat, skillBindingID: binding
-        )
-        retry.discoveryKeywords = ["任务", "重试", "继续", "恢复", "task", "retry", "resume"]
-        tools.append(retry)
-        return tools
-    }
-
-    static func capabilities(hasProject: Bool) -> [String: String] {
-        hasProject ? taskCapabilities : taskCapabilities.filter { $0.key == "terminal" }
+        guard context.messageTools.contains(.projectRead) else { return [] }
+        return try await projectReadDefinitions()
     }
 
     private func projectReadDefinitions() async throws -> [AgentToolDefinition] {
@@ -159,13 +94,8 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         try await requireGroupReadAccess()
         let args = try LocalAgentChatToolProvider.arguments(call)
-        guard let selection = context.selectedProjects else { return .failure("当前消息不支持私聊任务。") }
-        if [Self.getTaskName, Self.retryTaskName].contains(call.name), let taskService {
-            guard await connector.state.user?.id == context.ownerUserID else {
-                return .failure("当前账户与私聊消息不匹配。")
-            }
-            return try await taskService.manage(context: context, call: call)
-        }
+        guard context.messageTools.contains(.projectRead), let selection = context.selectedProjects,
+              Self.readToolNames.contains(call.name) else { return .failure("项目工具不可用。") }
         let slot = try LocalAgentChatToolProvider.optionalInteger(args, key: "project_slot")
         let resolved: [(offset: Int, element: ProjectAgentMessageProject)]
         if let slot {
@@ -177,16 +107,6 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         } else {
             resolved = Array(selection.enumerated())
         }
-        if call.name == Self.startTaskName, let taskService {
-            guard resolved.count <= 1 else {
-                return .failure("多项目消息必须明确后台任务的目标项目编号。")
-            }
-            guard await connector.state.user?.id == context.ownerUserID else {
-                return .failure("当前账户与私聊消息不匹配。")
-            }
-            return try await taskService.start(context: context, project: resolved.first?.element, call: call)
-        }
-        guard !selection.isEmpty, Self.readToolNames.contains(call.name) else { return .failure("项目工具不可用。") }
         if call.name == "read_file_range", resolved.count != 1 {
             return .failure("多项目消息读取文件时请指定一个项目编号。")
         }

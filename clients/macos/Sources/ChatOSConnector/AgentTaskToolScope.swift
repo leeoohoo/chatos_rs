@@ -29,6 +29,24 @@ struct AgentTaskToolScope: Sendable, Equatable {
 }
 
 extension PostgresAgentGroupChatStore {
+    /// Recheck live membership and the original delivery even when a plugin
+    /// session was already opened. No sender permissions enter this scope.
+    func messageToolScope(_ context: LocalAgentChatRunContext) throws -> AgentTaskToolScope {
+        let owner = context.ownerUserID
+        guard context.lane == .manager, context.selectedProjects != nil,
+              let room = try readRoom(ownerUserID: owner, roomID: context.roomID), room.status == .active,
+              room.projectID == context.projectID,
+              room.isGroupChat || (room.conversationKind == .humanAgentDirect && room.defaultAgentID == context.agentID),
+              let delivery = try readDelivery(ownerUserID: owner, deliveryID: context.deliveryID),
+              delivery.lane == .manager, delivery.status == .running, delivery.targetAgentID == context.agentID,
+              delivery.roomID == context.roomID, delivery.messageID == context.triggerMessageID,
+              let trigger = try readMessage(ownerUserID: owner, messageID: context.triggerMessageID),
+              trigger.roomID == context.roomID, trigger.selectedProjects == context.selectedProjects,
+              try readRun(ownerUserID: owner, deliveryID: delivery.id)?.context == context
+        else { throw AgentGroupChatError.permissionDenied }
+        return try taskToolScope(owner: owner, room: room.id, agent: context.agentID, projects: context.selectedProjects ?? [])
+    }
+
     func taskToolScope(owner: String, room: String, agent: String,
                        projects: [ProjectAgentMessageProject] = []) throws -> AgentTaskToolScope {
         guard let member = try readMember(ownerUserID: owner, roomID: room, agentID: agent),

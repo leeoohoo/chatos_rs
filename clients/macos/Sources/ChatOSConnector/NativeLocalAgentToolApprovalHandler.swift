@@ -107,6 +107,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
     private let editEvidenceProvider: (any NativeMCPCodeWriteApprovalEvidenceProviding)?
     private let decisionJournal: NativeLocalAgentApprovalDecisionJournal
     private let reviewerID: String
+    private let remoteClient: NativeLocalAgentRemoteConnectionClient?
 
     init(
         host: any LocalAgentHostClientServicing,
@@ -117,6 +118,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         decisionJournalURL: URL? = nil,
         reviewerID: String = "macos-local-approval"
     ) {
+        remoteClient = .init(host: host)
         durableApprovals = NativeLocalAgentDurableApprovalPort(
             client: .init(host: host)
         )
@@ -140,6 +142,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         decisionJournal: NativeLocalAgentApprovalDecisionJournal = .init(),
         reviewerID: String = "macos-local-approval"
     ) {
+        remoteClient = nil
         self.durableApprovals = durableApprovals
         self.contextResolver = contextResolver
         self.humanApprovals = humanApprovals
@@ -155,11 +158,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                 || NativeLocalAgentPlatformToolCatalog.taskExecutionTerminalToolNames.contains(
                     $0.toolName
                 )
-                || [
-                    "remote_connection_controller_run_command",
-                    "remote_connection_controller_upload_file",
-                    "remote_connection_controller_upload_project_file",
-                ].contains($0.toolName)
+                || (NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains($0.toolName)
+                    && !NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteReadOnlyToolNames.contains($0.toolName))
         }) else { return false }
         if let recorded = try await decisionJournal.decision(
             ownerUserID: ownerUserID,
@@ -250,17 +250,42 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         } else {
             editEvidence = nil
         }
+        var displayArguments = presentation.arguments
+        var scopeKey = presentation.scope + ":" + context.conversationID
+        if NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(invocation.toolName) {
+            if let remoteClient {
+                guard let id = context.remoteConnectionID,
+                      let record = try await remoteClient.get(ownerUserID: ownerUserID, connectionID: id),
+                      record.ownerUserID == ownerUserID, record.connectionID == id,
+                      context.toolScope == nil || context.toolScope?.remoteTarget == .init(id: id, version: record.version),
+                      context.toolAuthorization.allows(invocation.toolName) else {
+                    try await commit(writebackDecision(
+                        ownerUserID: ownerUserID, invocation: invocation, approve: false,
+                        reason: "远程目标或任务授权已失效。"
+                    ), ownerUserID: ownerUserID, invocation: invocation)
+                    return true
+                }
+                displayArguments.append("服务器 \(record.name) (\(record.host):\(record.port))")
+                scopeKey += ":\(id):\(record.version)"
+            }
+            if invocation.toolName == "remote_connection_controller_upload_project_file",
+               case let .object(args) = invocation.arguments, let path = Self.string(args["local_path"]),
+               let file = try? NativeMCPRemoteConnectionController.resolveProjectFile(path, root: approvalScope.rootURL),
+               let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                displayArguments.append("项目文件 \(size) 字节")
+            }
+        }
         let decision = await humanApprovals.decideHumanApproval(.init(
             requestID: invocation.invocationID,
             command: presentation.command,
-            arguments: presentation.arguments,
+            arguments: displayArguments,
             cwd: cwd,
             projectRoot: approvalScope.rootURL,
             source: "Task",
             risk: presentation.risk,
             purpose: editEvidence?.purpose ?? presentation.purpose,
             requestedPermissionsDescription: presentation.permission,
-            approvalScopeKey: presentation.scope + ":\(context.conversationID)",
+            approvalScopeKey: scopeKey,
             workspaceID: approvalScope.workspaceID,
             projectID: context.projectID,
             evaluationArguments: editEvidence.map { [$0.evaluationSummary] }
@@ -417,7 +442,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                 evaluation.isComplete
             )
         }
-        if invocation.toolName == "remote_connection_controller_run_command" {
+        if ["remote_connection_controller_run_command", "remote_connection_controller_start_command"]
+            .contains(invocation.toolName) {
             let command: String
             if case .object(let arguments) = invocation.arguments {
                 command = string(arguments["command"]) ?? ""
@@ -429,7 +455,7 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                 operation: "远程 SSH 命令"
             )
             return (
-                "remote SSH command",
+                invocation.toolName.hasSuffix("_start_command") ? "remote SSH background command" : "remote SSH command",
                 // Approval is a security boundary. Never truncate executable text:
                 // doing so can split a pipeline, quote, redirection, or compound
                 // command and make both the model and user review a different
@@ -456,9 +482,18 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                 path = ""
                 localPath = nil
             }
+            var details = [localPath.map { "\($0) -> \(path)" } ?? path]
+            if case .object(let arguments) = invocation.arguments {
+                details.append(arguments["overwrite"] == .bool(true) ? "允许覆盖已有文件" : "禁止覆盖已有文件")
+                if let content = string(arguments["content"]) {
+                    let binary = arguments["encoding"] == .string("base64")
+                    let size = binary ? Data(base64Encoded: content)?.count : content.utf8.count
+                    if let size { details.append("\(binary ? "Base64" : "UTF-8") \(size) 字节") }
+                }
+            }
             return (
                 "remote file upload",
-                [localPath.map { "\($0) -> \(path)" } ?? path],
+                details,
                 .init(level: "high", reason: "任务请求向已保存的远程连接写入文件。"),
                 nil,
                 "向选定的远程连接上传文件",
@@ -470,6 +505,26 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                 )],
                 false
             )
+        }
+        if NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(invocation.toolName) {
+            guard case let .object(args) = invocation.arguments else { return nil }
+            let operation = String(invocation.toolName.dropFirst(NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix.count))
+            let purpose: String
+            switch operation {
+            case "download_to_staging": purpose = "将远端文件下载到本机任务私有存储"
+            case "export_to_staging": purpose = "只读导出远端 PostgreSQL 整张表到本机任务私有存储"
+            case "import_staged_file": purpose = "向本机项目离线容器的 PostgreSQL 表追加数据，成功后删除隔离文件"
+            case "cancel_job": purpose = "停止任务并释放隔离文件，远端命令可能仍在运行"
+            default: return nil
+            }
+            let fields = ["path", "database", "schema", "table", "container_id", "artifact_id", "job_id", "max_bytes"]
+            var details = fields.compactMap { key in
+                args[key].map { key + "=" + NativeJSONValue(local: $0).canonicalJSONString }
+            }
+            if args["schema"] == nil, args["table"] != nil { details.append("schema=public") }
+            if operation.hasSuffix("_to_staging"), args["max_bytes"] == nil { details.append("max_bytes=1073741824") }
+            return (operation, details, .init(level: "high", reason: purpose), purpose, purpose,
+                    "local-agent-remote-" + operation, [incompleteOperationEvidence(purpose)], false)
         }
         return (
             "commit_edit_session",

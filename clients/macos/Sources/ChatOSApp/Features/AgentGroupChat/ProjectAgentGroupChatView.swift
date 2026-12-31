@@ -124,10 +124,11 @@ struct ProjectAgentGroupChatView: View {
             }
             transcript.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            if let issue = viewModel.schedulerIssue, issue.modelFailureID != nil {
-                AgentModelFailureBanner(issue: issue, name: viewModel.profilesByID[issue.agentID]?.draft.name,
-                                        retry: { await viewModel.retryModel(issue) }, dismiss: viewModel.dismissPresentedError)
-            }
+            AgentSchedulerIssuesBanner(
+                issues: viewModel.schedulerIssues,
+                name: { viewModel.profilesByID[$0]?.draft.name ?? $0 },
+                retry: viewModel.retryModel, dismiss: viewModel.dismissSchedulerIssue
+            )
             composer.fixedSize(horizontal: false, vertical: true)
         }
         .background(AppPalette.canvas)

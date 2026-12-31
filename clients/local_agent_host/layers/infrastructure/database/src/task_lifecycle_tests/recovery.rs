@@ -464,4 +464,93 @@ async fn private_agent_task_without_project_requires_its_own_room_and_terminal_o
             .is_none(),
         "concurrent terminal tasks in one private room share a write lock"
     );
+
+    let current = storage
+        .get_task_graph("user-1", &first.graph_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let queued = storage
+        .get_task_graph("user-1", &next.graph_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let a = &current.tasks[0];
+    let b = &queued.tasks[0];
+    let mut replacement = direct("c");
+    replacement.tasks[0].input["supersedes_task_ids"] = json!([a.task_id, b.task_id]);
+    assert!(replacement.validate_direct_project_task().is_err());
+    replacement.tasks[0].input["direct_replacement_versions"] = json!([a.version, b.version + 1]);
+    assert!(storage
+        .create_task_graph(&command("stale"), &replacement, 302)
+        .await
+        .is_err());
+    // Rejecting the second task must also roll back cancellation of the first run.
+    assert_eq!(
+        storage
+            .get_task_graph("user-1", &first.graph_id)
+            .await
+            .unwrap()
+            .unwrap(),
+        current
+    );
+    replacement.tasks[0].input["direct_replacement_versions"] = json!([a.version, b.version]);
+    let mut wrong = replacement.clone();
+    wrong.tasks[0].input["agent_id"] = json!("other");
+    assert!(storage
+        .create_task_graph(&command("other"), &wrong, 303)
+        .await
+        .is_err());
+    storage
+        .create_task_graph(&command("replace"), &replacement, 304)
+        .await
+        .unwrap();
+    for old in [&first, &next] {
+        let cancelled = storage
+            .get_task_graph("user-1", &old.graph_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let task = &cancelled.tasks[0];
+        assert_eq!(task.status, LocalTaskStatus::Cancelled);
+        assert!(task.active_run_id.is_none());
+        assert_eq!(
+            task.replacement_task_ids,
+            vec![replacement.tasks[0].task_id.clone()]
+        );
+        assert!(storage
+            .retry_task(
+                &command("retry-old"),
+                "user-1",
+                &task.task_id,
+                task.version,
+                None,
+                None,
+                305
+            )
+            .await
+            .is_err());
+        assert!(storage
+            .restart_task(
+                &command("restart-old"),
+                "user-1",
+                &task.task_id,
+                task.version,
+                "retry",
+                "old",
+                306
+            )
+            .await
+            .is_err());
+    }
+    assert_eq!(
+        storage.get_run("run-a").await.unwrap().unwrap().status,
+        LocalAgentRunStatus::Cancelled
+    );
+    let ready = storage
+        .start_next_task_run("user-1", "run-c", "event-c", 307)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready.owner_entity_id, replacement.tasks[0].task_id);
 }

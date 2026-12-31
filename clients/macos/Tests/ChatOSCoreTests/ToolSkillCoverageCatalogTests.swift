@@ -195,7 +195,7 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
             $0.providerID == ProductToolProviderID.localAgentChat
         }.flatMap(\.toolNames)
 
-        XCTAssertEqual(providerTools.count, 109)
+        XCTAssertEqual(providerTools.count, 118)
         XCTAssertEqual(Set(bindings.filter { $0.providerID == ProductToolProviderID.computerFiles }.flatMap(\.toolNames)), [
             "local_list_dir", "local_find_files", "local_search_text", "local_read_file_range"
         ])
@@ -211,16 +211,18 @@ final class ToolSkillCoverageCatalogTests: XCTestCase {
                 [ProductToolProviderID.localAgentChat, ProductToolProviderID.capabilityBroker]
             )
         }
-        XCTAssertEqual(nativeBuiltinTools.count, 38)
-        XCTAssertEqual(localAgentChatTools.count, 41)
+        let actions = bindings.filter { $0.providerID == ProductToolProviderID.agentTasks }
+        XCTAssertEqual(actions.map(\.id), [ProductToolSkillBindingID.agentTasks])
+        XCTAssertEqual(Set(actions.flatMap(\.toolNames)), [
+            "agent_project_start_task", "agent_project_get_task", "agent_project_cancel_task", "agent_project_retry_task"
+        ])
+        XCTAssertEqual(nativeBuiltinTools.count, 46)
+        XCTAssertEqual(localAgentChatTools.count, 38)
         XCTAssertEqual(Set(localAgentChatTools).count, localAgentChatTools.count)
         for (tool, bindingID) in [
             ("chat_read_inbox", ProductToolSkillBindingID.relayContext),
             ("chat_media_create", ProductToolSkillBindingID.collaborationMessaging),
             ("chat_read_messages", ProductToolSkillBindingID.relayContext),
-            ("agent_project_start_task", ProductToolSkillBindingID.directProjectTask),
-            ("agent_project_get_task", ProductToolSkillBindingID.directProjectTask),
-            ("agent_project_retry_task", ProductToolSkillBindingID.directProjectTask),
         ] {
             let matching = bindings.filter { $0.toolNames.contains(tool) }
             XCTAssertEqual(matching.map(\.providerID), [ProductToolProviderID.localAgentChat])

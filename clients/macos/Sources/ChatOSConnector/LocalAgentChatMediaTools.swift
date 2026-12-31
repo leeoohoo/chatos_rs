@@ -106,7 +106,7 @@ extension LocalAgentChatToolProvider {
         if selection.isEmpty {
             guard slot == nil else { throw AgentGroupChatError.permissionDenied }
             // Private tasks use the Host conversation ID, distinct from the Relay room ID.
-            let bound = try await files.taskService?.workspaceConversationID(owner: context.ownerUserID, room: context.roomID)
+            let bound = try await files.workspaceID?()
             root = try await files.connector.conversationFileRoot(
                 ownerUserID: context.ownerUserID, conversationID: bound ?? context.roomID, projectRootPath: nil
             )

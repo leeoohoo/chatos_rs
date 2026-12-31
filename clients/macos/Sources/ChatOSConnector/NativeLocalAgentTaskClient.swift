@@ -18,6 +18,7 @@ public struct LocalAgentTaskRecord: Decodable, Sendable, Equatable {
     public let terminalRunID: String?
     public let resultSummary: String?
     public var cancelReason: String? = nil
+    public var replacementTaskIDs: [String]? = nil
     public let version: UInt64
     public let createdAtUnixMs: Int64
     public let updatedAtUnixMs: Int64
@@ -38,6 +39,7 @@ public struct LocalAgentTaskRecord: Decodable, Sendable, Equatable {
         case terminalRunID = "terminal_run_id"
         case resultSummary = "result_summary"
         case cancelReason = "cancel_reason"
+        case replacementTaskIDs = "replacement_task_ids"
         case version
         case createdAtUnixMs = "created_at_unix_ms"
         case updatedAtUnixMs = "updated_at_unix_ms"

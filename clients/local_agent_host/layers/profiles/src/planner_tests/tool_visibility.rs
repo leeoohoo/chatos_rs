@@ -253,6 +253,39 @@ fn remote_connection_tools_require_both_selection_and_a_program_bound_connection
 }
 
 #[test]
+fn remote_transfer_permissions_distinguish_metadata_staging_and_database_writes() {
+    let tools = vec![
+        json!({"name": "remote_connection_controller_stat_file"}),
+        json!({"name": "remote_connection_controller_download_to_staging"}),
+        json!({"name": "remote_connection_controller_import_staged_file"}),
+    ];
+    let mut input = json!({
+        "remote_connection_id": "server", "project_id": "project",
+        "tool_options": {
+            "requires_execution": false, "enabled_builtin_kinds": ["RemoteConnectionController"],
+            "plugin_hints": []
+        }
+    });
+    let check = |input: &Value, count: usize| {
+        assert_eq!(
+            task_scoped_tools(tools.clone(), input).expect("filter remote tools"),
+            tools[..count]
+        );
+    };
+    check(&input, 1);
+    input["tool_options"]["requires_execution"] = json!(true);
+    check(&input, 2);
+    input["tool_options"]["enabled_builtin_kinds"] = json!([
+        "RemoteConnectionController",
+        "TerminalController",
+        "CodeMaintainerWrite"
+    ]);
+    check(&input, 3);
+    input["owned_paths"] = json!(["docs"]);
+    check(&input, 2);
+}
+
+#[test]
 fn task_attachment_tool_is_available_only_when_the_source_task_carries_attachments() {
     let tools = vec![
         json!({"name": "local_attachment_read"}),

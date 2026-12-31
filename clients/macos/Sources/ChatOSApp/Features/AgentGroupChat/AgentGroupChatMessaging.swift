@@ -40,8 +40,8 @@ extension AgentGroupChatViewModel {
                 limits: .init()
             )
             await composer.finishSubmission()
-            await load()
-            scrollToLatestRequest &+= 1
+            guard self.room?.id == room.id else { return }
+            await returnToLatest()
             if !post.deliveries.isEmpty {
                 startScheduler()
             }
@@ -65,31 +65,38 @@ extension AgentGroupChatViewModel {
         selectedMentionAgentIDs.insert(agentID)
     }
 
+    var mentionRoster: [String: Set<String>] {
+        var roster: [String: Set<String>] = [:]
+        for item in activeMembers {
+            guard let name = item.profile?.draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { continue }
+            let key = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            roster[key, default: []].insert(item.member.agentID)
+        }
+        return roster
+    }
+
     func resolvedMentionAgentIDs(in content: String) -> Set<String>? {
         guard selectedMentionAgentIDs.isSubset(of: members.map(\.agentID)) else {
             errorMessage = "已选的 @ 成员已离开群聊，请移除或重新选择后再发送。"
             return nil
         }
         var result = selectedMentionAgentIDs
-        let namedMembers = activeMembers.compactMap { item -> (String, String)? in
-            guard let name = item.profile?.draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty else { return nil }
-            return (name, item.member.agentID)
+        let roster = mentionRoster
+        let original = composerState.typedTargets
+        let parsed = AgentChatMentionSyntax.parse(content, candidates: Array(Set(roster.keys).union(original.keys)))
+        guard !parsed.unresolved else {
+            errorMessage = "有 @ 成员无法识别，请重新选择或移除后再发送。"
+            return nil
         }
-        let grouped = Dictionary(grouping: namedMembers) {
-            $0.0.folding(
-                options: [.caseInsensitive, .diacriticInsensitive],
-                locale: .current
-            )
-        }
-        let matched = AgentChatMentionSyntax.matchedNames(
-            in: content, candidates: grouped.values.compactMap { $0.first?.0 }
-        )
-        for members in grouped.values {
-            guard let name = members.first?.0, matched.contains(name) else { continue }
-            if members.count == 1, let agentID = members.first?.1 {
-                result.insert(agentID)
-            } else if result.isDisjoint(with: Set(members.map(\.1))) {
+        for name in parsed.names {
+            guard let ids = roster[name], original[name] == nil || original[name] == ids else {
+                errorMessage = "“@\(name)”对应的成员已变更，请重新选择或移除后再发送。"
+                return nil
+            }
+            if ids.count == 1 {
+                result.formUnion(ids)
+            } else if result.isDisjoint(with: ids) {
                 errorMessage = "群聊中有多个 Agent 名为“\(name)”，请从 @ 候选列表选择具体成员。"
                 return nil
             }
@@ -190,7 +197,7 @@ extension AgentGroupChatViewModel {
     }
 
     func startScheduler() {
-        guard let roomID = room?.id else { return }
+        guard room != nil else { return }
         communicationSchedulerNeedsAnotherPass = true
         guard communicationSchedulerTask == nil else { return }
         let scheduler = scheduler
@@ -201,34 +208,23 @@ extension AgentGroupChatViewModel {
                 self?.communicationSchedulerTask = nil
             }
             repeat {
-                guard self != nil else { return }
+                guard let roomID = self?.room?.id else { return }
                 self?.communicationSchedulerNeedsAnotherPass = false
-                var didProcessDelivery = false
                 do {
-                    let results = try await scheduler.drainCommunication(
-                        ownerUserID: ownerUserID,
-                        roomID: roomID
+                    let pass = try await AgentChatSchedulerPass.run(
+                        scheduler: scheduler, service: service, owner: ownerUserID, roomID: roomID
                     )
-                    didProcessDelivery = !results.isEmpty
-                    let roomIDs = try await AgentSchedulerIssueReducer.loadSchedulerRoomIDs(
-                        receipts: results,
-                        ownerUserID: ownerUserID,
-                        service: service
-                    )
-                    guard !Task.isCancelled else { return }
-                    if didProcessDelivery { await self?.refreshActivity(roomID: roomID) }
-                    self?.applySchedulerResults(
-                        results,
-                        roomIDByDeliveryID: roomIDs,
-                        roomID: roomID
-                    )
+                    if !pass.receipts.isEmpty {
+                        if self?.room?.id == roomID {
+                            await self?.refreshActivity(roomID: roomID)
+                            self?.applySchedulerResults(pass.receipts, roomIDByDeliveryID: pass.rooms, roomID: roomID)
+                        }
+                        NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+                    }
                 } catch is CancellationError {
                     break
                 } catch {
-                    self?.errorMessage = error.localizedDescription
-                }
-                if didProcessDelivery {
-                    NotificationCenter.default.post(name: .agentGroupChatRoomsDidChange, object: nil)
+                    if self?.room?.id == roomID { self?.errorMessage = error.localizedDescription }
                 }
             } while self?.communicationSchedulerNeedsAnotherPass == true && !Task.isCancelled
         }

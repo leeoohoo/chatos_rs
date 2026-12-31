@@ -11,6 +11,8 @@ final class AgentChatComposerState: ObservableObject {
         let projects: Set<String>
         var id = UUID()
         var checkAttachments = false
+        var typedTargets: [String: Set<String>] = [:]
+        var byteCount: Int { attachments.reduce(text.utf8.count) { $0 + $1.data.count } }
         var causationID: String { "agent-draft-" + id.uuidString.lowercased() }
     }
 
@@ -54,6 +56,8 @@ final class AgentChatComposerState: ObservableObject {
                     state.projects = current.projects
                 }
                 state.unsent = recovered
+                state.deferred = snapshot.deferred
+                state.releaseSavedAttachments()
                 state.restoring = false
                 if snapshot.pending != nil { state.changed() }
             } catch {
@@ -112,9 +116,10 @@ final class AgentChatComposerState: ObservableObject {
             while dirty, let directory {
                 dirty = false
                 let current = canRestore && attachmentError == nil ? nil : snapshot(projects: projects)
-                let snapshot = AgentChatDraftStorage.Snapshot(current: current, pending: pending, unsent: unsent)
+                let snapshot = AgentChatDraftStorage.Snapshot(current: current, pending: pending, unsent: unsent, deferred: deferred)
                 do {
                     try await AgentChatDraftStorage.shared.save(snapshot, to: directory)
+                    if !dirty { releaseSavedAttachments() }
                     if persistenceError != nil { persistenceError = nil }
                 } catch {
                     persistenceError = "未能保存本地草稿，请检查磁盘空间。"
@@ -127,10 +132,27 @@ final class AgentChatComposerState: ObservableObject {
         await task.value
     }
 
+    // Never drop in-memory data until the manifest and its files are durable.
+    private func releaseSavedAttachments() {
+        var remaining = AgentChatDraftStorage.maximumBytes
+        for (index, submission) in unsent.enumerated() {
+            guard index < AgentChatDraftStorage.maximumCount, submission.byteCount <= remaining else {
+                let wasRestoring = restoring
+                restoring = true
+                deferred.insert(contentsOf: unsent[index...].map(AgentChatDraftStorage.Record.init), at: 0)
+                unsent.removeSubrange(index...)
+                restoring = wasRestoring
+                return
+            }
+            remaining -= submission.byteCount
+        }
+    }
+
     private func snapshot(projects: Set<String>) -> Submission {
         Submission(text: draftMessage, attachments: attachments,
                    mentions: selectedMentionAgentIDs, projects: projects,
-                   checkAttachments: isImporting || attachmentError != nil)
+                   checkAttachments: isImporting || attachmentError != nil,
+                   typedTargets: boundTargets(in: draftMessage))
     }
 
     func beginSubmission(projects: Set<String>) -> Submission {
@@ -147,6 +169,38 @@ final class AgentChatComposerState: ObservableObject {
     private var storedDraftMessage = ""
     private(set) var textRevision = 0
     @Published private(set) var unsent: [Submission] = [] { didSet { changed() } }
+
+    @Published private var deferred: [AgentChatDraftStorage.Record] = []
+    @Published private var loadingDeferred = false
+    var unsentCount: Int { unsent.count + deferred.count }
+
+    // At capacity keep the editor reserved for the in-flight submission. If
+    // the request fails it can be restored directly without growing the queue.
+    var reservesEditor: Bool {
+        guard let pending else { return false }
+        return !deferred.isEmpty || unsentCount >= AgentChatDraftStorage.maximumCount ||
+            unsent.reduce(pending.byteCount) { $0 + $1.byteCount } > AgentChatDraftStorage.maximumBytes
+    }
+
+    func restoreAvailable() async -> Set<String>? {
+        guard canRestore, readyForSubmission else { return nil }
+        if !unsent.isEmpty { return restoreNext() }
+        guard let item = deferred.first, let directory else { return nil }
+        loadingDeferred = true
+        defer { loadingDeferred = false }
+        do {
+            let next = try await AgentChatDraftStorage.shared.load(item, in: directory)
+            guard self.directory == directory, canRestore, attachmentError == nil,
+                  deferred.first?.id == item.id else { return nil }
+            deferred.removeFirst()
+            restore(next)
+            changed()
+            return next.projects
+        } catch {
+            persistenceError = "无法读取未发送的草稿，请检查本地文件。"
+            return nil
+        }
+    }
 
     var canRestore: Bool {
         !isImporting && draftMessage.isEmpty && attachments.isEmpty && selectedMentionAgentIDs.isEmpty
@@ -181,11 +235,30 @@ final class AgentChatComposerState: ObservableObject {
 
     private func restore(_ submission: Submission) {
         draftMessage = submission.text
+        typedTargets = submission.typedTargets
         attachments = submission.attachments
         selectedMentionAgentIDs = submission.mentions
         if submission.checkAttachments {
             attachmentError = "上次有附件未能读取，请重新选择文件或确认忽略。"
         }
+    }
+
+    // Freeze identities before the roster changes and when saving a draft.
+    private var roster: [String: Set<String>] = [:]
+    private(set) var typedTargets: [String: Set<String>] = [:]
+
+    func updateRoster(_ next: [String: Set<String>]) {
+        guard next != roster else { return }
+        typedTargets = boundTargets(in: draftMessage)
+        roster = next
+        if draftMessage.contains("@") { changed() }
+    }
+
+    private func boundTargets(in text: String) -> [String: Set<String>] {
+        guard text.contains("@") else { return [:] }
+        let known = roster.merging(typedTargets) { _, original in original }
+        let names = AgentChatMentionSyntax.matchedNames(in: text, candidates: Array(known.keys))
+        return known.filter { names.contains($0.key) }
     }
 
     var draftMessage: String {
@@ -199,6 +272,7 @@ final class AgentChatComposerState: ObservableObject {
             if shouldRefreshPresentation {
                 objectWillChange.send()
             }
+            if !typedTargets.isEmpty { typedTargets = boundTargets(in: newValue) }
             storedDraftMessage = newValue
             textRevision &+= 1
             changed()
@@ -212,7 +286,7 @@ final class AgentChatComposerState: ObservableObject {
     @Published private var imports: [UUID: Task<Void, Never>] = [:]
     @Published private(set) var failedImports: [URL] = []
     var isImporting: Bool { !imports.isEmpty }
-    var readyForSubmission: Bool { !isImporting && attachmentError == nil && pending == nil }
+    var readyForSubmission: Bool { !loadingDeferred && !isImporting && attachmentError == nil && pending == nil }
 
     @discardableResult
     func importFiles(_ urls: [URL]) -> Task<Void, Never>? {

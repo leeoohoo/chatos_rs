@@ -250,12 +250,18 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, followUp: .sameScope)
     }
 
+    func testGroupProjectTasksUseReceiverGrantsForHumanAndAgentMessages() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, groupSender: .human)
+        try await exerciseProjectTask(overlappingReconcile: false, groupSender: .agent)
+    }
+
     private enum FollowUp { case sameScope, changedScope }
 
     private func exerciseProjectTask(
         overlappingReconcile: Bool, recovery: Bool = false, waitingFor: String? = nil,
         checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false,
-        followUp: FollowUp? = nil, deliverDocument: Bool = false, checkPause: Bool = false
+        followUp: FollowUp? = nil, deliverDocument: Bool = false, checkPause: Bool = false,
+        groupSender: ProjectAgentMessageSenderKind? = nil
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -292,7 +298,18 @@ extension LocalAgentDirectProjectCommunicationTests {
             ownerUserID: "alice", draft: .init(name: "Tester", rolePrompt: "Inspect", modelConfigID: "model",
                                                permissionIDs: [LocalAgentPermission.computerFileReadWrite])
         )
-        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: profile.id)
+        let room: ProjectAgentRoom
+        var sender = "alice"
+        if let groupSender {
+            let peer = try await store.createAgent(ownerUserID: "alice", draft: .init(
+                name: "Peer", rolePrompt: "Report", modelConfigID: "model"
+            ))
+            room = try await store.createGroupChat(ownerUserID: "alice", name: "Group", agentIDs: [profile.id, peer.id])
+            XCTAssertNil(room.projectManagerAgentID)
+            if groupSender == .agent { sender = peer.id }
+        } else {
+            room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: profile.id)
+        }
         let original = "请帮我查一下stage服务器上的 Beta"
         if let followUp {
             func previous(_ text: String, _ scope: [ProjectAgentMessageProject]) async throws {
@@ -314,8 +331,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
         let remoteMessage = followUp == nil ? original : "重新在看看呢"
         let posted = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
-            senderKind: .human, senderID: "alice", content: namedServer ? remoteMessage : "Verify Beta and tell me the result",
-            selectedProjects: selected
+            senderKind: groupSender ?? .human, senderID: sender, content: namedServer ? remoteMessage : "Verify Beta and tell me the result",
+            mentionedAgentIDs: groupSender == nil ? [] : [profile.id], selectedProjects: selected
         ))
         let claimed = try await store.claimNextDelivery(ownerUserID: "alice", agentID: profile.id, nowUnixMs: 100)
         let delivery = try XCTUnwrap(claimed)
@@ -333,7 +350,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             createdAtUnixMs: 100, updatedAtUnixMs: 100
         ))
 
-        let host = DirectTaskHostStub(projectID: selected[1].id)
+        let host = DirectTaskHostStub(projectID: selected[1].id, readOnly: groupSender != nil)
         let workspace = NativeLocalAgentWorkspaceService(host: host)
         let conversations = NativeLocalAgentProjectConversationService(host: host, workspace: workspace)
         await conversations.configure(ownerUserID: "alice")
@@ -342,12 +359,12 @@ extension LocalAgentDirectProjectCommunicationTests {
         )
         let skills = ProductToolSkillSession()
         let tools = LocalAgentDirectProjectTools(
-            context: context, projectsService: projects, connector: connector, productSkills: skills,
-            taskService: taskService
+            context: context, projectsService: projects, connector: connector, productSkills: skills, groupStore: store
         )
-        let registry = try await AgentToolProviderRegistry(providers: [tools])
-        let privateTask = try XCTUnwrap(registry.definitions.first { $0.name == LocalAgentDirectProjectTools.startTaskName })
-        XCTAssertEqual(privateTask.skillBindingID, ProductToolSkillBindingID.directProjectTask)
+        let control = LocalAgentTaskTools(context: context, connector: connector, productSkills: skills, taskService: taskService)
+        let registry = try await AgentToolProviderRegistry(providers: [tools, control])
+        let privateTask = try XCTUnwrap(registry.definitions.first { $0.name == LocalAgentTaskTools.startTaskName })
+        XCTAssertEqual(privateTask.skillBindingID, ProductToolSkillBindingID.agentTasks)
         let main = try NativeLocalConnectorService.mainChatTaskSkillSnapshot()
         XCTAssertFalse(main.bundle.toolSkillBindings.flatMap(\.toolNames).contains(privateTask.name))
         let read = try await registry.execute(.init(id: "read", name: "read_file_range",
@@ -360,11 +377,11 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertTrue(outside.content.contains("error"))
         let invalid = try await registry.execute(.init(id: "forged", name: "list_dir", arguments: #"{"project_id":"raw-id"}"#))
         XCTAssertTrue(invalid.isError)
-        let rejected = try await registry.execute(.init(id: "outside-task", name: LocalAgentDirectProjectTools.startTaskName,
+        let rejected = try await registry.execute(.init(id: "outside-task", name: LocalAgentTaskTools.startTaskName,
             arguments: #"{"project_slot":3,"title":"Verify another project","objective":"Verify another project","capabilities":["project_read"]}"#))
         XCTAssertTrue(rejected.isError)
         XCTAssertTrue(rejected.content.contains("项目编号不在本轮选择范围内"))
-        let call = AgentToolCall(id: "delegate", name: LocalAgentDirectProjectTools.startTaskName,
+        let call = AgentToolCall(id: "delegate", name: LocalAgentTaskTools.startTaskName,
             arguments: #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","suggested_method":"try the existing script","capabilities":["project_read"]}"#)
         if namedServer {
             func withField(_ key: String, _ value: String) -> AgentToolCall {
@@ -402,6 +419,27 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
         let submitted = try await registry.execute(submission)
         XCTAssertFalse(submitted.isError, submitted.content)
+        if groupSender != nil {
+            let ref = try directTaskReference(submitted.content)
+            let request = try await store.directTaskRequest(ownerUserID: "alice", graphID: ref)
+            guard case let .object(options)? = request?.input?["tool_options"] else { return XCTFail("Missing scope") }
+            XCTAssertEqual(options["enabled_builtin_kinds"], .array([.string("CodeMaintainerRead")]))
+            let elevated = try await registry.execute(.init(id: "elevated", name: LocalAgentTaskTools.startTaskName,
+                arguments: #"{"project_slot":2,"title":"Other","objective":"Other","capabilities":["terminal"]}"#))
+            XCTAssertTrue(elevated.isError)
+            let list = try await registry.execute(.init(id: "list", name: LocalAgentTaskTools.getTaskName, arguments: "{}"))
+            XCTAssertTrue(list.content.contains(ref), list.content)
+            let status = try await registry.execute(.init(id: "status", name: LocalAgentTaskTools.getTaskName,
+                arguments: #"{"task_ref":"\#(ref)"}"#))
+            XCTAssertTrue(status.content.contains("ready"), status.content)
+            await host.finish()
+            try await taskService.drain(ownerUserID: "alice")
+            let wake = try await claimResult(context, store: store)
+            let notice = try await store.directTaskResult(wake)
+            XCTAssertEqual(notice?.taskRef, ref)
+            XCTAssertEqual(wake.roomID, room.id)
+            return
+        }
         if followUp != nil {
             let requests = try await store.pendingDirectTasks(ownerUserID: "alice")
             let saved = try XCTUnwrap(requests.first?.request)
@@ -443,11 +481,11 @@ extension LocalAgentDirectProjectCommunicationTests {
             let relay = try await LocalAgentRelayMCPServer(service: service).connect(
                 context: context, progressiveCommunication: true, productSkillSession: skills
             )
-            let scoped = try await AgentToolProviderRegistry(providers: [relay, tools])
+            let scoped = try await AgentToolProviderRegistry(providers: [relay, tools, control])
             let session = try await LocalAgentCommunicationToolDisclosure(
                 registry: scoped, chat: relay, saved: XCTUnwrap(checkpoint.toolVisibility)
             )
-            let get = LocalAgentDirectProjectTools.getTaskName
+            let get = LocalAgentTaskTools.getTaskName
             let receipt = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(submitted.content.utf8))
             XCTAssertEqual(receipt["status"], .string("ready"))
             XCTAssertEqual(receipt["title"], .string("Verify Beta"))
@@ -457,6 +495,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertTrue(submitted.content.contains("agent_cycle_complete"))
             let directory = await session.directory()
             XCTAssertTrue(directory.contains("product-skill:chatos-direct-tasks"))
+            XCTAssertTrue(directory.contains(LocalAgentTaskTools.cancelTaskName))
             XCTAssertFalse(directory.contains("chatos-async-task-orchestration"))
             let initial = try await session.restore()
             XCTAssertTrue(initial.names.contains(get))
@@ -474,8 +513,9 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertEqual(saved.skillRef, "product-skill:chatos-direct-tasks")
             saved.skillRef = "product-skill:chatos-async-task-orchestration"
             XCTAssertTrue(saved.names.contains(privateTask.name))
+            XCTAssertTrue(saved.names.contains(LocalAgentTaskTools.cancelTaskName))
             XCTAssertTrue(saved.names.contains(get))
-            XCTAssertFalse(saved.names.contains(LocalAgentDirectProjectTools.retryTaskName))
+            XCTAssertFalse(saved.names.contains(LocalAgentTaskTools.retryTaskName))
             let resumed = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: relay, saved: saved)
             let visible = try await resumed.restore()
             XCTAssertTrue(visible.names.contains(get))
@@ -545,7 +585,7 @@ extension LocalAgentDirectProjectCommunicationTests {
                 return
             }
             let retry = AgentToolCall(
-                id: "retry", name: LocalAgentDirectProjectTools.retryTaskName,
+                id: "retry", name: LocalAgentTaskTools.retryTaskName,
                 arguments: #"{"task_ref":"\#(ref)","version":3,"instruction":"inspect local output"}"#
             )
             if waitingFor == "unclassified" {

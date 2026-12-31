@@ -12,7 +12,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         let owner = context.ownerUserID
         func read() async throws -> [String: LocalAgentJSONValue] {
             let result = try await registry.execute(.init(
-                id: "read-status", name: LocalAgentDirectProjectTools.getTaskName,
+                id: "read-status", name: LocalAgentTaskTools.getTaskName,
                 arguments: #"{"task_ref":"\#(graphID)"}"#
             ))
             XCTAssertFalse(result.isError, result.content)
@@ -87,7 +87,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
         func resume(_ version: Int) async throws -> AgentToolOutcome {
             try await service.manage(context: current, call: .init(
-                id: "retry", name: LocalAgentDirectProjectTools.retryTaskName,
+                id: "retry", name: LocalAgentTaskTools.retryTaskName,
                 arguments: #"{"task_ref":"\#(graphID)","version":\#(version),"instruction":"use test account"}"#
             ))
         }
@@ -95,7 +95,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         let outside = try await resume(8)
         XCTAssertTrue(outside.isError)
         let other = try await service.manage(context: current, call: .init(
-            id: "outside", name: LocalAgentDirectProjectTools.getTaskName, arguments: #"{"task_ref":"\#(graphID)"}"#
+            id: "outside", name: LocalAgentTaskTools.getTaskName, arguments: #"{"task_ref":"\#(graphID)"}"#
         ))
         XCTAssertTrue(other.isError)
         current = try await nextMessage([projects[1]])
@@ -117,7 +117,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         await host.forgetGraph()
         func lookup() async throws -> AgentToolOutcome {
             try await service.manage(context: current, call: .init(
-                id: "archived", name: LocalAgentDirectProjectTools.getTaskName,
+                id: "archived", name: LocalAgentTaskTools.getTaskName,
                 arguments: #"{"task_ref":"\#(graphID)"}"#
             ))
         }

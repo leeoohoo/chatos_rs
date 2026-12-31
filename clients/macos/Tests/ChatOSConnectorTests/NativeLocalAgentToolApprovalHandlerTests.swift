@@ -89,9 +89,30 @@ struct NativeLocalAgentToolApprovalHandlerTests {
 
         let request = try #require(await human.requests.first)
         #expect(path.count > 500)
-        #expect(request.arguments == [path])
+        #expect(request.arguments.first == path)
+        #expect(request.arguments.contains("禁止覆盖已有文件"))
+        #expect(request.arguments.last?.contains("字节") == true)
+        #expect(!request.arguments.joined().contains("intentionally hidden"))
         #expect(!request.automaticApprovalEvidenceComplete)
         #expect(request.evaluationArguments?.first?.contains("EVIDENCE_COMPLETE=false") == true)
+    }
+
+    @Test
+    func stagingApprovalListsExactTargetAndLimitWithoutHiddenContent() async throws {
+        let root = FileManager.default.temporaryDirectory
+        let invocation = Self.remoteUploadInvocation(path: "", operation: "export_to_staging", args: .object([
+            "database": .string("sales"), "table": .string("stock"), "max_bytes": .number(1024),
+        ]))
+        let human = HumanApprovalStub(decision: .deny(reason: "fixture"))
+        let handler = NativeLocalAgentToolApprovalHandler(
+            durableApprovals: DurableApprovalStub(pending: [invocation]),
+            contextResolver: ContextResolverStub(root: root), humanApprovals: human
+        )
+        #expect(try await handler.resolveNextPending(ownerUserID: "owner"))
+        let request = try #require(await human.requests.first)
+        #expect(request.command == "export_to_staging")
+        #expect(request.arguments == ["database=\"sales\"", "table=\"stock\"", "max_bytes=1024", "schema=public"])
+        #expect(!request.automaticApprovalEvidenceComplete)
     }
 
     @Test
@@ -410,15 +431,17 @@ struct NativeLocalAgentToolApprovalHandlerTests {
         )
     }
 
-    private static func remoteUploadInvocation(path: String) -> LocalAgentToolInvocationRecord {
+    private static func remoteUploadInvocation(
+        path: String, operation: String = "upload_file", args: LocalAgentJSONValue? = nil
+    ) -> LocalAgentToolInvocationRecord {
         LocalAgentToolInvocationRecord(
             invocationID: "remote-upload-invocation-1",
             runID: "run-1",
             batchID: "batch-1",
             callID: "call-1",
-            toolName: "remote_connection_controller_upload_file",
+            toolName: "remote_connection_controller_" + operation,
             executionRoute: "platform",
-            arguments: .object([
+            arguments: args ?? .object([
                 "path": .string(path),
                 "content": .string("content intentionally hidden from approval model"),
             ]),

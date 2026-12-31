@@ -76,10 +76,23 @@ extension LocalAgentGroupChatSchedulerTests {
             deliveryID: delivery.id
         )
         XCTAssertEqual(unclaimed?.status, .pending)
-
+        XCTAssertEqual(snapshot.queued.first?.priority, .background)
+        // Both drains see the same pending delivery. With one slot the visible
+        // room must claim it first and the heartbeat must never duplicate it.
+        let foreground = Task {
+            try await scheduler.drainCommunication(ownerUserID: "alice", roomID: room.id, maximumRuns: 1)
+        }
+        for _ in 0..<200 {
+            if await machineGovernor.snapshot().queued.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        snapshot = await machineGovernor.snapshot()
+        XCTAssertEqual(snapshot.queued.map(\.priority), [.background, .interactive])
         await media.releaseAndWait()
         await codeRead.releaseAndWait()
-        let results = try await drain.value
+        let results = try await foreground.value
+        let background = try await drain.value
+        XCTAssertTrue(background.isEmpty)
         XCTAssertEqual(results.first?.deliveryID, delivery.id)
         XCTAssertEqual(results.first?.outcome, .completed)
         snapshot = await machineGovernor.snapshot()

@@ -14,10 +14,16 @@ extension NativeOpenSSHClient {
         try await Self.performBlockingWork { controller in
             try Self.withRuntime(draft: draft) { runtime in
                 let limit = min(max(maximumBytes, 1), 256 * 1_024)
-                let command = "test -f \(Self.shellQuote(path)) && head -c \(limit + 1) -- \(Self.shellQuote(path))"
+                let command = """
+                file=\(Self.shellQuote(path))
+                test -e "$file" || exit 66
+                test -r "$file" || exit 77
+                test -f "$file" || exit 72
+                head -c \(limit + 1) < "$file"
+                """
                 let captured = try Self.run(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-F", runtime.config.path, "chatos-target", command],
+                    arguments: ["-F", runtime.config.path, "chatos-target", "sh -c " + Self.shellQuote(command)],
                     environment: runtime.environment,
                     input: nil,
                     timeout: 20,
@@ -25,7 +31,7 @@ extension NativeOpenSSHClient {
                     controller: controller
                 )
                 guard captured.exitCode == 0, !captured.timedOut else {
-                    throw NativeOpenSSHError.remoteFailure(Self.failureMessage(captured))
+                    throw NativeRemoteFailure.readError(captured)
                 }
                 guard captured.stdout.count <= limit, !captured.outputDiscarded else {
                     throw NativeOpenSSHError.fileTooLarge(limit)
@@ -56,13 +62,9 @@ extension NativeOpenSSHClient {
                 commands.append("cleanup() { rm -f -- \"$tmp\"; }")
                 commands.append("trap cleanup EXIT HUP INT TERM")
                 commands.append("cat > \"$tmp\"")
-                if overwrite {
-                    commands.append("if [ -e \"$target\" ] && [ ! -L \"$target\" ]; then mode=$(stat -c '%a' -- \"$target\" 2>/dev/null || stat -f '%Lp' \"$target\" 2>/dev/null || true); [ -z \"$mode\" ] || chmod \"$mode\" \"$tmp\"; fi")
-                    commands.append("mv -f -- \"$tmp\" \"$target\"")
-                } else {
-                    commands.append("ln -- \"$tmp\" \"$target\" 2>/dev/null || { printf 'remote target already exists: %s\\n' \"$target\" >&2; exit 73; }")
-                    commands.append("rm -f -- \"$tmp\"")
-                }
+                commands.append(Self.uploadCommitScript(
+                    overwrite: overwrite, sha256: Self.hex(SHA256.hash(data: data))
+                ))
                 commands.append("trap - EXIT HUP INT TERM")
                 let captured: CapturedProcessResult
                 do {
@@ -70,11 +72,11 @@ extension NativeOpenSSHClient {
                         executable: "/usr/bin/ssh",
                         arguments: [
                             "-F", runtime.config.path,
-                            "chatos-target", commands.joined(separator: "; "),
+                            "chatos-target", "sh -c " + Self.shellQuote(commands.joined(separator: "\n")),
                         ],
                         environment: runtime.environment,
                         input: data,
-                        timeout: 30,
+                        timeout: 120,
                         maximumCapturedBytes: 256 * 1_024,
                         controller: controller
                     )
@@ -86,9 +88,7 @@ extension NativeOpenSSHClient {
                     }
                     throw error
                 }
-                if !overwrite, captured.exitCode == 73, !captured.timedOut {
-                    throw NativeOpenSSHError.remoteFileExists(path)
-                }
+                try Self.checkCommitStatus(captured, path: path)
                 guard captured.exitCode == 0, !captured.timedOut else {
                     throw RemoteFileMutationFailure.reconciliationRequired(
                         Self.failureSuffix(captured)
@@ -110,6 +110,7 @@ extension NativeOpenSSHClient {
                 throw NativeOpenSSHError.localFileUnavailable(localURL.path)
             }
             try Self.withRuntime(draft: draft) { runtime in
+                let sha256 = try Self.fileDigest(localURL, controller: controller)
                 let remoteParent = Self.remoteParent(remotePath)
                 try Self.runRemotePreparation(
                     Self.remoteTransferCleanupScript(for: remoteParent),
@@ -148,6 +149,7 @@ extension NativeOpenSSHClient {
                 try Self.commitRemoteTransfer(
                     temporaryPath: temporaryRemotePath,
                     destinationPath: remotePath,
+                    sha256: sha256,
                     overwrite: overwrite,
                     acknowledgementDelaySeconds: acknowledgementDelay,
                     runtime: runtime,
@@ -240,6 +242,7 @@ extension NativeOpenSSHClient {
     private static func commitRemoteTransfer(
         temporaryPath: String,
         destinationPath: String,
+        sha256: String,
         overwrite: Bool,
         acknowledgementDelaySeconds: Int,
         runtime: SSHRuntime,
@@ -250,15 +253,8 @@ extension NativeOpenSSHClient {
         var commands = [
             "tmp=\(quotedTemporaryPath)",
             "target=\(quotedDestinationPath)",
-            "test -f \"$tmp\" && test ! -L \"$tmp\"",
+            uploadCommitScript(overwrite: overwrite, sha256: sha256),
         ]
-        if overwrite {
-            commands.append("if [ -e \"$target\" ] && [ ! -L \"$target\" ]; then mode=$(stat -c '%a' -- \"$target\" 2>/dev/null || stat -f '%Lp' \"$target\" 2>/dev/null || true); [ -z \"$mode\" ] || chmod \"$mode\" \"$tmp\"; fi")
-            commands.append("mv -f -- \"$tmp\" \"$target\"")
-        } else {
-            commands.append("ln -- \"$tmp\" \"$target\" 2>/dev/null || exit 73")
-            commands.append("rm -f -- \"$tmp\"")
-        }
         if acknowledgementDelaySeconds > 0 {
             commands.append("sleep \(acknowledgementDelaySeconds)")
         }
@@ -266,17 +262,15 @@ extension NativeOpenSSHClient {
             executable: "/usr/bin/ssh",
             arguments: [
                 "-F", runtime.config.path, "chatos-target",
-                "set -e; \(commands.joined(separator: "; "))",
+                "sh -c " + shellQuote("set -e\n" + commands.joined(separator: "\n")),
             ],
             environment: runtime.environment,
             input: nil,
-            timeout: 30,
+            timeout: 600,
             maximumCapturedBytes: 256 * 1_024,
             controller: controller
         )
-        if !overwrite, captured.exitCode == 73, !captured.timedOut {
-            throw NativeOpenSSHError.remoteFileExists(destinationPath)
-        }
+        try checkCommitStatus(captured, path: destinationPath)
         guard captured.exitCode == 0, !captured.timedOut else {
             throw RemoteFileMutationFailure.reconciliationRequired(failureSuffix(captured))
         }

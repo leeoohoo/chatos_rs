@@ -47,10 +47,14 @@ struct AgentDirectChatView: View {
             } else {
                 transcript
             }
-            if let issue = viewModel.schedulerIssue, issue.modelFailureID != nil,
-               viewModel.errorMessage == nil, viewModel.executionState == .active, !viewModel.changingPause {
-                AgentModelFailureBanner(issue: issue, retry: { await viewModel.retryModel(issue) },
-                                        dismiss: viewModel.dismissError)
+            let issues = viewModel.schedulerIssues.filter { !$0.automaticallyRetrying }
+            if !issues.isEmpty, viewModel.errorMessage == nil,
+               viewModel.executionState == .active, !viewModel.changingPause {
+                AgentSchedulerIssuesBanner(
+                    issues: issues,
+                    name: { id in viewModel.agents.first { $0.id == id }?.draft.name ?? id },
+                    retry: viewModel.retryModel, dismiss: viewModel.dismissSchedulerIssue
+                )
             } else if let errorMessage = viewModel.presentedErrorMessage {
                 Divider()
                 errorBanner(errorMessage)
@@ -151,7 +155,7 @@ struct AgentDirectChatView: View {
         AgentChatTimelineView(
             items: viewModel.timelineItems,
             hasOlderItems: viewModel.hasOlderMessages,
-            isLoadingOlderItems: viewModel.isLoadingOlderMessages,
+            isLoadingOlderItems: viewModel.isLoadingHistory,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
             latestMessageID: viewModel.messages.last?.id,
             rowState: .init(
@@ -163,6 +167,13 @@ struct AgentDirectChatView: View {
                 guard let anchor = await viewModel.loadOlderMessages() else { return nil }
                 return viewModel.timelineItems.first { $0.containsMessage(anchor) }?.id
             },
+            hasNewerItems: viewModel.hasNewerMessages,
+            loadNewerItems: {
+                guard let anchor = await viewModel.loadNewerMessages() else { return nil }
+                return viewModel.timelineItems.first { $0.containsMessage(anchor) }?.id
+            },
+            returnToLatest: { await viewModel.returnToLatest() },
+            readingHistoryChanged: { viewModel.readingHistory = $0 },
             rowContent: { item in
                 Group {
                     switch item {

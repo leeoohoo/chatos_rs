@@ -26,6 +26,10 @@ struct RemoteSFTPViewModelTests {
         #expect(viewModel.remotePath == "/srv/app")
         #expect(viewModel.remoteEntries.map(\.name) == ["app.log"])
         #expect(await service.submittedCodes() == [nil, "614207"])
+        #expect(viewModel.nextRemoteOffset == 1)
+        viewModel.loadMoreRemote()
+        await waitUntil { viewModel.nextRemoteOffset == nil }
+        #expect(viewModel.remoteEntries.map(\.name) == ["app.log", "next.log"])
     }
 
     @Test("newer remote navigation rejects an older listing")
@@ -116,8 +120,18 @@ private actor RemoteSFTPVerificationServiceStub: RemoteFileServicing {
                     modifiedAt: nil,
                     permissions: "-rw-r--r--"
                 ),
-            ]
+            ], nextOffset: 1
         )
+    }
+
+    func listDirectory(connectionID: String, path: String, offset: Int) async throws -> RemoteDirectoryListing {
+        var listing = try await listDirectory(connectionID: connectionID, path: path)
+        if offset == 1 {
+            listing.entries.append(.init(name: "next.log", path: "/srv/app/next.log", kind: .file,
+                                         size: 0, modifiedAt: nil, permissions: nil))
+            listing.nextOffset = nil
+        }
+        return listing
     }
 
     func uploadFile(

@@ -44,11 +44,17 @@ search_text 的兼容别名，query 会映射到 pattern。
 
 # Project.TaskStart
 
-每次调用都会新建独立任务。按用户要的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 {{get_task}} 查看。
+创建后台任务，可同时替换旧任务。按用户要的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 {{get_task}} 查看。
+
+同范围有旧任务时，用 replaces 传入冲突任务的 task_ref 和 version，用 keep_task_refs 列出保留的独立任务引用。替换会同时取消旧任务并创建新任务。
 
 # Project.LocalTask
 
 执行命令和文件操作时使用 terminal，说明目标、操作范围和完整路径。无需关联项目。
+
+# Project.ReadTask
+
+本轮项目权限为只读，按编号选择一个已授权项目，使用 project_read。
 
 # Project.BoundTask
 
@@ -57,6 +63,10 @@ search_text 的兼容别名，query 会映射到 pattern。
 # Project.TaskGet
 
 只读查询当前私聊范围内的任务进度和结果。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时按委托顺序从新到旧列出任务，包括尚未发进度的任务。继续翻页只传上页 next_before_task_ref 作为 before_task_ref。
+
+# Project.TaskCancel
+
+按用户明确要求取消当前授权范围内正在执行或排队的旧任务。先查询 task_ref 和最新 version。只停止任务调度，已发出的命令不会自动撤销。
 
 # Project.TaskRetry
 
