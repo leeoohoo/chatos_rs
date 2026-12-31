@@ -17,7 +17,12 @@ extension AgentDirectChatViewModel: AgentMessageProjectSelecting {}
 
 extension AgentMessageProjectSelecting {
     var selectedProjectNames: [String] {
-        availableProjects.filter { selectedProjectIDs.contains($0.id) }.map { $0.draft.name }
+        let choices = projectChoices
+        return choices.filter { selectedProjectIDs.contains($0.id) }.map { $0.label(in: choices) }
+    }
+
+    var projectChoices: [ProjectAgentMessageProject] {
+        availableProjects.map { .init(id: $0.id, name: $0.draft.name) }
     }
 
     func refreshProjectOptions() async {
@@ -68,6 +73,7 @@ struct AgentMessageProjectPicker<Model: AgentMessageProjectSelecting>: View {
     @State private var choosingProjects = false
 
     var body: some View {
+        let choices = viewModel.projectChoices
         let names = viewModel.selectedProjectNames.joined(separator: "、")
         let title = if viewModel.selectedProjectIDs.isEmpty {
             computerReadWrite ? String(localized: "关联项目 · 整机读写") : String(localized: "关联项目")
@@ -94,7 +100,7 @@ struct AgentMessageProjectPicker<Model: AgentMessageProjectSelecting>: View {
                 }
                 Group {
                     if isGroup {
-                        Text("群成员只能查阅这条消息选中的项目。清空后只聊消息。")
+                        Text("Agent 只能查阅本条消息选中的项目。清空后仍可查询和取消本群已有任务。")
                     } else if computerReadWrite {
                         Text("未关联项目时可读写整机文件。选择项目后仅限所选项目。")
                     } else {
@@ -110,9 +116,9 @@ struct AgentMessageProjectPicker<Model: AgentMessageProjectSelecting>: View {
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 8) {
-                                ForEach(viewModel.availableProjects) { project in
+                                ForEach(choices) { project in
                                     Toggle(
-                                        project.draft.name,
+                                        project.label(in: choices),
                                         isOn: Binding(
                                             get: { viewModel.selectedProjectIDs.contains(project.id) },
                                             set: { _ in viewModel.toggleSelectedProject(project.id) }

@@ -995,7 +995,15 @@
 "交给原负责人处理" = "Assign to the original owner";
 "修改会同步到使用该 Agent 的其他会话。" = "Changes apply to all conversations that use this Agent.";
 "停止回复" = "Stop Replies";
-"停止本群正在进行的回复" = "Stop replies in this group";
+"停止本团队正在进行的回复" = "Stop replies in this team";
+"停止本团队正在进行的回复和任务" = "Stop replies and tasks in this team";
+"停止回复和任务" = "Stop Replies and Tasks";
+"停止本团队的回复和执行中任务？" = "Stop replies and running tasks in this team?";
+"停止本团队正在进行的回复？" = "Stop replies in this team?";
+"已启动的团队任务也会取消，未开始的待办和已发送的消息会保留。" = "Running team tasks will also be canceled. Pending to-dos and sent messages will be kept.";
+"中断回复" = "Interrupt Reply";
+"中断 %@ 的本次回复" = "Interrupt the current reply from %@";
+"仅中断所选成员当前的回复，后台任务和其他消息会继续处理。" = "Only the selected member’s current reply will be interrupted. Background tasks and other messages will continue.";
 "允许查看项目并创建群聊" = "Allow viewing projects and creating group chats";
 "创建后可以直接私聊，也可以加入群聊。" = "Once created, the Agent can chat privately or join a group.";
 "原始委托" = "Original Request";
@@ -1010,7 +1018,7 @@
 "私聊与群聊" = "Private and Group Chats";
 "置顶" = "Pinned";
 "群成员" = "Group Members";
-"群成员只能查阅这条消息选中的项目。清空后只聊消息。" = "Members can only read projects selected for this message. Clear the selection to chat without project access.";
+"Agent 只能查阅本条消息选中的项目。清空后仍可查询和取消本群已有任务。" = "Agents can only access projects selected for this message. If you clear the selection, they can still check and cancel existing tasks in this group.";
 "群聊不可用" = "Group Chat Unavailable";
 "群聊不存在" = "Group Chat Not Found";
 "群聊成员" = "Group Chat Members";
@@ -1023,3 +1031,9 @@
 "选择成员，也可以建群后再邀请" = "Select members now or invite them later";
 "选择要 @ 的成员" = "Select members to mention";
 "邀请成员开始聊天。" = "Invite members to start chatting.";
+"从中断处继续，保留已完成的工具结果。" = "Resume where the request was interrupted and keep completed tool results.";
+"关闭当前异常" = "Dismiss This Error";
+"加载后续消息" = "Load Newer Messages";
+"回到最新" = "Jump to Latest";
+"忽略并继续" = "Ignore and Continue";
+"重试模型请求" = "Retry Model Request";

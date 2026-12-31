@@ -101,10 +101,22 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         self.roomChangeHandler = roomChangeHandler
     }
 
-    private var groupTools: Set<String> {
-        [inboxToolForRun, Self.sendMessageToolName, Self.completeManagerCycleToolName, Self.readMessagesToolName,
-         Self.readAttachmentToolName, Self.listMembersToolName, Self.createDocumentToolName, Self.createMediaToolName,
-         Self.agentSkillActivateToolName, Self.agentSkillReadResourceToolName]
+    /// Use the same grant for discovery and invocation, including calls restored from a checkpoint.
+    private func permitsCommunicationTool(_ name: String, grants: Set<AgentMessageTool>) -> Bool {
+        switch name {
+        case Self.listMembersToolName:
+            return grants.contains(.roomMembers) || context.selectedProjects == nil
+        case Self.bootstrapToolName, Self.readUnreadToolName, Self.markReadToolName:
+            return context.selectedProjects == nil && grants.contains(.workspace)
+        case Self.readAllUnreadToolName, Self.inboxToolName:
+            return grants.contains(.conversation) && (name == inboxToolForRun || context.selectedProjects == nil)
+        case Self.sendMessageToolName, Self.completeManagerCycleToolName, Self.readMessagesToolName,
+             Self.readAttachmentToolName, Self.createDocumentToolName, Self.createMediaToolName,
+             Self.agentSkillActivateToolName, Self.agentSkillReadResourceToolName:
+            return grants.contains(.conversation)
+        default:
+            return grants.contains(.workspace)
+        }
     }
 
     public func definitions() async throws -> [AgentToolDefinition] {
@@ -142,18 +154,30 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             definitions.append(try historyDefinition())
         }
         definitions.append(try mediaDefinition(canReadFiles: projectFiles != nil))
-        if context.isGroupChat {
-            definitions.removeAll { !groupTools.contains($0.name) }
+        let grants = context.messageTools
+        if grants.contains(.roomMembers) {
             definitions.append(.init(
                 name: Self.listMembersToolName,
                 description: prompt(.groupMembers),
                 schema: Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
             ))
-            return try await skillBoundDefinitions(definitions.map(groupDefinition))
         }
-        if projectFiles != nil, context.selectedProjects?.isEmpty == false, let index = definitions.firstIndex(where: { $0.name == Self.createDocumentToolName }) {
+        definitions.removeAll { !permitsCommunicationTool($0.name, grants: grants) }
+        if grants.contains(.roomMembers) { definitions = try definitions.map(groupDefinition) }
+        if grants.contains(.personalTools), projectFiles != nil, context.selectedProjects?.isEmpty == false,
+           let index = definitions.firstIndex(where: { $0.name == Self.createDocumentToolName }) {
             definitions[index] = try projectDocumentDefinition(definitions[index])
         }
+        if grants.contains(.workspace) {
+            definitions = try await workspaceDefinitions(definitions, delivery: delivery)
+        }
+        return try await skillBoundDefinitions(definitions)
+    }
+
+    private func workspaceDefinitions(
+        _ tools: [AgentToolDefinition], delivery: ProjectAgentDelivery
+    ) async throws -> [AgentToolDefinition] {
+        var definitions = tools
         let executorOnly: Set<String> = [
             Self.todoGetContextToolName,
             Self.todoProgressAppendToolName,
@@ -197,16 +221,18 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
             ]
             definitions.removeAll { projectManagerOnly.contains($0.name) }
         }
-        if context.selectedProjects != nil {
-            let legacyInboxTools = [Self.bootstrapToolName, Self.readUnreadToolName, Self.markReadToolName]
-            definitions.removeAll { legacyInboxTools.contains($0.name) }
-        }
-        return try await skillBoundDefinitions(definitions)
+        return definitions
     }
 
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         do {
-            if context.isGroupChat && !groupTools.contains(call.name) { throw AgentGroupChatError.permissionDenied }
+            if context.lane == .manager {
+                guard permitsCommunicationTool(call.name, grants: context.messageTools) else {
+                    throw AgentGroupChatError.permissionDenied
+                }
+            } else if context.isGroupChat {
+                throw AgentGroupChatError.permissionDenied
+            }
             if let failure = try await productSkillGateFailure(for: call.name) {
                 return failure
             }

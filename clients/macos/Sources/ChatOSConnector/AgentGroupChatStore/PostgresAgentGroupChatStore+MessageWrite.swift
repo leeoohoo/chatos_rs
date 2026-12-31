@@ -124,11 +124,17 @@ extension PostgresAgentGroupChatStore {
                 draft: draft,
                 activeMemberIDs: activeMemberIDSet
             )
-            if let replyToMessageID = draft.replyToMessageID {
+            if let replyToMessageID = draft.replyToMessageID, replyToMessageID != draft.rootMessageID {
                 try requireMessage(ownerUserID: ownerUserID, roomID: roomID, messageID: replyToMessageID)
             }
             if let rootMessageID = draft.rootMessageID {
-                try requireMessage(ownerUserID: ownerUserID, roomID: roomID, messageID: rootMessageID)
+                // Serialize replies to one discussion before checking who has already been woken.
+                let lock = room.isGroupChat ? " FOR NO KEY UPDATE" : ""
+                guard try scalarInt64("""
+                    SELECT 1 FROM project_agent_messages WHERE owner_user_id = ? AND room_id = ? AND id = ?
+                    """ + lock, [.text(ownerUserID), .text(roomID), .text(rootMessageID)]) == 1 else {
+                    throw AgentGroupChatError.invalidField("messageReference")
+                }
             }
             if !draft.mentionedAgentIDs.isEmpty,
                !draft.mentionedAgentIDs.allSatisfy({ activeMemberIDSet?.contains($0) == true }) {
@@ -139,11 +145,11 @@ extension PostgresAgentGroupChatStore {
             // same turn can get a new call ID even when sending an identical reply.
             let replyIdentity: ProjectAgentMessageSendIdentity?
             if (room.conversationKind == .humanAgentDirect || room.isGroupChat), draft.senderKind == .agent,
-               voiceRoute == nil, draft.attachmentItems.isEmpty, draft.mentionedAgentIDs.isEmpty,
+               voiceRoute == nil, draft.attachmentItems.isEmpty, room.isGroupChat || draft.mentionedAgentIDs.isEmpty,
                let run = draft.sourceRunID, let delivery = draft.causationID,
                !delivery.hasPrefix("agent-direct-graph-"), !delivery.hasPrefix("voice-task-") {
                 let fields = [roomID, draft.senderID, run, delivery, draft.replyToMessageID ?? "",
-                              draft.content.trimmingCharacters(in: .whitespacesAndNewlines)]
+                              draft.content.trimmingCharacters(in: .whitespacesAndNewlines)] + draft.mentionedAgentIDs.sorted()
                 let digest = NativePluginManifestLoader.sha256(String(decoding: try JSONEncoder().encode(fields), as: UTF8.self))
                 let key = ProjectAgentMessageSendIdentity(key: "direct-reply:" + digest, signature: digest)
                 if let prior = try replayAgentSend(ownerUserID: ownerUserID, identity: key) {
@@ -230,22 +236,32 @@ extension PostgresAgentGroupChatStore {
                 createdAtUnixMs: now
             )
             let candidates: [String]
-            if room.conversationKind.isDirect {
+            if room.isGroupChat {
+                if draft.senderKind == .system || voiceRoute != nil || draft.causationID?.hasPrefix("agent-direct-graph-") == true {
+                    // Task receipts have their own versioned delivery to the originating Agent.
+                    candidates = []
+                } else if !draft.mentionedAgentIDs.isEmpty {
+                    candidates = draft.mentionedAgentIDs
+                } else {
+                    let participants: Set<String> = if draft.rootMessageID != nil {
+                        try groupParticipants(owner: ownerUserID, root: rootMessageID)
+                    } else { [] }
+                    candidates = (activeMemberIDs ?? []).filter { !participants.contains($0) }
+                }
+            } else if room.conversationKind.isDirect {
                 candidates = activeMemberIDs ?? []
             } else if !draft.mentionedAgentIDs.isEmpty {
                 candidates = draft.mentionedAgentIDs
-            } else if room.isGroupChat, draft.senderKind == .human {
-                candidates = activeMemberIDs ?? []
             } else if draft.senderKind == .human, let managerID = room.projectManagerAgentID {
                 candidates = [managerID]
             } else {
                 candidates = []
             }
-            if room.isGroupChat, candidates.count > limits.maximumAgentRunsPerRootMessage {
-                throw AgentGroupChatError.invalidField("mentionedAgentIDs")
-            }
             let targets = candidates.filter {
                 !(draft.senderKind == .agent && $0 == draft.senderID)
+            }
+            if room.isGroupChat, targets.count > limits.maximumAgentRunsPerRootMessage {
+                throw AgentGroupChatError.invalidField("mentionedAgentIDs")
             }
             let existingRunCount = try AgentDeliveryRepository.countForRootMessage(
                 database,
@@ -320,6 +336,18 @@ extension PostgresAgentGroupChatStore {
             }
             throw error
         }
+    }
+
+    /// Implicit broadcasts reach each Agent once per discussion. Explicit mentions can
+    /// bring a participant back, subject to the normal hop and run limits.
+    private func groupParticipants(owner: String, root: String) throws -> Set<String> {
+        let scope: [Value] = [.text(owner), .text(root)]
+        return Set(try query("""
+            SELECT target_agent_id FROM project_agent_deliveries WHERE owner_user_id = ? AND root_message_id = ?
+            UNION ALL
+            SELECT sender_id FROM project_agent_messages
+            WHERE owner_user_id = ? AND root_message_id = ? AND sender_kind = 'agent'
+            """, scope + scope) { Self.string($0, 0) })
     }
 
     public func messageAttachment(

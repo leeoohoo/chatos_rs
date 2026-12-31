@@ -2,8 +2,22 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
+/// A blocked attempt has ended, but the Host can still cancel its workflow.
+enum AgentTaskState {
+    static func active(_ status: String?) -> Bool {
+        status == "pending" || status == "ready" || status == "running"
+    }
+    static func cancellable(_ status: String?, version: UInt64?) -> Bool {
+        (version ?? 0) > 0 && (active(status) || status == "blocked")
+    }
+    static func ended(_ status: String?) -> Bool {
+        status == "succeeded" || status == "cancelled" || allowsRetry(status)
+    }
+    static func allowsRetry(_ status: String?) -> Bool { status == "blocked" || status == "failed" }
+}
+
 extension LocalAgentTaskRecord {
-    var directCancellable: Bool { ["pending", "ready", "running", "blocked"].contains(status) }
+    var directCancellable: Bool { AgentTaskState.cancellable(status, version: version) }
 }
 
 struct DirectTaskDecisionError: Error {
@@ -57,8 +71,7 @@ extension PostgresAgentGroupChatStore {
     func canControlDirectTask(_ request: LocalAgentDirectTaskRequest, from context: LocalAgentChatRunContext) throws -> Bool {
         let source = request.source
         guard source.ownerUserID == context.ownerUserID, source.agentID == context.agentID,
-              source.roomID == context.roomID, let selection = context.selectedProjects,
-              request.project.map({ project in selection.contains { $0.id == project.id } }) ?? selection.isEmpty,
+              source.roomID == context.roomID,
               try isDirectControlTurn(context), try canManageAgentTasks(context),
               try activeDirectTaskProfile(request) != nil else { return false }
         return try scalarInt64("""
@@ -71,7 +84,7 @@ extension PostgresAgentGroupChatStore {
                   .text(context.triggerMessageID)]) == 1
     }
 
-    func discardRejectedReplacement(_ request: LocalAgentDirectTaskRequest) throws {
+    func discardRejectedDispatch(_ request: LocalAgentDirectTaskRequest) throws {
         try execute("""
             DELETE FROM local_agent_direct_task_dispatches WHERE owner_user_id = ? AND graph_id = ?
               AND published_status IS NULL AND request_json::json->>'signature' = ?
@@ -108,7 +121,7 @@ extension NativeLocalAgentDirectProjectTasks {
             } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
                 throw DirectTaskDecisionError("尚未核实旧任务 \(request.graphID) 的状态，请查询后再派发。")
             }
-            guard ["pending", "ready", "running"].contains(task.status) else { continue }
+            guard AgentTaskState.active(task.status) else { continue }
             if let version = pending.removeValue(forKey: request.graphID) {
                 guard version == task.version else { throw stale }
                 targets.append(.init(taskID: request.taskID, version: version))
@@ -134,6 +147,8 @@ extension NativeLocalAgentDirectProjectTasks {
         let graph: LocalAgentTaskGraph
         do {
             graph = try await ensureGraph(request)
+        } catch let error as DirectTaskDecisionError {
+            return .failure(error.message)
         } catch AgentGroupChatError.conflict {
             return .failure("旧任务状态已改变，未确认替换。请用 agent_project_get_task 重新核对。")
         }

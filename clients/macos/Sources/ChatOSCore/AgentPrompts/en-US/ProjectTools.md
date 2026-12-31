@@ -46,7 +46,7 @@ Terminal and selected project read access are included. Choose project_write exp
 
 Create a background task and optionally replace earlier work. Delegate the requested outcome with its scope and delivery method. The background task reports automatically. When remaining work depends on the result, call agent_cycle_complete. Check existing work with {{get_task}}.
 
-For existing tasks in scope, pass conflicting task_ref and version pairs in replaces and independent task references in keep_task_refs. Replacement cancels the old tasks and creates the new one atomically.
+For existing tasks in this chat with the same target project, pass conflicting task_ref and version pairs in replaces and independent task references in keep_task_refs. Replacement cancels the old tasks and creates the new one atomically.
 
 # Project.LocalTask
 
@@ -58,19 +58,19 @@ Project access is read-only for this request. Choose one selected project by num
 
 # Project.BoundTask
 
-Select one project by number. Use project_read for file access and terminal for commands. Also select project_write for file changes, deployment and container state changes.
+For multiple projects, choose one target with the current project_slot. Other projects are excluded by default. Use project_read for file access and terminal for commands. Also select project_write for file changes, deployment and container state changes.
 
 # Project.TaskGet
 
-Read progress and results within this chat. Use task_ref from the receipt for status, version and blockers. Omit it to list tasks newest first, including those with no progress yet. For the next page pass only next_before_task_ref as before_task_ref.
+Inspect your tasks in this chat. With control_only, check status or cancel. Reselect the original project for results or retries. Use task_ref from the receipt for status, version and blockers. Omit it to list tasks newest first, including those with no progress yet. For the next page pass only next_before_task_ref as before_task_ref.
 
 # Project.TaskCancel
 
-Cancel a running or queued task within the current authorized scope on explicit user instruction. Fetch its task_ref and latest version first. Cancellation stops scheduling and cannot undo issued commands.
+Cancel a running, queued or blocked task in this chat when the current message explicitly requests it. Fetch its task_ref and latest version first. Cancellation stops scheduling and cannot undo issued commands.
 
 # Project.TaskRetry
 
-After receiving a result or a user follow-up, retry a blocked or failed task within the original authorization. Supply the task reference and version from the lookup, and describe the new approach or information. Verify side effects first.
+After a result or follow-up message, retry a blocked or failed task within the original authorization. Supply the task reference and version from the lookup, and describe the new approach or information. Verify side effects first.
 
 # Project.Markdown
 

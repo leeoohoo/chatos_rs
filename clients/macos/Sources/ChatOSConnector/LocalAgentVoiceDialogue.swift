@@ -98,7 +98,7 @@ extension LocalAgentVoiceSession {
             "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt
         ]) + access.instructions
         if analysis != nil { instructions = LocalAgentPromptCatalog.render(.voiceAnalysis, language: language) }
-        let slots = route.projects.enumerated().map { "\($0.offset + 1): \($0.element.name)" }
+        let slots = route.projects.enumerated().map { "\($0.offset + 1): \($0.element.label(in: route.projects))" }
         let system = AgentMessage(role: .system, content: instructions + "\nproject_slots=" + String(decoding: try JSONEncoder().encode(slots), as: UTF8.self))
         // Independent reconstruction of outgoing arguments must never
         // receive private recall, generated speech or the proposed payload.
@@ -206,7 +206,7 @@ extension LocalAgentVoiceSession {
                   try await directTasks.canResume(request, store: store) else { throw AgentGroupChatError.permissionDenied }
             let graph = try await directTasks.ensureGraph(request, createIfMissing: false)
             guard let task = graph.tasks.first, task.version == UInt64(exactly: expected),
-                  task.activeRunID == nil, ["failed", "blocked"].contains(task.status) else { throw AgentGroupChatError.conflict }
+                  task.activeRunID == nil, AgentTaskState.allowsRetry(task.status) else { throw AgentGroupChatError.conflict }
         }
         var reference = call.name + "\n" + call.arguments
         if let handoff {

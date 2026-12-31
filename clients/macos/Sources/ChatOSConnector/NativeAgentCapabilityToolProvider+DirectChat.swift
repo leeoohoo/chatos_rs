@@ -62,7 +62,7 @@ extension NativeAgentCapabilityToolProvider {
               member.ownerUserID == context.ownerUserID, member.agentID == context.agentID,
               member.roomID == context.roomID else { return nil }
         let scope = AgentTaskToolScope(defaults: profile.draft.defaultPluginIDs,
-                                       allowlist: member.draft.pluginAllowlist, selectedProjects: context.selectedProjects ?? [])
+                                       allowlist: member.draft.pluginAllowlist)
         let plugins = catalog.compactMap { item -> NativeInstalledAgentPlugin? in
             guard scope.permits(item.pluginID),
                   item.componentKey != NativeInstalledAgentPlugin.skillsOnlyComponentKey,

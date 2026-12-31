@@ -28,7 +28,7 @@ search_text 的兼容别名，query 会映射到 pattern。
 
 # Project.RemoteTarget
 
-远程操作时填用户指定的已保存连接名或主机地址。明确接续同一操作时，可沿用本私聊、同一项目范围内用户最近点名的唯一目标。用户改选时以新目标为准。本地任务省略。
+远程操作时填用户指定的已保存连接名或主机地址。明确接续同一操作时，可沿用本会话、同一项目范围内用户最近点名的唯一目标。用户改选时以新目标为准。本地任务省略。
 
 # Project.Objective
 
@@ -44,9 +44,9 @@ search_text 的兼容别名，query 会映射到 pattern。
 
 # Project.TaskStart
 
-创建后台任务，可同时替换旧任务。按用户要的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 {{get_task}} 查看。
+创建后台任务，可同时替换旧任务。按消息要求的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 {{get_task}} 查看。
 
-同范围有旧任务时，用 replaces 传入冲突任务的 task_ref 和 version，用 keep_task_refs 列出保留的独立任务引用。替换会同时取消旧任务并创建新任务。
+同一会话、同一目标项目有旧任务时，用 replaces 传入冲突任务的 task_ref 和 version，用 keep_task_refs 列出保留的独立任务引用。替换会同时取消旧任务并创建新任务。
 
 # Project.LocalTask
 
@@ -58,19 +58,19 @@ search_text 的兼容别名，query 会映射到 pattern。
 
 # Project.BoundTask
 
-多选项目时按项目编号选择唯一目标。读取项目文件用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。
+多选项目时必须用本轮 project_slot 选择唯一目标。其他项目默认不挂载。读取项目文件用 project_read，执行命令用 terminal。用户委托修改文件、部署或启停容器时同时选 project_write。
 
 # Project.TaskGet
 
-只读查询当前私聊范围内的任务进度和结果。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时按委托顺序从新到旧列出任务，包括尚未发进度的任务。继续翻页只传上页 next_before_task_ref 作为 before_task_ref。
+查询你在当前会话创建的任务。control_only 为真时只可核对状态和取消，读取结果或重试须重新选中原项目。用回执中的 task_ref 查看实时状态、版本和阻塞原因。省略时按委托顺序从新到旧列出任务，包括尚未发进度的任务。继续翻页只传上页 next_before_task_ref 作为 before_task_ref。
 
 # Project.TaskCancel
 
-按用户明确要求取消当前授权范围内正在执行或排队的旧任务。先查询 task_ref 和最新 version。只停止任务调度，已发出的命令不会自动撤销。
+按当前消息的明确要求取消本会话内可取消的旧任务，包括排队、执行中和阻塞任务。先查询 task_ref 和最新 version。只停止任务调度，已发出的命令不会自动撤销。
 
 # Project.TaskRetry
 
-收到原任务结果或用户要求继续、补充信息时，可在原授权范围内重试受阻或失败的原任务。使用查询返回的任务编号和版本，说明新方法或补充信息。先核对副作用。
+收到原任务结果、继续要求或补充信息时，可在原授权范围内重试受阻或失败的原任务。使用查询返回的任务编号和版本，说明新方法或补充信息。先核对副作用。
 
 # Project.Markdown
 

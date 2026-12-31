@@ -219,7 +219,7 @@ struct AgentDirectChatView: View {
                 }
                 .foregroundStyle(.secondary)
                 if let projects = message.selectedProjects, !projects.isEmpty {
-                    Label(projects.map(\.name).joined(separator: "、"), systemImage: "folder")
+                    Label(projects.map { $0.label(in: projects) }.joined(separator: "、"), systemImage: "folder")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)

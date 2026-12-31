@@ -165,7 +165,7 @@ extension NativeLocalAgentDirectProjectTasks {
             }
             // A late dispatch can only create the original graph behind the existing room barrier.
             let graph = try await ensureGraph(request)
-            guard let task = graph.tasks.first, !LocalAgentDirectTaskActivity.isTerminal(task.status) else {
+            guard let task = graph.tasks.first, !AgentTaskState.ended(task.status) else {
                 throw AgentGroupChatError.conflict
             }
             var command = TaskChangeCommand(owner_user_id: owner, task_id: task.taskID,

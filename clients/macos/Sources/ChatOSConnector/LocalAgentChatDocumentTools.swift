@@ -10,7 +10,9 @@ extension LocalAgentChatToolProvider {
         for index in providers.indices {
             guard var files = providers[index] as? LocalAgentDirectProjectTools,
                   files.context == context else { continue }
-            if !context.isGroupChat, context.selectedProjects?.isEmpty == false { files.documentReferences = references }
+            if context.messageTools.contains(.personalTools), context.messageTools.contains(.projectRead) {
+                files.documentReferences = references
+            }
             providers[index] = files
             var chat = self
             chat.projectFiles = files

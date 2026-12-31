@@ -598,6 +598,14 @@ public actor NativeLocalAgentPlatformToolWorker {
         ownerUserID: ownerUserID,
         invocation: claim.invocation
       )
+      // A status poll is read-only, but it can report an unconfirmed write by an earlier SSH job.
+      if case let .object(values) = output,
+         NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(claim.invocation.toolName),
+         values["error_code"] == .string(NativeRemoteFailure.uncertain.rawValue)
+           || (claim.invocation.toolName == NativeRemoteCommandDeadline.toolName
+             && (values["timed_out"] == .bool(true) || values["exit_code"] == .number(255))) {
+        return .needsReview(reason: NativeRemoteFailure.uncertain.localizedDescription, detail: output)
+      }
       // A known nonzero exit is a command result, never an ambiguous side effect.
       // Return the original streams and exit code so the model can interpret them.
       if case let .object(values) = output, values["success"] == .bool(false),

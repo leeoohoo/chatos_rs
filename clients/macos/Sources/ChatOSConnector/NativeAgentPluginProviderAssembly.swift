@@ -143,8 +143,11 @@ extension NativeLocalConnectorService {
             }
             resolvedProject = try resolveProjectPath(rawProjectRoot)
         } else {
-            guard projectContext.projectID == nil,
-                  runContext.projectID.hasPrefix("direct:") || (runContext.isGroupChat && runContext.messageTools.contains(.plugins)) else {
+            // Device-bound executor runs have their own authorized catalog and
+            // conversation workspace. They do not carry a message selection.
+            let executorWorkspace = runContext.lane == .executor && runContext.selectedProjects == nil
+                && runContext.projectID == "direct:" + runContext.roomID
+            guard projectContext.projectID == nil, executorWorkspace || runContext.messageTools.contains(.plugins) else {
                 throw NativePluginRuntimeError.invalidRequest("Agent Plugin 缺少项目上下文")
             }
             resolvedProject = nil

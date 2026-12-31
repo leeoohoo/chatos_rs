@@ -59,6 +59,10 @@ public struct LocalAgentChatRunContext: Codable, Sendable, Equatable {
         return selectedProjects.map(\.id)
     }
 
+    func projectSlot(_ id: String) -> Int? {
+        selectedProjects?.firstIndex(where: { $0.id == id }).map { $0 + 1 }
+    }
+
     func includesProject(_ id: String) -> Bool {
         guard let selectedProjects, !selectedProjects.isEmpty else { return true }
         return selectedProjects.contains { $0.id == id }

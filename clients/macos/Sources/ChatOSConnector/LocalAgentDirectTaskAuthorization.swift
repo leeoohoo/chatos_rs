@@ -14,11 +14,15 @@ extension LocalAgentConversationResourceBinding {
 extension LocalAgentDirectTaskRequest {
     var matchesSelection: Bool {
         guard let selected = source.selectedProjects else { return false }
+        if let peers = composeReadProjects {
+            guard let project, source.messageTools.contains(.terminal),
+                  peers.allSatisfy({ $0.id != project.id && selected.contains($0) }) else { return false }
+        }
         if let project { return selected.contains(project) }
         return selected.isEmpty
     }
 
-    var displayName: String { project?.name ?? "本机" }
+    var displayName: String { project?.label(in: source.selectedProjects ?? []) ?? "本机" }
     var taskID: String { "agent-direct-task-" + graphID.dropFirst("agent-direct-graph-".count) }
 
     var input: [String: LocalAgentJSONValue]? {
@@ -47,9 +51,8 @@ extension PostgresAgentGroupChatStore {
 
     func canManageAgentTasks(_ context: LocalAgentChatRunContext) throws -> Bool {
         guard context.messageTools.contains(.tasks) else { return false }
-        if !context.isGroupChat { return try directMessageGrants(context) != nil }
-        _ = try messageToolScope(context)
-        return true
+        if context.messageTools.contains(.personalTools) { return try directMessageGrants(context) != nil }
+        return try hasMessageGrant(.tasks, context: context)
     }
 
     // A background task can outlive its source delivery. Recheck its durable

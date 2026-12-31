@@ -21,7 +21,7 @@ private struct ActivityPage: Decodable, Sendable {
         let operation_in_flight: Bool?
 
         func pauseStatus(room: DirectRoomExecutionState) -> String? {
-            guard held, !LocalAgentDirectTaskActivity.isTerminal(status) else { return nil }
+            guard held, !AgentTaskState.ended(status) else { return nil }
             // A hold stops new claims. Older hosts only report in-flight tools
             // at room level, and a pending tool batch alone is not a claim.
             if let operation_in_flight { return operation_in_flight ? "pausing" : "paused" }
@@ -33,6 +33,28 @@ private struct ActivityPage: Decodable, Sendable {
 }
 
 extension NativeLocalAgentDirectProjectTasks {
+    /// A durable blocked report survives Host retention. Only a live version
+    /// of that same task can enable cancellation in the history panel.
+    public func refreshBlockedActivities(
+        _ page: [LocalAgentDirectTaskActivity], owner: String, agent: String
+    ) async throws -> [LocalAgentDirectTaskActivity] {
+        let blocked = page.filter { $0.taskStatus == "blocked" }
+        guard !blocked.isEmpty else { return page }
+        let store = try await groupChat.store()
+        var requests: [(LocalAgentDirectTaskRequest, Bool)] = []
+        for item in blocked {
+            guard let request = try await store.directTaskRequest(ownerUserID: owner, graphID: item.id),
+                  request.source.agentID == agent, request.source.roomID == item.roomID,
+                  request.source.triggerMessageID == item.sourceMessageID,
+                  try await store.activeDirectTaskProfile(request) != nil else { continue }
+            requests.append((request, true))
+        }
+        let rows = try await activitySummaries(requests, owner: owner, agent: agent, roomStates: [:])
+        return page.map { item in
+            rows.first { $0.id == item.id && $0.version != nil } ?? item
+        }
+    }
+
     func activitySummaries(
         _ requests: [(LocalAgentDirectTaskRequest, Bool)], owner: String, agent: String,
         roomStates: [String: DirectRoomExecutionState]

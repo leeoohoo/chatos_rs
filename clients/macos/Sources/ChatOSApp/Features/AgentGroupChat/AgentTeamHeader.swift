@@ -40,7 +40,7 @@ struct AgentTeamRunControls: View {
                 .overlay { if isStopping { ProgressView().controlSize(.small) } }
         }
         .disabled(isStopping)
-        .help(includesTasks ? "停止本团队正在进行的回复和任务" : "停止本群正在进行的回复")
+        .help(includesTasks ? "停止本团队正在进行的回复和任务" : "停止本团队正在进行的回复")
         .labelStyle(.titleAndIcon)
         .buttonStyle(.bordered)
         .fixedSize(horizontal: true, vertical: false)

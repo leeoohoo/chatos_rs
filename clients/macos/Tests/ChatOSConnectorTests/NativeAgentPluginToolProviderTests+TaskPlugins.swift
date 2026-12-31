@@ -15,12 +15,12 @@ extension NativeAgentPluginToolProviderTests {
     ) async throws {
         // Deliberately omit plugins from the task and resolve a real installed tool in-flight.
         let installed = try await service.installedAgentPlugins(ownerUserID: "alice")
-        let scope = AgentTaskToolScope(defaults: [], allowlist: [releaseSnapshot.pluginID], selectedProjects: [])
+        let scope = AgentTaskToolScope(defaults: [], allowlist: [releaseSnapshot.pluginID])
         let live = scope.catalog(installed)
         let plugin = try XCTUnwrap(live.first(where: { $0.componentKey == releaseSnapshot.componentKey }))
         let token = AgentTaskToolScope.option(for: plugin, run: "adaptive")
         XCTAssertNotEqual(token, AgentTaskToolScope.option(for: plugin, run: "other"))
-        XCTAssertTrue(AgentTaskToolScope(defaults: ["other"], allowlist: [], selectedProjects: []).catalog(live).isEmpty)
+        XCTAssertTrue(AgentTaskToolScope(defaults: ["other"], allowlist: []).catalog(live).isEmpty)
         let adaptive = try await service.makeTaskExecutionCapabilityToolProvider(
             ownerUserID: "alice", runID: "adaptive", conversationID: "conversation-1",
             projectContext: .init(projectID: "project-1", projectName: "Test", projectRoot: project.path),

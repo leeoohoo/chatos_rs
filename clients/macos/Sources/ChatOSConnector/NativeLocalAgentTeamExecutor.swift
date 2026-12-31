@@ -132,7 +132,7 @@ public actor NativeLocalAgentTeamExecutor {
       var message = Self.initialPrompt(todo: todo, groupRun: groupRun, language: language)
       if let connector, todo.executionPlan.requiresExecution {
         let scope = AgentTaskToolScope(defaults: profile.draft.defaultPluginIDs,
-          allowlist: member.draft.pluginAllowlist, selectedProjects: [])
+          allowlist: member.draft.pluginAllowlist)
         message += await connector.taskCatalogSummary(owner: room.ownerUserID, scope: scope)
       }
       let mutation = try await conversations.startTurn(.init(

@@ -5,6 +5,30 @@ import Foundation
 import XCTest
 
 extension PostgresAgentGroupChatStoreTests {
+    func testSameNameProjectsAndComposeReferencesUseTheMessageSnapshot() throws {
+        let a = ProjectAgentMessageProject(id: "internal-alpha", name: "Website")
+        let b = ProjectAgentMessageProject(id: "internal-beta", name: "Website")
+        let c = ProjectAgentMessageProject(id: "internal-gamma", name: "Service")
+        let selection = [a, b, c]
+        XCTAssertNotEqual(a.label(in: selection), b.label(in: selection))
+        XCTAssertFalse(a.label(in: selection).contains(a.id))
+        XCTAssertEqual(a.label(in: selection), a.label(in: [b, a]))
+        XCTAssertEqual(c.label(in: selection), c.name)
+        func context(_ project: String) throws -> LocalAgentChatRunContext {
+            try .init(ownerUserID: "owner", projectID: project, roomID: "room", agentID: "agent",
+                      deliveryID: "d", triggerMessageID: "m", rootMessageID: "m", runID: "r",
+                      hopCount: 0, selectedProjects: selection)
+        }
+        let direct = try context("direct:room")
+        XCTAssertNil(try LocalAgentTaskTools.composeProjects([:], context: direct, project: b))
+        let explicit = ["compose_read_slots": [1]]
+        XCTAssertEqual(try LocalAgentTaskTools.composeProjects(explicit, context: direct, project: b), [a])
+        XCTAssertThrowsError(try LocalAgentTaskTools.composeProjects(explicit, context: context("group:room"), project: b))
+        for input: [Any] in [[], [2], [1, 1], [0], [4], [true], [1.5]] {
+            XCTAssertThrowsError(try LocalAgentTaskTools.composeProjects(["compose_read_slots": input], context: direct, project: b))
+        }
+    }
+
     func testProjectScopeFollowsEachMessageInTheSamePrivateChat() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -16,7 +40,7 @@ extension PostgresAgentGroupChatStoreTests {
             LocalProjectRecord(id: $0, ownerUserID: owner, draft: .init(name: $0, workspaceID: "ws"),
                                createdAtUnixMs: 1, updatedAtUnixMs: 1)
         }
-        for names in [[], ["Alpha", "Gamma"], ["Beta"], ["Unavailable"], []] {
+        for names in [[], ["Alpha", "Gamma"], ["Gamma", "Unavailable", "Alpha"], ["Beta"], ["Unavailable"], []] {
             let selection = names.map { ProjectAgentMessageProject(id: $0, name: $0) }
             let post = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
                 senderKind: .human, senderID: owner, content: "列出项目", selectedProjects: selection
@@ -38,6 +62,12 @@ extension PostgresAgentGroupChatStoreTests {
             let records = try XCTUnwrap(json["projects"] as? [[String: Any]])
             let expected = projects.filter { names.isEmpty || names.contains($0.id) }
             XCTAssertEqual(records.compactMap { $0["name"] as? String }, expected.map(\.draft.name))
+            for record in records {
+                let name = try XCTUnwrap(record["name"] as? String)
+                let slot = names.firstIndex(of: name).map { $0 + 1 }
+                XCTAssertEqual(record["project_slot"] as? Int, slot)
+                if let slot { XCTAssertEqual(record["project_option"] as? String, "existing_\(slot)") }
+            }
             if !names.isEmpty {
                 let widened = try await provider([]).definitions()
                 XCTAssertTrue(widened.isEmpty, "Dropping a message's selection must not restore a broader catalog")

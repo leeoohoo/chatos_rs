@@ -189,7 +189,7 @@ extension LocalAgentChatToolProvider {
                     nextTool: Self.sendMessageToolName
                 )
             }
-            if agentID != context.agentID, !mentionAgentIDs.contains(agentID) {
+            if (context.isGroupChat || agentID != context.agentID), !mentionAgentIDs.contains(agentID) {
                 mentionAgentIDs.append(agentID)
             }
         }
@@ -212,9 +212,9 @@ extension LocalAgentChatToolProvider {
                     replyToMessageID: replyMessage?.id,
                     sourceRunID: context.runID,
                     causationID: context.deliveryID,
-                    rootMessageID: replyMessage?.rootMessageID,
-                    hopCount: replyMessage.map { min(64, $0.hopCount + 1) }
-                        ?? min(64, context.hopCount + 1),
+                    // Quoting an older message cannot reset a group's routing budget.
+                    rootMessageID: context.isGroupChat ? delivery.rootMessageID : replyMessage?.rootMessageID,
+                    hopCount: min(64, (context.isGroupChat ? delivery.hopCount : replyMessage?.hopCount ?? context.hopCount) + 1),
                     attachments: attachmentDrafts,
                     selectedProjects: targetRoomID == context.roomID ? context.selectedProjects : nil,
                     sendIdentity: sendIdentity

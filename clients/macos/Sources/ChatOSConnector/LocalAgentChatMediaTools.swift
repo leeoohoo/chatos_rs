@@ -15,8 +15,10 @@ extension LocalAgentChatToolProvider {
         if canReadFiles {
             properties["path"] = ["type": "string", "minLength": 1, "maxLength": 4096,
                 "description": prompt(.mediaPath)]
-            properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": 32,
-                "description": prompt(.mediaSlot)]
+            if let selection = context.selectedProjects, !selection.isEmpty {
+                properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": selection.count,
+                    "description": prompt(.mediaSlot)]
+            }
         }
         let inputs = canReadFiles ? "source, path, image_ref" : "source, image_ref"
         return .init(
@@ -95,9 +97,8 @@ extension LocalAgentChatToolProvider {
         guard let files = projectFiles, let selection = context.selectedProjects else {
             throw AgentGroupChatError.permissionDenied
         }
-        if context.isGroupChat {
-            guard !selection.isEmpty else { throw AgentGroupChatError.permissionDenied }
-            try await files.requireGroupReadAccess()
+        if !context.messageTools.contains(.personalTools) {
+            try await files.requireProjectReadAccess()
         } else {
             guard let store = store as? PostgresAgentGroupChatStore, try await store.directMessageGrants(context) != nil
             else { throw AgentGroupChatError.permissionDenied }

@@ -559,19 +559,26 @@ extension PostgresAgentGroupChatStore {
 
     func roomActivity(ownerUserID: String, roomID: String, active: Set<String>) throws -> AgentRoomActivity {
         let work = try query("""
-            SELECT d.id, d.status, d.trigger_kind, r.status
+            SELECT d.id, d.status, d.trigger_kind, r.status, d.target_agent_id, d.claimed_at_unix_ms
             FROM project_agent_deliveries d
             LEFT JOIN local_agent_group_chat_runs r
               ON r.owner_user_id = d.owner_user_id AND r.delivery_id = d.id
             WHERE d.owner_user_id = ? AND d.room_id = ? AND d.status IN ('pending','running')
+            ORDER BY d.target_agent_id, d.id
             """, [.text(ownerUserID), .text(roomID)]) {
-                (Self.string($0, 0), Self.string($0, 1), Self.string($0, 2), Self.optionalString($0, 3))
+                (Self.string($0, 0), Self.string($0, 1), Self.string($0, 2), Self.optionalString($0, 3),
+                 Self.string($0, 4), $0.text(5) == nil ? nil : $0.integer(5))
             }
         var result = AgentRoomActivity()
-        for (id, status, trigger, checkpoint) in work {
+        for (id, status, trigger, checkpoint, agent, claim) in work {
             if trigger == "todo" { result.hasTasks = true }
             if status == "pending" { result.queued += 1 }
-            else if active.contains(id) { result.executing += 1 }
+            else if active.contains(id) {
+                result.executing += 1
+                if trigger != "todo" {
+                    result.replies.append(.init(id: id, agentID: agent, claimedAtUnixMs: claim))
+                }
+            }
             else if checkpoint == "paused" { result.paused += 1 }
             else { result.awaitingRecovery += 1 }
         }
@@ -609,6 +616,20 @@ extension PostgresAgentGroupChatStore {
         }
     }
 
+    func interruptReply(ownerUserID: String, roomID: String, reply: AgentRoomActivity.Reply, nowUnixMs: Int64) throws {
+        try transaction {
+            guard let room = try readRoom(ownerUserID: ownerUserID, roomID: roomID), room.isGroupChat, room.status == .active,
+                  let delivery = try AgentDeliveryRepository.delivery(
+                    database, ownerUserID: ownerUserID, deliveryID: reply.id,
+                    forUpdate: true, preparedStatement: recordPreparedStatement
+                  ), delivery.roomID == roomID, delivery.targetAgentID == reply.agentID,
+                  delivery.status == .running, delivery.lane == .manager,
+                  delivery.claimedAtUnixMs == reply.claimedAtUnixMs else { throw AgentGroupChatError.conflict }
+            _ = try closeLockedDeliveries(ownerUserID: ownerUserID, roomID: roomID, reason: "已中断本次回复。",
+                nowUnixMs: nowUnixMs, batch: [(delivery.id, false)], interruptingReply: true)
+        }
+    }
+
     func stopOutstandingDeliveriesInTransaction(
         ownerUserID: String,
         roomID: String,
@@ -624,6 +645,14 @@ extension PostgresAgentGroupChatStore {
             roomID: roomID,
             preparedStatement: recordPreparedStatement
         )
+        return try closeLockedDeliveries(ownerUserID: ownerUserID, roomID: roomID, reason: reason,
+                                         nowUnixMs: nowUnixMs, batch: batch, interruptingReply: false)
+    }
+
+    private func closeLockedDeliveries(
+        ownerUserID: String, roomID: String, reason: String, nowUnixMs: Int64,
+        batch: [(id: String, isTodo: Bool)], interruptingReply: Bool
+    ) throws -> [String] {
         guard !batch.isEmpty else { return [] }
         let deliveryIDs = batch.map(\.id)
         let ids = try encodeStrings(deliveryIDs)
@@ -642,7 +671,7 @@ extension PostgresAgentGroupChatStore {
             run.contextRetryAtUnixMs = nil
             run.checkpoint.stopReason = reason
             run.events.append(.init(
-                kind: "stopped_all",
+                kind: interruptingReply ? "reply_interrupted" : "stopped_all",
                 detail: reason,
                 modelCalls: run.checkpoint.modelCalls
             ))
@@ -680,12 +709,12 @@ extension PostgresAgentGroupChatStore {
         try execute(
             """
             UPDATE project_agent_deliveries
-            SET status = CASE status WHEN 'running' THEN 'failed' ELSE 'cancelled' END,
+            SET status = CASE status WHEN 'running' THEN ? ELSE 'cancelled' END,
                 last_error = ?, completed_at_unix_ms = ?
             WHERE owner_user_id = ? AND room_id = ? AND status IN ('pending', 'running')
               AND id IN (SELECT jsonb_array_elements_text(?::jsonb))
             """,
-            [.text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(roomID), .text(ids)]
+            [.text(interruptingReply ? "cancelled" : "failed"), .text(reason), .integer(nowUnixMs), .text(ownerUserID), .text(roomID), .text(ids)]
         )
         guard database.changes == Int32(deliveryIDs.count) else {
             throw AgentGroupChatError.conflict

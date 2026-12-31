@@ -21,6 +21,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
     public let createdAtUnixMs: Int64
     public var updatedAtUnixMs: Int64
     var contextRetryAtUnixMs: Int64?
+    var wasStopped: Bool { events.last?.kind == "stopped_all" || events.last?.kind == "reply_interrupted" }
 
     public init(
         id: UUID,

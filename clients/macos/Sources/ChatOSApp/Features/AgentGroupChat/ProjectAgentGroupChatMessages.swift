@@ -58,7 +58,7 @@ extension ProjectAgentGroupChatView {
 
                 VStack(alignment: .leading, spacing: 9) {
                     if let projects = message.selectedProjects, !projects.isEmpty {
-                        Label(projects.map(\.name).joined(separator: "、"), systemImage: "folder")
+                        Label(projects.map { $0.label(in: projects) }.joined(separator: "、"), systemImage: "folder")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !message.content.isEmpty {
@@ -174,12 +174,25 @@ private struct AgentGroupChatComposerSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if viewModel.activity.canStop {
+            if viewModel.activity.hasActivity {
                 HStack(spacing: 6) {
                     if viewModel.isRunningAgents { ProgressView().controlSize(.small) }
                     Text(activityDescription)
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
+                    if viewModel.room?.isGroupChat == true, !viewModel.activity.replies.isEmpty {
+                        Menu("中断回复") {
+                            ForEach(viewModel.activity.replies) { reply in
+                                Button("中断 \(name(for: reply.agentID)) 的本次回复") {
+                                    Task { await viewModel.interruptReply(reply) }
+                                }
+                                .disabled(viewModel.interruptingReplies.contains(reply.id))
+                            }
+                        }
+                        .fixedSize()
+                        .controlSize(.small)
+                        .help("仅中断所选成员当前的回复，后台任务和其他消息会继续处理。")
+                    }
                 }
             }
             if !state.selectedMentionAgentIDs.isEmpty {

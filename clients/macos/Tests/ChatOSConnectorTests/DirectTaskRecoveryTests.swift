@@ -61,6 +61,14 @@ extension LocalAgentDirectProjectCommunicationTests {
         var current = try await claimResult(context, store: store)
         let result = try await store.directTaskResult(current)
         XCTAssertEqual(result?.detail, "Which account?")
+        let archived = try await store.directTaskArchive(ownerUserID: owner, agentID: context.agentID)
+        let blocked = try XCTUnwrap(archived.first { $0.id == graphID })
+        XCTAssertTrue(blocked.isTerminal)
+        XCTAssertFalse(blocked.canCancel)
+        let refreshed = try await service.refreshBlockedActivities(archived, owner: owner, agent: context.agentID)
+        let active = try XCTUnwrap(refreshed.first { $0.id == graphID })
+        XCTAssertTrue(active.canCancel)
+        XCTAssertEqual(active.version, 8)
         let pending = try await store.hasPendingDeliveries(ownerUserID: owner)
         XCTAssertFalse(pending)
         func nextMessage(_ selected: [ProjectAgentMessageProject]) async throws -> LocalAgentChatRunContext {
@@ -97,7 +105,15 @@ extension LocalAgentDirectProjectCommunicationTests {
         let other = try await service.manage(context: current, call: .init(
             id: "outside", name: LocalAgentTaskTools.getTaskName, arguments: #"{"task_ref":"\#(graphID)"}"#
         ))
-        XCTAssertTrue(other.isError)
+        XCTAssertFalse(other.isError, other.content)
+        let metadata = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(other.content.utf8))
+        XCTAssertEqual(metadata["control_only"], .bool(true))
+        XCTAssertEqual(metadata["cancellable"], .bool(true))
+        XCTAssertEqual(metadata["retryable"], .bool(false))
+        XCTAssertEqual(metadata["version"], .number(8))
+        for key in ["progress", "result", "objective_preview", "project_slot", "remote_target", "evidence", "user_question"] {
+            XCTAssertNil(metadata[key], key)
+        }
         current = try await nextMessage([projects[1]])
         let stale = try await resume(7)
         XCTAssertTrue(stale.isError)

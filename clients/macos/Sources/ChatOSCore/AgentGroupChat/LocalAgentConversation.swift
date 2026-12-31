@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum ProjectAgentRoomStatus: String, Codable, Sendable {
@@ -329,6 +330,13 @@ public struct ProjectAgentMessageProject: Codable, Sendable, Equatable, Identifi
     public init(id: String, name: String) {
         self.id = id
         self.name = name
+    }
+
+    /// Disambiguate same-name projects without putting a path or registry ID in prompts.
+    public func label(in projects: [Self]) -> String {
+        guard projects.contains(where: { $0.id != id && $0.name == name }) else { return name }
+        let tag = SHA256.hash(data: Data(id.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return name + " · " + tag
     }
 
     public static func validate(_ projects: [Self]) throws {

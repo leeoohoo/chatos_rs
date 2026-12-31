@@ -196,7 +196,7 @@ Finish this turn after reading and handling the group message. This sends no mes
 
 # Tool.groupSend
 
-Send in this group. By default reply to the trigger. Use chat_media_create and attach media via document_refs. Use reply_to_message_ref to quote a group message or mention_agent_refs to mention members. Finish with agent_cycle_complete.
+Send in this group. By default reply to the trigger. Use chat_media_create and attach media via document_refs. Use reply_to_message_ref to quote a group message or mention_agent_refs to wake only the named members. Without mentions each other member is automatically woken at most once per discussion. Finish with agent_cycle_complete.
 
 # Tool.groupHistory
 

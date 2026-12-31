@@ -20,56 +20,23 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         "terminal": "TerminalController",
     ]
 
+    private func text(_ key: LocalAgentPromptTemplate) -> String {
+        LocalAgentPromptCatalog.render(key, language: productSkills.promptLanguage)
+    }
+
     func definitions() async throws -> [AgentToolDefinition] {
         guard context.messageTools.contains(.tasks), let selection = context.selectedProjects else { return [] }
-        func text(_ key: LocalAgentPromptTemplate) -> String {
-            LocalAgentPromptCatalog.render(key, language: productSkills.promptLanguage)
-        }
         var tools: [AgentToolDefinition] = []
         let binding = ProductToolSkillBindingID.agentTasks
         try await productSkills.register(providerID: ProductToolProviderID.agentTasks, skillBindingID: binding)
-        let options = Self.capabilities(for: context).keys.sorted()
         let target: [String: Any] = [
             "type": "object", "required": ["task_ref", "version"], "additionalProperties": false,
             "properties": ["task_ref": ["type": "string", "minLength": 1, "maxLength": 128],
                            "version": ["type": "integer", "minimum": 1]]
         ]
-        var properties: [String: Any] = [
-            "replaces": ["type": "array", "items": target, "minItems": 1, "maxItems": 50],
-            "keep_task_refs": ["type": "array", "items": ["type": "string", "minLength": 1, "maxLength": 128],
-                               "minItems": 1, "uniqueItems": true],
-            "remote_target": ["type": "string", "minLength": 1, "maxLength": 256,
-                              "description": text(.projectRemoteTarget)],
-            "title": ["type": "string", "minLength": 1, "maxLength": 160],
-            "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
-                          "description": text(.projectObjective)],
-            "suggested_method": ["type": "string", "maxLength": 2000,
-                                 "description": text(.projectSuggestion)],
-            "capabilities": ["type": "array", "description": text(context.messageTools.contains(.terminal)
-                                ? .projectCapabilities : .projectReadTask),
-                             "items": ["type": "string", "enum": options]]
-        ]
-        if !context.messageTools.contains(.terminal) { properties.removeValue(forKey: "remote_target") }
-        if !selection.isEmpty {
-            properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": 32]
+        if context.messageTools.contains(.taskExecution) {
+            tools.append(try startDefinition(selection, target: target))
         }
-        let schema = try JSONSerialization.data(withJSONObject: [
-            "type": "object", "properties": properties, "required": ["title", "objective"],
-            "additionalProperties": false
-        ], options: .sortedKeys)
-        var task = AgentToolDefinition(
-            name: Self.startTaskName,
-            description: LocalAgentPromptCatalog.render(
-                .projectTaskStart, language: productSkills.promptLanguage, values: ["get_task": Self.getTaskName]
-            ) + " " + text(!context.messageTools.contains(.terminal) ? .projectReadTask : (selection.isEmpty ? .projectLocalTask : .projectBoundTask)),
-            schema: schema, effect: .write,
-            providerID: ProductToolProviderID.agentTasks, skillBindingID: binding
-        )
-        task.discoveryKeywords = ["任务", "执行", "文件", "替换", "task", "files", "replace"]
-        if context.messageTools.contains(.terminal) {
-            task.discoveryKeywords?.append(contentsOf: ["终端", "命令", "远程", "服务器", "SSH", "remote", "server", "terminal", "command"])
-        }
-        tools.append(task)
         var get = AgentToolDefinition(
             name: Self.getTaskName,
             description: text(.projectTaskGet),
@@ -85,6 +52,7 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         )
         cancel.discoveryKeywords = ["取消", "停止", "终止", "撤销", "任务", "排队", "cancel", "stop", "agent_project_stop_task"]
         tools.append(cancel)
+        guard context.messageTools.contains(.taskExecution) else { return tools }
         var retry = AgentToolDefinition(
             name: Self.retryTaskName,
             description: text(.projectTaskRetry),
@@ -94,6 +62,79 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         retry.discoveryKeywords = ["任务", "重试", "继续", "恢复", "task", "retry", "resume"]
         tools.append(retry)
         return tools
+    }
+
+    private func startDefinition(
+        _ selection: [ProjectAgentMessageProject], target: [String: Any]
+    ) throws -> AgentToolDefinition {
+        let binding = ProductToolSkillBindingID.agentTasks
+        let options = Self.capabilities(for: context).keys.sorted()
+        let terminal = context.messageTools.contains(.terminal)
+        var properties: [String: Any] = [
+            "replaces": ["type": "array", "items": target, "minItems": 1, "maxItems": 50],
+            "keep_task_refs": ["type": "array", "items": ["type": "string", "minLength": 1, "maxLength": 128],
+                               "minItems": 1, "uniqueItems": true],
+            "remote_target": ["type": "string", "minLength": 1, "maxLength": 256,
+                              "description": text(.projectRemoteTarget)],
+            "title": ["type": "string", "minLength": 1, "maxLength": 160],
+            "objective": ["type": "string", "minLength": 1, "maxLength": 8000,
+                          "description": text(.projectObjective)],
+            "suggested_method": ["type": "string", "maxLength": 2000,
+                                 "description": text(.projectSuggestion)],
+            "capabilities": ["type": "array", "description": text(terminal
+                                ? .projectCapabilities : .projectReadTask),
+                             "items": ["type": "string", "enum": options]]
+        ]
+        if !terminal { properties.removeValue(forKey: "remote_target") }
+        var required = ["title", "objective"]
+        if !selection.isEmpty {
+            properties["project_slot"] = ["type": "integer", "minimum": 1, "maximum": selection.count]
+            if selection.count > 1 {
+                required.append("project_slot")
+                if terminal {
+                    properties["compose_read_slots"] = [
+                        "type": "array", "minItems": 1, "maxItems": selection.count - 1, "uniqueItems": true,
+                        "items": ["type": "integer", "minimum": 1, "maximum": selection.count],
+                        "description": productSkills.promptLanguage == .english
+                            ? "Optional other selected project slots for read-only Compose file mounts."
+                            : "仅当 Docker Compose 确需只读挂载其他已选项目的文件时，列出这些项目编号。"
+                    ]
+                }
+            }
+        }
+        let schema = try JSONSerialization.data(withJSONObject: [
+            "type": "object", "properties": properties, "required": required,
+            "additionalProperties": false
+        ], options: .sortedKeys)
+        var task = AgentToolDefinition(
+            name: Self.startTaskName,
+            description: LocalAgentPromptCatalog.render(
+                .projectTaskStart, language: productSkills.promptLanguage, values: ["get_task": Self.getTaskName]
+            ) + " " + text(!terminal ? .projectReadTask : (selection.isEmpty ? .projectLocalTask : .projectBoundTask)),
+            schema: schema, effect: .write,
+            providerID: ProductToolProviderID.agentTasks, skillBindingID: binding
+        )
+        task.discoveryKeywords = ["任务", "执行", "文件", "替换", "task", "files", "replace"]
+        if terminal {
+            task.discoveryKeywords?.append(contentsOf: ["终端", "命令", "远程", "服务器", "SSH", "remote", "server", "terminal", "command"])
+        }
+        return task
+    }
+
+    static func composeProjects(_ arguments: [String: Any], context: LocalAgentChatRunContext,
+                                project: ProjectAgentMessageProject?) throws -> [ProjectAgentMessageProject]? {
+        guard let value = arguments["compose_read_slots"] else { return nil }
+        let error = AgentGroupChatError.invalidField("compose_read_slots")
+        guard let project, let selection = context.selectedProjects, context.messageTools.contains(.terminal),
+              let values = value as? [Any], !values.isEmpty, values.count < selection.count else { throw error }
+        var ids = Set<String>()
+        for value in values {
+            guard let slot = try LocalAgentChatToolProvider.optionalInteger(["slot": value], key: "slot"),
+                  slot > 0, slot <= selection.count else { throw error }
+            let peer = selection[Int(slot - 1)]
+            guard peer.id != project.id, ids.insert(peer.id).inserted else { throw error }
+        }
+        return selection.filter { ids.contains($0.id) }
     }
 
     static func capabilities(for context: LocalAgentChatRunContext) -> [String: String] {
@@ -116,7 +157,7 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         if [Self.getTaskName, Self.retryTaskName, Self.cancelTaskName].contains(call.name) {
             return try await taskService.manage(context: context, call: call)
         }
-        guard call.name == Self.startTaskName else { return .failure("任务工具不可用。") }
+        guard context.messageTools.contains(.taskExecution), call.name == Self.startTaskName else { return .failure("任务工具不可用。") }
         let args = try LocalAgentChatToolProvider.arguments(call)
         let project: ProjectAgentMessageProject?
         if let slot = try LocalAgentChatToolProvider.optionalInteger(args, key: "project_slot") {

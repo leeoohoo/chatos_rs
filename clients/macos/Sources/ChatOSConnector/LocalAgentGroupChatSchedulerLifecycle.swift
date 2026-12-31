@@ -3,12 +3,18 @@ import ChatOSCore
 import Foundation
 
 public struct AgentRoomActivity: Sendable, Equatable {
+    public struct Reply: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let agentID: String
+        let claimedAtUnixMs: Int64?
+    }
+    public internal(set) var replies: [Reply] = []
     public internal(set) var queued = 0
     public internal(set) var executing = 0
     public internal(set) var paused = 0
     public internal(set) var awaitingRecovery = 0
     public internal(set) var hasTasks = false
-    public var canStop: Bool { queued + executing + paused + awaitingRecovery > 0 }
+    public var hasActivity: Bool { queued + executing + paused + awaitingRecovery > 0 }
     public init() {}
 }
 
@@ -17,6 +23,19 @@ extension LocalAgentGroupChatScheduler {
         let store = try await service.store()
         let active = await activeDeliveryRegistry.activeIDs(in: .init(owner: ownerUserID, room: roomID))
         return try await store.roomActivity(ownerUserID: ownerUserID, roomID: roomID, active: active)
+    }
+
+    /// Only the displayed claim can be interrupted. A later message from the
+    /// same Agent, queued teammates and dispatched execution tasks are independent.
+    public func interruptReply(ownerUserID: String, roomID: String, reply: AgentRoomActivity.Reply) async throws {
+        let key = DirectRoomKey(owner: ownerUserID, room: roomID)
+        let store = try await service.store()
+        guard await activeDeliveryRegistry.activeIDs(in: key).contains(reply.id) else {
+            throw AgentGroupChatError.conflict
+        }
+        try await store.interruptReply(ownerUserID: ownerUserID, roomID: roomID, reply: reply, nowUnixMs: now())
+        await activeDeliveryRegistry.cancel(deliveryIDs: [reply.id], in: key)
+        await service.publishChange(.init(ownerUserID: ownerUserID, roomID: roomID, agentID: reply.agentID, kind: .roomUpdated))
     }
 
     @discardableResult
@@ -137,7 +156,7 @@ extension LocalAgentGroupChatScheduler {
                 try await task.value
             } onCancel: { task.cancel() }
         } catch {
-            if try await store.run(ownerUserID: ownerUserID, deliveryID: deliveryID)?.events.last?.kind == "stopped_all" {
+            if try await store.run(ownerUserID: ownerUserID, deliveryID: deliveryID)?.wasStopped == true {
                 return .init(deliveryID: deliveryID, agentID: delivery.targetAgentID, outcome: .completed, detail: nil)
             }
             var paused = savedRun
@@ -449,10 +468,8 @@ extension LocalAgentGroupChatScheduler {
                 identity: LocalAgentChatToolProvider.sendIdentity(context: context, call: call)
             ) != nil
         case LocalAgentTaskTools.startTaskName:
-            let key = NativePluginManifestLoader.sha256(context.runID + "\n" + callID)
-            canRecover = try await store.directTaskRequest(
-                ownerUserID: context.ownerUserID, graphID: "agent-direct-graph-\(key)"
-            )?.source == context
+            let key = AgentTaskCallIdentity.key(runID: context.runID, callID: callID)
+            canRecover = try await store.taskCallRequest(owner: context.ownerUserID, key: key)?.source == context
         default:
             return nil
         }
@@ -497,6 +514,9 @@ extension LocalAgentGroupChatScheduler {
                 savedRun: savedRun
             )
         } catch {
+            if try await store.delivery(ownerUserID: ownerUserID, deliveryID: delivery.id)?.status == .cancelled {
+                return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .completed, detail: nil)
+            }
             let detail = Self.failureDetail(error)
             var savedRunID: String?
             var interruptedInFlightCall = false
@@ -504,7 +524,7 @@ extension LocalAgentGroupChatScheduler {
                 ownerUserID: ownerUserID,
                 deliveryID: delivery.id
             ) {
-                if savedRun.events.last?.kind == "stopped_all" {
+                if savedRun.wasStopped {
                     return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .completed, detail: nil)
                 }
                 if let recovered = try await recoverCommittedCommunicationTool(run: savedRun, store: store) {

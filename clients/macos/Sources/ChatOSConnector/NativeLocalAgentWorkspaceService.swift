@@ -152,10 +152,15 @@ public actor NativeLocalAgentProjectConversationService: ProjectConversationPort
         if let existing = try await existingConversationID(ownerUserID: ownerUserID, binding: binding) {
             return existing
         }
+        // Two first dispatches can both finish listing before either creates the
+        // room's workspace. Unlike projects, contact bindings are not unique in the Host.
+        let id = binding.isDirectRoom
+            ? NativePluginManifestLoader.sha256(ownerUserID + "\n" + binding.resourceID)
+            : UUID().uuidString.lowercased()
         do {
             return try await client.create(
                 ownerUserID: ownerUserID,
-                conversationID: "conversation_\(UUID().uuidString.lowercased())",
+                conversationID: "conversation_\(id)",
                 title: name,
                 resource: binding
             ).conversation.conversationID

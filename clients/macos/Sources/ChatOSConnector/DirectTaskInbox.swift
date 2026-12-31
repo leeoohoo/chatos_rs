@@ -69,7 +69,10 @@ extension PostgresAgentGroupChatStore {
                      AND m.project_selection_json::json #>> '{0,id}' = d.request_json::json #>> '{project,id}'
                      AND d.request_json::json #>> '{project,id}' IN (SELECT value FROM json_array_elements_text(?4::json))
                     END
-              ORDER BY d.graph_id, m.insertion_order DESC
+              ORDER BY d.graph_id,
+                CASE WHEN d.finished = 1 AND m.causation_id = d.graph_id || '-' || d.published_status
+                       || '-v' || d.published_task_version THEN 0 ELSE 1 END,
+                m.insertion_order DESC
             )
             SELECT m.owner_user_id, m.id, m.room_id, m.sender_kind, m.sender_id, m.content, m.reply_to_message_id,
                    m.source_run_id, m.causation_id, m.root_message_id, m.hop_count, m.created_at_unix_ms,
@@ -149,13 +152,20 @@ extension PostgresAgentGroupChatStore {
         guard let selected = context.selectedProjects, context.lane == .manager, (1...50).contains(limit)
         else { throw AgentGroupChatError.permissionDenied }
         _ = try taskAgentProfile(context)
+        // Result wakes and voice calls never confer control over earlier text tasks.
+        let control = try isDirectControlTurn(context) && canManageAgentTasks(context)
         let rows: [[String: LocalAgentJSONValue]] = try query("""
-            WITH scoped AS (
+            WITH candidates AS (
               SELECT d.graph_id, d.published_status, d.finished, m.insertion_order, m.created_at_unix_ms, m.id,
                      d.request_json::json #>> '{command,tasks,0,title}' AS title,
                      d.request_json::json #>> '{project,name}' AS project,
                      d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL AS remote_bound,
-                     d.request_json::json->>'remoteLabel' AS remote_label
+                     d.request_json::json->>'remoteLabel' AS remote_label,
+                     CASE WHEN json_array_length(?4::json) = 0
+                       THEN d.request_json::json #>> '{project,id}' IS NULL AND m.project_selection_json::jsonb = '[]'::jsonb
+                       ELSE d.request_json::json #>> '{project,id}' IN (SELECT value FROM json_array_elements_text(?4::json))
+                     END AS selected,
+                     m.voice_task_reference IS NULL AND COALESCE(m.causation_id, '') NOT LIKE 'voice-task-%' AS text_turn
               FROM local_agent_direct_task_dispatches d
               JOIN project_agent_messages m ON m.owner_user_id = d.owner_user_id
                AND m.id = d.request_json::json #>> '{source,triggerMessageID}'
@@ -163,26 +173,32 @@ extension PostgresAgentGroupChatStore {
               WHERE d.owner_user_id = ?1 AND m.room_id = ?2 AND d.request_json::json #>> '{source,roomID}' = ?2
                 AND ((m.sender_kind = 'human' AND m.sender_id = ?1) OR m.sender_kind = 'agent')
                 AND m.voice_call_id IS NULL AND d.request_json::json #>> '{source,agentID}' = ?3
-                AND CASE WHEN json_array_length(?4::json) = 0
-                  THEN d.request_json::json #>> '{project,id}' IS NULL AND m.project_selection_json::jsonb = '[]'::jsonb
-                  ELSE d.request_json::json #>> '{project,id}' IN (SELECT value FROM json_array_elements_text(?4::json))
-                END
+            ), scoped AS (
+              SELECT * FROM candidates WHERE selected OR (
+                ?7 = 1 AND text_turn AND (finished = 0 OR published_status = 'blocked')
+                AND insertion_order < (SELECT insertion_order FROM project_agent_messages
+                                       WHERE owner_user_id = ?1 AND room_id = ?2 AND id = ?8)
+              )
             )
-            SELECT graph_id, published_status, finished, created_at_unix_ms, id, title, project, remote_bound, remote_label
+            SELECT graph_id, published_status, finished, created_at_unix_ms, id, title, project, remote_bound, remote_label, selected
             FROM scoped WHERE ?5::text IS NULL OR (insertion_order, graph_id) <
               (SELECT insertion_order, graph_id FROM scoped WHERE graph_id = ?5)
             ORDER BY insertion_order DESC, graph_id DESC LIMIT ?6
             """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID),
-                  .text(try encodeStrings(selected.map(\.id))), .optionalText(before), .integer(Int64(limit + 1))]) { row in
+                  .text(try encodeStrings(selected.map(\.id))), .optionalText(before), .integer(Int64(limit + 1)),
+                  .integer(control ? 1 : 0), .text(context.triggerMessageID)]) { row in
             var item: [String: LocalAgentJSONValue] = [
                 "task_ref": .string(Self.string(row, 0)),
                 "status": .string(Self.optionalString(row, 1) ?? "submitted"),
                 "finished": .bool(row.integer(2) != 0),
                 "requested_at_unix_ms": .number(Double(row.integer(3))),
                 "same_request": .bool(Self.string(row, 4) == context.triggerMessageID),
-                "remote_bound": .bool(row.integer(7) != 0)
             ]
+            let inSelection = row.integer(9) != 0
+            if inSelection { item["remote_bound"] = .bool(row.integer(7) != 0) }
+            else { item["control_only"] = .bool(true) }
             for (key, column) in [("title", Int32(5)), ("project", 6), ("remote_target", 8)] {
+                if !inSelection && key == "remote_target" { continue }
                 if let text = Self.optionalString(row, column), !VoicePrivacy.sensitive(text) {
                     item[key] = .string(text)
                 }

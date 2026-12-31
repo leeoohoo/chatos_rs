@@ -10,7 +10,7 @@ struct ProjectAgentGroupChatView: View {
     @State var showMembers = false
     @State var showsCreateAgent = false
     @State var showsAddExistingAgent = false
-    @State private var showsStopAllConfirmation = false
+    @State private var showsTeamStopConfirmation = false
     @State var editingMember: AgentGroupChatViewModel.MemberPresentation?
     @State var preparingMemberEditorAgentID: String?
     @State var memberPage = 0
@@ -66,12 +66,12 @@ struct ProjectAgentGroupChatView: View {
             Text(viewModel.presentedErrorMessage ?? "")
         }
         .confirmationDialog(
-            viewModel.activity.hasTasks ? "停止本团队的回复和执行中任务？" : "停止本群正在进行的回复？",
-            isPresented: $showsStopAllConfirmation,
+            viewModel.activity.hasTasks ? "停止本团队的回复和执行中任务？" : "停止本团队正在进行的回复？",
+            isPresented: $showsTeamStopConfirmation,
             titleVisibility: .visible
         ) {
             Button(viewModel.activity.hasTasks ? "停止回复和任务" : "停止回复", role: .destructive) {
-                Task { await viewModel.stopAllAgents() }
+                Task { await viewModel.stopLegacyTeam() }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -86,9 +86,10 @@ struct ProjectAgentGroupChatView: View {
             HStack {
                 AgentTeamHeader(
                     name: viewModel.room?.draft.name ?? "群聊",
-                    isRunning: viewModel.activity.canStop, isStopping: viewModel.isStoppingAgents,
+                    isRunning: viewModel.room?.isGroupChat == false && viewModel.activity.hasActivity,
+                    isStopping: viewModel.room?.isGroupChat == false && viewModel.isStoppingTeam,
                     includesTasks: viewModel.activity.hasTasks,
-                    onStop: { showsStopAllConfirmation = true }
+                    onStop: { showsTeamStopConfirmation = true }
                 )
                 if let roomID = viewModel.room?.id, !viewModel.teamTodos.isEmpty {
                     Menu(model.localized("团队任务", english: "Team tasks")) {

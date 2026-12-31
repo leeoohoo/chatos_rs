@@ -196,7 +196,7 @@
 
 # Tool.groupSend
 
-在本群发言，默认回复本轮消息。用 chat_media_create 创建媒体并用 document_refs 附加。可用 reply_to_message_ref 引用本群消息，用 mention_agent_refs 点名群成员。发言后调用 agent_cycle_complete 结束本轮。
+在本群发言，默认回复本轮消息。用 chat_media_create 创建媒体并用 document_refs 附加。可用 reply_to_message_ref 引用本群消息，用 mention_agent_refs 只唤醒点名成员。未点名时，其他成员在同一轮讨论中最多被自动唤醒一次。发言后调用 agent_cycle_complete 结束本轮。
 
 # Tool.groupHistory
 

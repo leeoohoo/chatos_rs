@@ -18,6 +18,29 @@ extension LocalAgentDirectTaskRequest {
 }
 
 extension PostgresAgentGroupChatStore {
+    /// Serialize the receipt itself with terminal publication. Protecting only
+    /// the cursor allows an older graph read to append progress after a stop.
+    func publishDirectProgress(
+        _ request: LocalAgentDirectTaskRequest, version: UInt64, status: String, content: String
+    ) throws -> Bool {
+        let source = request.source
+        return try transaction {
+            let allowed = try scalarInt64("""
+                SELECT 1 FROM local_agent_direct_task_dispatches
+                WHERE owner_user_id = ? AND graph_id = ?
+                  AND (published_task_version IS NULL OR published_task_version < ?
+                       OR (published_task_version = ? AND finished = 0))
+                FOR UPDATE
+                """, [.text(source.ownerUserID), .text(request.graphID), .integer(Int64(clamping: version)),
+                      .integer(Int64(clamping: version))])
+            guard allowed == 1 else { return false }
+            return try !postMessageIdempotently(
+                ownerUserID: source.ownerUserID, roomID: source.roomID,
+                draft: request.receipt(status: status, content: content)
+            ).deduplicated
+        }
+    }
+
     /// Commit the result, manager wake and publication cursor together. The original
     /// Human message remains the authority. The receipt is data, never a new request.
     func publishDirectTaskResult(
@@ -144,7 +167,8 @@ extension PostgresAgentGroupChatStore {
 
     /// Never substitute another task from the recent list. A retry can supersede
     /// this delivery even after it was claimed, including during restart recovery.
-    func directTaskResult(_ context: LocalAgentChatRunContext) throws -> DirectTaskInboxItem? {
+    func currentTaskResult(_ context: LocalAgentChatRunContext)
+        throws -> (request: LocalAgentDirectTaskRequest, version: UInt64, notice: DirectTaskNotice)? {
         guard context.selectedProjects != nil, context.lane == .manager,
               let wake = try readDelivery(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID),
               wake.triggerKind == .directTaskResult, wake.status == .running,
@@ -157,7 +181,13 @@ extension PostgresAgentGroupChatStore {
               request.source.ownerUserID == context.ownerUserID, request.source.agentID == context.agentID,
               request.source.roomID == context.roomID, request.source.triggerMessageID == context.triggerMessageID,
               request.source.selectedProjects == context.selectedProjects, try activeDirectTaskProfile(request) != nil,
-              let notice = try publishedDirectTaskNotice(request, version: version) else { return nil }
+              let notice = try publishedDirectTaskNotice(request, version: version), notice.kind != .cancelled
+        else { return nil }
+        return (request, version, notice)
+    }
+
+    func directTaskResult(_ context: LocalAgentChatRunContext) throws -> DirectTaskInboxItem? {
+        guard let (request, _, notice) = try currentTaskResult(context) else { return nil }
         var result = DirectTaskInboxItem(notice)
         result.sameRequest = true
         result.otherPending = try query("""

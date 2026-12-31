@@ -22,7 +22,7 @@ extension NativeLocalAgentDirectProjectTasks {
         ownerUserID owner: String, agentID: String, activity: LocalAgentDirectTaskActivity
     ) async throws {
         let store = try await groupChat.store()
-        guard let version = activity.version, version > 0, !activity.isTerminal,
+        guard let version = activity.version, activity.canCancel,
               let request = try await store.directTaskRequest(ownerUserID: owner, graphID: activity.id),
               request.graphID == activity.id, request.source.ownerUserID == owner,
               request.source.agentID == agentID, request.source.roomID == activity.roomID,

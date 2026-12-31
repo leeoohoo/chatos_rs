@@ -339,28 +339,23 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
         let name: String
         let hasActiveTeam: Bool
         let projectOption: String?
+        let projectSlot: Int?
     }
 
     private func existingProjectOptions() async throws -> [ProjectOption] {
-        let occupiedProjectIDs = try await occupiedProjectIDs()
-        return projects.enumerated().compactMap { offset, project in
-            guard !occupiedProjectIDs.contains(project.id) else { return nil }
-            return
-                .init(
-                    token: "existing_\(offset + 1)",
-                    label: project.draft.name,
-                    projectID: project.id
-                )
+        let occupied = try await occupiedProjectIDs()
+        return allProjectOptions().filter { option in
+            guard let id = option.projectID else { return false }
+            return !occupied.contains(id)
         }
     }
 
     private func allProjectOptions() -> [ProjectOption] {
-        projects.enumerated().map { offset, project in
-            .init(
-                token: "existing_\(offset + 1)",
-                label: project.draft.name,
-                projectID: project.id
-            )
+        let labels = projects.map { ProjectAgentMessageProject(id: $0.id, name: $0.draft.name) }
+        return labels.enumerated().map { offset, project in
+            // Keep the message numbering even if a selected project went offline.
+            let slot = context.projectSlot(project.id) ?? (offset + 1)
+            return .init(token: "existing_\(slot)", label: project.label(in: labels), projectID: project.id)
         }
     }
 
@@ -375,20 +370,21 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
             current = projects
         }
         let occupied = try await occupiedProjectIDs()
-        let optionPairs: [(String, String)] = projects.enumerated().compactMap {
-            guard !occupied.contains($0.element.id) else { return nil }
-            return ($0.element.id, "existing_\($0.offset + 1)")
-        }
-        let optionByProjectID = Dictionary(uniqueKeysWithValues: optionPairs)
+        let optionByProjectID = Dictionary(uniqueKeysWithValues: allProjectOptions().compactMap { option -> (String, String)? in
+            guard let id = option.projectID, !occupied.contains(id) else { return nil }
+            return (id, option.token)
+        })
+        let labels = current.map { ProjectAgentMessageProject(id: $0.id, name: $0.draft.name) }
         return .init(
             scope: context.projectFilter == nil ? "account" : "selected_projects",
             totalProjectCount: current.count,
             availableForTeamCount: current.filter { optionByProjectID[$0.id] != nil }.count,
-            projects: current.map {
+            projects: labels.map {
                 .init(
-                    name: $0.draft.name,
+                    name: $0.label(in: labels),
                     hasActiveTeam: occupied.contains($0.id),
-                    projectOption: optionByProjectID[$0.id]
+                    projectOption: optionByProjectID[$0.id],
+                    projectSlot: context.projectSlot($0.id)
                 )
             },
             requiredSkills: try await productSkills.descriptors(
@@ -457,6 +453,7 @@ public struct LocalAgentProjectToolProvider: AgentToolProvider, Sendable {
     }
 
     private func canAccessLocalProjects() async throws -> Bool {
+        guard context.messageTools.contains(.projectManagement) else { return false }
         let profiles = try await store.listAgents(
             ownerUserID: context.ownerUserID,
             includeArchived: false

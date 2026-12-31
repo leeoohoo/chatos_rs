@@ -21,7 +21,12 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         try await exercise(computerFiles: false, control: true)
     }
 
-    private func exercise(computerFiles: Bool, remote: Bool = false, control: Bool = false) async throws {
+    func testDefinitiveHostRejectionLeavesNoPendingTaskAndAllowsNextTurn() async throws {
+        try await exercise(computerFiles: false, oversized: true)
+    }
+
+    private func exercise(computerFiles: Bool, remote: Bool = false, control: Bool = false,
+                          oversized: Bool = false) async throws {
         guard let executable = ProcessInfo.processInfo.environment["CHATOS_LOCAL_AGENT_HOST_PATH"] else {
             throw XCTSkip("Requires a built Local Agent Host")
         }
@@ -34,7 +39,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         ))
         do {
             try await host.startForBootstrap(ownerUserID: "alice")
-            try await verifyTask(host: host, root: root, computerFiles: computerFiles, remote: remote, control: control)
+            try await verifyTask(host: host, root: root, computerFiles: computerFiles, remote: remote,
+                                 control: control, oversized: oversized)
             await host.stop()
         } catch {
             await host.stop()
@@ -42,7 +48,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         }
     }
 
-    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool, remote: Bool, control: Bool) async throws {
+    private func verifyTask(host: NativeLocalAgentHostLifecycle, root: URL, computerFiles: Bool,
+                            remote: Bool, control: Bool, oversized: Bool) async throws {
         let owner = "alice"
         let controls = NativeLocalAgentControlPlaneClient(host: host)
         let probe = AgentWorkerHTTPRequestProbe()
@@ -123,7 +130,9 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let members = try await store.listMembers(ownerUserID: owner, roomID: room.id)
         let member = try XCTUnwrap(members.first)
         let post = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
-            senderKind: .human, senderID: owner, content: remote ? "Check stage-1" : "Test a temporary file", selectedProjects: []
+            senderKind: .human, senderID: owner,
+            content: oversized ? String(repeating: "测", count: 63_800) : (remote ? "Check stage-1" : "Test a temporary file"),
+            selectedProjects: []
         ))
         let claimed = try await store.claimNextDelivery(ownerUserID: owner, agentID: profile.id, nowUnixMs: 100)
         let delivery = try XCTUnwrap(claimed)
@@ -179,11 +188,61 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             id: "bad", name: name, arguments: call.arguments.replacingOccurrences(of: "terminal", with: "project_write")
         ))
         XCTAssertTrue(escalated.isError)
+        if oversized {
+            // Both fields fit the character limits, but their combined encoded input exceeds the Host limit.
+            var bad = call
+            bad.arguments = call.arguments.replacingOccurrences(of: "Test temporary file", with: String(repeating: "标", count: 7_980))
+            let rejected = try await disclosure.execute(bad)
+            XCTAssertTrue(rejected.isError, rejected.content)
+            try await tasks.drain(ownerUserID: owner)
+            let pending = try await store.pendingDirectTasks(ownerUserID: owner)
+            XCTAssertTrue(pending.isEmpty)
+            let orphan = try await store.taskCallRequest(owner: owner, key: AgentTaskCallIdentity.key(runID: context.runID, callID: bad.id))
+            XCTAssertNil(orphan)
+            _ = try await store.completeManagerCycleDelivery(
+                ownerUserID: owner, deliveryID: context.deliveryID, agentID: profile.id,
+                readThroughMessageIDsByRoom: [room.id: context.triggerMessageID], nowUnixMs: 200)
+            let post2 = try await store.postMessage(ownerUserID: owner, roomID: room.id, draft: .init(
+                senderKind: .human, senderID: owner, content: "Check again", selectedProjects: []))
+            let claimed2 = try await store.claimNextDelivery(ownerUserID: owner, agentID: profile.id, nowUnixMs: 300)
+            let id2 = UUID()
+            let context2 = try LocalAgentChatRunContext(
+                ownerUserID: owner, projectID: room.projectID, roomID: room.id, agentID: profile.id,
+                deliveryID: XCTUnwrap(claimed2).id, triggerMessageID: post2.message.id, rootMessageID: post2.message.id,
+                runID: id2.uuidString.lowercased(), hopCount: 0, selectedProjects: [])
+            var checkpoint2 = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context2), messages: [])
+            checkpoint2.id = id2
+            checkpoint2.toolVisibility = initial
+            try await store.saveRun(.init(id: id2, context: context2, modelConfigID: "model", policy: .init(),
+                                          checkpoint: checkpoint2, createdAtUnixMs: 300, updatedAtUnixMs: 300))
+            let result = try await tasks.start(context: context2, project: nil, call: call)
+            XCTAssertFalse(result.isError, result.content)
+            return
+        }
+        async let concurrent = tasks.start(context: context, project: nil, call: .init(
+            id: "concurrent", name: name, arguments: call.arguments))
         let receipt = try await disclosure.execute(call)
         XCTAssertFalse(receipt.isError, receipt.content)
+        let concurrentResult = try await concurrent
+        XCTAssertFalse(concurrentResult.isError, concurrentResult.content)
+        XCTAssertEqual(try directTaskReference(concurrentResult.content), try directTaskReference(receipt.content))
+        let bindings = try await workspace.listAll(ownerUserID: owner).filter { $0.resource == .directRoom(room.id) }
+        XCTAssertEqual(bindings.count, 1)
         let repeated = try await tasks.start(context: context, project: nil, call: call)
         XCTAssertEqual(receipt.content, repeated.content)
         let graphID = try directTaskReference(receipt.content)
+        var alias = call
+        alias.id = "same-request"
+        let fields = try JSONSerialization.jsonObject(with: Data(call.arguments.utf8))
+        alias.arguments = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .prettyPrinted]), as: UTF8.self)
+        let replay = try await disclosure.execute(alias)
+        XCTAssertEqual(try directTaskReference(replay.content), graphID)
+        let reconnected = try PostgresAgentGroupChatStore(databaseURL: root.appendingPathComponent("chat.pgstore"))
+        let mapped = try await reconnected.taskCallRequest(owner: owner, key: AgentTaskCallIdentity.key(runID: context.runID, callID: alias.id))
+        XCTAssertEqual(mapped?.graphID, graphID)
+        alias.arguments = alias.arguments.replacingOccurrences(of: "Test ", with: "Inspect ")
+        let changedCall = try await disclosure.execute(alias)
+        XCTAssertTrue(changedCall.isError, changedCall.content)
         let client = NativeLocalAgentTaskClient(host: host)
         let graph = try await client.graph(ownerUserID: owner, graphID: graphID)
         let task = try XCTUnwrap(graph.tasks.first)
@@ -193,7 +252,8 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let activities = try await tasks.activity(ownerUserID: owner, agentID: profile.id)
         XCTAssertEqual(activities.map(\.sourceMessageID), [post.message.id])
         let cancelReceipt = try await tasks.start(context: context, project: nil, call: .init(
-            id: "to-cancel", name: name, arguments: call.arguments
+            id: "to-cancel", name: name, arguments: call.arguments.replacingOccurrences(of: "Check", with: "Other check")
+                .replacingOccurrences(of: "Test ", with: "Inspect ")
         ))
         XCTAssertFalse(cancelReceipt.isError, cancelReceipt.content)
         let cancelID = try directTaskReference(cancelReceipt.content)

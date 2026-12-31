@@ -149,12 +149,29 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             row["run_status"] = runStatus
             result = ["type": "direct_activities", "items": [row]]
         case "get_task_graph", "get_task_graph_for_task":
-            guard let graph else { throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false) }
+            guard let graph, input["graph_id"] == nil || input["graph_id"] as? String == graph["graph_id"] as? String else {
+                throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false)
+            }
             result = ["type": "task_graph", "graph": graph]
             if let callback = nextGraphRead {
                 nextGraphRead = nil
                 try await callback()
             }
+        case "cancel_task":
+            var saved = try XCTUnwrap(graph)
+            var tasks = try XCTUnwrap(saved["tasks"] as? [[String: Any]])
+            let version = try XCTUnwrap(input["expected_version"] as? UInt64)
+            XCTAssertEqual(input["task_id"] as? String, tasks[0]["task_id"] as? String)
+            XCTAssertEqual(version, (tasks[0]["version"] as? NSNumber)?.uint64Value)
+            XCTAssertNil(tasks[0]["active_run_id"])
+            tasks[0].removeValue(forKey: "terminal_run_id")
+            tasks[0]["status"] = "cancelled"
+            tasks[0]["version"] = version + 1
+            tasks[0]["cancel_reason"] = input["reason"]
+            saved["status"] = "cancelled"
+            saved["tasks"] = tasks
+            graph = saved
+            result = ["type": "task_graph", "graph": saved]
         case "retry_task":
             var saved = try XCTUnwrap(graph)
             var tasks = try XCTUnwrap(saved["tasks"] as? [[String: Any]])

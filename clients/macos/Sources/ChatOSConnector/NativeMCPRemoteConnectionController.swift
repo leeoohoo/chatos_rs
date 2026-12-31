@@ -162,12 +162,19 @@ struct NativeMCPRemoteConnectionController: Sendable {
         }
         let draft = try await provider.resolvedDraft(id: id)
         try Task.checkCancellation()
-        let result = try await ssh.runCommand(
-            draft: draft,
-            command: command,
-            timeoutSeconds: Self.commandTimeoutSeconds(arguments["timeout_seconds"]),
-            maximumOutputCharacters: clamp(arguments.integer("max_output_chars") ?? 20_000, 1, 20_000)
-        )
+        let result: NativeRemoteCommandResult
+        do {
+            result = try await ssh.runCommand(
+                draft: draft,
+                command: command,
+                timeoutSeconds: Self.commandTimeoutSeconds(arguments["timeout_seconds"]),
+                maximumOutputCharacters: clamp(arguments.integer("max_output_chars") ?? 20_000, 1, 20_000)
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw NativeRemoteFailure.uncertain
+        }
         return .object([
             "command": .string(command),
             "exit_code": .number(Double(result.exitCode)),

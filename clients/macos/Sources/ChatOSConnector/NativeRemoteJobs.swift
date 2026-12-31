@@ -74,7 +74,11 @@ actor NativeRemoteJobs {
                     await self?.finish(id, checksum: digest)
                 }
             } catch {
-                await self?.finish(id, error: NativeRemoteFailure.classify(error))
+                if case .command = operation {
+                    await self?.finish(id, error: .uncertain)
+                } else {
+                    await self?.finish(id, error: NativeRemoteFailure.classify(error))
+                }
             }
         }
         jobs[id] = job
@@ -119,6 +123,7 @@ actor NativeRemoteJobs {
             values["import_started"] = .bool(job.consumed)
         }
         if let error = job.error {
+            if error == .uncertain { values["status"] = .string("needs_review") }
             values["error_code"] = .string(error.rawValue)
             values["is_error"] = .bool(true)
         }

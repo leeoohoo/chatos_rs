@@ -102,7 +102,7 @@ struct VoiceToolAccess: Sendable {
         case Chat.readMessagesToolName: return try await chat.readMessages(call)
         case Chat.readAttachmentToolName: return try await chat.readAttachment(call)
         case let name where LocalAgentDirectProjectTools.readToolNames.contains(name):
-            if let projects { return try await projects.execute(call) }
+            if let projects { return try await projects.readSelectedProjects(call) }
         case let name where name.hasPrefix("notepad_"):
             if let notes { return try await notes.execute(call, grants: profile.draft.permissionIDs, operation: operation) }
         case let name where name.hasPrefix("capability_"):

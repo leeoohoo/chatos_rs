@@ -365,7 +365,7 @@ struct NativeLocalAgentProjectContextResolver: Sendable {
         }
         let resolvedPath = try await connector.resolveProjectPath(projectRoot)
         var readRoots: [String] = []
-        for peer in toolScope?.selectedProjects ?? [] where peer.id != projectID {
+        for peer in toolScope?.composeReadProjects ?? [] where peer.id != projectID {
             if let peerContext = try? await projects.pluginContext(ownerUserID: ownerUserID, projectID: peer.id),
                let root = peerContext.projectRoot, peerContext.projectID == peer.id,
                let resolved = try? await connector.resolveProjectPath(root) {

@@ -6,7 +6,7 @@ import Foundation
 struct AgentTaskToolScope: Sendable, Equatable {
     let defaults: [String]
     let allowlist: [String]
-    let selectedProjects: [ProjectAgentMessageProject]
+    var composeReadProjects: [ProjectAgentMessageProject] = []
     var loginScope: BrowserLoginScope? = nil
     var remoteTarget: DirectTaskRemoteTarget? = nil
 
@@ -29,6 +29,16 @@ struct AgentTaskToolScope: Sendable, Equatable {
 }
 
 extension PostgresAgentGroupChatStore {
+    func hasMessageGrant(_ grant: AgentMessageTool, context: LocalAgentChatRunContext) throws -> Bool {
+        guard context.messageTools.contains(grant) else { return false }
+        do {
+            _ = try messageToolScope(context)
+            return true
+        } catch AgentGroupChatError.permissionDenied, NativeLocalAgentPlatformToolError.capabilityNotSelected {
+            return false
+        }
+    }
+
     /// Recheck live membership and the original delivery even when a plugin
     /// session was already opened. No sender permissions enter this scope.
     func messageToolScope(_ context: LocalAgentChatRunContext) throws -> AgentTaskToolScope {
@@ -42,13 +52,16 @@ extension PostgresAgentGroupChatStore {
               delivery.roomID == context.roomID, delivery.messageID == context.triggerMessageID,
               let trigger = try readMessage(ownerUserID: owner, messageID: context.triggerMessageID),
               trigger.roomID == context.roomID, trigger.selectedProjects == context.selectedProjects,
+              room.isGroupChat || (trigger.senderKind == .human && trigger.senderID == owner),
               try readRun(ownerUserID: owner, deliveryID: delivery.id)?.context == context
         else { throw AgentGroupChatError.permissionDenied }
-        return try taskToolScope(owner: owner, room: room.id, agent: context.agentID, projects: context.selectedProjects ?? [])
+        if delivery.triggerKind == .directTaskResult, try currentTaskResult(context) == nil {
+            throw AgentGroupChatError.permissionDenied
+        }
+        return try taskToolScope(owner: owner, room: room.id, agent: context.agentID)
     }
 
-    func taskToolScope(owner: String, room: String, agent: String,
-                       projects: [ProjectAgentMessageProject] = []) throws -> AgentTaskToolScope {
+    func taskToolScope(owner: String, room: String, agent: String) throws -> AgentTaskToolScope {
         guard let member = try readMember(ownerUserID: owner, roomID: room, agentID: agent),
               member.status == .active,
               let profile = try readAgent(ownerUserID: owner, agentID: agent),
@@ -57,7 +70,6 @@ extension PostgresAgentGroupChatStore {
         let direct = conversation?.conversationKind == .humanAgentDirect && conversation?.status == .active
             && conversation?.defaultAgentID == agent
         return .init(defaults: profile.draft.defaultPluginIDs, allowlist: member.draft.pluginAllowlist,
-                     selectedProjects: projects,
                      loginScope: direct ? .init(owner: owner, room: room, agent: agent) : nil)
     }
 
@@ -90,8 +102,8 @@ extension PostgresAgentGroupChatStore {
               input["agent_direct_room_id"] == .string(request.source.roomID),
               input["agent_id"] == .string(request.source.agentID),
               try activeDirectTaskProfile(request) != nil else { throw denied }
-        var scope = try taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID,
-                                      projects: request.source.selectedProjects ?? [])
+        var scope = try taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID)
+        scope.composeReadProjects = request.composeReadProjects ?? []
         scope.remoteTarget = request.remoteTarget
         return scope
     }

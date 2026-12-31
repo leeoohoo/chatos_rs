@@ -105,7 +105,7 @@ extension AgentGroupChatViewModel {
     }
 
     func resumeRun(deliveryID: String) async {
-        guard activity.executing == 0, !isStoppingAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
+        guard activity.executing == 0, !isStoppingTeam, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }
         do {
             let result = try await scheduler.resumeDelivery(
@@ -137,7 +137,7 @@ extension AgentGroupChatViewModel {
     }
 
     func retryInterruptedRun(deliveryID: String) async {
-        guard activity.executing == 0, !isStoppingAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
+        guard activity.executing == 0, !isStoppingTeam, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }
         do {
             let result = try await scheduler.retryInterruptedDelivery(
@@ -159,7 +159,7 @@ extension AgentGroupChatViewModel {
     }
 
     func abandonRun(deliveryID: String) async {
-        guard activity.executing == 0, !isStoppingAgents, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
+        guard activity.executing == 0, !isStoppingTeam, runActionDeliveryIDs.insert(deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(deliveryID) }
         do {
             try await scheduler.abandonDelivery(
@@ -175,10 +175,26 @@ extension AgentGroupChatViewModel {
         }
     }
 
-    func stopAllAgents() async {
-        guard let room, !isStoppingAgents else { return }
-        isStoppingAgents = true
-        defer { isStoppingAgents = false }
+    func interruptReply(_ reply: AgentRoomActivity.Reply) async {
+        guard let room, room.isGroupChat, activity.replies.contains(reply),
+              interruptingReplies.insert(reply.id).inserted else { return }
+        defer { interruptingReplies.remove(reply.id) }
+        do {
+            try await scheduler.interruptReply(ownerUserID: ownerUserID, roomID: room.id, reply: reply)
+            if let issue = schedulerIssues.first(where: { $0.deliveryID == reply.id }) { dismissSchedulerIssue(issue) }
+            startScheduler()
+        } catch AgentGroupChatError.conflict {
+            // The reply finished between opening the menu and choosing it.
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await refreshActivity(roomID: room.id)
+    }
+
+    func stopLegacyTeam() async {
+        guard let room, !room.isGroupChat, !isStoppingTeam else { return }
+        isStoppingTeam = true
+        defer { isStoppingTeam = false }
         do {
             try await scheduler.stopRoom(ownerUserID: ownerUserID, roomID: room.id)
             clearStoppedIssue()

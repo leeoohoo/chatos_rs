@@ -47,6 +47,10 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
                 "maximum": .number(Double(context.selectedProjects?.count ?? 1))
             ])
             schema["properties"] = .object(properties)
+            if name == "read_file_range", (context.selectedProjects?.count ?? 0) > 1 {
+                let required = schema["required"]?.jsonArray ?? []
+                schema["required"] = .array(required + [.string("project_slot")])
+            }
             let attachment = name == "read_file_range" && documentReferences != nil
                 ? LocalAgentPromptCatalog.render(.projectMarkdown, language: productSkills.promptLanguage) : ""
             return .init(
@@ -77,22 +81,20 @@ public struct LocalAgentDirectProjectTools: AgentToolProvider, Sendable {
         )
     }
 
-    func requireGroupReadAccess() async throws {
-        if context.isGroupChat {
-            let owner = context.ownerUserID
-            guard let groupStore, await connector.state.user?.id == owner,
-                  try await groupStore.canReadAgentHistory(context: context, roomID: context.roomID),
-                  let delivery = try await groupStore.delivery(ownerUserID: owner, deliveryID: context.deliveryID),
-                  delivery.status == .running, delivery.targetAgentID == context.agentID, delivery.roomID == context.roomID,
-                  delivery.messageID == context.triggerMessageID,
-                  try await groupStore.message(ownerUserID: owner, roomID: context.roomID,
-                                               messageID: delivery.messageID)?.selectedProjects == context.selectedProjects
-            else { throw AgentGroupChatError.permissionDenied }
+    func requireProjectReadAccess() async throws {
+        guard context.messageTools.contains(.projectRead), await connector.state.user?.id == context.ownerUserID,
+              let groupStore, try await groupStore.hasMessageGrant(.projectRead, context: context) else {
+            throw AgentGroupChatError.permissionDenied
         }
     }
 
     public func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
-        try await requireGroupReadAccess()
+        try await requireProjectReadAccess()
+        return try await readSelectedProjects(call)
+    }
+
+    // VoiceToolAccess verifies its own live call scope without a message delivery.
+    func readSelectedProjects(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         let args = try LocalAgentChatToolProvider.arguments(call)
         guard context.messageTools.contains(.projectRead), let selection = context.selectedProjects,
               Self.readToolNames.contains(call.name) else { return .failure("项目工具不可用。") }

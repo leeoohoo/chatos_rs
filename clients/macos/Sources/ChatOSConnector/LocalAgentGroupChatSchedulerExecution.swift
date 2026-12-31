@@ -546,6 +546,7 @@ extension LocalAgentGroupChatScheduler {
         )
         checkpoint.acceptsFinalReply = context.lane == .executor ? true : nil
         let reply = AgentReplyControl.current
+        let resultTasks = delivery.triggerKind == .directTaskResult ? directProjectTasks : nil
         var finalCheckpoint = try await runtime.executeRun(
             checkpoint: checkpoint,
             scope: scope,
@@ -566,6 +567,13 @@ extension LocalAgentGroupChatScheduler {
                     }
                 }
                 let perform: @Sendable () async throws -> AgentToolOutcome = {
+                    if let resultTasks, call.name == NativeAgentCapabilityToolProvider.invokeToolName {
+                        do {
+                            try await resultTasks.verifyTaskResult(context, store: store)
+                        } catch is CancellationError { throw CancellationError() }
+                        catch let error as DirectTaskDecisionError { return .failure(error.message) }
+                        catch { return .failure("未能核实原任务状态，插件未执行。请先查询任务。") }
+                    }
                     if let disclosure { return try await disclosure.execute(call) }
                     return try await toolRegistry.execute(call)
                 }

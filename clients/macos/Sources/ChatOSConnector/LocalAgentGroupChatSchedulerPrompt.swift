@@ -38,7 +38,8 @@ extension LocalAgentGroupChatScheduler {
         }
         let inboxGuidance = render(.inbox)
         if delivery.lane == .manager, directProjects != nil || groupChat {
-            let labels = try JSONEncoder().encode((directProjects ?? []).map(\.name))
+            let selection = directProjects ?? []
+            let labels = try JSONEncoder().encode(selection.map { $0.label(in: selection) })
             var sections = [
                 render(.directIdentity, values: [
                     "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt,
@@ -48,7 +49,7 @@ extension LocalAgentGroupChatScheduler {
                 render(groupChat ? .group : .direct, values: inboxValues),
                 render(.directProjects, values: ["projects": String(decoding: labels, as: UTF8.self)]),
             ]
-            if !groupChat || directProjects?.isEmpty == false { sections.append(render(.messageTasks)) }
+            sections.append(render(.messageTasks))
             if !groupChat { sections += [staffingInstructions, projectInstructions] }
             let isResult = delivery.triggerKind == .directTaskResult
             if isResult { sections.append(render(.directResult, values: inboxValues)) }

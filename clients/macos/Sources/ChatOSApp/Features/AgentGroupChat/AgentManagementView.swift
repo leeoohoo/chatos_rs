@@ -225,7 +225,8 @@ struct AgentManagementView<Chat: View>: View {
                             if !tasks.isEmpty {
                                 activitySectionHeader("后台任务", count: directTasks.count + archiveTotal, page: $directTaskPage)
                                 ForEach(tasks) { task in
-                                    AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id) {
+                                    AgentDirectTaskActivityCard(task: task, owner: ownerUserID, agentID: agent.id,
+                                        source: taskSource(task)) {
                                         await reloadDirectTasks()
                                     }
                                 }
@@ -249,6 +250,16 @@ struct AgentManagementView<Chat: View>: View {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func taskSource(_ task: LocalAgentDirectTaskActivity) -> String {
+        if let room = viewModel.rooms.first(where: { $0.id == task.roomID }) {
+            return model.localized("群聊", english: "Group") + " · " + room.draft.name
+        }
+        if viewModel.directConversations.contains(where: { $0.id == task.roomID }) {
+            return model.localized("私聊", english: "Direct") + " · " + agent.draft.name
+        }
+        return model.localized("历史会话", english: "Past conversation")
     }
 
     private func activitySectionHeader(_ title: LocalizedStringKey, count: Int, page: Binding<Int>) -> some View {
@@ -331,9 +342,12 @@ struct AgentManagementView<Chat: View>: View {
             let store = try await model.agentGroupChatService.store()
             let archive = try await store.directTaskArchivePage(ownerUserID: ownerUserID, agentID: agent.id,
                 offset: max(0, start - directTasks.count), limit: activityPageSize - live)
+            let refreshed = try? await model.directProjectTasks?.refreshBlockedActivities(
+                archive.items, owner: ownerUserID, agent: agent.id
+            )
             guard !Task.isCancelled, taskRefreshGeneration == generation, page == directTaskPage else { return }
             archiveTotal = archive.total
-            archivedTasks = archive.items
+            archivedTasks = refreshed ?? archive.items
             archiveUnavailable = false
             if start >= directTasks.count + archiveTotal, page > 0 { directTaskPage = 0 }
         } catch {
@@ -538,7 +552,7 @@ struct AgentManagementView<Chat: View>: View {
         case .heartbeat: "主动巡检"
         case .todo: "Todo 执行"
         case .todoStatus: "Todo 状态"
-        case .directTaskResult: "私聊任务结果"
+        case .directTaskResult: "后台任务结果"
         case nil: "系统唤醒"
         }
     }

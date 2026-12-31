@@ -42,7 +42,7 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
         XCTAssertEqual(detail["timed_out"], .bool(true))
     }
 
-    func testWorkerCommitsReturnedRemoteTimeoutAsFailureWithOriginalEvidence() async throws {
+    func testWorkerFlagsReturnedRemoteTimeoutForReviewWithOriginalEvidence() async throws {
         let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "remote_connection_controller_run_command")
         let worker = NativeLocalAgentPlatformToolWorker(
             client: .init(host: host), executor: RemoteTimeoutExecutor(), workerID: "worker-1"
@@ -55,10 +55,42 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
         }
         let outcome = try await host.committedOutcome()
         await worker.reset()
-        XCTAssertEqual(outcome?["type"], .string("failed"))
-        XCTAssertEqual(outcome?["error"], .string("command_timed_out"))
+        XCTAssertEqual(outcome?["type"], .string("needs_review"))
         XCTAssertEqual(outcome?["detail"], RemoteTimeoutExecutor.output)
     }
+    func testLostSSHConnectionAndUncertainJobRequireReviewButKnownExitIsRecoverable() async throws {
+        let jobs = NativeRemoteJobs()
+        let scope = NativeRemoteJobScope(owner: "user-1", workspace: "ws", run: "run-1", connection: "server", version: 1)
+        let stream = NativeRemoteStream { _, _, _, _ in
+            CapturedProcessResult(exitCode: 255, stdout: Data(), stderr: Data(), timedOut: false, outputDiscarded: false)
+        }
+        let job = try await jobs.start(scope: scope, operation: .command("fixture", 30), stream: stream)
+        let id = try XCTUnwrap(job.jsonObject?["job_id"]?.jsonString)
+        let status = try await jobs.status(id, scope: scope, wait: 3)
+        XCTAssertEqual(status.jsonObject?["status"], .string("needs_review"))
+        await jobs.release()
+        let cases: [(String, LocalAgentJSONValue, String)] = [
+            ("job_status", .init(native: status), "needs_review"),
+            ("run_command", .object(["success": .bool(false), "exit_code": .number(255)]), "needs_review"),
+            ("run_command", .object(["success": .bool(false), "exit_code": .number(2)]), "failed")
+        ]
+        for (tool, output, expected) in cases {
+            let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "remote_connection_controller_" + tool)
+            let worker = NativeLocalAgentPlatformToolWorker(
+                client: .init(host: host), executor: RemoteTimeoutExecutor(value: output), workerID: "worker"
+            )
+            await worker.configure(ownerUserID: "user-1")
+            for _ in 0..<200 {
+                if await host.commitCount() > 0 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let outcome = try await host.committedOutcome()
+            await worker.reset()
+            XCTAssertEqual(outcome?["type"], .string(expected))
+            XCTAssertEqual(outcome?["detail"], output)
+        }
+    }
+
     func testRemoteFailuresReturnSafeCodesAndUnknownEffectsStillRequireReview() async throws {
         for failure in [NativeRemoteFailure.exists, .uncertain] {
             let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "remote_connection_controller_upload_file")
@@ -89,12 +121,13 @@ private struct RemoteFailureExecutor: NativeLocalAgentPlatformToolExecuting {
 }
 
 private struct RemoteTimeoutExecutor: NativeLocalAgentPlatformToolExecuting {
+    var value: LocalAgentJSONValue = Self.output
     static let output: LocalAgentJSONValue = .object([
         "success": .bool(false), "exit_code": .number(137),
         "timed_out": .bool(true), "stderr": .string("partial"),
     ])
 
     func execute(ownerUserID: String, invocation: LocalAgentToolInvocationRecord) async throws -> LocalAgentJSONValue {
-        Self.output
+        value
     }
 }

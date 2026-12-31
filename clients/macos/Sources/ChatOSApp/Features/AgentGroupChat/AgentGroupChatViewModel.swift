@@ -82,7 +82,8 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
     @Published private(set) var activity = AgentRoomActivity()
     var isRunningAgents: Bool { activity.executing > 0 || activity.queued > 0 }
     private var activityRevision = 0
-    @Published var isStoppingAgents = false
+    @Published var isStoppingTeam = false
+    @Published var interruptingReplies: Set<String> = []
     @Published var runActionDeliveryIDs: Set<String> = []
     @Published var proposalActionIDs: Set<String> = []
     @Published var removalProposalActionIDs: Set<String> = []
@@ -296,7 +297,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
             applyRecent(messagePage, replacing: !isSameRoom)
             if room == nil {
                 publishIfChanged([:], at: \.attachmentThumbnailsByID)
-                if activity.canStop { activity = .init() }
+                if activity.hasActivity { activity = .init() }
             }
             publishIfChanged(teams, at: \.teams)
             // Preserve removed recipients until explicitly dismissed. An empty
@@ -330,7 +331,7 @@ final class AgentGroupChatViewModel: ObservableObject, AgentChatHistoryHost {
     }
 
     func retryModel(_ issue: AgentSchedulerIssue) async {
-        guard let id = issue.modelFailureID, schedulerIssues.contains(issue), !isStoppingAgents,
+        guard let id = issue.modelFailureID, schedulerIssues.contains(issue), !isStoppingTeam,
               let roomID = room?.id, runActionDeliveryIDs.insert(issue.deliveryID).inserted else { return }
         defer { runActionDeliveryIDs.remove(issue.deliveryID) }
         do {
