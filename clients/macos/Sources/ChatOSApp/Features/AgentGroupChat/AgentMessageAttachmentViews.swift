@@ -43,82 +43,8 @@ struct AgentMessageAttachmentChips: View {
                         load: { try await attachmentPayload(attachment) },
                         save: { saveAttachment(attachment) }
                     )
-                } else if attachment.kind == .image, let thumbnail = thumbnail(attachment) {
-                    Button {
-                        loadImagePreview(attachment)
-                    } label: {
-                        Image(decorative: thumbnail.decoded.image, scale: 1)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: isAgent ? 620 : 360, maxHeight: isAgent ? 380 : 220)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(AppPalette.border, lineWidth: 1)
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(loadingAttachmentIDs.contains(attachment.id))
-                    .accessibilityLabel(attachment.name)
-                    .contextMenu {
-                        Button("另存为", systemImage: "square.and.arrow.down") { saveAttachment(attachment) }
-                    }
                 } else if attachment.kind == .image {
-                    Button {
-                        loadImagePreview(attachment)
-                    } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: "photo")
-                                .foregroundStyle(AppPalette.ai)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(attachment.name)
-                                    .lineLimit(1)
-                                    .appFont(.caption.weight(.medium))
-                                Text("\(formattedSize(attachment.size)) · 点按加载预览")
-                                    .lineLimit(1)
-                                    .appFont(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 6)
-                            if loadingAttachmentIDs.contains(attachment.id) {
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(AppPalette.inputSurface, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(AppPalette.border, lineWidth: 1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(loadingAttachmentIDs.contains(attachment.id))
-                    .task(id: historyKey(attachment)) {
-                        // Only a cache miss needs delayed disk I/O and decoding.
-                        guard isAgent else { return }
-                        do {
-                            try await Task.sleep(for: .milliseconds(400))
-                            let key = historyKey(attachment)
-                            if let cached = historyThumbnails?.thumbnail(for: key) {
-                                visibleThumbnails[attachment.id] = cached
-                                return
-                            }
-                            let payload = try await attachmentPayload(attachment)
-                            try Task.checkCancellation()
-                            guard historyKey(payload.attachment) == key else { return }
-                            let decoded = try await AgentMessageAttachmentImageLoader.load(
-                                payload, ownerUserID: ownerUserID,
-                                maximumDisplayPixelSize: AgentMessageAttachmentThumbnailLoader.maximumDisplayPixelSize
-                            )
-                            try Task.checkCancellation()
-                            let image = AgentMessageAttachmentThumbnail(attachment: attachment, decoded: decoded)
-                            historyThumbnails?.insert(image, for: key)
-                            visibleThumbnails[attachment.id] = image
-                        } catch {
-                            // Preserve the manual retry button for a missing or damaged file.
-                        }
-                    }
+                    imageButton(attachment)
                 } else {
                     HStack(spacing: 9) {
                         Button {
@@ -197,6 +123,82 @@ struct AgentMessageAttachmentChips: View {
             Button("好", role: .cancel) { operationError = nil }
         } message: {
             Text(operationError ?? "")
+        }
+    }
+
+    // Attachments have no pixel dimensions until decoded. Let the available
+    // width determine the slot once, independently of the image or its loader.
+    private func imageButton(_ attachment: ProjectAgentMessageAttachment) -> some View {
+        let width: CGFloat = isAgent ? 620 : 360
+        let height: CGFloat = isAgent ? 380 : 220
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return Button {
+            loadImagePreview(attachment)
+        } label: {
+            AppPalette.inputSurface
+                .aspectRatio(width / height, contentMode: .fit)
+                .frame(maxWidth: width)
+                .overlay {
+                    if let thumbnail = thumbnail(attachment) {
+                        Image(decorative: thumbnail.decoded.image, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        imagePlaceholder(attachment)
+                    }
+                }
+                .clipShape(shape)
+                .overlay { shape.stroke(AppPalette.border, lineWidth: 1) }
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(loadingAttachmentIDs.contains(attachment.id))
+        .accessibilityLabel(attachment.name)
+        .contextMenu {
+            Button("另存为", systemImage: "square.and.arrow.down") { saveAttachment(attachment) }
+        }
+    }
+
+    private func imagePlaceholder(_ attachment: ProjectAgentMessageAttachment) -> some View {
+        VStack(spacing: 5) {
+            if loadingAttachmentIDs.contains(attachment.id) {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "photo").foregroundStyle(AppPalette.ai)
+            }
+            Text(attachment.name)
+                .lineLimit(1)
+                .appFont(.caption.weight(.medium))
+            Text("\(formattedSize(attachment.size)) · 点按加载预览")
+                .lineLimit(1)
+                .appFont(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(9)
+        .task(id: historyKey(attachment)) {
+            // Only a cache miss needs delayed disk I/O and decoding.
+            guard isAgent else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                let key = historyKey(attachment)
+                if let cached = historyThumbnails?.thumbnail(for: key) {
+                    visibleThumbnails[attachment.id] = cached
+                    return
+                }
+                let payload = try await attachmentPayload(attachment)
+                try Task.checkCancellation()
+                guard historyKey(payload.attachment) == key else { return }
+                let decoded = try await AgentMessageAttachmentImageLoader.load(
+                    payload, ownerUserID: ownerUserID,
+                    maximumDisplayPixelSize: AgentMessageAttachmentThumbnailLoader.maximumDisplayPixelSize
+                )
+                try Task.checkCancellation()
+                let image = AgentMessageAttachmentThumbnail(attachment: attachment, decoded: decoded)
+                historyThumbnails?.insert(image, for: key)
+                visibleThumbnails[attachment.id] = image
+            } catch {
+                // Preserve the manual retry button for a missing or damaged file.
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import ChatOSConnector
 import ChatOSCore
 import SwiftUI
 import XCTest
@@ -284,6 +285,188 @@ final class AgentChatEmptyStateTests: XCTestCase {
         hosting.rootView = conversation([first, .init(id: "reply", height: 720)])
         try await settle(hosting)
         assertAtBottom(hosting)
+    }
+
+    func testArrivalsCountOnlyAppendedMessagesAcrossRefreshes() {
+        var arrivals = AgentChatArrivals()
+        func record(_ ids: [String], after previous: String?) {
+            arrivals.record(ids.map { EmptyStateItem(id: $0) }, after: previous) { $0.id != "proposal" }
+        }
+        record(["old", "a"], after: nil)
+        XCTAssertEqual(arrivals.count, 0)
+        record(["older", "old", "a", "b", "proposal", "c"], after: "a")
+        XCTAssertEqual(arrivals.count, 2)
+        record(["older", "old", "a", "b", "c", "proposal"], after: "c")
+        XCTAssertEqual(arrivals.count, 2)
+        record(["a", "b", "c", "d"], after: "c")
+        XCTAssertEqual(arrivals.count, 3)
+        record(["other", "window"], after: "d")
+        XCTAssertEqual(arrivals.count, 0)
+        record(["other", "window", "e"], after: "window")
+        record(["loaded", "page"], after: nil)
+        XCTAssertEqual(arrivals.count, 0)
+    }
+
+    func testLatestButtonJumpsLocallyAndOnlyReloadsDetachedHistory() async throws {
+        let measurement = EmptyStateMeasurement()
+        var reloads = 0
+        func conversation(_ count: Int, detached: Bool = false) -> some View {
+            AgentChatTimelineView(
+                items: (0..<count).map { EmptyStateItem(id: "row-\($0)") }, hasOlderItems: false,
+                isLoadingOlderItems: false, scrollToLatestRequest: 0, loadOlderItems: { nil },
+                hasNewerItems: detached, returnToLatest: { reloads += 1 },
+                readingHistoryChanged: { measurement.readingHistory = $0 },
+                rowContent: { Text($0.id).frame(height: 100) }, emptyContent: { EmptyView() }
+            ).buttonStyle(.link)
+        }
+        let host = NSHostingView(rootView: conversation(40))
+        let window = mount(host, width: 950, height: 680)
+        defer { window.close() }
+        try await settle(host)
+        let scroll = try XCTUnwrap(findScrollView(in: host))
+        XCTAssertNil(descendant(NSButton.self, in: host))
+        scroll.contentView.scroll(to: .init(x: 0, y: 1200))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle(host)
+        XCTAssertTrue(measurement.readingHistory)
+        XCTAssertNotNil(descendant(NSButton.self, in: host))
+        host.rootView = conversation(43)
+        try await settle(host)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, 1200, accuracy: 2)
+        try XCTUnwrap(descendant(NSButton.self, in: host)).performClick(nil)
+        try await settle(host)
+        assertAtBottom(host)
+        XCTAssertFalse(measurement.readingHistory)
+        XCTAssertNil(descendant(NSButton.self, in: host))
+        XCTAssertEqual(reloads, 0)
+
+        scroll.contentView.scroll(to: .init(x: 0, y: 1200))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle(host)
+        host.rootView = conversation(43, detached: true)
+        try await settle(host)
+        let button = try XCTUnwrap(descendant(NSButton.self, in: host))
+        XCTAssertNil(button.enclosingScrollView)
+        button.performClick(nil)
+        try await settle(host)
+        XCTAssertEqual(reloads, 1)
+    }
+
+    func testCollapseInHistoryKeepsFollowingMessageAtReadingPosition() async throws {
+        try await checkCollapse(count: 40, bottom: 380)
+        // A newly shortened page near the end can evict the entire preview.
+        try await checkCollapse(count: 28, bottom: 490)
+    }
+
+    private func checkCollapse(count: Int, bottom: CGFloat) async throws {
+        let measurement = EmptyStateMeasurement()
+        let text = "**开头** " + String(repeating: "中文 abc ", count: 1_600) + "最后一行"
+        let items = (0..<count).map { EmptyStateItem(id: "row-\($0)", height: CGFloat(80 + ($0 % 3) * 20)) }
+        let host = NSHostingView(rootView: AgentChatTimelineView(
+            items: items, hasOlderItems: false, isLoadingOlderItems: false,
+            scrollToLatestRequest: 0, loadOlderItems: { nil },
+            readingHistoryChanged: { measurement.readingHistory = $0 },
+            rowContent: { item in
+                Group {
+                    if item.id == "row-20" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Agent").font(.caption)
+                            AgentChatMessageText(markdown: text).padding(12)
+                        }
+                    } else {
+                        Text(item.id).frame(height: item.height)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("page")) }) {
+                    measurement.rowFrames[item.id] = $0
+                }
+            }, emptyContent: { EmptyView() }
+        ).coordinateSpace(name: "page"))
+        host.sizingOptions = []
+        let window = mount(host, width: 950, height: 680)
+        defer { window.close() }
+        try await settle(host)
+        let scroll = try XCTUnwrap(findScrollView(in: host))
+        func move(_ y: CGFloat) async throws {
+            scroll.contentView.scroll(to: .init(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle(host)
+        }
+        try await move(2180)
+        let initial = try XCTUnwrap(measurement.rowFrames["row-20"])
+        try XCTUnwrap(descendant(NSButton.self, in: scroll)).performClick(nil)
+        try await settle(host)
+        let expanded = try XCTUnwrap(measurement.rowFrames["row-20"])
+        XCTAssertGreaterThan(expanded.height, 1200)
+        try await move(scroll.documentVisibleRect.minY + expanded.maxY - bottom)
+        let following = try XCTUnwrap(measurement.rowFrames["row-21"])
+        XCTAssertEqual(following.minY, bottom + 16, accuracy: 2)
+        try XCTUnwrap(descendant(NSButton.self, in: scroll)).performClick(nil)
+        try await settle(host)
+        let collapsed = try XCTUnwrap(measurement.rowFrames["row-20"])
+        XCTAssertEqual(collapsed.height, initial.height, accuracy: 2)
+        XCTAssertEqual(collapsed.maxY, bottom, accuracy: 2)
+        XCTAssertEqual(try XCTUnwrap(measurement.rowFrames["row-21"]).minY, following.minY, accuracy: 2)
+        XCTAssertTrue(measurement.readingHistory)
+        XCTAssertNotNil(descendant(NSButton.self, in: scroll))
+    }
+
+    func testThumbnailArrivalDoesNotMoveTextBelowImage() async throws {
+        let measurement = EmptyStateMeasurement()
+        let attachment = ProjectAgentMessageAttachment(
+            id: "image", name: "image.png", mimeType: "image/png", size: 300, kind: .image, origin: .file
+        )
+        let context = try XCTUnwrap(CGContext(data: nil, width: 96, height: 30, bitsPerComponent: 8,
+            bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let thumbnail = AgentMessageAttachmentThumbnail(
+            attachment: attachment, decoded: .init(image: try XCTUnwrap(context.makeImage()))
+        )
+        let service = NativeAgentGroupChatService(
+            databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        )
+        func conversation(loaded: Bool, agent: Bool) -> some View {
+            AgentChatTimelineView(
+                items: (0..<20).map { EmptyStateItem(id: "row-\($0)") }, hasOlderItems: false,
+                isLoadingOlderItems: false, scrollToLatestRequest: 0,
+                rowState: { .init(thumbnails: $0.id == "row-1" && loaded ? [thumbnail] : []) },
+                loadOlderItems: { nil },
+                rowContent: { item in
+                    Group {
+                        if item.id == "row-1" {
+                            AgentMessageAttachmentChips(
+                                ownerUserID: "test", roomID: "test", messageID: item.id, creatorName: "test",
+                                isAgent: agent, attachments: [attachment],
+                                thumbnailsByID: loaded ? [attachment.id: thumbnail] : [:], service: service
+                            )
+                        } else {
+                            Text(item.id).frame(height: 80)
+                        }
+                    }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("page")) }) {
+                        measurement.rowFrames[item.id] = $0
+                    }
+                }, emptyContent: { EmptyView() }
+            ).coordinateSpace(name: "page")
+        }
+        for agent in [true, false] {
+            let host = NSHostingView(rootView: conversation(loaded: false, agent: agent))
+            let window = mount(host, width: agent ? 950 : 320, height: 680)
+            defer { window.close() }
+            try await settle(host)
+            let scroll = try XCTUnwrap(findScrollView(in: host))
+            scroll.contentView.scroll(to: .init(x: 0, y: 145))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle(host)
+            let placeholder = try XCTUnwrap(measurement.rowFrames["row-1"])
+            let next = try XCTUnwrap(measurement.rowFrames["row-2"])
+            XCTAssertLessThan(placeholder.minY, 0)
+            XCTAssertGreaterThan(placeholder.maxY, 0)
+            host.rootView = conversation(loaded: true, agent: agent)
+            try await settle(host)
+            XCTAssertEqual(try XCTUnwrap(measurement.rowFrames["row-1"]).height, placeholder.height, accuracy: 1)
+            XCTAssertEqual(try XCTUnwrap(measurement.rowFrames["row-2"]).minY, next.minY, accuracy: 1)
+        }
     }
 
     func testManualScrollWinsOverDelayedPageAnchor() async throws {

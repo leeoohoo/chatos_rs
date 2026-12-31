@@ -158,7 +158,10 @@ struct AgentDirectChatView: View {
             hasOlderItems: viewModel.hasOlderMessages,
             isLoadingOlderItems: viewModel.isLoadingHistory,
             scrollToLatestRequest: viewModel.scrollToLatestRequest,
-            latestMessageID: viewModel.messages.last?.id,
+            isMessage: { item in
+                if case .message = item { return true }
+                return false
+            },
             rowState: viewModel.rowState(for:),
             loadOlderItems: {
                 guard let anchor = await viewModel.loadOlderMessages() else { return nil }

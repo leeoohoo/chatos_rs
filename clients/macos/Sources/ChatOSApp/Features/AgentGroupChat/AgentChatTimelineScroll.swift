@@ -7,6 +7,22 @@ private enum AgentChatTimelineViewConstants {
     static let rowSpacing: CGFloat = 16
 }
 
+/// A missing boundary means the window was replaced or was showing a
+/// detached page. Only an append to a known tail contributes to the count.
+struct AgentChatArrivals {
+    private(set) var count = 0
+
+    mutating func record<Item: Identifiable>(
+        _ items: [Item], after previousID: String?, isMessage: (Item) -> Bool
+    ) where Item.ID == String {
+        if let previousID, let boundary = items.lastIndex(where: { $0.id == previousID }) {
+            count += items.suffix(from: boundary + 1).count(where: isMessage)
+        } else {
+            count = 0
+        }
+    }
+}
+
 private struct AgentChatTimelineLayout: Equatable {
     let viewport: CGRect
     let contentHeight: CGFloat
@@ -24,13 +40,16 @@ private struct AgentChatTimelineLayout: Equatable {
 /// Keep these observations out of the view graph. Writing SwiftUI state or scrolling
 /// synchronously here can restart the same window constraint pass indefinitely.
 @MainActor
-private final class AgentChatTimelineScroll {
+private final class AgentChatTimelineScroll: ObservableObject {
     weak var marker: NSView?
     private var lastLayout: AgentChatTimelineLayout?
     private var followsLatest = true
     private var pendingScroll: Task<Void, Never>?
     private var historyNavigation: Task<Void, Never>?
     private var pageAnchorPending = false
+    private var pendingIndicator: Task<Void, Never>?
+    private var arrivals = AgentChatArrivals()
+    @Published private(set) var latestButtonCount: Int?
 
     func observe(_ layout: AgentChatTimelineLayout, hasNewerItems: Bool, readingHistoryChanged: (Bool) -> Void) {
         let previous = lastLayout
@@ -79,7 +98,35 @@ private final class AgentChatTimelineScroll {
         guard followsLatest != value else { return }
         cancelPendingScroll()
         followsLatest = value
+        arrivals = AgentChatArrivals()
+        updateIndicator()
         readingHistoryChanged(!value)
+    }
+
+    // Only the floating button observes this value. Never publish during
+    // geometry observation or on every wheel tick.
+    private func updateIndicator() {
+        guard pendingIndicator == nil else { return }
+        pendingIndicator = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.pendingIndicator = nil
+            let count = self.followsLatest ? nil : self.arrivals.count
+            if self.latestButtonCount != count { self.latestButtonCount = count }
+        }
+    }
+
+    func messagesChanged<Item: Identifiable>(
+        _ items: [Item], after previousID: String?, isMessage: (Item) -> Bool
+    ) where Item.ID == String {
+        guard !followsLatest else { return }
+        arrivals.record(items, after: previousID, isMessage: isMessage)
+        updateIndicator()
+    }
+
+    func jumpToBottom(_ readingHistoryChanged: (Bool) -> Void) {
+        discardPageAnchor()
+        follow(true, readingHistoryChanged)
+        requestBottom()
     }
 
     func requestBottom() {
@@ -90,16 +137,35 @@ private final class AgentChatTimelineScroll {
         }
     }
 
+    func willToggle(_ change: AgentChatExpansionAction.Change, readingHistoryChanged: (Bool) -> Void) {
+        discardPageAnchor()
+        switch change {
+        case .expand:
+            cancelPendingScroll()
+            follow(false, readingHistoryChanged)
+        case .collapse(let removedHeight):
+            // Move within the still-mounted reply on the button action. Once
+            // it shrinks, a lazy stack can evict it before an ID-based scroll.
+            guard !followsLatest, removedHeight > 0, let view = marker?.enclosingScrollView else { return }
+            cancelPendingScroll()
+            move(view, to: max(0, view.documentVisibleRect.minY - removedHeight))
+        }
+    }
+
+    private func move(_ view: NSScrollView, to y: CGFloat) {
+        guard abs(view.documentVisibleRect.minY - y) > 0.5 else { return }
+        view.contentView.scroll(to: NSPoint(x: view.contentView.bounds.minX, y: y))
+        view.reflectScrolledClipView(view.contentView)
+    }
+
     private func schedule(_ target: @escaping @MainActor (NSScrollView) -> CGFloat?) {
         guard pendingScroll == nil else { return }
         // A send, its message insertion and row reflows need only one correction.
         pendingScroll = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
             self.pendingScroll = nil
-            guard let view = self.marker?.enclosingScrollView, let y = target(view),
-                  abs(view.documentVisibleRect.minY - y) > 0.5 else { return }
-            view.contentView.scroll(to: NSPoint(x: view.contentView.bounds.minX, y: y))
-            view.reflectScrolledClipView(view.contentView)
+            guard let view = self.marker?.enclosingScrollView, let y = target(view) else { return }
+            self.move(view, to: y)
         }
     }
 
@@ -143,12 +209,33 @@ private final class AgentChatTimelineScroll {
         discardPageAnchor()
         historyNavigation?.cancel()
         historyNavigation = nil
+        pendingIndicator?.cancel()
+        pendingIndicator = nil
         cancelPendingScroll()
     }
 
     private func cancelPendingScroll() {
         pendingScroll?.cancel()
         pendingScroll = nil
+    }
+}
+
+private struct AgentChatLatestButton: View {
+    @ObservedObject var scroll: AgentChatTimelineScroll
+    let hasNewerItems: Bool
+    let action: () -> Void
+    @Environment(\.chatLanguage) private var language
+
+    var body: some View {
+        if hasNewerItems || scroll.latestButtonCount != nil {
+            let count = hasNewerItems ? 0 : scroll.latestButtonCount ?? 0
+            let title = count > 0
+                ? language.localized("\(count) 条新消息", english: count == 1 ? "1 new message" : "\(count) new messages")
+                : language.localized("回到最新", english: "Jump to Latest")
+            Button(title, systemImage: "arrow.down.to.line", action: action)
+                .accessibilityLabel(title)
+                .padding(12)
+        }
     }
 }
 
@@ -212,7 +299,7 @@ where Item.ID == String {
     let hasOlderItems: Bool
     let isLoadingOlderItems: Bool
     let scrollToLatestRequest: Int
-    var latestMessageID: String? = nil
+    var isMessage: (Item) -> Bool = { _ in true }
     var rowState: (Item) -> AgentChatTimelineRowState = { _ in .init() }
     let loadOlderItems: () async -> String?
     var hasNewerItems = false
@@ -272,30 +359,33 @@ where Item.ID == String {
                                    readingHistoryChanged: readingHistoryChanged)
                 }
             }
-            .environment(\.agentChatWillExpandMessage, AgentChatExpansionAction(timeline: ObjectIdentifier(scroll)) {
-                scroll.discardPageAnchor()
-                scroll.follow(false, readingHistoryChanged)
+            .environment(\.agentChatExpansion, AgentChatExpansionAction(timeline: ObjectIdentifier(scroll)) {
+                scroll.willToggle($0, readingHistoryChanged: readingHistoryChanged)
             })
             .overlay(alignment: .bottomTrailing) {
-                if hasNewerItems {
-                    Button("回到最新", systemImage: "arrow.down.to.line") {
+                AgentChatLatestButton(scroll: scroll, hasNewerItems: hasNewerItems) {
+                    if hasNewerItems {
                         scroll.navigate { await returnToLatest() }
+                    } else {
+                        scroll.jumpToBottom(readingHistoryChanged)
                     }
-                    .disabled(isLoadingOlderItems)
-                    .padding(12)
                 }
+                .disabled(isLoadingOlderItems)
             }
             .onDisappear { scroll.disappear() }
             .onChange(of: hasNewerItems) {
                 if hasNewerItems { scroll.follow(false, readingHistoryChanged) }
             }
-            .onChange(of: [items.last?.id, latestMessageID]) {
+            .onChange(of: items.last?.id) {
                 if !hasNewerItems { scroll.requestBottom() }
             }
-            .onChange(of: scrollToLatestRequest) {
-                scroll.discardPageAnchor()
-                scroll.follow(true, readingHistoryChanged)
+            .onChange(of: hasNewerItems ? nil : items.last(where: isMessage)?.id) { previous, current in
+                guard current != nil else { return }
+                scroll.messagesChanged(items, after: previous, isMessage: isMessage)
                 scroll.requestBottom()
+            }
+            .onChange(of: scrollToLatestRequest) {
+                scroll.jumpToBottom(readingHistoryChanged)
             }
         }
     }
