@@ -98,7 +98,11 @@ private actor HistoryModel: MemoryCapableTestModel {
             return .init(role: .assistant, toolCalls: [.init(id: "step-\(step)", name: name, arguments: arguments)])
         }
         switch step {
-        case 1, 5: return call("chat_read_inbox")
+        case 1: return call("chat_read_inbox")
+        case 5:
+            XCTAssertFalse(names.contains("chat_read_inbox"))
+            XCTAssertTrue(names.contains("todo_list"))
+            return call("agent_workspace_snapshot")
         case 2: return call("agent_skill_activate", #"{"skill_ref":"product-skill:chatos-todo-planning","tool_names":["todo_list"]}"#)
         case 3: return call("todo_list")
         case 4: return call("agent_skill_activate", #"{"skill_ref":"product-skill:chatos-relay-context","tool_names":["agent_workspace_snapshot","chat_read_messages"]}"#)
@@ -106,12 +110,12 @@ private actor HistoryModel: MemoryCapableTestModel {
             XCTAssertFalse(names.contains("chat_read_inbox"))
             let definition = try XCTUnwrap(tools.first { $0.name == "chat_read_messages" })
             XCTAssertFalse(String(decoding: definition.schema, as: UTF8.self).contains("before_message_ref"))
-            let inbox = try XCTUnwrap(messages.last { $0.role == .tool })
+            let inbox = try XCTUnwrap(messages.first { $0.toolCallID == "step-1" })
             let page = try JSONDecoder().decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(inbox.content.utf8))
             let ref = try XCTUnwrap(page.wakeContext?.trigger.messageReference)
             return call("chat_read_messages", #"{"scope":"current","cursor":"skip","before_message_ref":"\#(ref)","query":"创作","limit":100}"#)
         case 7...10:
-            XCTAssertTrue(names.contains("chat_read_inbox"))
+            XCTAssertFalse(names.contains("chat_read_inbox"))
             return call("chat_read_messages", #"{"cursor":"bad","before_message_ref":"bad","query":"方向"}"#)
         case 11:
             XCTAssertEqual(names, ["agent_workspace_snapshot"])

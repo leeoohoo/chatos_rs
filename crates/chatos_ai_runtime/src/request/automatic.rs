@@ -144,6 +144,7 @@ impl Route {
             "model not found",
             "does not exist",
             "invalid_api_key",
+            "authentication_error",
             "permission",
             "insufficient_quota",
             "context_length_exceeded",
@@ -254,6 +255,8 @@ mod tests {
         ));
         for (status, body) in [
             (404, "model_not_found"),
+            (404, "authentication_error"),
+            (501, "insufficient_quota"),
             (400, "unsupported tool"),
             (400, "unsupported tool on /v1/responses"),
             (400, "temperature not supported by the Responses API"),

@@ -164,7 +164,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
         maximumOutputCharacters: Int
     ) async throws -> NativeRemoteCommandResult {
         try await Self.performBlockingWork { controller in
-            try Self.withRuntime(draft: draft) { runtime in
+            try Self.withCommandRuntime(draft: draft) { runtime in
                 let captured = try Self.run(
                     executable: "/usr/bin/ssh",
                     arguments: ["-F", runtime.config.path, "chatos-target", command],
@@ -438,6 +438,24 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             && !name.contains("/") && !name.contains("\0")
     }
 
+    /// Failures creating credentials/configuration precede even the local SSH launch.
+    static func withCommandRuntime<T>(
+        draft: RemoteConnectionDraft, operation: (SSHRuntime) throws -> T
+    ) throws -> T {
+        var prepared = false
+        do {
+            return try withRuntime(draft: draft) { runtime in
+                prepared = true
+                return try operation(runtime)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard prepared else { throw NativeRemoteFailure.launchFailed }
+            throw error
+        }
+    }
+
     static func withRuntime<T>(
         draft: RemoteConnectionDraft,
         verificationCode: String? = nil,
@@ -623,7 +641,7 @@ struct NativeOpenSSHClient: NativeRemoteSSHExecuting {
             }
         }
         guard let exitCode else {
-            throw NativeOpenSSHError.launchFailed("SSH 子进程无法在超时后终止")
+            throw NativeRemoteFailure.uncertain
         }
         stdoutPipe.finish()
         stderrPipe.finish()

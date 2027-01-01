@@ -254,31 +254,6 @@ impl LocalAgentToolStore for PostgresClientStorage {
         })
     }
 
-    async fn unresolved_tool_failure_count(
-        &self,
-        run_id: &str,
-        tool_name: &str,
-        error: Option<&str>,
-    ) -> Result<i64, ClientStorageError> {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM local_agent_tool_invocations
-             WHERE run_id = $1 AND tool_name = $2 AND status = 'failed'
-               AND ($3 IS NULL OR error_text = $3)
-               AND insertion_order > COALESCE((
-                 SELECT MAX(insertion_order) FROM local_agent_tool_invocations
-                 WHERE run_id = $1 AND tool_name = $2 AND status = 'succeeded'
-                   AND COALESCE(payload_field(result_json, '$.is_error'), 'false') IN ('false','0')
-                   AND COALESCE(payload_field(result_json, '$.isError'), 'false') IN ('false','0')
-               ), 0)",
-        )
-        .bind(run_id)
-        .bind(tool_name)
-        .bind(error)
-        .fetch_one(&self.pool)
-        .await
-        .db()
-    }
-
     async fn has_successful_tool_invocation_argument(
         &self,
         run_id: &str,

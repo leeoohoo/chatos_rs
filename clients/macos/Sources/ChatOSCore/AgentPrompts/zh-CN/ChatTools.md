@@ -32,7 +32,8 @@
 
 # Tool.chat_send_message
 
-发送文字或附件。用 chat_media_create 创建图片、SVG、网页、Mermaid 或视频，传回的 document_ref 放入 document_refs。附带文件时可省略 content。不让模型管理会话 ID。回复未读时只传 reply_to_message_ref，通讯层自动定位原会话；主动联系另一个 Agent 时只传 target_agent_ref，通讯层自动创建或复用私聊并唤醒目标 Agent；主动发团队消息时传 team_ref。三种目标最多选择一个；均不提供 conversation_ref。省略目标时回复本轮触发消息。发送不会结束通讯周期，仍需检查全局未读和任务调度并调用 agent_cycle_complete。
+必须提供非空正文或非空 document_refs。无需发言时跳过本工具。
+发送文字或附件。用 chat_media_create 创建图片、SVG、网页、Mermaid 或视频，传回的 document_ref 放入 document_refs。附带文件时可省略 content。不让模型管理会话 ID。回复未读时只传 reply_to_message_ref，通讯层自动定位原会话；主动联系另一个 Agent 时只传 target_agent_ref，通讯层自动创建或复用私聊并唤醒目标 Agent；主动发团队消息时传 team_ref。三种目标最多选择一个；均不提供 conversation_ref。省略目标时回复本轮触发消息。发送不会结束通讯周期，完成本轮工作后单独调用 agent_cycle_complete。
 
 # Tool.chat_heartbeat_complete
 
@@ -152,7 +153,7 @@
 
 # Tool.progressiveInbox
 
-分页读取本轮待处理收件箱。wake_context 返回触发消息及当前会话范围内的近期历史和引用摘录；历史正文按原发送者和时间提供。分页读完后仍可通过 wake_context 查看本轮触发消息。
+分页读取本轮待处理收件箱。wake_context 返回触发消息及当前会话范围内的近期历史和引用摘录；历史正文按原发送者和时间提供。has_more 为假后停止翻页。有新消息提示时再读。
 
 # Tool.progressiveActivate
 
@@ -196,14 +197,17 @@
 
 # Tool.groupSend
 
+必须提供非空正文或非空 document_refs。无需发言时跳过本工具。
 在本群发言，默认回复本轮消息。用 chat_media_create 创建媒体并用 document_refs 附加。可用 reply_to_message_ref 引用本群消息，用 mention_agent_refs 只唤醒点名成员。未点名时，其他成员在同一轮讨论中最多被自动唤醒一次。发言后调用 agent_cycle_complete 结束本轮。
 
 # Tool.groupHistory
 
+source 默认 dialogue，仅返回对话。查用户原话选 user，查任务回执选 receipts，查全部选 all。翻页保持 source 不变。
 读取本群中所选项目范围内的聊天记录。第一页传 {}，搜索时传 query。翻页时保持相同查询，将 next_cursor 传入 cursor。
 
 # Tool.historyRead
 
+source 默认 dialogue，仅返回对话。查用户原话选 user，查任务回执选 receipts，查全部选 all。翻页保持 source 不变。
 读取已读及未读聊天原文。读当前群的第一页只传 {}。读其他群只传工作区返回的 conversation_ref。scope=accessible 可搜索有权读取的会话，包括 Agent 私聊。query 仅筛选正文，通读历史时省略。翻页保持相同查询并传入上一页的 next_cursor 作为 cursor。不要填写占位符。
 
 # Tool.projectFileRef

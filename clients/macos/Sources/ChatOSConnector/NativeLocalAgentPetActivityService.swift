@@ -340,18 +340,14 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
                 ?? string("status", inObject: "task_acceptance", in: outcome) {
             return result
         }
-        if case let .object(input) = run.input,
-           case .string? = input["agent_direct_room_id"], input["team_executor_context"] == nil,
-           input["acceptance_report_version"] == .number(1) {
-            return "blocked"
-        }
         return nil
     }
 
     private static func detail(_ run: LocalAgentRunRecord, kind: PetActivityKind) -> String? {
+        if let diagnostic = DirectTaskIssue.diagnostic(run) { return diagnostic }
         if run.ownerEntityType == "task", run.status == "succeeded",
            kind == .blocked || kind == .failed || delegatedBlockRoom(run) != nil {
-            let issue = DirectTaskIssue(run: run, delegated: delegatedBlockRoom(run) != nil)
+            let issue = DirectTaskIssue(run: run)
             let reason = run.terminalOutcome.flatMap { string("reason", inObject: "task_acceptance", in: $0) }
             return [issue.question, issue.evidence, reason].compactMap { $0 }.first {
                 !$0.isEmpty && !VoicePrivacy.sensitive($0)
@@ -367,9 +363,13 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             if string("reason_code", in: outcome) == "execution_interrupted" {
                 return NativeLocalAgentMessageTaskGraphService.executionError(outcome)
             }
-            return string("error", in: outcome)
+            let detail = string("error", in: outcome)
                 ?? string("text", in: outcome)
                 ?? string("reason", in: outcome)
+            if kind == .failed || kind == .blocked {
+                return detail.map(NativeLocalAgentMessageTaskGraphService.taskFailureDetail)
+            }
+            return detail
         }
         return switch run.status {
         case "waiting_user": "等待你的回复"

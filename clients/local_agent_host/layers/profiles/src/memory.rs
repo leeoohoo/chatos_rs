@@ -378,7 +378,7 @@ fn progressive_tool_result(
     let total_chars = reference_content.chars().count();
     let total_bytes = reference_content.len();
     let sha256 = format!("{:x}", Sha256::digest(reference_content.as_bytes()));
-    let descriptor = json!({
+    let mut descriptor = json!({
         "type": "tool_result_reference",
         "source_call_id": source_call_id,
         "source_tool_name": tool_name,
@@ -392,6 +392,17 @@ fn progressive_tool_result(
         "complete": false,
         "guidance": "This result is complete in the durable tool ledger. Prefer 1-3 targeted tool_result_query calls (json_pointer, search, head, tail, or range). Use tool_result_read only when exact full reconstruction is required; concatenate pages in offset order and verify sha256."
     });
+    if result.is_error {
+        if let Some(detail) = &result.result {
+            let evidence = chatos_local_agent_protocol::tool_failure_evidence(detail);
+            if evidence
+                .as_object()
+                .is_some_and(|fields| !fields.is_empty())
+            {
+                descriptor["failure"] = evidence;
+            }
+        }
+    }
     result.content = descriptor.to_string();
     result.result = Some(descriptor);
     *inline_bytes = inline_bytes.saturating_add(

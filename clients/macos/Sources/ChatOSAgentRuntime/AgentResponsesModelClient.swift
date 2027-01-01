@@ -97,11 +97,10 @@ public actor AgentResponsesModelClient: AgentModelClient {
             let data = try await rust.send(prepared, timeout: timeout) { _ in }
             return try Self.decodeResponse(data).message
         }
-        let (data, status) = try await httpTransport.send(
+        let data = try await httpTransport.send(
             prepared.request,
             bodyFile: prepared.bodyFile
         )
-        try validate(status: status, errorBody: data)
         return try Self.decodeResponse(data).message
     }
 
@@ -130,17 +129,7 @@ public actor AgentResponsesModelClient: AgentModelClient {
             bodyFile: prepared.bodyFile
         )
         await onEvent(.responseCreated)
-        if !(200..<300).contains(response.statusCode) {
-            var body = Data()
-            for try await chunk in response.body {
-                await onEvent(.activity(bytes: chunk.count))
-                guard body.count + chunk.count <= 2 * 1_024 * 1_024 else {
-                    throw AgentRuntimeError.invalidResponse
-                }
-                body.append(chunk)
-            }
-            try validate(status: response.statusCode, errorBody: body)
-        }
+        try await AgentModelHTTPTransport.validate(response, onEvent: onEvent)
         if let contentType = response.headers["content-type"]?.lowercased(),
            !contentType.contains("text/event-stream") {
             throw AgentRuntimeError.responsesStreamUnexpectedContentType
@@ -421,22 +410,6 @@ public actor AgentResponsesModelClient: AgentModelClient {
         return [event["code"], error?["code"], error?["type"]].lazy
             .map { safeProtocolToken($0, fallback: "unknown") }
             .first { $0.lowercased() != "unknown" } ?? "unknown"
-    }
-
-    private func validate(status: Int, errorBody data: Data) throws {
-        guard !(200..<300).contains(status) else { return }
-        if data.count <= 2 * 1_024 * 1_024,
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let error = root["error"] as? [String: Any] {
-            let code = (error["code"] as? String ?? "").lowercased()
-            let type = (error["type"] as? String ?? "").lowercased()
-            if [code, type].contains(where: {
-                $0 == "context_length_exceeded" || $0 == "context_window_exceeded"
-            }) {
-                throw AgentRuntimeError.contextOverflow
-            }
-        }
-        throw AgentRuntimeError.provider(status)
     }
 
     private static func decodeUsage(_ usage: [String: Any]?) -> AgentUsage? {

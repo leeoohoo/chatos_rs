@@ -410,7 +410,7 @@ public actor NativeLocalAgentTeamExecutor {
         "room_id": .string(room.id),
         "agent_id": .string(profile.id),
         "agent_name": .string(profile.draft.name),
-        "role_prompt": .string(profile.draft.rolePrompt),
+        "role_prompt": .string(LocalAgentRoleContext.current(profile.draft.rolePrompt)),
         "default_plugin_ids": .array(profile.draft.defaultPluginIDs.map(LocalAgentJSONValue.string)),
         "default_skill_ids": .array(profile.draft.defaultSkillIDs.map(LocalAgentJSONValue.string)),
         "permission_ids": .array(profile.draft.permissionIDs.map(LocalAgentJSONValue.string)),

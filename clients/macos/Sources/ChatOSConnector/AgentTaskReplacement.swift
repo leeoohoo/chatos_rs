@@ -47,6 +47,43 @@ struct DirectTaskDecisions {
     }
 }
 
+/// Compare resolved execution scopes, never a claim of "read-only" in the title.
+/// This only determines whether an earlier task needs an explicit decision.
+/// The Host remains responsible for execution locks.
+struct DirectTaskAccess {
+    private let scoped: Bool
+    private let projectReadOnly: Bool
+    private let remote: String?
+
+    init(project: ProjectAgentMessageProject?, computer: Bool, kinds: Set<String>, remote: String?) {
+        self.remote = remote
+        scoped = project != nil && !computer && kinds.contains("CodeMaintainerRead")
+            && kinds.isSubset(of: ["CodeMaintainerRead", "CodeMaintainerWrite", "TerminalController", "RemoteConnectionController"])
+            && kinds.contains("RemoteConnectionController") == (remote != nil)
+            && (remote == nil || kinds.contains("TerminalController"))
+        projectReadOnly = !kinds.contains("CodeMaintainerWrite")
+    }
+
+    func independent(of prior: DirectTaskAccess) -> Bool {
+        guard scoped, prior.scoped, remote == nil || remote != prior.remote else { return false }
+        return projectReadOnly || prior.projectReadOnly
+    }
+
+    func independent(of request: LocalAgentDirectTaskRequest) -> Bool {
+        guard let project = request.project, request.computerFileReadWrite == false,
+              let input = request.input, input["owned_paths"] == nil,
+              request.matchesRemoteScope(input),
+              case let .object(options)? = input["tool_options"], options["requires_execution"] == .bool(true),
+              ["external_mcp_config_ids", "plugin_hints", "plugin_release_snapshots"].allSatisfy({
+                  options[$0] == nil || options[$0] == .array([])
+              }), case let .array(values)? = options["enabled_builtin_kinds"] else { return false }
+        let kinds = values.compactMap { if case let .string(name) = $0 { return name }; return nil }
+        guard kinds.count == values.count else { return false }
+        return independent(of: DirectTaskAccess(project: project, computer: false, kinds: Set(kinds),
+                                                 remote: request.remoteTarget?.id))
+    }
+}
+
 struct DirectReplacement {
     let taskID: String
     let version: UInt64
@@ -95,7 +132,7 @@ extension PostgresAgentGroupChatStore {
 extension NativeLocalAgentDirectProjectTasks {
     func replacementTargets(
         _ decisions: DirectTaskDecisions, context: LocalAgentChatRunContext, project: ProjectAgentMessageProject?,
-        store: PostgresAgentGroupChatStore
+        access: DirectTaskAccess, store: PostgresAgentGroupChatStore
     ) async throws -> [DirectReplacement] {
         let stale = DirectTaskDecisionError("旧任务不在本次可替换范围或版本已变化。请用 agent_project_get_task 重新核对。")
         guard try await store.isDirectControlTurn(context) else {
@@ -111,10 +148,18 @@ extension NativeLocalAgentDirectProjectTasks {
         var pending = decisions.replace
         var keep = decisions.keep
         var unresolved: [String] = []
+        var active: [String] = []
         var targets: [DirectReplacement] = []
         for (request, _) in requests {
             try Task.checkCancellation()
             guard try await store.canControlDirectTask(request, from: context) else { continue }
+            if pending[request.graphID] == nil, !keep.contains(request.graphID) {
+                // A resumed graph already belongs to the current instruction.
+                // Only explicit replacements can cancel it, with a live version.
+                let continued = try await store.taskReportingID(owner: context.ownerUserID, graph: request.graphID)
+                    == context.triggerMessageID
+                if continued || access.independent(of: request) { continue }
+            }
             let task: LocalAgentTaskRecord
             do {
                 task = try await ensureGraph(request, createIfMissing: false).tasks[0]
@@ -122,6 +167,7 @@ extension NativeLocalAgentDirectProjectTasks {
                 throw DirectTaskDecisionError("尚未核实旧任务 \(request.graphID) 的状态，请查询后再派发。")
             }
             guard AgentTaskState.active(task.status) else { continue }
+            active.append(request.graphID)
             if let version = pending.removeValue(forKey: request.graphID) {
                 guard version == task.version else { throw stale }
                 targets.append(.init(taskID: request.taskID, version: version))
@@ -130,11 +176,15 @@ extension NativeLocalAgentDirectProjectTasks {
                 unresolved.append("\(request.graphID) version=\(task.version) \(task.status) \(title)")
             }
         }
-        guard pending.isEmpty, keep.isEmpty else { throw stale }
+        guard pending.isEmpty else { throw stale }
+        if !keep.isEmpty {
+            let eligible = active.sorted().joined(separator: ", ")
+            throw DirectTaskDecisionError("未派发。keep_task_refs 仅限当前会话、目标项目下更早消息的 pending、ready 或 running 任务。排除 blocked 和已结束任务。当前可选引用 [\(eligible)]。逐项核对，保留独立任务。")
+        }
         if !unresolved.isEmpty {
             throw DirectTaskDecisionError("""
                 未派发。请用 agent_project_get_task 核实下列旧任务。按最新用户要求在 replaces 中传入冲突任务的 task_ref 和 version，\
-                在 keep_task_refs 中列出保留的独立任务。仅查进度时不要派发。
+                只在 keep_task_refs 中列出下列任务中需要保留的引用。仅查进度时不要派发。
                 \(unresolved.prefix(12).joined(separator: "\n"))
                 """)
         }

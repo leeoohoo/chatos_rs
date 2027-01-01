@@ -253,7 +253,7 @@ async fn recovery_closes_legacy_iteration_exhausted_conversation_runs() {
         1
     );
     let recovered = storage.get_run(&initial.run_id).await.unwrap().unwrap();
-    assert_eq!(recovered.status, LocalAgentRunStatus::NeedsReview);
+    assert_eq!(recovered.status, LocalAgentRunStatus::Failed);
     assert_eq!(
         recovered.terminal_outcome.as_ref().unwrap()["reason_code"],
         "iteration_exhausted"

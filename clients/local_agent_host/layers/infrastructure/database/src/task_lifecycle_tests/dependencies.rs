@@ -129,7 +129,7 @@ async fn dependent_task_receives_only_user_visible_prerequisite_results() {
         .expect("start dependent")
         .expect("dependent run");
     let prompt = dependent.input["prompt"].as_str().expect("Task prompt");
-    assert!(prompt.contains("Task Acceptance Facts"));
+    assert!(prompt.contains("Task Report"));
     assert_eq!(
         dependent.input["resolved_prerequisites"][0]["acceptance_summary"]["final_response_chars"],
         27
@@ -335,23 +335,19 @@ async fn completed_external_dependencies_are_ready_on_creation_and_old_pending_i
 }
 
 #[test]
-fn prerequisite_acceptance_facts_recount_delivery_not_worker_estimates() {
-    let input = json!({"acceptance_report_version":1,"acceptance_criteria":["Review"],"final_response_max_chars":4});
-    let outcome = json!({"content":"中文\n!","task_acceptance":{"status":"succeeded","final_response":"中文\n!","final_response_chars":999,"acceptance_checks":[{"criterion_index":0,"status":"passed","evidence":"Estimated 999 characters"}]}});
-    let summary = prerequisite_acceptance_summary(&input, &outcome).unwrap();
-    assert_eq!(summary["final_response_chars"], 4);
-    assert_eq!(summary["explicit_length_limit_passed"], true);
-    assert_eq!(summary["result_summary_is_complete_final_response"], true);
-    assert_eq!(
-        summary["content_verification"],
-        "worker_reported_not_independently_certified"
-    );
-    assert!(prerequisite_acceptance_summary(&json!({}), &outcome).is_none());
-    let mut rewritten = outcome.clone();
-    rewritten["content"] = json!("Different text");
-    assert_eq!(
-        prerequisite_acceptance_summary(&input, &rewritten).unwrap()
-            ["explicit_length_limit_passed"],
-        false
-    );
+fn prerequisites_carry_the_agent_result_and_measurements_without_grading() {
+    let input = json!({"acceptance_report_version":1,"final_response_max_chars":4});
+    for content in ["中文\n!", "Different text"] {
+        let outcome = json!({"content":content,"task_acceptance":{"status":"succeeded","final_response_chars":999}});
+        assert_eq!(
+            prerequisite_acceptance_summary(&input, &outcome),
+            Some(json!({
+                "acceptance_report_version":1,
+                "result_status":"succeeded",
+                "final_response_chars":content.chars().count(),
+                "final_response_max_chars":4
+            }))
+        );
+        assert!(prerequisite_acceptance_summary(&json!({}), &outcome).is_none());
+    }
 }

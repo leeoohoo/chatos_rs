@@ -54,6 +54,18 @@ final class DirectTaskInboxTests: XCTestCase {
             XCTAssertFalse(result.content.contains("Fake"))
             return try XCTUnwrap(page.wakeContext?.recentTasks)
         }
+        let registry = try await AgentToolProviderRegistry(providers: [provider])
+        let metadata = try await registry.execute(.init(id: "activate", name: "agent_skill_activate",
+            arguments: #"{"skill_ref":"product-skill:chatos-relay-context","tool_names":["chat_read_messages"]}"#))
+        XCTAssertFalse(metadata.isError)
+        for (source, user, update) in [("dialogue", true, false), ("user", true, false),
+                                      ("receipts", false, true), ("all", true, true)] {
+            let result = try await registry.execute(.init(id: source, name: "chat_read_messages",
+                arguments: #"{"source":"\#(source)"}"#))
+            XCTAssertFalse(result.isError, result.content)
+            XCTAssertEqual(result.content.contains("Any update?"), user, result.content)
+            XCTAssertEqual(result.content.contains("CLI unavailable"), update, result.content)
+        }
         let stopped = try await inbox("read")
         XCTAssertEqual(stopped.map(\.status), ["blocked"])
         XCTAssertEqual(stopped.first?.taskRef, graphID)
@@ -71,6 +83,35 @@ final class DirectTaskInboxTests: XCTestCase {
         let finished = try await inbox("result")
         XCTAssertEqual(finished.map(\.status), ["succeeded"])
         XCTAssertNil(finished.first?.detail)
+        let legacy = #"status 520 <unknown status code> [provider_request_id=unavailable]: {"error":{"message":"\u003chtml\u003eprivate-page"# + String(repeating: "z", count: 1_000)
+        try await publish("failed-v7", "**Check · 执行失败**\n\n" + legacy)
+        let failures = try await inbox("legacy")
+        let summary = try XCTUnwrap(failures.first?.detail)
+        XCTAssertTrue(summary.contains("HTTP 520"))
+        XCTAssertLessThan(summary.count, 150)
+        // A user pasting the same trace is reporting an issue, not publishing a task receipt.
+        _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "**Check · 执行失败**\n\n" + legacy, selectedProjects: [project]
+        ))
+        // Explicit history only includes messages preceding this turn's trigger.
+        let next = try await relay.connect(context: post([project]), progressiveCommunication: true)
+        await next.managerInboxSession.useDeviceHistory()
+        let reader = try await AgentToolProviderRegistry(providers: [next])
+        let activated = try await reader.execute(.init(id: "next-activate", name: "agent_skill_activate",
+            arguments: #"{"skill_ref":"product-skill:chatos-relay-context","tool_names":["chat_read_messages"]}"#))
+        XCTAssertFalse(activated.isError)
+        let history = try await reader.execute(.init(id: "legacy-receipts", name: "chat_read_messages",
+            arguments: #"{"source":"receipts"}"#))
+        XCTAssertFalse(history.isError, history.content)
+        XCTAssertTrue(history.content.contains(summary), history.content)
+        XCTAssertTrue(history.content.contains("**Check · 需要处理阻塞**"))
+        for text in [summary, history.content] {
+            XCTAssertFalse(text.contains("private-page"))
+            XCTAssertFalse(text.contains("provider_request_id"))
+        }
+        let original = try await reader.execute(.init(id: "legacy-original", name: "chat_read_messages",
+            arguments: #"{"source":"user"}"#))
+        XCTAssertTrue(original.content.contains("private-page"), original.content)
         // Explicit lookup also finds older dispatches and tasks without a first notice.
         for letter in ["c", "d", "e", "f"] {
             let source = try await post([project])

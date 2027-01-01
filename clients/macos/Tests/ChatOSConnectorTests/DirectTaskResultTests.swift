@@ -20,6 +20,110 @@ final class DirectTaskResultTests: XCTestCase {
         )
     }
 
+    func testContinuationKeepsAcceptanceAndGroupsSiblingResultsWithoutChangingAuthority() async throws {
+        try await checkContinuation()
+    }
+
+    func testReorderedContinuationProjectsKeepTheSameRequest() async throws {
+        try await checkContinuation(reorder: true)
+    }
+
+    func testContinuationAfterRunningEventDoesNotRollBackStatus() async throws {
+        try await checkContinuation(lateAck: true)
+    }
+
+    func testNarrowedContinuationStillCountsTheSameTarget() async throws {
+        try await checkContinuation(narrow: true)
+    }
+
+    private func checkContinuation(reorder: Bool = false, lateAck: Bool = false, narrow: Bool = false) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("continuation-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = NativeAgentGroupChatService(databaseURL: folder.appendingPathComponent("chat.db"))
+        let store = try await service.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(name: "Agent", rolePrompt: "Review", modelConfigID: "test"))
+        let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let project = ProjectAgentMessageProject(id: "a", name: "Alpha")
+        let initial = [project, ProjectAgentMessageProject(id: "b", name: "Beta")]
+        func send(_ text: String, selection: [ProjectAgentMessageProject]) async throws -> LocalAgentChatRunContext {
+            let post = try await store.postMessage(ownerUserID: "alice", roomID: room.id,
+                draft: .init(senderKind: .human, senderID: "alice", content: text, selectedProjects: selection))
+            let claim = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 1)
+            return try LocalAgentChatRunContext(ownerUserID: "alice", projectID: room.projectID, roomID: room.id,
+                agentID: agent.id, deliveryID: XCTUnwrap(claim?.id), triggerMessageID: post.message.id,
+                rootMessageID: post.message.id, runID: UUID().uuidString, hopCount: 0, selectedProjects: selection)
+        }
+        func finish(_ context: LocalAgentChatRunContext) async throws {
+            _ = try await store.completeManagerCycleDelivery(ownerUserID: "alice", deliveryID: context.deliveryID,
+                agentID: agent.id, readThroughMessageIDsByRoom: [room.id: context.triggerMessageID], nowUnixMs: 2)
+        }
+        let first = try await send("Validate the order", selection: initial)
+        let hash = String(repeating: "a", count: 64)
+        let prior = LocalAgentDirectTaskRequest(graphID: "agent-direct-graph-" + hash, source: first, project: project,
+            computerFileReadWrite: false, signature: "fixture", command: .object([
+                "tasks": .array([.object(["task_id": .string("agent-direct-task-" + hash), "input": .object([
+                    "source_user_message": .string("Validate the order"), "objective": .string("Test workflow"),
+                    "acceptance_criteria": .array([.string("Order received")])
+                ])])])
+            ]), environment: "18362")
+        try await store.saveDirectTaskRequest(prior)
+        try await finish(first)
+        let next = try await send("Continue and check the server", selection: narrow ? [project] : (reorder ? Array(initial.reversed()) : initial))
+        _ = try await store.publishDirectTaskResult(prior, status: "blocked", version: 2, content: "**Check · 等待回复**\n\nOld question")
+        if lateAck {
+            try await store.recordDirectTaskPublication(ownerUserID: "alice", graphID: prior.graphID,
+                status: "running", version: 4, finished: false)
+        }
+        try await store.recordDirectTaskPublication(ownerUserID: "alice", graphID: prior.graphID,
+            status: "retry_scheduled", version: 3, finished: false, continuationID: next.triggerMessageID,
+            continuationNote: "Use the existing entry")
+        let scheduled = try await store.directTaskInbox(next)
+        XCTAssertEqual(scheduled?.first?.status, lateAck ? "running" : "ready")
+        XCTAssertEqual(scheduled?.first?.finished, false)
+        XCTAssertNil(scheduled?.first?.blockerHandling)
+        XCTAssertNil(scheduled?.first?.detail)
+        let sibling = makeRequest("b", source: next, project: project, original: "Check the server")
+        try await store.saveDirectTaskRequest(sibling)
+        try await finish(next)
+        _ = try await store.publishDirectTaskResult(prior, status: "succeeded", version: 5, content: "**Check · 已完成**")
+        if lateAck {
+            // Even a duplicate ack carrying another instruction must not rewrite
+            // the current continuation or bring the completed graph back to ready.
+            for version: UInt64 in [2, 3] {
+                try await store.recordDirectTaskPublication(ownerUserID: "alice", graphID: prior.graphID,
+                    status: "retry_scheduled", version: version, finished: false, continuationID: first.triggerMessageID,
+                    continuationNote: "Outdated instruction")
+            }
+        }
+        let delivery = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, nowUnixMs: 3)
+        let wake = try LocalAgentChatRunContext(ownerUserID: "alice", projectID: room.projectID, roomID: room.id,
+            agentID: agent.id, deliveryID: XCTUnwrap(delivery?.id), triggerMessageID: first.triggerMessageID,
+            rootMessageID: first.rootMessageID, runID: UUID().uuidString, hopCount: 0, selectedProjects: initial)
+        let result = try await store.directTaskResult(wake)
+        XCTAssertEqual(result?.status, "succeeded")
+        XCTAssertEqual(result?.finished, true)
+        XCTAssertEqual(result?.otherPending, 1)
+        XCTAssertEqual(result?.acceptanceCriteria, ["Order received"])
+        XCTAssertEqual(result?.environment, "18362")
+        XCTAssertEqual(result?.latestInstruction, "Use the existing entry")
+        XCTAssertEqual(result?.continuationRequest, "Continue and check the server")
+        let inbox = try await store.directTaskInbox(wake, result: result)
+        XCTAssertEqual(inbox?.first?.sameRequest, true)
+        let page = try await store.directTaskPage(wake, before: nil)
+        guard case let .array(items) = page["tasks"] else { return XCTFail("Missing related tasks") }
+        XCTAssertEqual(items.count, 2)
+        for case let .object(task) in items { XCTAssertEqual(task["same_request"], .bool(true)) }
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(result), as: UTF8.self).contains(next.triggerMessageID))
+        let control = try await store.isDirectControlTurn(wake)
+        XCTAssertFalse(control)
+        try await store.recordDirectTaskPublication(ownerUserID: "alice", graphID: sibling.graphID,
+            status: "blocked", version: 2, finished: true)
+        let checked = try await store.directTaskResult(wake)
+        XCTAssertEqual(checked?.otherPending, 0)
+        XCTAssertEqual(checked?.otherUnresolved, 1)
+        XCTAssertEqual(checked?.unresolvedTaskRefs, [sibling.graphID])
+    }
+
     func testResultSurvivesRestartReadsExactTaskAndCanFinishSilentlyOrReply() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("direct-result-\(UUID())")
         let suite = "direct-result-\(UUID())"

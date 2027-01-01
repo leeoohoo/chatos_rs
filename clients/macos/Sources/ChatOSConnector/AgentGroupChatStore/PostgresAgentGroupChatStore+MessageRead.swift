@@ -99,6 +99,7 @@ extension PostgresAgentGroupChatStore {
         onlyMessageID: String? = nil,
         onlyOwnRepliesTo: String? = nil,
         excludingTaskReceipts: Bool = false,
+        onlyUser: Bool = false, onlyTaskReceipts: Bool = false,
         limit: Int
     ) throws -> [LocalAgentHistoryEntry] {
         if context.isGroupChat, roomID != context.roomID { throw AgentGroupChatError.permissionDenied }
@@ -161,6 +162,8 @@ extension PostgresAgentGroupChatStore {
                   AND (?7::text IS NULL OR msg.id = ?7)
                   AND (?11::text IS NULL OR (msg.sender_kind = 'agent' AND msg.sender_id = ?2
                        AND msg.reply_to_message_id = ?11))
+                  \(onlyUser ? "AND msg.sender_kind = 'human' AND msg.sender_id = ?1" : "")
+                  \(onlyTaskReceipts ? "AND msg.sender_kind = 'agent' AND msg.causation_id LIKE 'agent-direct-graph-%'" : "")
                   \(excludingTaskReceipts ? "AND NOT (msg.sender_kind = 'agent' AND COALESCE(msg.causation_id, '') LIKE 'agent-direct-graph-%')" : "")
                   AND NOT (msg.sender_kind = 'system' AND COALESCE(msg.causation_id, '') IN ('heartbeat', 'todo', 'todo_status'))
             )

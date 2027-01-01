@@ -1,6 +1,12 @@
 import ChatOSCore
 import Foundation
 
+extension LocalAgentTaskRecord {
+    var displayResultSummary: String? {
+        status == "failed" || status == "blocked" ? resultSummary.map(ModelFailureSummary.detail) : resultSummary
+    }
+}
+
 extension NativeLocalAgentMessageTaskGraphService {
     func messageGraph(
         lookup: MessageTaskLookup?
@@ -346,7 +352,7 @@ extension NativeLocalAgentMessageTaskGraphService {
             status: Self.taskDisplayStatus(task),
             defaultModelConfigID: task.modelConfigRef,
             thinkingLevel: Self.taskThinkingLevel(in: task.input),
-            resultSummary: task.resultSummary,
+            resultSummary: task.displayResultSummary,
             lastRunID: task.activeRunID ?? task.terminalRunID,
             sourceTurnID: task.sourceEntityType == "conversation_turn"
                 ? task.sourceEntityID : nil,

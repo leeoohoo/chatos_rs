@@ -36,6 +36,7 @@ public struct AgentToolProviderRegistry: Sendable {
         guard let definition = definitions.first(where: { $0.name == call.name }) else {
             return .failure("工具定义不可用：\(call.name)")
         }
+        if let error = definition.payloadRule?.rejection(call.arguments) { return .failure(error) }
         do {
             try AgentExternalToolSchemaValidator.validate(arguments: call.arguments, schema: definition.schema)
         } catch {

@@ -50,11 +50,10 @@ public struct AgentChatModelClient: AgentModelClient {
             stream: false
         )
         defer { prepared.bodyFile?.removeIfNeeded() }
-        let (data, status) = try await httpTransport.send(
+        let data = try await httpTransport.send(
             prepared.request,
             bodyFile: prepared.bodyFile
         )
-        try Self.validate(status: status, errorBody: data)
         return try Self.decodeCompleteResponse(data)
     }
 
@@ -72,15 +71,7 @@ public struct AgentChatModelClient: AgentModelClient {
             bodyFile: prepared.bodyFile
         )
         await onEvent(.responseCreated)
-        if !(200..<300).contains(response.statusCode) {
-            var body = Data()
-            for try await chunk in response.body {
-                await onEvent(.activity(bytes: chunk.count))
-                guard body.count + chunk.count <= 2 * 1_024 * 1_024 else { throw AgentRuntimeError.invalidResponse }
-                body.append(chunk)
-            }
-            try Self.validate(status: response.statusCode, errorBody: body)
-        }
+        try await AgentModelHTTPTransport.validate(response, onEvent: onEvent)
 
         var parser = ChatCompletionsSSEParser()
         for try await chunk in response.body {
@@ -183,56 +174,6 @@ public struct AgentChatModelClient: AgentModelClient {
         preview.isTruncated
             ? preview.text + "\n[附件内容已截断；可通过 Relay 分段读取]"
             : preview.text
-    }
-
-    private static func validate(status: Int, errorBody data: Data) throws {
-        guard !(200..<300).contains(status) else { return }
-        if data.count <= 2 * 1_024 * 1_024,
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let error = root["error"] as? [String: Any] {
-            let code = (error["code"] as? String ?? "").lowercased()
-            let type = (error["type"] as? String ?? "").lowercased()
-            if [code, type].contains(where: { $0 == "context_length_exceeded" || $0 == "context_window_exceeded" }) {
-                throw AgentRuntimeError.contextOverflow
-            }
-            if let detail = safeProviderFailureDetail(
-                status: status,
-                code: code,
-                type: type,
-                message: (error["message"] as? String ?? "").lowercased()
-            ) {
-                throw AgentRuntimeError.providerDetail(status, detail)
-            }
-        }
-        throw AgentRuntimeError.provider(status)
-    }
-
-    /// Provider bodies are untrusted and can echo request data, so only expose a bounded set of
-    /// recognized operational categories instead of displaying the raw upstream message.
-    private static func safeProviderFailureDetail(status: Int, code: String, type: String, message: String) -> String? {
-        let evidence = [code, type, message].joined(separator: " ")
-        if evidence.contains("overloaded") || evidence.contains("server_is_overloaded") {
-            if evidence.contains("auth_unavailable") || evidence.contains("no auth available") {
-                return "中转服务暂时没有可用的上游授权；最后一个上游模型处于过载状态，请稍后重试。"
-            }
-            return "上游模型当前过载，请稍后重试。"
-        }
-        if evidence.contains("auth_unavailable") || evidence.contains("no auth available") {
-            return "中转服务暂时没有可用的上游授权，请检查该模型的渠道状态。"
-        }
-        if status == 429 || evidence.contains("rate_limit") || evidence.contains("too many requests") {
-            return "模型服务当前限流，请稍后重试。"
-        }
-        if evidence.contains("insufficient_quota") || evidence.contains("quota_exceeded") || evidence.contains("balance") {
-            return "当前模型额度或余额不足。"
-        }
-        if status == 401 || evidence.contains("invalid_api_key") || evidence.contains("incorrect api key") {
-            return "模型服务拒绝了当前凭证，请检查 Key 是否有效。"
-        }
-        if status == 502 || status == 503 || status == 504 {
-            return "模型服务暂时不可用，请稍后重试。"
-        }
-        return nil
     }
 
     fileprivate static func decodeCompleteResponse(_ data: Data) throws -> AgentMessage {

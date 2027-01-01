@@ -9,11 +9,20 @@ enum AgentGroupChatDatabase {
             return try DesktopPostgres(at: databaseURL, component: "agent_group_chat",
                 schema: DesktopPostgres.schemaResource("AgentGroupChat") + "\n" + DesktopPostgres.schemaResource("DeliveryV5")
                     + "\n" + DesktopPostgres.schemaResource("GroupChatV6") + "\n" + DesktopPostgres.schemaResource("DirectReplyV7")
-                    + "\n" + DesktopPostgres.schemaResource("AgentTaskCallsV8"),
-                migrations: [migrateAgentPermissions, migrateDirectTaskResult, migrateDirectPause, migrateDelivery, migrateGroupChat, migrateDirectReply, migrateTaskCalls])
+                    + "\n" + DesktopPostgres.schemaResource("AgentTaskCallsV8") + "\n" + DesktopPostgres.schemaResource("AgentTaskContinuityV9")
+                    + "\n" + DesktopPostgres.schemaResource("AgentTaskResumptionV10"),
+                migrations: [migrateAgentPermissions, migrateDirectTaskResult, migrateDirectPause, migrateDelivery, migrateGroupChat, migrateDirectReply, migrateTaskCalls, migrateTaskContinuity, migrateTaskResumption])
         } catch {
             throw AgentGroupChatError.storage(error.localizedDescription)
         }
+    }
+
+    private static func migrateTaskResumption(_ database: DesktopPostgres) throws {
+        try database.run(DesktopPostgres.schemaResource("AgentTaskResumptionV10"))
+    }
+
+    private static func migrateTaskContinuity(_ database: DesktopPostgres) throws {
+        try database.run(DesktopPostgres.schemaResource("AgentTaskContinuityV9"))
     }
 
     private static func migrateTaskCalls(_ database: DesktopPostgres) throws {

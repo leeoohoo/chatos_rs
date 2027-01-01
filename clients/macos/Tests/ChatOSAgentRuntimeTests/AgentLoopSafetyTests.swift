@@ -164,8 +164,13 @@ final class AgentLoopSafetyTests: XCTestCase {
     func testRetriesConsumeBudget() async throws {
         let model = FailingModel()
         var policy = AgentRunPolicy(); policy.maximumModelCalls = 2
-        let result = try await AgentRuntime(retrySleeper: { _ in }).run(checkpoint: base, scope: base.scope, policy: policy,
-            model: model, tools: runtimeTestTools, execute: { _ in .init("unused") })
+        let delays = DelayRecorder()
+        let result = try await AgentRuntime(retrySleeper: { await delays.append($0) }).run(
+            checkpoint: base, scope: base.scope, policy: policy,
+            model: model, tools: runtimeTestTools, execute: { _ in .init("unused") }
+        )
+        let recorded = await delays.values
+        XCTAssertEqual(recorded, [.seconds(4)], "No wait once the last allowed request fails")
         XCTAssertEqual(result.modelCalls, 2)
         XCTAssertEqual(result.status, .limitReached)
     }
@@ -191,6 +196,90 @@ final class AgentLoopSafetyTests: XCTestCase {
         XCTAssertTrue(retryEvents.last?.detail.contains("2 / 2") == true)
         XCTAssertTrue(retryEvents.last?.detail.contains("8 秒") == true)
         XCTAssertEqual(events.suffix(2).map(\.kind), ["model_service_unavailable", "stopped"])
+    }
+
+    func testProviderCooldownSetsAFloorWithoutExtendingTheRunOrReplayingTools() async throws {
+        for (hint, budget, expected) in [(45, 120, [45, 45]), (1, 120, [4, 8]), (45, 10, [])] {
+            let model = try AgentChatModelClient(baseURL: XCTUnwrap(URL(string: "https://example.invalid")),
+                model: "demo", apiKey: "fixture", streamTransport: { _ in
+                    .init(statusCode: 503, headers: ["reTRY-aFter": String(hint)],
+                          body: AsyncThrowingStream { $0.finish(throwing: URLError(.networkConnectionLost)) })
+                })
+            let delays = DelayRecorder()
+            var policy = AgentRunPolicy()
+            policy.runTimeoutSeconds = budget
+            let result = try await AgentRuntime(retrySleeper: { await delays.append($0) }).run(
+                checkpoint: base, scope: base.scope, policy: policy, model: model,
+                tools: runtimeTestTools, execute: { _ in XCTFail("No tool call"); return .init("unused") }
+            )
+            let recorded = await delays.values
+            XCTAssertEqual(recorded, expected.map { Duration.seconds($0) })
+            XCTAssertEqual(result.modelCalls, 1 + expected.count)
+            XCTAssertEqual(result.status, .failed)
+            if hint > budget { XCTAssertTrue(result.stopReason?.contains("45 秒") == true) }
+        }
+    }
+
+    func testCancellingCooldownPreservesPriorReceiptAndDiscardsPartialCall() async throws {
+        let model = InterruptedResponseModel(failsAgain: false, failure: .delayedModelRequest(
+            detail: "模型请求暂时失败", minimumSeconds: 45
+        ))
+        let result = try await AgentRuntime(retrySleeper: { duration in
+            XCTAssertEqual(duration, .seconds(45))
+            throw CancellationError()
+        }).run(
+            checkpoint: base, scope: base.scope, policy: .init(), model: model, tools: runtimeTestTools,
+            execute: { call in
+                XCTAssertEqual(call.id, "prior-tool")
+                return .init("confirmed")
+            }
+        )
+        XCTAssertEqual(result.status, .paused)
+        XCTAssertEqual(result.modelCalls, 2)
+        XCTAssertEqual(result.receipts["prior-tool"]?.content, "confirmed")
+        XCTAssertNil(result.receipts["uncommitted-tool"])
+        XCTAssertTrue(result.pendingCalls.isEmpty)
+    }
+
+    func testExplicitRejectionOverridesBrokenBodyAndRetryHints() async throws {
+        for status in [401, 402, 403, 501, 503] {
+            let model = try AgentChatModelClient(baseURL: XCTUnwrap(URL(string: "https://example.invalid")),
+                model: "demo", apiKey: "fixture", streamTransport: { _ in
+                    let pair = AsyncThrowingStream<Data, Error>.makeStream()
+                    if status < 500 {
+                        pair.continuation.finish(throwing: URLError(.timedOut))
+                    } else {
+                        if status == 503 {
+                            pair.continuation.yield(Data(#"{"error":{"code":"insufficient_quota"}}"#.utf8))
+                        }
+                        pair.continuation.finish()
+                    }
+                    return .init(statusCode: status, headers: ["Retry-After": "45"], body: pair.stream)
+                })
+            let result = try await AgentRuntime(retrySleeper: { _ in XCTFail("Unexpected retry") }).run(
+                checkpoint: base, scope: base.scope, policy: .init(), model: model,
+                tools: runtimeTestTools, execute: { _ in XCTFail("No tool call"); return .init("unused") }
+            )
+            XCTAssertEqual(result.modelCalls, 1)
+            XCTAssertEqual(result.status, .failed)
+            XCTAssertTrue(result.stopReason?.contains("HTTP \(status)") == true)
+        }
+    }
+
+    func testGateway520UsesBoundedModelRecovery() async throws {
+        let recorder = EventRecorder()
+        let runtime = AgentRuntime(retrySleeper: { _ in })
+        let result = try await runtime.run(
+            checkpoint: base, scope: base.scope, policy: .init(),
+            model: FailingModel(status: 520), tools: runtimeTestTools, execute: { _ in XCTFail(); return .init("unused") },
+            record: { _, event in await recorder.append(event) }
+        )
+        let events = await recorder.values
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(result.modelCalls, 3)
+        XCTAssertEqual(events.suffix(2).map(\.kind), ["model_service_unavailable", "stopped"])
+        XCTAssertEqual(AgentRuntimeError.unavailableHTTPStatus(in: result.stopReason ?? ""), 520)
+        XCTAssertNil(AgentRuntimeError.unavailableHTTPStatus(in: AgentRuntimeError.provider(401).localizedDescription))
     }
 
     func testRequestTimeoutIsRetriedWithinTheSameRun() async throws {
@@ -513,7 +602,8 @@ private actor ScriptModel: AgentModelClient {
     }
 }
 private struct FailingModel: AgentModelClient {
-    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) throws -> AgentMessage { throw AgentRuntimeError.provider(503) }
+    var status = 503
+    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) throws -> AgentMessage { throw AgentRuntimeError.provider(status) }
 }
 private struct SlowModel: AgentModelClient {
     func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
@@ -541,8 +631,11 @@ private actor InterruptedResponseModel: AgentModelClient {
     let failsAgain: Bool
     private var requestCount = 0
 
-    init(failsAgain: Bool) {
+    private let failure: AgentRuntimeError
+
+    init(failsAgain: Bool, failure: AgentRuntimeError = .responsesStreamError("unknown")) {
         self.failsAgain = failsAgain
+        self.failure = failure
     }
 
     func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
@@ -562,7 +655,7 @@ private actor InterruptedResponseModel: AgentModelClient {
         }
         if requestCount == 2 || failsAgain {
             await onEvent(.toolCallDelta(index: 0, id: "uncommitted-tool", name: "work", argumentsDelta: #"{"step":2}"#))
-            throw AgentRuntimeError.responsesStreamError("unknown")
+            throw failure
         }
         return .init(role: .assistant, toolCalls: [.init(id: "finish", name: "finish", arguments: "{}")])
     }

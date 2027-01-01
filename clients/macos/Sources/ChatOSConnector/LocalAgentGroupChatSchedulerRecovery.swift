@@ -7,9 +7,8 @@ extension LocalAgentGroupChatScheduler {
     /// Atomic durable claims and the active-delivery registry exclude live work across concurrent
     /// drain callers without holding an account-wide lease for the lifetime of a model Run. Any remaining
     /// durable `running` checkpoint was left behind by an app exit or interrupted provider request.
-    /// Resuming is safe even with an in-flight write marker because AgentRuntime converts that
-    /// checkpoint to `needsReview` before any replay. Review states are never replayed
-    /// automatically, but are reconciled onto the shared Todo board as a visible blocker.
+    /// Only interrupted reads or writes with a durable receipt can resume automatically.
+    /// AgentRuntime checks the current registry again before replaying a read.
     func recoverInterruptedRuns(
         store: PostgresAgentGroupChatStore,
         ownerUserID: String,
@@ -296,10 +295,23 @@ extension LocalAgentGroupChatScheduler {
         case needsReview
     }
 
+    static func interruptedRead(_ checkpoint: AgentRunCheckpoint) -> Bool {
+        guard checkpoint.status != .needsReview,
+              let id = checkpoint.inFlightCallID, let call = checkpoint.pendingCalls.first,
+              call.id == id, checkpoint.receipts[id] == nil else { return false }
+        if let tool = checkpoint.inFlightTool {
+            return tool.name == call.name && tool.effect == .readOnly
+        }
+        // Before effect snapshots, only the built-in registry is authoritative.
+        let name = call.name == LocalAgentChatToolProvider.inboxToolName
+            ? LocalAgentChatToolProvider.readAllUnreadToolName : call.name
+        return LocalAgentChatToolProvider.toolDefinitions.first { $0.name == name }?.effect == .readOnly
+    }
+
     static func interruptedCheckpointDisposition(
         _ checkpoint: AgentRunCheckpoint
     ) -> InterruptedCheckpointDisposition {
-        if checkpoint.inFlightCallID != nil || checkpoint.status == .needsReview {
+        if checkpoint.status == .needsReview || (checkpoint.inFlightCallID != nil && !interruptedRead(checkpoint)) {
             return .needsReview
         }
         if checkpoint.status == .paused && checkpoint.pausedByUser == true { return .safeRetry }

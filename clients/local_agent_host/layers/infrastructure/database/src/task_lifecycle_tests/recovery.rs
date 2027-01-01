@@ -362,7 +362,20 @@ async fn agent_project_tasks_share_workspace_without_a_blanket_terminal_lock() {
         .push(json!("RemoteConnectionController"));
     remote.validate_direct_project_task().unwrap();
     let main = writer_graph("main", "source-turn", "main-writer", &["src"]);
-    for graph in [&first, &second, &main, &remote] {
+    let check = |suffix| {
+        let mut graph = direct(suffix);
+        graph.tasks[0].input["remote_connection_id"] = json!("remote");
+        graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"] = json!([
+            "CodeMaintainerRead",
+            "TerminalController",
+            "RemoteConnectionController"
+        ]);
+        graph.validate_direct_project_task().unwrap();
+        graph
+    };
+    let check_a = check("d");
+    let check_b = check("e");
+    for graph in [&first, &second, &main, &remote, &check_a, &check_b] {
         storage
             .create_task_graph(&command(&graph.graph_id), graph, 200)
             .await
@@ -373,10 +386,30 @@ async fn agent_project_tasks_share_workspace_without_a_blanket_terminal_lock() {
         .await
         .unwrap()
         .expect("first agent task");
+    // Same message and effective input, even under another task ID or
+    // display title, must not start a second execution.
+    let mut duplicate = direct("f");
+    duplicate.source_entity_id = first.source_entity_id.clone();
+    duplicate.tasks[0].input = first.tasks[0].input.clone();
+    duplicate.tasks[0].title = "Another label".into();
+    duplicate.validate_direct_project_task().unwrap();
+    assert!(matches!(
+        storage
+            .create_task_graph(&command("duplicate"), &duplicate, 301)
+            .await,
+        Err(ClientStorageError::Conflict(_))
+    ));
+    duplicate.tasks[0].input["objective"] = json!("Independent verification\0with pasted output");
+    let independent = storage
+        .create_task_graph(&command("another-step"), &duplicate, 301)
+        .await
+        .unwrap();
+    assert_eq!(independent.tasks[0].input, duplicate.tasks[0].input);
     let candidates = [
         second.tasks[0].task_id.clone(),
         main.tasks[0].task_id.clone(),
         remote.tasks[0].task_id.clone(),
+        check_a.tasks[0].task_id.clone(),
     ];
     let original = storage
         .task_write_lock_blockers("user-1", &candidates, 301)
@@ -395,6 +428,20 @@ async fn agent_project_tasks_share_workspace_without_a_blanket_terminal_lock() {
     assert!(!blocked.contains_key(&candidates[0]));
     assert_eq!(blocked[&candidates[1]].task_id, first.tasks[0].task_id);
     assert_eq!(blocked[&candidates[2]].task_id, first.tasks[0].task_id);
+    assert!(!blocked.contains_key(&candidates[3]));
+    storage
+        .start_next_task_run_for_graph("user-1", &check_a.graph_id, "run-d", "e-d", 303)
+        .await
+        .unwrap()
+        .expect("remote with isolated project read can start");
+    assert!(
+        storage
+            .start_next_task_run_for_graph("user-1", &check_b.graph_id, "run-e", "e-e", 303)
+            .await
+            .unwrap()
+            .is_none(),
+        "remote operations remain serialized"
+    );
     storage
         .start_next_task_run_for_graph("user-1", &second.graph_id, "run-b", "e-b", 303)
         .await
@@ -666,7 +713,7 @@ async fn private_agent_task_without_project_requires_its_own_room_and_terminal_o
 }
 
 #[tokio::test]
-async fn delegated_task_plain_reply_does_not_unlock_dependents() {
+async fn delegated_task_plain_reply_unlocks_dependents_without_grading_text() {
     let storage = PostgresClientStorage::connect_isolated().await.unwrap();
     let mut graph = graph();
     graph.tasks[0].input["agent_direct_room_id"] = json!("room");
@@ -689,22 +736,36 @@ async fn delegated_task_plain_reply_does_not_unlock_dependents() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(result.tasks[0].status, LocalTaskStatus::Blocked);
-    assert_eq!(result.tasks[1].status, LocalTaskStatus::Blocked);
+    assert_eq!(result.tasks[0].status, LocalTaskStatus::Succeeded);
+    assert_eq!(result.tasks[1].status, LocalTaskStatus::Ready);
 }
 
 #[tokio::test]
-async fn delegated_task_needs_a_complete_success_report_to_unlock_dependents() {
-    for (response, task, dependent) in [
+async fn delegated_task_honors_the_reported_status_independently_of_evidence() {
+    for (response, status, task, dependent) in [
         (
             json!(null),
+            "succeeded",
+            LocalTaskStatus::Succeeded,
+            LocalTaskStatus::Ready,
+        ),
+        (
+            json!("Verified shutdown."),
+            "succeeded",
+            LocalTaskStatus::Succeeded,
+            LocalTaskStatus::Ready,
+        ),
+        (
+            json!("Wait for authorization."),
+            "blocked",
             LocalTaskStatus::Blocked,
             LocalTaskStatus::Blocked,
         ),
         (
-            json!("Verified shutdown."),
-            LocalTaskStatus::Succeeded,
-            LocalTaskStatus::Ready,
+            json!("Did not finish."),
+            "failed",
+            LocalTaskStatus::Failed,
+            LocalTaskStatus::Blocked,
         ),
     ] {
         let storage = PostgresClientStorage::connect_isolated().await.unwrap();
@@ -720,7 +781,7 @@ async fn delegated_task_needs_a_complete_success_report_to_unlock_dependents() {
             "run-delegated",
             LocalAgentRunStatus::Succeeded,
             json!({"task_acceptance":{"final_response":response}}),
-            Some("succeeded"),
+            Some(status),
             2_000,
         )
         .await;

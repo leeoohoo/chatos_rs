@@ -117,9 +117,11 @@ public struct AgentWorkerModelEvent: Codable, Equatable, Sendable {
 public struct AgentWorkerRemoteFailure: Codable, Equatable, Sendable {
     public let detail: String
     public let transient: Bool
-    public init(detail: String, transient: Bool = false) {
+    public let retryAfterSeconds: Int?
+    public init(detail: String, transient: Bool = false, retryAfterSeconds: Int? = nil) {
         self.detail = String(detail.prefix(4_096))
         self.transient = transient
+        self.retryAfterSeconds = retryAfterSeconds
     }
 }
 

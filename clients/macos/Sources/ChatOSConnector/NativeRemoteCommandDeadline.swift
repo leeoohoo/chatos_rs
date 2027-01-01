@@ -10,15 +10,18 @@ struct NativeRemoteCommandDeadline: Sendable {
 
     static func forInvocation(_ invocation: LocalAgentToolInvocationRecord) -> Self? {
         guard invocation.toolName == toolName else { return nil }
+        // Allow the SSH layer to terminate/reap the client and return its real exit status first.
+        return Self(duration: .seconds(timeoutSeconds(invocation) + 10), sideEffecting: invocation.sideEffecting)
+    }
+
+    static func timeoutSeconds(_ invocation: LocalAgentToolInvocationRecord) -> Int {
         let value: NativeJSONValue?
         if case let .object(arguments) = invocation.arguments, let timeout = arguments["timeout_seconds"] {
             value = NativeJSONValue(local: timeout)
         } else {
             value = nil
         }
-        let seconds = NativeMCPRemoteConnectionController.commandTimeoutSeconds(value)
-        // Allow the SSH layer to terminate/reap the client and return its real exit status first.
-        return Self(duration: .seconds(seconds + 10), sideEffecting: invocation.sideEffecting)
+        return NativeMCPRemoteConnectionController.commandTimeoutSeconds(value)
     }
 
     func run(_ execute: @escaping @Sendable () async -> LocalAgentToolOutcome) async -> LocalAgentToolOutcome {
@@ -43,6 +46,8 @@ struct NativeRemoteCommandDeadline: Sendable {
         let detail: LocalAgentJSONValue = .object([
             "tool_name": .string(Self.toolName), "timed_out": .bool(true),
             "success": .bool(false), "error_code": .string("remote_command_result_timeout"),
+            "remote_completion": .string("unknown"), "automatic_retry_safe": .bool(false),
+            "deadline_seconds": .number(Double(duration.components.seconds)),
         ])
         return sideEffecting
             ? .needsReview(reason: "远程命令未按时返回结果，请核对执行状态后再重试。", detail: detail)

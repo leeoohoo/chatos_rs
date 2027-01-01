@@ -23,8 +23,10 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     let projectID: String
     let readOnly: Bool
     private var graph: [String: Any]?
+    private var priorCompletedGraph: [String: Any]?
     private var activitySizes: [Int] = []
     private var runStatus = "waiting_tool_result"
+    private var currentCheck: Bool?
     private var held = false
     private var inFlight: Bool?
     private var roomDraining = false
@@ -58,9 +60,10 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
 
     func block(_ classification: String, question: String? = nil, review: Bool = false,
                nextMethod: String? = "inspect output files", evidence: String = "CLI unavailable",
-               fingerprint: String? = "same-missing-dependency", version: UInt64) {
+               fingerprint: String? = "same-missing-dependency", currentCheck: Bool? = nil, version: UInt64) {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
         self.review = review
+        self.currentCheck = currentCheck
         blocker = ["classification": classification, "evidence": evidence, "previous_method": "CLI"]
         blocker?["next_method"] = nextMethod
         blocker?["failure_fingerprint"] = fingerprint
@@ -89,6 +92,9 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     func stop() async {}
 
     func forgetGraph() { graph = nil }
+
+    private var historyUnavailable = false
+    func loseRunHistory() { historyUnavailable = true }
 
     func startRunning() {
         guard var graph, var tasks = graph["tasks"] as? [[String: Any]] else { return }
@@ -152,6 +158,10 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             row["run_status"] = runStatus
             result = ["type": "direct_activities", "items": [row]]
         case "get_task_graph", "get_task_graph_for_task":
+            if let priorCompletedGraph, let id = input["graph_id"] as? String, id == priorCompletedGraph["graph_id"] as? String {
+                result = ["type": "task_graph", "graph": priorCompletedGraph]
+                break
+            }
             guard let graph, input["graph_id"] == nil || input["graph_id"] as? String == graph["graph_id"] as? String else {
                 throw NativeLocalAgentHostError.hostError(code: "not_found", message: "Graph absent", retryable: false)
             }
@@ -199,7 +209,8 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             let specs = try XCTUnwrap(input["tasks"] as? [[String: Any]])
             var task = try XCTUnwrap(specs.first)
             let taskInput = try XCTUnwrap(task["input"] as? [String: Any])
-            XCTAssertEqual(taskInput["objective"] as? String, "Verify Beta")
+            let expected = readOnly && creates == 2 ? "Export Beta report" : "Verify Beta"
+            XCTAssertEqual(taskInput["objective"] as? String, expected)
             XCTAssertTrue((taskInput["prompt"] as? String)?.contains("try the existing script") == true)
             XCTAssertEqual(taskInput["project_id"] as? String, projectID)
             XCTAssertEqual(taskInput["source_conversation_id"] as? String, "beta-workspace")
@@ -222,6 +233,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
                 "graph_id": graphID, "owner_user_id": "alice", "source_entity_type": "agent_direct_message",
                 "source_entity_id": source, "status": "pending", "tasks": [task], "dependencies": [], "created_at_unix_ms": 1,
             ]
+            if graph?["status"] as? String == "succeeded" { priorCompletedGraph = graph }
             graph = saved
             result = ["type": "task_graph", "graph": saved]
         case "get_task_run_evidence":
@@ -241,10 +253,13 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             ]
             if let blocker {
                 record["status"] = review ? "needs_review" : "succeeded"
+                var report: [String: Any] = ["result_status": "blocked", "blocker": blocker]
+                report["current_check"] = currentCheck
                 record["terminal_outcome"] = ["content": "Saved changes. CLI unavailable, validation pending.",
-                    "task_acceptance": ["result_status": "blocked", "blocker": blocker]]
+                    "task_acceptance": report]
             }
             if input["type"] as? String == "get_task_runs" {
+                if historyUnavailable { throw NativeLocalAgentHostError.invalidResponse }
                 let history = pastBlockers.enumerated().reversed().map { index, past in
                     var earlier = record
                     earlier["run_id"] = "older-\(index)"

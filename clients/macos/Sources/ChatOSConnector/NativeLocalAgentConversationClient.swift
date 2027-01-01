@@ -156,7 +156,7 @@ extension LocalAgentJSONValue {
             guard let value = values[key] else { continue }
             let text = displayText(from: value)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { return text }
+            if !text.isEmpty { return key == "error" ? ModelFailureSummary.detail(text) : text }
         }
         return ""
     }

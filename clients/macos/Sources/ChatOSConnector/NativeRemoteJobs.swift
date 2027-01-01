@@ -27,6 +27,8 @@ actor NativeRemoteJobs {
         var expiry: Task<Void, Never>?
         var checksum: String?
         var exitCode: Int?
+        var commandTimeout: Int?
+        var timedOut: Bool?
         var error: NativeRemoteFailure?
         var importing: Task<Void, Error>?
         var consumed = false
@@ -51,6 +53,7 @@ actor NativeRemoteJobs {
             spool = try NativeRemoteSpool(limit: limit)
         }
         var job = Job(scope: scope, spool: spool)
+        if case let .command(_, seconds) = operation { job.commandTimeout = seconds }
         job.expiry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(7200)) } catch { return }
             await self?.remove(id)
@@ -61,9 +64,9 @@ actor NativeRemoteJobs {
                 switch operation {
                 case let .command(command, seconds):
                     let result = try await stream.execute(command, seconds, 1, nil)
-                    let failure: NativeRemoteFailure? = result.timedOut || result.exitCode == 255
-                        ? .uncertain : (result.exitCode == 0 ? nil : .failed)
-                    await self?.finish(id, exitCode: result.exitCode, error: failure)
+                    let failure: NativeRemoteFailure? = result.timedOut ? .timeout :
+                        (result.exitCode == 255 ? .unavailable : (result.exitCode == 0 ? nil : .failed))
+                    await self?.finish(id, exitCode: result.exitCode, timedOut: result.timedOut, error: failure)
                 case let .download(path):
                     guard let spool else { throw NativeRemoteFailure.localStorage }
                     let digest = try await stream.download(path: path, into: spool)
@@ -75,9 +78,9 @@ actor NativeRemoteJobs {
                 }
             } catch {
                 if case .command = operation {
-                    await self?.finish(id, error: .uncertain)
+                    await self?.finish(id, error: NativeRemoteFailure.commandFailure(error))
                 } else {
-                    await self?.finish(id, error: NativeRemoteFailure.classify(error))
+                    await self?.finish(id, error: NativeRemoteFailure.classify(error).forRead)
                 }
             }
         }
@@ -85,11 +88,15 @@ actor NativeRemoteJobs {
         return Self.summary(id, job)
     }
 
-    private func finish(_ id: String, checksum: String? = nil, exitCode: Int? = nil, error: NativeRemoteFailure? = nil) {
+    private func finish(
+        _ id: String, checksum: String? = nil, exitCode: Int? = nil,
+        timedOut: Bool? = nil, error: NativeRemoteFailure? = nil
+    ) {
         guard var job = jobs[id] else { return }
         job.end = .now
         job.checksum = checksum
         job.exitCode = exitCode
+        job.timedOut = timedOut
         job.error = error
         job.task = nil
         if error != nil { job.spool = nil }
@@ -114,6 +121,16 @@ actor NativeRemoteJobs {
             if let total = progress.total {
                 values["total_bytes"] = .number(Double(total))
                 if speed > 0 { values["eta_seconds"] = .number(Double(total - progress.bytes) / speed) }
+            }
+        }
+        if let seconds = job.commandTimeout {
+            values["timeout_seconds"] = .number(Double(seconds))
+            if let timedOut = job.timedOut { values["timed_out"] = .bool(timedOut) }
+            if job.error == .timeout || job.error == .unavailable || job.error == .uncertain {
+                values["remote_completion"] = .string("unknown")
+                values["automatic_retry_safe"] = .bool(false)
+            } else if job.error == .launchFailed {
+                values["side_effects_started"] = .bool(false)
             }
         }
         if let code = job.exitCode { values["exit_code"] = .number(Double(code)) }

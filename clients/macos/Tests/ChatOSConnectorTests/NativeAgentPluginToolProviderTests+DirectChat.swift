@@ -105,6 +105,12 @@ extension NativeAgentPluginToolProviderTests {
         XCTAssertTrue(blocked.isError)
         let activation = try await call("capability_skill_activate", #"{"skill_ref":"plugin-skill:\#(token):test-agent-plugin"}"#)
         XCTAssertFalse(activation.isError, activation.content)
+        let history = try await call("agent_skill_activate",
+            #"{"skill_ref":"product-skill:chatos-relay-context","tool_names":["chat_read_messages"]}"#)
+        XCTAssertFalse(history.isError, history.content)
+        let searchAgain = try await call("capability_search", #"{"query":"missing"}"#)
+        XCTAssertTrue(searchAgain.toolVisibility?.names.contains("chat_read_messages") == true)
+        XCTAssertTrue(searchAgain.toolVisibility?.names.contains("capability_invoke") == true)
         let result = try await call("capability_invoke", invoke)
         XCTAssertTrue(result.content.contains("local-plugin-ok"), result.content)
 

@@ -47,10 +47,16 @@ public struct MessageTaskAcceptanceReport: Decodable, Sendable, Equatable {
             self.evidence = evidence
         }
 
+        public init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            criterionIndex = try fields.decode(Int.self, forKey: .criterionIndex)
+            status = try fields.decode(AgentExecutionAcceptanceStatus.self, forKey: .status)
+            evidence = try fields.decodeIfPresent(String.self, forKey: .evidence) ?? ""
+        }
+
         enum CodingKeys: String, CodingKey {
             case criterionIndex = "criterion_index", status, evidence
         }
-
     }
     public let resultStatus: String
     public let reason: String

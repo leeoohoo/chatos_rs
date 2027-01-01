@@ -185,28 +185,36 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
                     timeout: timeout
                 )
             }
-            try Task.checkCancellation()
-            let deviceID = try await service.localProjectDeviceID(ownerUserID: ownerUserID)
-            guard let deviceID else { return .failure("Plugin 本机设备身份无效。") }
-            let registered = try await runtimeStore.registerArtifacts(
-                adapterSessionID: identity.adapterSessionID,
-                result: rawResult,
-                ownerUserID: ownerUserID,
-                deviceID: deviceID,
-                workspaceID: workspaceID,
-                toolName: call.name
-            )
-            let imageNormalized = try await NativePluginModelImageNormalizer.normalizeForModel(
-                registered,
-                ownerUserID: ownerUserID
-            )
-            let normalized = NativePluginModelResultCanonicalizer.canonicalize(imageNormalized)
-            let isError = normalized.jsonObject?["isError"]?.jsonBool == true
-            return .init(
-                normalized.canonicalJSONString,
-                madeProgress: !isError,
-                isError: isError
-            )
+            // A reply already exists. A local registration/normalization error
+            // cannot imply that the plugin operation did not run.
+            do {
+                try Task.checkCancellation()
+                let deviceID = try await service.localProjectDeviceID(ownerUserID: ownerUserID)
+                guard let deviceID else { return Self.resultProcessingFailure(rawResult) }
+                let registered = try await runtimeStore.registerArtifacts(
+                    adapterSessionID: identity.adapterSessionID,
+                    result: rawResult,
+                    ownerUserID: ownerUserID,
+                    deviceID: deviceID,
+                    workspaceID: workspaceID,
+                    toolName: call.name
+                )
+                let imageNormalized = try await NativePluginModelImageNormalizer.normalizeForModel(
+                    registered,
+                    ownerUserID: ownerUserID
+                )
+                let normalized = NativePluginModelResultCanonicalizer.canonicalize(imageNormalized)
+                let isError = normalized.jsonObject?["isError"]?.jsonBool == true
+                return .init(
+                    normalized.canonicalJSONString,
+                    madeProgress: !isError,
+                    isError: isError
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return Self.resultProcessingFailure(rawResult)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch NativePluginRuntimeError.cancelled {
@@ -224,6 +232,18 @@ struct NativeAgentPluginToolProvider: AgentToolProvider, Sendable {
             }
             return .failure("Plugin 工具运行失败，请检查参数后重试。")
         }
+    }
+
+    static func resultProcessingFailure(_ reply: NativeJSONValue) -> AgentToolOutcome {
+        // Unregistered artifacts and raw MCP content must stay private.
+        let detail = NativeJSONValue.object([
+            "error_code": .string("plugin_result_processing_failed"),
+            "plugin_replied": .bool(true),
+            "plugin_reported_error": reply.jsonObject?["isError"]?.jsonBool.map(NativeJSONValue.bool) ?? .null,
+            "automatic_retry_safe": .bool(false),
+            "message": .string("插件已返回，ChatOS 未能登记或处理结果。原操作可能已生效。"),
+        ])
+        return .failure(detail.canonicalJSONString)
     }
 
     private func callDesignScout(

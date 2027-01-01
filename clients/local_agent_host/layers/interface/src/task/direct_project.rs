@@ -74,6 +74,7 @@ impl CreateTaskGraphCommand {
             "source_conversation_id",
             "agent_direct_room_id",
             "agent_direct_message_id",
+            "agent_scope_digest",
             "agent_id",
             "remote_connection_id",
             "project_id",
@@ -84,6 +85,12 @@ impl CreateTaskGraphCommand {
             "tool_options",
         ];
         let input = task.input.as_object().ok_or("Missing private Task input")?;
+        if input.get("agent_scope_digest").is_some_and(|v| {
+            v.as_str()
+                .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) {
+            return Err("Invalid Agent scope digest".into());
+        }
         if input.keys().any(|key| !fields.contains(&key.as_str()))
             || input
                 .get("prompt_language")

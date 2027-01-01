@@ -71,8 +71,19 @@ pub(super) fn retry_after_delay_ms(headers: &reqwest::header::HeaderMap) -> Opti
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(|seconds| seconds.saturating_mul(1_000))
+        .and_then(|value| {
+            if value.bytes().all(|c| c.is_ascii_digit()) {
+                return value.parse::<u64>().ok()?.checked_mul(1_000);
+            }
+            let retry_at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+            let now = headers
+                .get(reqwest::header::DATE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| chrono::DateTime::parse_from_rfc2822(v).ok())
+                .map(|d| d.timestamp_millis())
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+            Some((retry_at.timestamp_millis() - now).max(0) as u64)
+        })
 }
 
 pub(super) fn serialize_request_payload(payload: &serde_json::Value) -> Result<Vec<u8>, String> {
@@ -124,6 +135,20 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(RETRY_AFTER, HeaderValue::from_static("7"));
         assert_eq!(retry_after_delay_ms(&headers), Some(7_000));
+    }
+
+    #[test]
+    fn reads_retry_after_http_date_against_server_clock() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::DATE,
+            HeaderValue::from_static("Fri, 01 Jan 2027 12:00:00 GMT"),
+        );
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Fri, 01 Jan 2027 12:00:45 GMT"),
+        );
+        assert_eq!(retry_after_delay_ms(&headers), Some(45_000));
     }
 
     #[test]

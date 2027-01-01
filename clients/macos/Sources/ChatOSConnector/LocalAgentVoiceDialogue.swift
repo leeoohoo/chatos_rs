@@ -95,7 +95,7 @@ extension LocalAgentVoiceSession {
         try await authorize()
         let tools = analysis == nil ? liveTools : []
         var instructions = LocalAgentPromptCatalog.render(.voiceLive, language: language, values: [
-            "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt
+            "agent_name": profile.draft.name, "role_prompt": LocalAgentRoleContext.current(profile.draft.rolePrompt)
         ]) + access.instructions
         if analysis != nil { instructions = LocalAgentPromptCatalog.render(.voiceAnalysis, language: language) }
         let slots = route.projects.enumerated().map { "\($0.offset + 1): \($0.element.label(in: route.projects))" }

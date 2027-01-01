@@ -610,13 +610,27 @@ public actor NativeLocalAgentPlatformToolWorker {
         ownerUserID: ownerUserID,
         invocation: claim.invocation
       )
-      // A status poll is read-only, but it can report an unconfirmed write by an earlier SSH job.
       if case let .object(values) = output,
-         NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(claim.invocation.toolName),
-         values["error_code"] == .string(NativeRemoteFailure.uncertain.rawValue)
-           || (claim.invocation.toolName == NativeRemoteCommandDeadline.toolName
-             && (values["timed_out"] == .bool(true) || values["exit_code"] == .number(255))) {
-        return .needsReview(reason: NativeRemoteFailure.uncertain.localizedDescription, detail: output)
+         NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(claim.invocation.toolName) {
+        // The client has returned. Commit the observation exactly once and let the
+        // current run reconcile the remote state. Never enqueue the command again.
+        if claim.invocation.toolName == NativeRemoteCommandDeadline.toolName,
+           values["timed_out"] == .bool(true) || values["exit_code"] == .number(255) {
+          var detail = values
+          let code = values["timed_out"] == .bool(true) ? NativeRemoteFailure.timeout : .unavailable
+          detail["success"] = .bool(false)
+          detail["error_code"] = .string(code.rawValue)
+          detail["remote_completion"] = .string("unknown")
+          detail["automatic_retry_safe"] = .bool(false)
+          detail["timeout_seconds"] = .number(Double(NativeRemoteCommandDeadline.timeoutSeconds(claim.invocation)))
+          return .failed(error: code.rawValue, detail: .object(detail))
+        }
+        if values["error_code"] == .string(NativeRemoteFailure.uncertain.rawValue) {
+          return .needsReview(reason: NativeRemoteFailure.uncertain.localizedDescription, detail: output)
+        }
+        if values["is_error"] == .bool(true), case let .string(code) = values["error_code"] {
+          return .failed(error: code, detail: output)
+        }
       }
       // A known nonzero exit is a command result, never an ambiguous side effect.
       // Return the original streams and exit code so the model can interpret them.
@@ -634,11 +648,21 @@ public actor NativeLocalAgentPlatformToolWorker {
         return .failed(error: "native_tool_reported_error", detail: output)
       }
       return .succeeded(output)
-    } catch let failure as NativeRemoteFailure {
-      let detail = LocalAgentJSONValue.object([
+    } catch let rawFailure as NativeRemoteFailure {
+      // A thrown read error is about this call. A returned job_status payload
+      // above can still report an earlier, unconfirmed import.
+      let prefix = NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix
+      let name = claim.invocation.toolName
+      let readOnly = name.hasPrefix(prefix)
+        && NativeMCPRemoteConnectionController.readOnlyNames.contains(String(name.dropFirst(prefix.count)))
+      let failure = readOnly ? rawFailure.forRead : rawFailure
+      var fields: [String: LocalAgentJSONValue] = [
         "tool_name": .string(claim.invocation.toolName), "error_code": .string(failure.rawValue),
         "success": .bool(false), "message": .string(failure.localizedDescription),
-      ])
+      ]
+      if failure == .launchFailed { fields["side_effects_started"] = .bool(false) }
+      if failure == .uncertain { fields["automatic_retry_safe"] = .bool(false) }
+      let detail = LocalAgentJSONValue.object(fields)
       return failure == .uncertain
         ? .needsReview(reason: failure.localizedDescription, detail: detail)
         : .failed(error: failure.rawValue, detail: detail)
@@ -651,10 +675,11 @@ public actor NativeLocalAgentPlatformToolWorker {
       if case .invalidTaskToolOptions? = error as? NativeLocalAgentPlatformToolError {
         fields["error_code"] = .string("invalid_task_tool_options")
       }
-      let detail: LocalAgentJSONValue = .object(fields)
       let knownPreEffectFailure =
         (error as? NativeLocalAgentPlatformToolError)?.isKnownPreEffectFailure == true
         || error is NativeLocalAgentPluginInstallerToolError
+      if knownPreEffectFailure { fields["side_effects_started"] = .bool(false) }
+      let detail = LocalAgentJSONValue.object(fields)
       let requiresReview = claim.invocation.sideEffecting && !knownPreEffectFailure
       return requiresReview
         ? .needsReview(reason: summary, detail: detail)

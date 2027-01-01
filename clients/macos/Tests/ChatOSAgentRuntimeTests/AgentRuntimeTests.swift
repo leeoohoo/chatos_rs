@@ -3,6 +3,39 @@ import XCTest
 @testable import ChatOSAgentRuntime
 
 final class AgentRuntimeTests: XCTestCase {
+    func testRepeatedEmptySendWithInterveningReadDoesNotHitProviderOrDisableCorrection() async throws {
+        var send = AgentToolDefinition(name: "send", description: "message", schema: Data(
+            #"{"type":"object","properties":{"content":{"type":"string","minLength":1},"document_refs":{"type":"array","items":{"type":"string"}}}}"#.utf8
+        ), effect: .write)
+        send.payloadRule = .init(text: "content", references: "document_refs", feedback: "provide text or attachments")
+        let schema = Data(#"{"type":"object","properties":{},"additionalProperties":false}"#.utf8)
+        let tools = [send, AgentToolDefinition(name: "read", description: "read", schema: schema),
+                     AgentToolDefinition(name: "finish", description: "finish", schema: schema, effect: .terminal)]
+        var state = AgentRunCheckpoint(scope: "feedback", messages: [.init(role: .user, content: "work")])
+        state.toolVisibility = .init(names: tools.map(\.name))
+        state.toolVisibility?.hasAttachmentDraft = false
+        let result = try await AgentRuntime().run(checkpoint: state, scope: state.scope, policy: .init(),
+            model: InvalidMessageModel(), tools: tools, execute: { call in
+                XCTAssertFalse(call.id.hasPrefix("invalid"), "invalid payload reached provider")
+                var outcome = AgentToolOutcome(call.name == "read" ? String(repeating: "x", count: 1000) : call.id)
+                if call.id == "other" {
+                    var next = AgentToolVisibility(names: ["read", "finish", "send"])
+                    next.hasAttachmentDraft = true
+                    outcome.toolVisibility = next
+                }
+                return outcome
+            })
+        XCTAssertEqual(result.status, .completed)
+        XCTAssertEqual(result.receipts["invalid1"]?.content, "provide text or attachments")
+        XCTAssertTrue(result.receipts["invalid2"]?.content.contains("× 2") == true)
+        XCTAssertTrue(result.receipts["invalid3"]?.isError == true)
+        XCTAssertEqual(result.receipts["other"]?.content.count, 1000)
+        XCTAssertTrue(result.messages.contains { $0.role == .tool && $0.toolCallID == "other" && $0.content.contains("tool_result_reference") })
+        XCTAssertNil(result.invalidToolInputs?["send"])
+        XCTAssertEqual(result.receipts["attachment"]?.isError, false)
+        XCTAssertEqual(result.receipts["reply"]?.isError, false)
+    }
+
     func testDefaultBudgetIs600() throws {
         let settings = AgentRuntimePreferences()
         XCTAssertEqual(settings.effective(.story).maximumModelCalls, 600)
@@ -234,5 +267,29 @@ private actor SpecificReminderModel: AgentModelClient {
             name: "finish",
             arguments: "{}"
         )])
+    }
+}
+
+private actor InvalidMessageModel: AgentModelClient {
+    var step = 0
+    func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
+        step += 1
+        XCTAssertEqual(tools.contains { $0.name == "send" }, step != 4)
+        if let send = tools.first(where: { $0.name == "send" }) {
+            let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: send.schema) as? [String: Any])
+            XCTAssertEqual((schema["required"] as? [String])?.contains("content") == true, step < 5)
+        }
+        let calls: [AgentToolCall]
+        switch step {
+        case 1: calls = [.init(id: "invalid1", name: "send", arguments: "{}")]
+        case 2: calls = [.init(id: "work", name: "read", arguments: "{}")]
+        case 3: calls = [.init(id: "invalid2", name: "send", arguments: #"{"content":""}"#),
+                         .init(id: "invalid3", name: "send", arguments: #"{"content":"    "}"#)]
+        case 4: calls = [.init(id: "other", name: "read", arguments: "{}")]
+        case 5: calls = [.init(id: "attachment", name: "send", arguments: #"{"document_refs":["report"]}"#)]
+        case 6: calls = [.init(id: "reply", name: "send", arguments: #"{"content":"done"}"#)]
+        default: calls = [.init(id: "done", name: "finish", arguments: "{}")]
+        }
+        return .init(role: .assistant, toolCalls: calls)
     }
 }

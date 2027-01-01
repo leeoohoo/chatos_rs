@@ -40,12 +40,17 @@ const READY_TO_START: &str = "AND t.status = 'ready' AND t.active_run_id IS NULL
 enum ScheduledWriteScope {
     Exclusive(Vec<String>),
     SharedAgentProject,
+    // The project is read-only at the executor. SSH can still change remote
+    // state, so serialize with other remote tasks and exclusive reservations.
+    RemoteWithProjectRead,
 }
 
 impl ScheduledWriteScope {
     fn conflicts_with(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::SharedAgentProject, Self::SharedAgentProject) => false,
+            (Self::SharedAgentProject, Self::SharedAgentProject)
+            | (Self::SharedAgentProject, Self::RemoteWithProjectRead)
+            | (Self::RemoteWithProjectRead, Self::SharedAgentProject) => false,
             (Self::Exclusive(a), Self::Exclusive(b)) => {
                 local_task_write_scope_overlap(a, b).is_some()
             }
@@ -85,24 +90,45 @@ fn scheduled_task_write_scope(
         return Ok(None);
     };
     // A local Agent's write capability is not an exclusive reservation. Direct
-    // tasks share their bound project, while explicit owners, remote targets,
-    // and non-isolated executors retain their existing conflict semantics.
-    let shared = can_isolate
+    // tasks can share it with an isolated project reader. Explicit owners,
+    // remote peers and non-isolated executors retain exclusive reservations.
+    let direct = can_isolate
         && paths.is_empty()
-        && row.try_get::<String, _>("scope_source_type").db()? == "agent_direct_message"
-        && is_local_project_writer(input);
-    Ok(Some(if shared {
+        && row.try_get::<String, _>("scope_source_type").db()? == "agent_direct_message";
+    Ok(Some(if direct && is_local_project_writer(input) {
         ScheduledWriteScope::SharedAgentProject
+    } else if direct && is_remote_project_reader(input) {
+        ScheduledWriteScope::RemoteWithProjectRead
     } else {
         ScheduledWriteScope::Exclusive(paths)
     }))
 }
 
+fn is_remote_project_reader(input: &Value) -> bool {
+    let options = &input["tool_options"];
+    input
+        .get("remote_connection_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty())
+        && is_plain_project_task(input)
+        && options["enabled_builtin_kinds"]
+            .as_array()
+            .is_some_and(|kinds| {
+                kinds.len() == 3
+                    && [
+                        "CodeMaintainerRead",
+                        "TerminalController",
+                        "RemoteConnectionController",
+                    ]
+                    .iter()
+                    .all(|name| kinds.iter().any(|kind| kind == *name))
+            })
+}
+
 fn is_local_project_writer(input: &Value) -> bool {
     let options = &input["tool_options"];
-    input.get("owned_paths").is_none()
+    is_plain_project_task(input)
         && input.get("remote_connection_id").is_none()
-        && options["requires_execution"] == true
         && options["enabled_builtin_kinds"]
             .as_array()
             .is_some_and(|kinds| {
@@ -116,6 +142,12 @@ fn is_local_project_writer(input: &Value) -> bool {
                         )
                     })
             })
+}
+
+fn is_plain_project_task(input: &Value) -> bool {
+    let options = &input["tool_options"];
+    input.get("owned_paths").is_none()
+        && options["requires_execution"] == true
         && [
             "plugin_hints",
             "plugin_release_snapshots",
@@ -288,9 +320,9 @@ async fn task_input_with_prerequisites(
     let has_prerequisites = !rows.is_empty();
     let mut contexts = Vec::with_capacity(rows.len());
     let mut text = if english {
-        "[Prerequisite Task Results]\nEvidence reuse rule: start from these delivered results and acceptance facts; do not repeat a broad audit already completed by the prerequisite. Re-read only a path you will modify, a claim that requires fresh current-Run evidence, or evidence whose version, hash, or path may have changed. When validation is needed, use one targeted list/search and batch independent read-only checks instead of rediscovering the whole project.".to_string()
+        "[Prerequisite Task Results]\nEvidence reuse rule: start from these delivered results and Agent reports; do not repeat a broad audit already completed by the prerequisite. Re-read only a path you will modify, a claim that requires fresh current-Run evidence, or evidence whose version, hash, or path may have changed. When validation is needed, use one targeted list/search and batch independent read-only checks instead of rediscovering the whole project.".to_string()
     } else {
-        "[前置任务执行结果]\n证据复用规则：先复用以下已交付结果和验收事实，不要重复前置任务已经完成的大范围核查。仅在准备修改文件、验收必须取得本次运行的新证据，或版本、哈希、路径可能已变化时重新读取。确需确认时只做一次针对性目录/搜索，并把相互独立的只读检查合并批量执行，不要重新遍历整个项目。".to_string()
+        "[前置任务执行结果]\n证据复用规则：先复用以下已交付结果和 Agent 报告，不要重复前置任务已经完成的大范围核查。仅在准备修改文件、验收必须取得本次运行的新证据，或版本、哈希、路径可能已变化时重新读取。确需确认时只做一次针对性目录/搜索，并把相互独立的只读检查合并批量执行，不要重新遍历整个项目。".to_string()
     };
     for (index, row) in rows.into_iter().enumerate() {
         let prerequisite_id: String = row.try_get("task_id").db()?;
@@ -362,7 +394,7 @@ async fn task_input_with_prerequisites(
             });
         }
         if let Some(summary) = acceptance_summary.as_ref() {
-            text.push_str(&format!("\n[Task Acceptance Facts / 验收事实]\n{summary}"));
+            text.push_str(&format!("\n[Task Report / 任务报告]\n{summary}"));
         }
         contexts.push(json!({
             "task_id": prerequisite_id,
@@ -533,7 +565,7 @@ fn prerequisite_acceptance_summary(input: &Value, outcome: &Value) -> Option<Val
     }
     let report = outcome.get("task_acceptance")?;
     let content = outcome.get("content")?.as_str()?;
-    // Recompute from the delivered text; model-authored evidence may estimate incorrectly.
+    // Pass measurements and the requested limit to the next Agent without grading.
     let chars = content.chars().count();
     let limit = input
         .get("final_response_max_chars")
@@ -542,10 +574,7 @@ fn prerequisite_acceptance_summary(input: &Value, outcome: &Value) -> Option<Val
         "acceptance_report_version":1,
         "result_status":report.get("result_status").or_else(|| report.get("status")),
         "final_response_chars":chars,
-        "final_response_max_chars":limit,
-        "explicit_length_limit_passed":limit.map(|max| chars as u64 <= max),
-        "result_summary_is_complete_final_response":visible_prerequisite_result(outcome, None).summary.as_deref() == Some(content),
-        "content_verification":"worker_reported_not_independently_certified"
+        "final_response_max_chars":limit
     }))
 }
 

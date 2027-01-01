@@ -52,22 +52,20 @@ extension LocalAgentGroupChatSchedulerTests {
         XCTAssertFalse(systemMessages.contains { $0.contains(oldRole) || $0.contains(oldReply) })
 
         let first = try XCTUnwrap(run.checkpoint.receipts["first-inbox"])
-        let replay = try XCTUnwrap(run.checkpoint.receipts["second-inbox"])
+        XCTAssertNil(run.checkpoint.receipts["second-inbox"])
         XCTAssertTrue(run.checkpoint.messages.contains { $0.role == .tool && $0.content.contains(oldReply) })
         let decoder = JSONDecoder()
         let firstInbox = try decoder.decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(first.content.utf8))
-        let secondInbox = try decoder.decode(LocalAgentChatToolProvider.InboxResponse.self, from: Data(replay.content.utf8))
         XCTAssertEqual(firstInbox.conversations.flatMap(\.messages).map(\.content), ["我调整好了"])
-        XCTAssertTrue(secondInbox.conversations.isEmpty)
         XCTAssertEqual(firstInbox.wakeContext?.trigger.content, "我调整好了")
-        XCTAssertEqual(secondInbox.wakeContext?.trigger.messageReference, firstInbox.wakeContext?.trigger.messageReference)
-        let quote = try XCTUnwrap(secondInbox.wakeContext?.quotedMessage)
+        XCTAssertNotNil(firstInbox.wakeContext?.trigger.messageReference)
+        let quote = try XCTUnwrap(firstInbox.wakeContext?.quotedMessage)
         XCTAssertEqual(quote.content, oldReply)
         XCTAssertEqual(quote.sender, agent.draft.name)
         XCTAssertEqual(quote.createdAtUnixMs, earlier.message.createdAtUnixMs)
         XCTAssertEqual(quote.historyProjectNames, [project.name])
-        XCTAssertEqual(secondInbox.wakeContext?.recentHistory.count, 0)
-        XCTAssertFalse(replay.content.contains("另一项目的记录"))
+        XCTAssertEqual(firstInbox.wakeContext?.recentHistory.count, 0)
+        XCTAssertFalse(first.content.contains("另一项目的记录"))
     }
 
     func testResumePreservesSyncedRouterWhenCurrentCatalogHasChanged() async throws {
@@ -146,7 +144,10 @@ private actor WakeHistoryTestModel: MemoryCapableTestModel {
     private var remainingReads = ["first-inbox", "second-inbox"]
 
     func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) async throws -> AgentMessage {
-        if !remainingReads.isEmpty {
+        if remainingReads.count == 1 {
+            XCTAssertFalse(tools.contains { $0.name == LocalAgentChatToolProvider.inboxToolName })
+        }
+        if !remainingReads.isEmpty, tools.contains(where: { $0.name == LocalAgentChatToolProvider.inboxToolName }) {
             return .init(role: .assistant, toolCalls: [
                 .init(id: remainingReads.removeFirst(), name: LocalAgentChatToolProvider.inboxToolName, arguments: "{}"),
             ])

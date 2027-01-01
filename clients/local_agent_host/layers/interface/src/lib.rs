@@ -47,7 +47,7 @@ mod task_write_scope;
 pub use task_input::{TaskInputSummary, TaskRetry, TaskToolOptions};
 mod tool;
 
-pub use task_acceptance::{completed_task_acceptance_report, requires_task_outcome};
+pub use task_acceptance::{completed_task_acceptance_report, task_report_output};
 
 pub use artifact::{
     CreateArtifactCommand, DeleteArtifactCommand, GetArtifactDataCommand, GetArtifactFileCommand,
@@ -151,18 +151,18 @@ pub use task_write_scope::{
     local_task_write_scope, local_task_write_scope_overlap, task_input_without_terminal,
 };
 pub use tool::{
-    bound_history_project, local_agent_tool_execution_route, ClaimNextToolCommand,
-    CommitToolCommand, DecideToolApprovalCommand, InterpretAttachmentImageCommand,
-    ListPendingToolApprovalsCommand, LocalAgentToolApprovalDecision, LocalAgentToolApprovalResult,
-    LocalAgentToolApprovalStatus, LocalAgentToolBatch, LocalAgentToolCall, LocalAgentToolClaim,
-    LocalAgentToolCommitResult, LocalAgentToolExecutionRoute, LocalAgentToolInvocationRecord,
-    LocalAgentToolOutcome, LocalAgentToolStatus, RenewToolClaimCommand,
-    ResolveToolAttachmentCommand, LOCAL_AGENT_CANCEL_TASK_TOOL_NAME,
-    LOCAL_AGENT_CREATE_TASKS_TOOL_NAME, LOCAL_AGENT_CREATE_TASK_TOOL_NAME,
-    LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME, LOCAL_AGENT_GET_TASK_DEPENDENCY_GRAPH_TOOL_NAME,
-    LOCAL_AGENT_GET_TASK_TOOL_NAME, LOCAL_AGENT_LIST_TASKS_TOOL_NAME,
-    LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME, LOCAL_AGENT_RETRY_TASK_TOOL_NAME,
-    LOCAL_AGENT_SHARED_TOOL_NAMES, LOCAL_AGENT_TASK_TOOL_NAMES,
+    bound_history_project, local_agent_tool_execution_route, tool_failure_evidence,
+    ClaimNextToolCommand, CommitToolCommand, DecideToolApprovalCommand,
+    InterpretAttachmentImageCommand, ListPendingToolApprovalsCommand,
+    LocalAgentToolApprovalDecision, LocalAgentToolApprovalResult, LocalAgentToolApprovalStatus,
+    LocalAgentToolBatch, LocalAgentToolCall, LocalAgentToolClaim, LocalAgentToolCommitResult,
+    LocalAgentToolExecutionRoute, LocalAgentToolInvocationRecord, LocalAgentToolOutcome,
+    LocalAgentToolStatus, RenewToolClaimCommand, ResolveToolAttachmentCommand,
+    LOCAL_AGENT_CANCEL_TASK_TOOL_NAME, LOCAL_AGENT_CREATE_TASKS_TOOL_NAME,
+    LOCAL_AGENT_CREATE_TASK_TOOL_NAME, LOCAL_AGENT_DECIDE_TASK_ROUTE_TOOL_NAME,
+    LOCAL_AGENT_GET_TASK_DEPENDENCY_GRAPH_TOOL_NAME, LOCAL_AGENT_GET_TASK_TOOL_NAME,
+    LOCAL_AGENT_LIST_TASKS_TOOL_NAME, LOCAL_AGENT_RESOLVE_TASK_FOLLOWUP_TOOL_NAME,
+    LOCAL_AGENT_RETRY_TASK_TOOL_NAME, LOCAL_AGENT_SHARED_TOOL_NAMES, LOCAL_AGENT_TASK_TOOL_NAMES,
     LOCAL_AGENT_WAIT_FOR_TASK_COMPLETION_TOOL_NAME, READ_IMAGE_TOOL_NAME,
     SEARCH_PROJECT_HISTORY_TOOL_NAME, SEARCH_TASK_PLUGINS_TOOL_NAME,
 };

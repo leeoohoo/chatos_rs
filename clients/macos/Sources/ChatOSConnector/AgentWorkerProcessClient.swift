@@ -429,7 +429,8 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
     private static func remoteFailure(_ error: Error) -> AgentWorkerRemoteFailure {
         .init(
             detail: error.localizedDescription,
-            transient: AgentRuntimeError.isTransient(error)
+            transient: AgentRuntimeError.isTransient(error),
+            retryAfterSeconds: AgentRuntimeError.minimumRetryDelay(error)
         )
     }
 

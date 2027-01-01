@@ -73,7 +73,7 @@ extension LocalAgentChatToolProvider {
 
     func historyDefinition() throws -> AgentToolDefinition {
         let cursorHelp = String(decoding: try JSONEncoder().encode(prompt(.historyCursor)), as: UTF8.self)
-        let schema = Data(#"{"type":"object","properties":{"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500,"description":\#(cursorHelp)},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
+        let schema = Data(#"{"type":"object","properties":{"source":{"type":"string","enum":["dialogue","user","receipts","all"]},"scope":{"type":"string","enum":["current","accessible"]},"conversation_ref":{"type":"string","minLength":1,"maxLength":600},"query":{"type":"string","minLength":1,"maxLength":240},"cursor":{"type":"string","minLength":1,"maxLength":1500,"description":\#(cursorHelp)},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}"#.utf8)
         guard var accepted = try JSONSerialization.jsonObject(with: schema) as? [String: Any],
               var properties = accepted["properties"] as? [String: Any] else {
             throw AgentRuntimeError.invalidResponse
@@ -100,6 +100,10 @@ extension LocalAgentChatToolProvider {
             ?? (conversationRef == nil ? "current" : "accessible")
         if context.isGroupChat, conversationRef != nil || scope != "current" { throw AgentGroupChatError.permissionDenied }
         guard ["current", "accessible"].contains(scope) else { throw AgentGroupChatError.invalidField("scope") }
+        let source = try Self.optionalString(arguments, key: "source") ?? "dialogue"
+        guard ["dialogue", "user", "receipts", "all"].contains(source) else {
+            throw AgentGroupChatError.invalidField("source")
+        }
         let query = try Self.optionalString(arguments, key: "query")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let search = query.flatMap { $0.isEmpty ? nil : $0 }
         let roomID: String?
@@ -142,7 +146,7 @@ extension LocalAgentChatToolProvider {
         if let cursor {
             guard let position = await references.historyCursor(reference: cursor),
                   position.roomID == roomID, position.query == search,
-                  position.includeUnassigned == includeUnassigned,
+                  position.includeUnassigned == includeUnassigned, (position.source ?? "dialogue") == source,
                   try await store.canReadAgentHistory(context: context, roomID: roomID ?? context.roomID) else {
                 return Self.invalidHistoryCursor(field: "cursor")
             }
@@ -167,7 +171,8 @@ extension LocalAgentChatToolProvider {
         let page = try await store.agentHistory(
             context: context, roomID: roomID, before: before, query: search,
             includeUnassigned: includeUnassigned,
-            limit: limit + 1
+            excludingTaskReceipts: source == "dialogue", onlyUser: source == "user",
+            onlyTaskReceipts: source == "receipts", limit: limit + 1
         )
         let profiles = try await store.listAgents(ownerUserID: context.ownerUserID, includeArchived: true)
         let profilesByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
@@ -182,7 +187,7 @@ extension LocalAgentChatToolProvider {
         if hasMore, let last = entries.last?.message {
             nextCursor = await references.historyCursorReference(.init(
                 roomID: roomID, query: search, includeUnassigned: includeUnassigned,
-                messageID: last.id, createdAtUnixMs: last.createdAtUnixMs
+                messageID: last.id, createdAtUnixMs: last.createdAtUnixMs, source: source
             ))
             if legacy != nil {
                 legacyCursor = await references.messageReference(roomID: last.roomID, messageID: last.id)

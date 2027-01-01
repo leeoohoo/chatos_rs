@@ -248,9 +248,12 @@ impl LocalAgentScheduler {
         claim: &LocalAgentRunClaim,
     ) -> Result<LocalAgentStepOutcome, LocalAgentRuntimeError> {
         let Some(profile) = self.profiles.profile_for(&claim.run.profile_key) else {
-            return Ok(LocalAgentStepOutcome::NeedsReview {
-                reason: "Local Agent profile is not registered".into(),
-                detail: serde_json::json!({"profile_key": claim.run.profile_key}),
+            return Ok(LocalAgentStepOutcome::Fail {
+                error: "Local Agent profile is not registered".into(),
+                detail: serde_json::json!({
+                    "phase": "profile_lookup", "reason_code": "profile_unavailable",
+                    "profile_key": claim.run.profile_key
+                }),
             });
         };
         let result = tokio::time::timeout(self.step_timeout, profile.execute_step(claim)).await;
@@ -274,9 +277,11 @@ impl LocalAgentScheduler {
             None => {}
         }
         if let Some(error) = error {
-            return Ok(LocalAgentStepOutcome::NeedsReview {
-                reason: "Local Agent profile step failed".into(),
-                detail: serde_json::json!({"error": error}),
+            return Ok(LocalAgentStepOutcome::Fail {
+                error: "Local Agent profile step failed".into(),
+                detail: serde_json::json!({
+                    "phase": "profile_step", "reason_code": "profile_step_failed", "error": error
+                }),
             });
         }
         let attempt = claim.run.model_attempt;

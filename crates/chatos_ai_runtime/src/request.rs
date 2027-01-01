@@ -388,7 +388,57 @@ async fn provider_response_error(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("unavailable")
         .to_string();
-    let body = read_error_response_text_limited(response).await;
+    // A proxy may wrap an HTML error page inside JSON or truncate it
+    // mid-escape. Keep it out of diagnostics, retry records and task results.
+    let html = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        });
+    let mut body = read_error_response_text_limited(response).await;
+    let page = html || {
+        let text = body
+            .to_ascii_lowercase()
+            .replace(r"\u003c", "<")
+            .replace("&lt;", "<");
+        ["<!doctype html", "<html", "<head>", "<body>"]
+            .iter()
+            .any(|tag| text.contains(tag))
+    };
+    // Classify explicit denials before replacing the raw response, even
+    // when a relay used a normally retryable status for a permanent error.
+    use crate::error_policy::{permanent_provider_error, ProviderRejection};
+    let evidence = if page {
+        // A gateway can still return a structured denial alongside HTML.
+        // Do not use arbitrary words inside the page as a rejection signal.
+        serde_json::from_str::<Value>(&body)
+            .ok()
+            .map(|root| {
+                let error = root.get("error").unwrap_or(&root);
+                ["code", "type"]
+                    .iter()
+                    .filter_map(|key| error.get(key)?.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+    } else {
+        body.clone()
+    };
+    let rejection = permanent_provider_error(&format!("status {}: {evidence}", status.as_u16()));
+    let masked = page || matches!(status.as_u16(), 520..=524) || rejection.is_some();
+    if masked {
+        body = match rejection {
+            Some(ProviderRejection::Authentication) => "authentication_error",
+            Some(ProviderRejection::Quota) => "insufficient_quota",
+            None => "provider error page",
+        }
+        .to_string();
+    }
     let body_preview = log_preview(body.as_str());
     warn!(
         transport = endpoint,
@@ -404,9 +454,13 @@ async fn provider_response_error(
         .unwrap_or_default();
     RequestFailure::Rejected {
         status: status.as_u16(),
-        message: format!(
-            "status {status}{retry_hint} [provider_request_id={provider_request_id}]: {body}"
-        ),
+        message: if masked {
+            format!("status {}{retry_hint}: {body}", status.as_u16())
+        } else {
+            format!(
+                "status {status}{retry_hint} [provider_request_id={provider_request_id}]: {body}"
+            )
+        },
         body,
     }
 }

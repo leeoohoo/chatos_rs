@@ -72,16 +72,10 @@ pub(super) fn transition_for_outcome(
     let (next_status, next_attempt, pending_tool_batch, terminal_outcome, event_type, payload) =
         match outcome {
             _ if iteration_exhausted => (
-                LocalAgentRunStatus::NeedsReview,
+                LocalAgentRunStatus::Failed,
                 None,
                 None,
-                Some(json!({
-                    "status": "needs_review",
-                    "reason_code": "iteration_exhausted",
-                    "classification": "iteration_exhausted",
-                    "error": "maximum model iterations reached",
-                    "reason": "maximum model iterations reached"
-                })),
+                Some(chatos_local_agent_domain::recovery::iteration_exhausted_outcome()),
                 "iteration_limit_reached",
                 json!({
                     "reason": "maximum model iterations reached"
@@ -400,7 +394,11 @@ mod tests {
             let transition =
                 transition_for_outcome(&run, "claim-1".into(), run.version, outcome, 3_000)
                     .expect("transition");
-            assert_eq!(transition.next_status, LocalAgentRunStatus::NeedsReview);
+            assert_eq!(transition.next_status, LocalAgentRunStatus::Failed);
+            assert_eq!(
+                transition.terminal_outcome.unwrap()["reason_code"],
+                "iteration_exhausted"
+            );
             assert!(transition.pending_tool_batch.is_none());
             assert!(transition.tool_batch.is_none());
             assert_eq!(transition.event_type, "iteration_limit_reached");

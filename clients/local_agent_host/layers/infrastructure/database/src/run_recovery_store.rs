@@ -5,7 +5,9 @@ use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle, ClientStorageError,
     PgResultExt, PostgresClientStorage,
 };
-use chatos_local_agent_domain::recovery::{MISSING_TOOL_OUTPUT, MISSING_TOOL_OUTPUT_MARKER};
+use chatos_local_agent_domain::recovery::{
+    iteration_exhausted_outcome, MISSING_TOOL_OUTPUT, MISSING_TOOL_OUTPUT_MARKER,
+};
 use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
 
 fn interrupted_outcome() -> serde_json::Value {
@@ -13,16 +15,6 @@ fn interrupted_outcome() -> serde_json::Value {
         "status": "needs_review",
         "reason_code": "execution_interrupted",
         "error": "Execution was interrupted and the result of the current step could not be confirmed. Review the execution record before retrying to avoid repeating an operation."
-    })
-}
-
-fn iteration_exhausted_outcome() -> serde_json::Value {
-    serde_json::json!({
-        "status": "needs_review",
-        "reason_code": "iteration_exhausted",
-        "classification": "iteration_exhausted",
-        "error": "maximum model iterations reached",
-        "reason": "maximum model iterations reached"
     })
 }
 
@@ -187,7 +179,7 @@ pub(super) async fn recover_expired_claims(
         let run_id: String = row.try_get("run_id").db()?;
         let version: i64 = row.try_get("version").db()?;
         let updated = sqlx::query(
-            "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
+            "UPDATE local_agent_runs SET status = 'failed', version = version + 1, \
              claim_token = NULL, claim_until_unix_ms = NULL, \
              next_attempt_at_unix_ms = NULL, pending_tool_batch_json = NULL, \
              terminal_outcome_json = COALESCE(terminal_outcome_json, $1), \

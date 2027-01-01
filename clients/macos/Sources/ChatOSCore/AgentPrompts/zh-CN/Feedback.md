@@ -1,6 +1,6 @@
 # Feedback.Content
 
-请提供消息正文或附件引用。
+消息未发送。提供非空 content 或仅传非空 document_refs。无需发言时继续执行，工作已安排完则单独调用 agent_cycle_complete。
 
 # Feedback.Target
 

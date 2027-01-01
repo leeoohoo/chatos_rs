@@ -10,6 +10,11 @@ extension LocalAgentChatToolProvider {
         language == .english ? toolDefinitions : chineseToolDefinitions
     }
 
+    static func messagePayload(language: ChatOSLanguage) -> AgentToolDefinition.PayloadRule {
+        .init(text: "content", references: "document_refs",
+              feedback: LocalAgentPromptCatalog.render(.feedbackContent, language: language))
+    }
+
     private static func makeToolDefinitions(language: ChatOSLanguage) -> [AgentToolDefinition] {
         func text(_ key: LocalAgentPromptTemplate) -> String {
             LocalAgentPromptCatalog.render(key, language: language)
@@ -17,7 +22,7 @@ extension LocalAgentChatToolProvider {
         func schemaText(_ key: LocalAgentPromptTemplate) -> String {
             String(decoding: try! JSONEncoder().encode(text(key)), as: UTF8.self)
         }
-        return [
+        var definitions: [AgentToolDefinition] = [
             .init(
                 name: workspaceSnapshotToolName,
                 description: text(.toolWorkspaceSnapshot),
@@ -69,7 +74,7 @@ extension LocalAgentChatToolProvider {
                 name: sendMessageToolName,
                 description: text(.toolSendMessage),
                 schema: Data("""
-                {"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"reply_to_message_ref":{"type":"string","minLength":1,"maxLength":600},"target_agent_ref":{"type":"string","minLength":1,"maxLength":600},"team_ref":{"type":"string","minLength":1,"maxLength":600},"document_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true},"mention_agent_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":64,"uniqueItems":true}},"additionalProperties":false}
+                {"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":\(AgentCommunicationPolicy.standard.maximumMessageCharacters)},"reply_to_message_ref":{"type":"string","minLength":1,"maxLength":600},"target_agent_ref":{"type":"string","minLength":1,"maxLength":600},"team_ref":{"type":"string","minLength":1,"maxLength":600},"document_refs":{"type":"array","minItems":1,"items":{"type":"string","minLength":1,"maxLength":600},"maxItems":\(AgentCommunicationPolicy.standard.maximumDocumentsPerMessage),"uniqueItems":true},"mention_agent_refs":{"type":"array","items":{"type":"string","minLength":1,"maxLength":600},"maxItems":64,"uniqueItems":true}},"additionalProperties":false}
                 """.utf8),
                 effect: .write
             ),
@@ -218,5 +223,9 @@ extension LocalAgentChatToolProvider {
                 effect: .write
             ),
         ]
+        if let index = definitions.firstIndex(where: { $0.name == sendMessageToolName }) {
+            definitions[index].payloadRule = messagePayload(language: language)
+        }
+        return definitions
     }
 }

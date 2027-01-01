@@ -73,6 +73,15 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         let options = Self.capabilities(for: context).keys.sorted()
         let terminal = context.messageTools.contains(.terminal)
         var properties: [String: Any] = [
+            "acceptance_criteria": ["type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
+                "items": ["type": "string", "minLength": 1, "maxLength": 500],
+                "description": productSkills.promptLanguage == .english
+                    ? "Observable outcomes for this part of the user's request. Preserve explicit constraints."
+                    : "本任务要验证的实际成果，按用户要求拆分。保留明确的验收条件。"],
+            "environment": ["type": "string", "minLength": 1, "maxLength": 240,
+                "description": productSkills.promptLanguage == .english
+                    ? "User-confirmed test environment or entry point. No secrets. Does not bind a server."
+                    : "用户确认的验收环境或入口，不含凭据。此字段不能绑定服务器。"],
             "replaces": ["type": "array", "items": target, "minItems": 1, "maxItems": 50],
             "keep_task_refs": ["type": "array", "items": ["type": "string", "minLength": 1, "maxLength": 128],
                                "minItems": 1, "uniqueItems": true],
@@ -88,6 +97,13 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
                              "items": ["type": "string", "enum": options]]
         ]
         if !terminal { properties.removeValue(forKey: "remote_target") }
+        else {
+            properties["reuse_remote_target"] = [
+                "type": "boolean", "description": productSkills.promptLanguage == .english
+                    ? "Only to continue the same remote operation when no new target is named. Resolve the last unique user choice in this scope. Omit remote_target."
+                    : "仅在明确继续同一远程操作且未改选时传 true，自动核实本范围最近一次用户点名的唯一目标。与 remote_target 二选一。"
+            ]
+        }
         var required = ["title", "objective"]
         if !selection.isEmpty {
             if computerFileGrant && context.messageTools.contains(.personalTools) {

@@ -26,7 +26,7 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
         record: @escaping AgentRuntime.Recorder
     ) async throws -> AgentPreparedContext {
         var checkpoint = initial
-        if checkpoint.messages.last?.role == .tool, context.selectedProjects == nil {
+        if let last = checkpoint.messages.last, last.role == .tool, context.selectedProjects == nil {
             let receipt = await inboxSession.completionReceipt()
             let state: String
             do {
@@ -34,10 +34,26 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
                     ownerUserID: context.ownerUserID, agentID: context.agentID,
                     readThrough: receipt.readThrough
                 )
+                if receipt.didRead, var visibility = checkpoint.toolVisibility, visibility.requiredName == nil,
+                   readToolName == LocalAgentChatToolProvider.inboxToolName {
+                    // One live observation drives both the model prompt and the
+                    // tools it can call, including after a worker callback.
+                    if !hasNew && !last.content.contains(#""next_tool":"chat_read_inbox""#) {
+                        visibility.names.removeAll { $0 == readToolName }
+                    } else if !visibility.names.contains(readToolName) {
+                        visibility.names.append(readToolName)
+                    }
+                    checkpoint.toolVisibility = visibility
+                }
                 state = #"{"inbox":{"status":"available","has_new_messages":\#(hasNew),"read_tool":"\#(readToolName)"}}"#
             } catch {
                 // A failed status read must never turn a completed write into an uncertain write
                 // or falsely tell the model that the inbox is empty.
+                if var visibility = checkpoint.toolVisibility, visibility.requiredName == nil,
+                   readToolName == LocalAgentChatToolProvider.inboxToolName, !visibility.names.contains(readToolName) {
+                    visibility.names.append(readToolName)
+                    checkpoint.toolVisibility = visibility
+                }
                 state = #"{"inbox":{"status":"unavailable","has_new_messages":null,"read_tool":"\#(readToolName)"}}"#
             }
             let instructions = LocalAgentPromptCatalog.render(

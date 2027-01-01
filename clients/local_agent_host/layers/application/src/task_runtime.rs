@@ -128,7 +128,28 @@ impl LocalAgentRuntime {
         };
         let mut response = result?;
         match &mut response {
-            HostResult::TaskGraph { graph } => graph.tasks.iter_mut().for_each(project_task),
+            HostResult::TaskGraph { graph } => {
+                graph.tasks.iter_mut().for_each(project_task);
+                if graph.source_entity_type == "agent_direct_message"
+                    && graph
+                        .tasks
+                        .iter()
+                        .any(|t| t.status == LocalTaskStatus::Ready && t.active_run_id.is_none())
+                {
+                    // Presentation is best-effort. A lookup failure after creation
+                    // must never turn a committed dispatch into an uncertain write.
+                    if let Ok(blockers) = self
+                        .task_write_lock_blockers(&graph.owner_user_id, &graph.tasks)
+                        .await
+                    {
+                        for task in &mut graph.tasks {
+                            if blockers.contains_key(&task.task_id) {
+                                task.display_status = Some("waiting_for_project".into());
+                            }
+                        }
+                    }
+                }
+            }
             HostResult::MessageTaskGraph { graph } => project_message_graph(graph),
             _ => {}
         }

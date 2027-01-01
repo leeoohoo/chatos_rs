@@ -15,6 +15,7 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     // Preserve the verified user label across repeated follow-ups, without
     // exposing a connection ID, host aliases or credentials to the manager.
     var remoteLabel: String? = nil
+    var environment: String? = nil
     // App-resolved, never inferred from the message's other selected projects.
     var composeReadProjects: [ProjectAgentMessageProject]? = nil
 }
@@ -40,6 +41,7 @@ struct LocalAgentDirectTaskPublication: Sendable {
     let version: UInt64?
     let progressCursor: Int64
     let finished: Bool
+    var pendingResume: Bool = false
 }
 
 extension PostgresAgentGroupChatStore {
@@ -101,16 +103,17 @@ extension PostgresAgentGroupChatStore {
     ) throws -> [LocalAgentDirectTaskPublication] {
         // Keep the common polling predicate identical to the partial index.
         var sql = """
-            SELECT request_json, published_status, published_task_version, progress_cursor, finished
+            SELECT request_json, published_status, published_task_version, progress_cursor, finished, pending_resume IS NOT NULL
             FROM local_agent_direct_task_dispatches
             WHERE owner_user_id = ?
             """
         var values: [Value] = [.text(ownerUserID)]
+        let unconfirmed = "(pending_resume IS NOT NULL AND pending_resume::json->>'observed' IS NULL)"
         if !includeFinished {
             if changedGraphIDs.isEmpty {
-                sql += " AND finished = 0"
+                sql += " AND (finished = 0 OR \(unconfirmed))"
             } else {
-                sql += " AND (finished = 0 OR graph_id IN (SELECT value FROM json_array_elements_text(?::json)))"
+                sql += " AND (finished = 0 OR \(unconfirmed) OR graph_id IN (SELECT value FROM json_array_elements_text(?::json)))"
                 values.append(.text(try encodeStrings(changedGraphIDs.sorted())))
             }
         }
@@ -121,7 +124,7 @@ extension PostgresAgentGroupChatStore {
                 request: request, status: Self.optionalString(statement, 1),
                 version: rawVersion.flatMap(UInt64.init(exactly:)),
                 progressCursor: statement.integer(3),
-                finished: statement.integer(4) != 0
+                finished: statement.integer(4) != 0, pendingResume: statement.integer(5) != 0
             )
         }
     }
@@ -134,6 +137,30 @@ extension PostgresAgentGroupChatStore {
     }
 
     func recordDirectTaskPublication(
+        ownerUserID: String, graphID: String, status: String, version: UInt64, finished: Bool,
+        continuationID: String? = nil, continuationNote: String? = nil
+    ) throws {
+        if let continuationID {
+            // A running or even final receipt can win the IPC race. Attach the
+            // continuation independently without overwriting a newer request.
+            try transaction {
+                try execute("""
+                    UPDATE local_agent_direct_task_dispatches
+                       SET continuation_message_id = ?, continuation_note = ?, continuation_version = ?
+                     WHERE owner_user_id = ? AND graph_id = ?
+                       AND (continuation_version IS NULL OR continuation_version < ?)
+                    """, [.text(continuationID), .optionalText(continuationNote), .integer(Int64(clamping: version)),
+                          .text(ownerUserID), .text(graphID), .integer(Int64(clamping: version))])
+                try advancePublication(ownerUserID: ownerUserID, graphID: graphID, status: status,
+                                       version: version, finished: finished)
+            }
+        } else {
+            try advancePublication(ownerUserID: ownerUserID, graphID: graphID, status: status,
+                                   version: version, finished: finished)
+        }
+    }
+
+    private func advancePublication(
         ownerUserID: String, graphID: String, status: String, version: UInt64, finished: Bool
     ) throws {
         let version = Int64(clamping: version)
@@ -143,7 +170,7 @@ extension PostgresAgentGroupChatStore {
                 SET published_status = ?, published_task_version = ?, finished = ?
                 WHERE owner_user_id = ? AND graph_id = ?
                   AND (published_task_version IS NULL OR published_task_version < ?
-                       OR (published_task_version = ? AND finished = 0))
+                       OR (published_task_version = ? AND finished = 0 AND ? <> 'retry_scheduled'))
                 RETURNING owner_user_id, graph_id, published_task_version
             )
             UPDATE project_agent_deliveries AS wake
@@ -154,7 +181,7 @@ extension PostgresAgentGroupChatStore {
               AND starts_with(wake.deduplication_key, 'direct-task-result:' || d.graph_id || ':')
               AND wake.deduplication_key <> 'direct-task-result:' || d.graph_id || ':' || d.published_task_version
             """, [.text(status), .integer(version), .integer(finished ? 1 : 0),
-                  .text(ownerUserID), .text(graphID), .integer(version), .integer(version), .integer(Self.now())])
+                  .text(ownerUserID), .text(graphID), .integer(version), .integer(version), .text(status), .integer(Self.now())])
     }
 }
 
@@ -186,6 +213,8 @@ public actor NativeLocalAgentDirectProjectTasks {
         }
     }
     private var drainingOwners: Set<String> = []
+    // Actor reentrancy can admit another retry between Host commit and publication.
+    var retryingGraphs: Set<String> = []
     var changingPause: Set<DirectRoomKey> = []
     private var pendingDrains: [String: DrainRequest] = [:]
     private var retryFinishedGraphs: [String: Set<String>] = [:]
@@ -249,6 +278,39 @@ public actor NativeLocalAgentDirectProjectTasks {
         } catch {
             return .failure("Compose 只读依赖必须是本轮选择的其他项目编号，不能重复。")
         }
+        let title = try LocalAgentChatToolProvider.requiredString(arguments, key: "title")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let objective = try LocalAgentChatToolProvider.requiredString(arguments, key: "objective")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...160).contains(title.count), (1...8000).contains(objective.count) else {
+            return .failure("任务标题或目标为空或过长。")
+        }
+        let suggestion = try LocalAgentChatToolProvider.optionalString(arguments, key: "suggested_method")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard suggestion.count <= 2000 else { return .failure("实现建议过长。") }
+        let criteria = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "acceptance_criteria")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let environment = try LocalAgentChatToolProvider.optionalString(arguments, key: "environment")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard criteria.count <= 12, Set(criteria).count == criteria.count,
+              criteria.allSatisfy({ (1...500).contains($0.count) }),
+              (environment.map { (1...240).contains($0.count) && !VoicePrivacy.sensitive($0) } ?? true) else {
+            return .failure("请提供可核对的验收条件和不含凭据的环境说明。")
+        }
+        let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
+        let supported = LocalAgentTaskTools.capabilities(for: context)
+        var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "acceptance_criteria", "environment", "remote_target", "replaces", "keep_task_refs"]
+        if project != nil {
+            fields.insert("project_slot")
+            if context.messageTools.contains(.personalTools) { fields.insert("file_scope") }
+        }
+        if composeProjects != nil { fields.insert("compose_read_slots") }
+        if supported["terminal"] == nil { fields.remove("remote_target") }
+        else { fields.insert("reuse_remote_target") }
+        guard capabilities.allSatisfy({ supported[$0] != nil }),
+              Set(arguments.keys).isSubset(of: fields) else {
+            return .failure("任务请求超出了本轮授权范围。")
+        }
         let identity = try AgentTaskCallIdentity(context: context, project: project, call: call, arguments: arguments)
         let graphID = identity.key
         let prior: LocalAgentDirectTaskRequest?
@@ -260,52 +322,22 @@ public actor NativeLocalAgentDirectProjectTasks {
         if let saved = prior {
             // Replaying an acknowledged tool call is a read, even if the Host
             // has since pruned the graph. Never create another execution.
+            if saved.source != context { return try existingTaskReference(saved, context: context) }
             if try await store.directTaskWasPublished(owner: context.ownerUserID, graphID: saved.graphID) {
-                var receipt: [String: LocalAgentJSONValue] = [
-                    "task_ref": .string(saved.graphID), "instruction": .string("该任务已提交过。用 agent_project_get_task 核实当前状态。")
-                ]
-                if let expectedSlot { receipt["project_slot"] = .number(Double(expectedSlot)) }
-                if let project, !VoicePrivacy.sensitive(project.name) { receipt["project"] = .string(saved.displayName) }
-                return try LocalAgentChatToolProvider.outcome(receipt)
+                return try existingTaskReference(saved, context: context)
             }
             return try await submitDirectTask(saved, store: store)
         }
 
-        let title = try LocalAgentChatToolProvider.requiredString(arguments, key: "title")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let objective = try LocalAgentChatToolProvider.requiredString(arguments, key: "objective")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...160).contains(title.count), (1...8000).contains(objective.count) else {
-            return .failure("任务标题或目标为空或过长。")
-        }
-        let suggestion = try LocalAgentChatToolProvider.optionalString(arguments, key: "suggested_method")?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard suggestion.count <= 2000 else { return .failure("实现建议过长。") }
-        let capabilities = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "capabilities")
-        let supported = LocalAgentTaskTools.capabilities(for: context)
-        var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "remote_target", "replaces", "keep_task_refs"]
-        if project != nil {
-            fields.insert("project_slot")
-            if context.messageTools.contains(.personalTools) { fields.insert("file_scope") }
-        }
-        if composeProjects != nil { fields.insert("compose_read_slots") }
-        if supported["terminal"] == nil { fields.remove("remote_target") }
-        guard capabilities.allSatisfy({ supported[$0] != nil }),
-              Set(arguments.keys).isSubset(of: fields) else {
-            return .failure("任务请求超出了本轮授权范围。")
-        }
-        let targets: [DirectReplacement]
-        do {
-            let decisions = try DirectTaskDecisions(arguments)
-            targets = try await replacementTargets(decisions, context: context, project: project, store: store)
-        } catch let error as DirectTaskDecisionError {
-            return .failure(error.message)
-        }
         var kinds = Set(capabilities.compactMap { supported[$0] })
         if let terminal = supported["terminal"] { kinds.insert(terminal) }
         var remoteTarget: DirectTaskRemoteTarget?
         var remoteLabel = try LocalAgentChatToolProvider.optionalString(arguments, key: "remote_target")?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let reuseRemote = try LocalAgentChatToolProvider.optionalBoolean(arguments, key: "reuse_remote_target") == true
+        if reuseRemote && (remoteLabel != nil || trigger.causationID?.hasPrefix("voice-task-") == true) {
+            return .failure("接续远程任务须沿用同一项目中的唯一历史目标，不能同时指定新目标或更改语音任务。")
+        }
         let predecessor: LocalAgentDirectTaskRequest?
         do {
             predecessor = try await voicePredecessor(context: context, trigger: trigger, project: project,
@@ -319,12 +351,20 @@ public actor NativeLocalAgentDirectProjectTasks {
             remoteLabel = predecessor.remoteLabel
             remoteTarget = predecessor.remoteTarget
             if remoteTarget != nil { kinds.insert("RemoteConnectionController") }
-        } else if let label = remoteLabel {
+        } else if remoteLabel != nil || reuseRemote {
             do {
                 let connections = try await remoteClient.list(ownerUserID: context.ownerUserID)
-                remoteTarget = try await store.resolveDirectRemoteTarget(
-                    label, context: context, trigger: trigger, project: project, connections: connections
-                )
+                if let label = remoteLabel {
+                    remoteTarget = try await store.resolveDirectRemoteTarget(
+                        label, context: context, trigger: trigger, project: project, connections: connections
+                    )
+                } else {
+                    let previous = try await store.previousRemoteTarget(
+                        context: context, trigger: trigger, project: project, connections: connections
+                    )
+                    remoteLabel = previous.0
+                    remoteTarget = previous.1
+                }
                 kinds.insert("RemoteConnectionController")
             } catch let error as DirectTaskRemoteTarget.ResolutionError {
                 return .failure(error.localizedDescription)
@@ -353,6 +393,16 @@ public actor NativeLocalAgentDirectProjectTasks {
             conversationID = try await conversations.ensureBoundConversation(
                 ownerUserID: context.ownerUserID, binding: .directRoom(context.roomID), name: "Agent"
             )
+        }
+        let targets: [DirectReplacement]
+        do {
+            let decisions = try DirectTaskDecisions(arguments)
+            let access = DirectTaskAccess(project: project, computer: computerFileReadWrite,
+                                          kinds: kinds, remote: remoteTarget?.id)
+            targets = try await replacementTargets(decisions, context: context, project: project,
+                                                   access: access, store: store)
+        } catch let error as DirectTaskDecisionError {
+            return .failure(error.message)
         }
         let models = try await controls.latestModels(ownerUserID: context.ownerUserID)
         guard let model = models.first(where: { $0.modelConfigRef == run.modelConfigID }) else {
@@ -389,7 +439,8 @@ public actor NativeLocalAgentDirectProjectTasks {
         let hint = suggestion.isEmpty ? nil : LocalAgentPromptCatalog.render(
             .taskMethod, language: language, values: ["suggestion": suggestion]
         )
-        let prompt = [instructions, goal, hint].compactMap { $0 }.joined(separator: "\n\n")
+        let environmentNote = environment.map { (language == .english ? "Test environment (context only) " : "验收环境（仅作背景）") + $0 }
+        let prompt = [instructions, goal, environmentNote, hint].compactMap { $0 }.joined(separator: "\n\n")
         var input: [String: LocalAgentJSONValue] = [
             "objective": .string(objective),
             "prompt": .string(prompt),
@@ -403,6 +454,17 @@ public actor NativeLocalAgentDirectProjectTasks {
             "acceptance_report_version": .number(1),
             "tool_options": toolOptions,
         ]
+        // These permissions are enforced by the native broker and are not
+        // otherwise present in the Host input. The digest grants no authority.
+        if composeProjects != nil || computerFileReadWrite || remoteTarget != nil {
+            let scope = [String(computerFileReadWrite), String(remoteTarget?.version ?? 0)]
+                + (composeProjects ?? []).map(\.id).sorted()
+            let encoded = try JSONEncoder().encode(scope)
+            input["agent_scope_digest"] = .string(NativePluginManifestLoader.sha256(String(decoding: encoded, as: UTF8.self)))
+        }
+        if !criteria.isEmpty {
+            input["acceptance_criteria"] = .array(criteria.map(LocalAgentJSONValue.string))
+        }
         if let project {
             input["project_id"] = .string(project.id)
             input["project_name"] = .string(project.name)
@@ -426,7 +488,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         ])
         let request = LocalAgentDirectTaskRequest(
             graphID: graphID, source: context, project: project, computerFileReadWrite: computerFileReadWrite,
-            signature: identity.signature, command: command, remoteTarget: remoteTarget, remoteLabel: remoteLabel,
+            signature: identity.signature, command: command, remoteTarget: remoteTarget, remoteLabel: remoteLabel, environment: environment,
             composeReadProjects: composeProjects
         )
         let saved: LocalAgentDirectTaskRequest
@@ -438,10 +500,25 @@ public actor NativeLocalAgentDirectProjectTasks {
         } catch let error as DirectTaskDecisionError {
             return .failure(error.message)
         }
+        if saved.source != context { return try existingTaskReference(saved, context: context) }
         await groupChat.publishChange(.init(
             ownerUserID: context.ownerUserID, roomID: context.roomID, agentID: context.agentID, kind: .roomUpdated
         ))
         return try await submitDirectTask(saved, store: store)
+    }
+
+    private func existingTaskReference(
+        _ saved: LocalAgentDirectTaskRequest, context: LocalAgentChatRunContext
+    ) throws -> AgentToolOutcome {
+        var receipt: [String: LocalAgentJSONValue] = [
+            "task_ref": .string(saved.graphID), "same_request": .bool(true),
+            "instruction": .string("该任务已有记录，未重复派发。用 agent_project_get_task 核实当前状态。")
+        ]
+        if let id = saved.project?.id, let slot = context.projectSlot(id) {
+            receipt["project_slot"] = .number(Double(slot))
+            if !VoicePrivacy.sensitive(saved.displayName) { receipt["project"] = .string(saved.displayName) }
+        }
+        return try LocalAgentChatToolProvider.outcome(receipt)
     }
 
     public func activity(ownerUserID: String, agentID: String, includeHistory: Bool = true) async throws -> [LocalAgentDirectTaskActivity] {
@@ -454,12 +531,6 @@ public actor NativeLocalAgentDirectProjectTasks {
             roomStates[id] = try await executionState(ownerUserID: ownerUserID, roomID: id, reconcile: false)
         }
         return try await activitySummaries(requests, owner: ownerUserID, agent: agentID, roomStates: roomStates)
-    }
-
-    func taskReceipt(
-        _ request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord, context: LocalAgentChatRunContext
-    ) throws -> AgentToolOutcome {
-        try LocalAgentChatToolProvider.outcome(taskFacts(request, task: task, context: context))
     }
 
     // Creation, retry and lookup describe the same ownership and status. Ending a
@@ -485,9 +556,37 @@ public actor NativeLocalAgentDirectProjectTasks {
         if case let .string(objective)? = request.input?["objective"], !VoicePrivacy.sensitive(objective) {
             facts["objective_preview"] = .string(String(objective.prefix(400)))
         }
+        facts["updated_at_unix_ms"] = .number(Double(task.updatedAtUnixMs))
+        facts["attempt_finished"] = .bool(AgentTaskState.ended(task.status))
+        facts["started"] = .bool(task.activeRunID != nil || task.terminalRunID != nil)
+        if let environment = request.environment, !VoicePrivacy.sensitive(environment) {
+            facts["environment"] = .string(environment)
+        }
+        if case let .array(criteria)? = request.input?["acceptance_criteria"] {
+            facts["acceptance_criteria"] = .array(criteria.filter {
+                if case let .string(text) = $0 { return !VoicePrivacy.sensitive(text) }
+                return false
+            })
+        }
+        if case let .object(input) = task.input, case let .array(attempts)? = input["retry_instructions"],
+           case let .string(latest)? = attempts.last {
+            let change = latest.components(separatedBy: AgentTaskToolScope.catalogPrefix)[0]
+            if !VoicePrivacy.sensitive(change) {
+                facts["latest_instruction"] = .string(DirectTaskInboxItem.preview(DirectTaskReplan.proposedMethod(change), limit: 600))
+            }
+        }
         if AgentTaskState.active(task.status) {
             facts["result_delivery"] = .string("automatic_wake")
-            facts["instruction"] = .string("后台已接手委托范围内的工作。若剩余步骤依赖这次结果，可用 agent_cycle_complete 结束本轮沟通。任务会继续，结果到达后自动唤醒你核实并交付。")
+            let phase: String
+            if task.activeRunID != nil {
+                phase = "执行已启动，按最新进度核实成果。"
+            } else if task.displayStatus == "waiting_for_project" {
+                phase = "正在等待同一项目的冲突操作释放资源，尚未启动。"
+                facts["waiting_for"] = .string("project_lock")
+            } else {
+                phase = task.status == "pending" ? "等待前置条件，尚未启动。" : "本次快照为 ready。只确认已提交，不据此断言仍在排队。"
+            }
+            facts["instruction"] = .string(phase + "若剩余工作依赖该结果，用 agent_cycle_complete 结束本轮沟通。结果会自动唤醒你。")
         }
         return facts
     }
@@ -533,14 +632,17 @@ public actor NativeLocalAgentDirectProjectTasks {
                 graph = try await client.createGraph(request.command)
             } catch NativeLocalAgentHostError.hostError(let code, _, let retryable)
                 where (!retryable && ["invalid_request", "invalid_command"].contains(code))
-                    || (code == "conflict" && request.input?["supersedes_task_ids"] != nil) {
+                    || code == "conflict" {
                 // A concurrent drain can win. Only clear a definitive rejection after
                 // confirming that the Host has no graph. Keep uncertain writes for recovery.
                 do {
                     graph = try await client.graph(ownerUserID: owner, graphID: request.graphID)
                 } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
                     try await store.discardRejectedDispatch(request)
-                    if code == "conflict" { throw AgentGroupChatError.conflict }
+                    if code == "conflict" {
+                        if request.input?["supersedes_task_ids"] != nil { throw AgentGroupChatError.conflict }
+                        throw DirectTaskDecisionError("执行端检测到派发冲突，请用 agent_project_get_task 核实原任务，不要重复创建。")
+                    }
                     throw DirectTaskDecisionError("执行端拒绝了任务参数，任务未创建。请检查输入长度和参数后再提交。")
                 }
             } catch {
@@ -668,6 +770,10 @@ public actor NativeLocalAgentDirectProjectTasks {
             return
         }
         let task = graph.tasks[0]
+        if publication.pendingResume {
+            guard !retryingGraphs.contains(request.graphID) else { return }
+            try await store.reconcileResume(request, task: task)
+        }
         let finished = AgentTaskState.ended(task.status)
         let alreadyPublished = publication.status == task.status && publication.version == task.version
         if task.status == "cancelled" {
@@ -724,11 +830,9 @@ public actor NativeLocalAgentDirectProjectTasks {
         let issue = DirectTaskIssue(run: run)
         // Resolve an explicit alternative before publishing. A question or an
         // available plugin alone supplies no new input to the executor.
-        if !publication.finished, let run, issue.hasAlternative, AgentTaskState.allowsRetry(task.status),
+        if (!publication.finished || publication.pendingResume), let run, issue.hasAlternative, AgentTaskState.allowsRetry(task.status),
            try await canResume(request, store: store),
-           let instruction = issue.recoveryInstruction(
-               for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
-           ) {
+           let instruction = try await recoveryInstructionIfAvailable(issue, task: task, run: run) {
             // A lost reply is reconciled on the next drain. Never publish the stale block
             // after a concurrent retry has advanced the Host version.
             do {
@@ -746,19 +850,27 @@ public actor NativeLocalAgentDirectProjectTasks {
         case "failed": "执行失败"
         default: issue.label
         }
-        let detail = run?.terminalOutcome?.conversationDisplayText
-        var finalText = detail.flatMap { $0.isEmpty ? nil : $0 } ?? task.resultSummary
-        if AgentTaskState.allowsRetry(task.status) {
-            if let question = issue.question {
-                // The execution detail still contains the full report and technical evidence.
-                finalText = question
-            } else if issue.unverifiedQuestion || finalText?.isEmpty != false {
-                finalText = issue.evidence
-            }
-        }
-        let content = ["**\(task.title) · \(label)**", finalText].compactMap { $0 }.joined(separator: "\n\n")
+        let detail = issue.diagnostic ?? run?.terminalOutcome?.conversationDisplayText
+        let finalText = detail.flatMap { $0.isEmpty ? nil : $0 }
+            ?? task.displayResultSummary ?? issue.evidence
+        let question = issue.question.flatMap { finalText?.contains($0) == true ? nil : $0 }
+        let content = ["**\(task.title) · \(label)**", finalText, question].compactMap { $0 }.joined(separator: "\n\n")
         if try await store.publishDirectTaskResult(request, status: task.status, version: task.version, content: content) {
             await notifyRoom(request.source)
+        }
+    }
+
+    private func recoveryInstructionIfAvailable(
+        _ issue: DirectTaskIssue, task: LocalAgentTaskRecord, run: LocalAgentRunRecord
+    ) async throws -> String? {
+        do {
+            let history = try await client.runs(ownerUserID: task.ownerUserID, taskID: task.taskID)
+            return issue.recoveryInstruction(for: task, run: run, history: history)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            // Missing history precludes automatic retry, not delivery of the saved result.
+            try Task.checkCancellation()
+            return nil
         }
     }
 

@@ -51,13 +51,6 @@ pub trait LocalAgentToolStore: Send + Sync {
         tool_name: &str,
     ) -> Result<u64, ClientStorageError>;
 
-    async fn unresolved_tool_failure_count(
-        &self,
-        run_id: &str,
-        tool_name: &str,
-        error: Option<&str>,
-    ) -> Result<i64, ClientStorageError>;
-
     async fn has_successful_tool_invocation_argument(
         &self,
         run_id: &str,

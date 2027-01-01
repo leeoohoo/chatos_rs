@@ -15,6 +15,7 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
     public let stateHint: StateHint?
     public let title: String
     public let text: String
+    package let summarizedFailure: Bool
     public let createdAtUnixMs: Int64
     public let project: ProjectAgentMessageProject?
     public let senderID: String
@@ -51,7 +52,12 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
         graphID = String(match.1)
         self.kind = kind
         title = String(content[..<marker.lowerBound].dropFirst(2))
-        text = kind == .progress ? Self.cleanLegacyLog(body) : body
+        text = switch kind {
+        case .progress: Self.cleanLegacyLog(body)
+        case .failed, .blocked: ModelFailureSummary.detail(body)
+        default: body
+        }
+        summarizedFailure = (kind == .failed || kind == .blocked) && text != body
         createdAtUnixMs = message.createdAtUnixMs
         project = message.selectedProjects?.first
         senderID = message.senderID

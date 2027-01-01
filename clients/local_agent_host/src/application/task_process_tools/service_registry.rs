@@ -190,43 +190,22 @@ struct ReportOutcomeArgs {
     blocker: Option<BlockerReport>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum BlockerClassification {
-    HandledLocally,
-    RetryWithChangedMethod,
-    ReplanRequired,
-    UserActionRequired,
-    UnknownSideEffectsNeedsReview,
-}
-
-/// The kind of input that cannot be supplied by the assigned executor.
-/// Build artifacts, reports and other work products are not user inputs.
+// Keep only the Agent's public blocker fields. Ignore legacy proof references,
+// raw excerpts and task identifiers, which belong to the tool ledger.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum UserActionKind {
-    Decision,
-    Authorization,
-    InteractiveLogin,
-    PrivateInput,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct BlockerReport {
-    classification: BlockerClassification,
-    evidence: String,
+    #[serde(default)]
+    classification: Option<String>,
+    #[serde(default)]
+    evidence: Option<String>,
     #[serde(default)]
     failure_fingerprint: Option<String>,
     #[serde(default)]
     previous_method: Option<String>,
     #[serde(default)]
     next_method: Option<String>,
-    // Cached tool definitions may still send this field. Recovery uses the Host-owned Task identity.
-    #[serde(default, rename = "affected_task_ids", skip_serializing)]
-    _legacy_affected_task_ids: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    user_action_kind: Option<UserActionKind>,
+    user_action_kind: Option<String>,
     #[serde(default)]
     user_question: Option<String>,
 }

@@ -113,6 +113,34 @@ public struct AgentToolDefinition: Codable, Equatable, Sendable {
     public var schema: Data
     /// A narrower schema can hide deprecated arguments while old checkpoints still validate.
     public var modelSchema: Data?
+    /// Some tools accept alternative payloads. Keep the rule on the definition
+    /// so the Worker and in-process registry reject the same input before I/O.
+    public var payloadRule: PayloadRule?
+
+    public struct PayloadRule: Codable, Equatable, Sendable {
+        public let text: String
+        public let references: String
+        public let feedback: String
+
+        public init(text: String, references: String, feedback: String) {
+            self.text = text
+            self.references = references
+            self.feedback = feedback
+        }
+
+        public func rejection(_ arguments: String) -> String? {
+            guard arguments.utf8.count <= AgentSchemaValidator.maximumArgumentBytes,
+                  let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any]
+            else { return feedback }
+            if let body = object[text] as? String {
+                return body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? feedback : nil
+            }
+            guard let refs = object[references] as? [String], !refs.isEmpty,
+                  refs.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            else { return feedback }
+            return nil
+        }
+    }
     public var effect: Effect
     /// Stable product-owned provider identity used only for Skill coverage and diagnostics.
     /// It is never serialized into the model tool schema.
@@ -149,6 +177,10 @@ public struct AgentToolDefinition: Codable, Equatable, Sendable {
 /// Local runtime state carried beside tool results, never inside model-visible tool text.
 public struct AgentToolVisibility: Codable, Equatable, Sendable {
     public var names: [String]
+    /// When the app has no attachable draft the model must provide text.
+    /// This affects only discovery. Durable calls still use their original schema.
+    public var hasAttachmentDraft: Bool?
+    public var openedSkillRefs: [String]?
     public var skillRef: String?
     public var openedNames: [String]
     public var hasSkillResources: Bool
@@ -157,6 +189,8 @@ public struct AgentToolVisibility: Codable, Equatable, Sendable {
     public var needsStaffVerification: Bool?
     /// Persist the privacy boundary across worker restarts in this run.
     public var containsPrivateNotes: Bool?
+    /// Submission snapshots for this run only. Recheck through the current authorized registry.
+    public var pendingTaskStatuses: [String: String]?
 
     public init(names: [String], skillRef: String? = nil, openedNames: [String] = [], hasSkillResources: Bool = false) {
         self.names = names
@@ -340,12 +374,31 @@ public struct AgentRunCheckpoint: Codable, Equatable, Sendable {
     public var toolVisibility: AgentToolVisibility?
     public var pendingToolNames: [String]?
     public var hasPagedToolResults: Bool?
-    public var inFlightCallID: String?
+    public var inFlightCallID: String? {
+        didSet { if oldValue != inFlightCallID { inFlightTool = nil } }
+    }
+    /// Captured from the authorized registry before execution, never from model arguments.
+    /// Older checkpoints omit this field.
+    public struct InFlightTool: Codable, Equatable, Sendable {
+        public let name: String
+        public let effect: AgentToolDefinition.Effect
+        public init(name: String, effect: AgentToolDefinition.Effect) {
+            self.name = name
+            self.effect = effect
+        }
+    }
+    public var inFlightTool: InFlightTool?
     public var receipts: [String: AgentToolOutcome] = [:]
     public var callFingerprints: [String: String] = [:]
     public var observations: [String: String] = [:]
     public var modelCalls = 0
     public var noProgressRounds = 0
+    public struct ToolRejection: Codable, Equatable, Sendable {
+        public var count: Int
+        public var round: Int
+    }
+    /// A different successful tool must not erase a recurring input error.
+    public var invalidToolInputs: [String: ToolRejection]?
     public var elapsedSeconds: Double = 0
     public var status: Status = .ready
     public var result: String?
@@ -434,6 +487,8 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
     case invalidResponsesEnvelope
     case invalidResponsesFunctionCall
     case retryableModelRequest(String?)
+    case delayedModelRequest(detail: String, minimumSeconds: Int)
+    case providerRejected(String)
     case provider(Int)
     case providerDetail(Int, String)
     public var errorDescription: String? {
@@ -461,20 +516,39 @@ public enum AgentRuntimeError: LocalizedError, Sendable {
             "模型返回的 OpenAI Responses 终态缺少必需字段，本轮已按协议错误停止。"
         case .invalidResponsesFunctionCall:
             "模型返回的 function_call 缺少 call_id、name 或 arguments，本轮未执行该工具。"
+        case .providerRejected(let detail), .delayedModelRequest(let detail, _): detail
         case .retryableModelRequest(let category):
             "模型请求暂时失败" + (category.map { "（\($0)）" } ?? "") + "。"
         case .provider(let code): "模型请求失败（HTTP \(code)）。"
         case .providerDetail(let code, let detail): "模型请求失败（HTTP \(code)）：\(detail)"
         }
     }
+    static let unavailableHTTPStatuses = [500, 502, 503, 504, 520, 521, 522, 523, 524, 529]
+
+    // Older workers and saved checkpoints carry the formatted reason only.
+    public static func unavailableHTTPStatus(in reason: String) -> Int? {
+        unavailableHTTPStatuses.first { reason.hasPrefix("模型请求失败（HTTP \($0)）") }
+    }
+
+    public static func minimumRetryDelay(_ error: Error) -> Int? {
+        if let remote = error as? AgentRemoteCallbackError { return remote.retryAfterSeconds }
+        if case .delayedModelRequest(_, let seconds) = error as? AgentRuntimeError { return seconds }
+        return nil
+    }
+
+    func respectingRetryAfter(_ seconds: Int?) -> AgentRuntimeError {
+        guard let seconds, seconds > 0, Self.isTransient(self) else { return self }
+        return .delayedModelRequest(detail: localizedDescription, minimumSeconds: seconds)
+    }
+
     public static func isTransient(_ error: Error) -> Bool {
         if let remote = error as? AgentRemoteCallbackError { return remote.transient }
         if case .timeout = error as? AgentRuntimeError { return true }
-        if case .provider(let code) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
-        if case .providerDetail(let code, _) = error as? AgentRuntimeError { return code == 408 || code == 429 || code >= 500 }
         if let error = error as? AgentRuntimeError {
             switch error {
-            case .retryableModelRequest: return true
+            case .provider(let code), .providerDetail(let code, _):
+                return code == 408 || code == 429 || unavailableHTTPStatuses.contains(code)
+            case .retryableModelRequest, .delayedModelRequest: return true
             case .responsesFailed(let code), .responsesStreamError(let code):
                 return [
                     "server_error", "internal_server_error", "engine_overloaded_error",

@@ -36,6 +36,7 @@ actor LocalAgentRunReferenceVault {
         let includeUnassigned: Bool
         let messageID: String
         let createdAtUnixMs: Int64
+        var source: String? = nil
     }
 
     struct TodoAuthority: Codable, Sendable {
@@ -481,6 +482,10 @@ actor LocalAgentRunReferenceVault {
 
     // Only locally composed text may cross this boundary. A project file must
     // be read and authorized again. A reservation may already have been sent.
+    var hasAttachmentDraft: Bool {
+        documents.values.contains { !$0.consumed && $0.reservedByCallID == nil }
+    }
+
     func unsentDrafts() -> [UnsentDraft] {
         documents.keys.sorted().compactMap { key in
             guard let draft = documents[key], !draft.consumed, draft.reservedByCallID == nil,

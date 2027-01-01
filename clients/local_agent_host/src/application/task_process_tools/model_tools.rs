@@ -39,7 +39,7 @@ pub fn task_process_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": TASK_OUTCOME_REPORT_TOOL,
-            "description": "For delegated Agent tasks submit a final Task outcome with a structured status and the complete user-facing response. The Host records your conclusion and delivers the response as written. Use your own judgment and evidence to decide when to finish. A plain final response also ends the Run. Delegated tasks require a report with reason and final_response for acceptance.",
+            "description": "Record your assessment of the task and deliver the final response as written. A plain final response also ends the Run.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -52,6 +52,14 @@ pub fn task_process_model_tools() -> Vec<Value> {
                     "reason": {
                         "type": "string",
                         "description": "Evidence or context for the reported outcome."
+                    },
+                    "acceptance_checks": {
+                        "type":"array",
+                        "description":"Optional observations about the supplied criteria, indexed from zero.",
+                        "items":{"type":"object","additionalProperties":false,"required":["criterion_index","status"],
+                            "properties":{"criterion_index":{"type":"integer","minimum":0},
+                                "status":{"type":"string","enum":["passed","failed","blocked","not_verified","not_applicable"]},
+                                "evidence":{"type":"string"}}}
                     },
                     "blocker": {
                         "type": "object",
@@ -73,7 +81,7 @@ pub fn task_process_model_tools() -> Vec<Value> {
                             "user_question": {"type":"string", "minLength":1, "maxLength":1000,
                                 "description":"Ask for one specific user-only action. Do not ask the user to run commands, fix dependencies, create builds, generate reports or perform technical checks."}
                         },
-                        "required": ["classification", "evidence"],
+                        "required": ["classification"],
                         "additionalProperties": false,
                         "description": "Try feasible alternatives in the current run and finish independent work first. For technical blockers describe the evidence and previous method, use replan_required and omit user_question. For a user-only action supply both user_action_kind and user_question. If a side effect is uncertain use unknown_side_effects_needs_review."
                     }
@@ -92,7 +100,7 @@ pub fn task_process_prompt_item() -> Value {
         "content": [{
             "type": "input_text",
             "text": format!(
-                "[Task Execution Process]\nUse `{}` for meaningful progress updates and `{}` to allocate or release a local service address. For tasks with agent_direct_room_id and acceptance_report_version 1, finish by reporting the outcome with evidence in reason and a complete final_response. Other tasks may finish with a plain final response. To report an outcome call `{}` with a status and the complete user-facing response. Base the outcome on the user request, observed results, and what remains. Record the actual limitations and any next step. Keep secrets and private reasoning out of progress updates and delivery.",
+                "[Task Execution Process]\nUse `{}` for meaningful progress updates and `{}` to allocate or release a local service address. Finish with a plain final response or report your outcome through `{}`. Base the outcome on the user request, observed results, and what remains. Record the actual limitations and any next step. Keep secrets and private reasoning out of progress updates and delivery.",
                 TASK_PROCESS_RECORD_TOOL,
                 TASK_PROCESS_ALLOCATE_SERVICE_TOOL,
                 TASK_OUTCOME_REPORT_TOOL

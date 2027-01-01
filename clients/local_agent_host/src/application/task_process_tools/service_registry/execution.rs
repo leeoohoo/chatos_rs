@@ -86,68 +86,30 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                 }
             }
             TASK_OUTCOME_REPORT_TOOL => {
-                let args: ReportOutcomeArgs = match serde_json::from_value(
-                    invocation.arguments.clone(),
-                ) {
-                    Ok(args) => args,
-                    Err(error) => {
-                        return Ok(LocalAgentToolOutcome::Failed {
-                            error: format!("invalid Task outcome input: {error}"),
-                            detail: json!({"phase": "task_outcome_validation", "reported": false}),
-                        })
-                    }
-                };
-                let delegated = chatos_local_agent_protocol::requires_task_outcome(&run.input);
-                if delegated
-                    && (args.reason.trim().is_empty()
-                        || args
-                            .final_response
-                            .as_deref()
-                            .is_none_or(|s| s.trim().is_empty())
-                        || (matches!(args.result_status, ReportedResultStatus::Succeeded)
-                            && args.blocker.as_ref().is_some_and(|blocker| {
-                                blocker.classification != BlockerClassification::HandledLocally
-                            })))
-                {
-                    return Ok(LocalAgentToolOutcome::Failed {
-                        error: "Provide observed evidence in reason and a complete final_response. Use blocked for outstanding blockers.".into(),
-                        detail: json!({"phase": "task_outcome_validation", "reported": false}),
-                    });
-                }
-                // Older reports have no action kind. A free-text question alone
-                // cannot transfer a delegated task back to the user.
-                let mut final_response = args.final_response;
-                let blocker = args.blocker.map(|mut blocker| {
-                    if blocker.classification == BlockerClassification::UserActionRequired {
-                        let missing_question = blocker
-                            .user_question
-                            .as_deref()
-                            .is_none_or(|q| q.trim().is_empty());
-                        if missing_question
-                            || (delegated
-                                && (blocker.user_action_kind.is_none()
-                                    || blocker.evidence.trim().is_empty()))
-                        {
-                            blocker.classification = BlockerClassification::ReplanRequired;
-                            // An ambiguous request must not authorize an automatic retry.
-                            if delegated
-                                && (!missing_question || blocker.user_action_kind.is_some())
-                            {
-                                blocker.next_method = None;
-                                // Do not send the same unsupported request via the free-text reply.
-                                final_response = Some(args.reason.clone());
-                            }
-                            blocker.user_question = None;
+                let mut args: ReportOutcomeArgs =
+                    match serde_json::from_value(invocation.arguments.clone()) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Ok(LocalAgentToolOutcome::Failed {
+                                error: format!("invalid Task outcome input: {error}"),
+                                detail: json!({"phase": "task_outcome_input", "reported": false}),
+                            })
                         }
-                    } else if delegated {
-                        blocker.user_question = None;
+                    };
+                // The Agent owns the outcome. Older clients can still send observations.
+                // Keep raw tool excerpts in the invocation ledger, outside shared reports.
+                if let Some(checks) = args
+                    .acceptance_checks
+                    .as_mut()
+                    .and_then(Value::as_array_mut)
+                {
+                    for check in checks.iter_mut().filter_map(Value::as_object_mut) {
+                        check.remove("checked_tool");
+                        check.remove("checked_call_id");
+                        check.remove("checked_excerpt");
                     }
-                    if blocker.classification != BlockerClassification::UserActionRequired {
-                        blocker.user_action_kind = None;
-                    }
-                    blocker
-                });
-                let reason = args.reason;
+                }
+                let final_response = args.final_response;
                 let result_status = match args.result_status {
                     ReportedResultStatus::Succeeded => "succeeded",
                     ReportedResultStatus::Failed => "failed",
@@ -159,12 +121,12 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                     // Compatibility alias for already-installed clients. This is an
                     // internal result, never the Host-owned execution status.
                     "status": result_status,
-                    "reason": reason,
+                    "reason": args.reason,
                     "acceptance_checks": args.acceptance_checks,
                     "final_response_chars": final_response.as_ref().map(|text| text.chars().count()),
                     "final_response": final_response,
                     "verification_report": args.verification_report,
-                    "blocker": blocker,
+                    "blocker": args.blocker,
                     "acceptance_report_version": run.input.get("acceptance_report_version")
                 })
             }

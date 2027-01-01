@@ -8,6 +8,8 @@ enum NativeRemoteFailure: String, LocalizedError, Sendable {
     case denied = "permission_denied"
     case timeout = "remote_timeout"
     case unavailable = "connection_failed"
+    case launchFailed = "ssh_not_started"
+    case readInterrupted = "remote_read_interrupted"
     case verification = "verification_required"
     case invalidArgument = "invalid_remote_argument"
     case invalidTarget = "invalid_target_type"
@@ -28,6 +30,8 @@ enum NativeRemoteFailure: String, LocalizedError, Sendable {
         case .denied: "没有访问权限。"
         case .timeout: "远程操作超时。"
         case .unavailable: "SSH 连接失败或已中断。"
+        case .launchFailed: "本机 SSH 未启动，命令未执行。"
+        case .readInterrupted: "远程读取中断，未取得完整结果。"
         case .verification: "请在远程连接窗口完成身份验证。"
         case .invalidArgument: "远程操作参数无效。"
         case .invalidTarget: "目标必须是普通文件，不能是目录或符号链接。"
@@ -57,6 +61,15 @@ enum NativeRemoteFailure: String, LocalizedError, Sendable {
         }
     }
 
+    /// Intrinsically read-only operations cannot leave an unconfirmed write.
+    /// Never infer this from a shell command or a user-supplied flag.
+    var forRead: Self { self == .uncertain ? .readInterrupted : self }
+
+    /// Only the launcher can establish that no command was sent.
+    static func commandFailure(_ error: Error) -> Self {
+        classify(error) == .launchFailed ? .launchFailed : .uncertain
+    }
+
     static func classify(_ error: Error) -> Self {
         if let failure = error as? Self { return failure }
         if error is RemoteVerificationChallenge { return .verification }
@@ -69,7 +82,7 @@ enum NativeRemoteFailure: String, LocalizedError, Sendable {
         case .fileTooLarge: return .outputLimit
         case .localFileExists, .remoteFileExists: return .exists
         case .localFileUnavailable: return .notFound
-        case .launchFailed: return .unavailable
+        case .launchFailed: return .launchFailed
         case .localFileCommitUncertain: return .uncertain
         default: return .failed
         }

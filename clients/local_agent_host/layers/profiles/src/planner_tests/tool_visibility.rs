@@ -341,7 +341,7 @@ fn task_without_tool_options_is_rejected() {
 }
 
 #[test]
-fn delegated_task_requires_status_evidence_and_final_response() {
+fn delegated_task_keeps_the_same_optional_report_fields() {
     let tools = vec![
         json!({"name":"task_run_process_report_outcome","parameters":{"required":["result_status"]}}),
     ];
@@ -350,7 +350,7 @@ fn delegated_task_requires_status_evidence_and_final_response() {
     let filtered = task_scoped_tools(tools, &input).unwrap();
     assert_eq!(
         filtered[0]["parameters"]["required"],
-        json!(["result_status", "reason", "final_response"])
+        json!(["result_status"])
     );
 }
 

@@ -52,14 +52,18 @@ class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, obj, status=200):
-        if isinstance(obj, list):
+    def send(self, obj, status=200, retry_after=None):
+        if isinstance(obj, bytes):
+            data, mime = obj, "text/html"
+        elif isinstance(obj, list):
             data = "".join(f"data: {json.dumps(e)}\n\n" for e in obj).encode()
             mime = "text/event-stream"
         else:
             data = json.dumps(obj).encode()
             mime = "application/json"
         self.send_response(status)
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.send_header("content-type", mime)
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -93,7 +97,17 @@ class Provider(BaseHTTPRequestHandler):
                 send_event("function_call_arguments.delta", output_index=0, item_id="fc", delta=piece)
             send_event("completed", response=dict(id="resp", status="completed", output=[item]))
             return
-        if profile in {"error-429", "error-503"}:
+        if profile == "error-520":
+            return self.send(dict(error=dict(message="<html><head>private-provider-detail</head></html>")), 520)
+        if profile == "rate-page":
+            return self.send(b"<html>private-provider-detail</html>", 429)
+        if profile == "auth-timeout":
+            return self.send(dict(error=dict(message="timeout private-provider-detail")), 401, 45)
+        if profile == "quota":
+            return self.send(dict(error=dict(code="insufficient_quota", message="<html>private-provider-detail</html>")), 503, 45)
+        if profile == "cooldown":
+            return self.send(dict(error=dict(code="auth_unavailable", message="private-provider-detail")), 503, 45)
+        if profile in {"error-429", "error-500", "error-503", "error-529"}:
             status = int(profile[-3:])
             code = "rate_limit_exceeded" if status == 429 else "upstream"
             return self.send(dict(error=dict(message="private-provider-detail", code=code)), status)
@@ -236,7 +250,7 @@ def main():
                                                capture_output=True, text=True).stdout.strip() == "1"
                 launcher = ["arch", "-arm64"] if apple_silicon else []
                 subprocess.run([*launcher, "swift", "test", "--disable-automatic-resolution", "--filter",
-                                "AgentChatModelClientTests.testNativeWorker"],
+                                "AgentChatModelClientTests.testNative"],
                                cwd="clients/macos", env=env, check=True)
         finally:
             server.shutdown()

@@ -4,6 +4,39 @@ import Foundation
 import XCTest
 
 extension PostgresAgentGroupChatStoreTests {
+    func testVersionEightUpgradePreservesActiveTaskAndAcceptsLateContinuation() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let db = try AgentGroupChatDatabase.open(at: url)
+        try db.run("""
+            ALTER TABLE local_agent_direct_task_dispatches
+              DROP COLUMN continuation_message_id, DROP COLUMN continuation_note, DROP COLUMN continuation_version,
+              DROP COLUMN pending_resume;
+            INSERT INTO local_agent_direct_task_dispatches
+              (owner_user_id, graph_id, request_json, published_status, published_task_version, progress_cursor)
+              VALUES ('alice', 'graph', '{"source":{"triggerMessageID":"original"}}', 'running', 4, 17);
+            UPDATE desktop_components SET version = 8 WHERE component = 'agent_group_chat'
+            """)
+        let store = try PostgresAgentGroupChatStore(databaseURL: url)
+        let original = try await store.taskReportingID(owner: "alice", graph: "graph")
+        XCTAssertEqual(original, "original")
+        try await store.recordDirectTaskPublication(ownerUserID: "alice", graphID: "graph",
+            status: "retry_scheduled", version: 3, finished: false, continuationID: "new", continuationNote: "Verify")
+        _ = try AgentGroupChatDatabase.open(at: url)
+        let rows = try db.run("""
+            SELECT published_status, published_task_version, progress_cursor,
+                   continuation_message_id, continuation_version, continuation_note
+              FROM local_agent_direct_task_dispatches
+            """)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.text(0), "running")
+        XCTAssertEqual(rows.first?.integer(1), 4)
+        XCTAssertEqual(rows.first?.integer(2), 17)
+        XCTAssertEqual(rows.first?.text(3), "new")
+        XCTAssertEqual(rows.first?.integer(4), 3)
+        XCTAssertEqual(rows.first?.text(5), "Verify")
+    }
+
     func testVersionTwoUpgradeAddsResultTriggerWithoutReplayingDeliveries() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -70,7 +103,7 @@ extension PostgresAgentGroupChatStoreTests {
             """).isEmpty)
         try legacy.run(#"UPDATE local_agent_profiles SET default_skill_ids_json = '["local.project.list"]'"#)
         _ = try AgentGroupChatDatabase.open(at: url)
-        XCTAssertEqual(try legacy.run(version).first?.integer(0), 8)
+        XCTAssertEqual(try legacy.run(version).first?.integer(0), 10)
         let row = try XCTUnwrap(legacy.run("SELECT default_skill_ids_json, permission_ids_json FROM local_agent_profiles").first)
         XCTAssertEqual(row.text(0), "[]")
         XCTAssertEqual(row.text(1), #"["local.project.list"]"#)
@@ -135,6 +168,6 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(saved.first?.draft.permissionIDs, [])
         XCTAssertEqual(saved.first?.draft.defaultSkillIDs, ["local.project.list", "agent.staff.hire", "agent.staff.terminate"])
         XCTAssertEqual(saved.first?.draft.rolePrompt, custom)
-        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 8)
+        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 10)
     }
 }

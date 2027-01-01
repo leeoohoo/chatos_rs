@@ -50,7 +50,27 @@ public struct AgentRuntime: Sendable {
             if checkpoint.hasPagedToolResults == true, visibility.requiredName == nil {
                 names.insert(Self.toolResultReadToolName)
             }
-            return allTools.filter { names.contains($0.name) }
+            let visible = allTools.filter { names.contains($0.name) }.map { definition in
+                guard visibility.hasAttachmentDraft == false, let rule = definition.payloadRule,
+                      var schema = try? JSONSerialization.jsonObject(with: definition.schema) as? [String: Any]
+                else { return definition }
+                var projected = definition
+                var required = schema["required"] as? [String] ?? []
+                if !required.contains(rule.text) { required.append(rule.text) }
+                schema["required"] = required
+                projected.schema = (try? JSONSerialization.data(withJSONObject: schema, options: .sortedKeys))
+                    ?? definition.schema
+                projected.modelSchema = nil
+                return projected
+            }
+            guard visibility.requiredName == nil, let rejected = checkpoint.invalidToolInputs else { return visible }
+            // Skip only the next model selection after repeated invalid inputs.
+            // Never hide a required tool, completion, or the only way forward.
+            let available = visible.filter { tool in
+                guard let failure = rejected[tool.name], tool.effect != .terminal else { return true }
+                return failure.count < 2 || failure.round != checkpoint.modelCalls
+            }
+            return available.contains(where: { $0.effect != .terminal }) ? available : visible
         }
         if let inFlight = initial.inFlightCallID, !initial.pendingCalls.contains(where: { $0.id == inFlight }) {
             throw AgentRuntimeError.invalidResponse
@@ -90,7 +110,8 @@ public struct AgentRuntime: Sendable {
         }
         func remainingTime() -> Double { Double(policy.runTimeoutSeconds) - elapsedBefore - Date().timeIntervalSince(started) }
         if let id = state.inFlightCallID, let call = state.pendingCalls.first(where: { $0.id == id }),
-           registry[call.name]?.effect != .readOnly {
+           registry[call.name]?.effect != .readOnly ||
+           state.inFlightTool.map({ $0.name != call.name || $0.effect != .readOnly }) == true {
             state.status = .needsReview
             state.stopReason = "上次副作用工具执行结果不明，需要核实原任务，不能自动重放。"
             try await emit("needs_review", "上次副作用工具执行结果不明，需要核实原任务，不能自动重放。")
@@ -167,10 +188,22 @@ public struct AgentRuntime: Sendable {
                     var outcome: AgentToolOutcome
                     if let saved = state.receipts[call.id] { outcome = saved }
                     else if let definition {
-                        do {
-                            try AgentSchemaValidator.validate(arguments: call.arguments, schema: definition.schema)
-                        } catch {
-                            outcome = .failure(error.localizedDescription)
+                        let rejection: String?
+                        if let feedback = definition.payloadRule?.rejection(call.arguments) {
+                            rejection = feedback
+                        } else {
+                            do {
+                                try AgentSchemaValidator.validate(arguments: call.arguments, schema: definition.schema)
+                                rejection = nil
+                            } catch { rejection = error.localizedDescription }
+                        }
+                        if let rejection {
+                            let count = (state.invalidToolInputs?[call.name]?.count ?? 0) + 1
+                            if state.invalidToolInputs == nil { state.invalidToolInputs = [:] }
+                            let round = state.modelCalls
+                            state.invalidToolInputs?[call.name] = .init(count: count, round: round)
+                            outcome = .failure(count == 1 ? rejection :
+                                "\(rejection) (\(call.name) × \(count)) 请修正参数或继续其他步骤，勿重复提交无效输入。")
                             state.receipts[call.id] = outcome
                             state.messages.append(.init(role: .tool, content: outcome.content, toolCallID: call.id))
                             state.pendingCalls.removeFirst()
@@ -179,6 +212,7 @@ public struct AgentRuntime: Sendable {
                             continue
                         }
                         state.inFlightCallID = call.id
+                        state.inFlightTool = .init(name: call.name, effect: definition.effect)
                         try await emit("tool_started", call.name) // Durable before execution.
                         if reply?.isInterrupted == true { throw CancellationError() }
                         do {
@@ -217,15 +251,30 @@ public struct AgentRuntime: Sendable {
                         .reduce(into: 0) { total, message in
                             total = total.saturatingAdding(message.content.unicodeScalars.count)
                         }
+                    let signature = fingerprint(call)
+                    // Full text already lives in receipts. Keep the comparison
+                    // key bounded even when a provider returns megabytes.
+                    let digest = outcome.content.utf8.count > 512 ? Self.sha256(outcome.content) : nil
+                    let observation = digest.map { "sha256:" + $0 } ?? outcome.content
+                    let unchanged = state.observations[signature] == observation
+                    state.observations[signature] = observation
+                    if unchanged { outcome.madeProgress = false }
                     if let reference = Self.pagedOutcomeReference(
-                        outcome, call: call, currentBatchCharacters: currentBatchCharacters
+                        outcome, call: call, currentBatchCharacters: currentBatchCharacters, digest: digest,
+                        unchanged: unchanged && state.toolVisibility != nil && definition?.effect == .readOnly
+                            && !outcome.isError && outcome.modelImage == nil && call.name != Self.toolResultReadToolName
                     ) {
                         outcome = reference
                         state.hasPagedToolResults = true
                     }
-                    let signature = fingerprint(call)
-                    if state.observations[signature] == outcome.content { outcome.madeProgress = false }
-                    state.observations[signature] = outcome.content
+                    // Identical provider failures survive unrelated successful
+                    // calls too. Preserve the original receipt for reconciliation.
+                    if unchanged, outcome.isError, definition != nil, state.toolVisibility != nil {
+                        let round = state.modelCalls
+                        let count = (state.invalidToolInputs?[call.name]?.count ?? 1) + 1
+                        if state.invalidToolInputs == nil { state.invalidToolInputs = [:] }
+                        state.invalidToolInputs?[call.name] = .init(count: count, round: round)
+                    }
                     state.receipts[call.id] = persistedOutcome
                     if state.toolVisibility != nil, let visibility = persistedOutcome.toolVisibility {
                         state.toolVisibility = visibility
@@ -235,6 +284,7 @@ public struct AgentRuntime: Sendable {
                     state.messages.append(.init(role: .tool, content: outcome.content, toolCallID: call.id))
                     state.pendingCalls.removeFirst()
                     if state.pendingCalls.isEmpty { state.pendingToolNames = nil }
+                    if !outcome.isError { state.invalidToolInputs?[call.name] = nil }
                     if outcome.madeProgress && !outcome.isError { state.noProgressRounds = 0 }
                     if definition?.effect == .terminal && !persistedOutcome.isError {
                         state.completionResult = persistedOutcome.content
@@ -370,15 +420,25 @@ public struct AgentRuntime: Sendable {
                             )
                             throw error
                         }
+                        // Let the normal call-limit path finish immediately. There is
+                        // no next inference to wait for when the budget is exhausted.
+                        guard state.modelCalls < policy.maximumModelCalls else { break }
                         let retryNumber = attempt + 1
                         let normalDelay = Self.retryDelaySeconds(forRetry: retryNumber)
                         // A pair of immediate retries often hits the same outage. Respect the
                         // configured attempt count and keep short runs within their deadline.
-                        let delaySeconds = Self.serviceUnavailable(error)
+                        let localDelay = Self.serviceUnavailable(error)
                             ? min(30, normalDelay * 4, max(normalDelay, Int(remainingTime() / 3)))
                             : normalDelay
+                        // The provider's cooldown is a floor, even when the
+                        // local backoff is capped by the remaining run budget.
+                        let delaySeconds = max(localDelay, AgentRuntimeError.minimumRetryDelay(error) ?? 0)
                         guard remainingTime() > Double(delaySeconds) else {
-                            try await emit(Self.modelFailureKind(error), "模型请求失败，剩余时间不足以继续重试。")
+                            let reason = AgentRuntimeError.minimumRetryDelay(error).map {
+                                "模型服务要求至少等待 \($0) 秒，本轮剩余时间不足，已停止重试。"
+                            }
+                            try await emit(Self.modelFailureKind(error), reason ?? "模型请求失败，剩余时间不足以继续重试。")
+                            if let reason { throw AgentRuntimeError.delayedModelRequest(detail: reason, minimumSeconds: delaySeconds) }
                             throw AgentRuntimeError.timeout
                         }
                         let reason = transient ? "暂时性模型请求失败" : "模型响应流返回未分类错误"
@@ -480,11 +540,15 @@ public struct AgentRuntime: Sendable {
     private static func serviceUnavailable(_ error: Error) -> Bool {
         if let remote = error as? AgentRemoteCallbackError {
             // Older workers only carry a transient flag and the localized provider error.
-            return remote.transient && (remote.detail.hasPrefix("模型请求失败（HTTP 503）")
+            return remote.transient && (AgentRuntimeError.unavailableHTTPStatus(in: remote.detail) != nil
                 || remote.detail.hasPrefix("模型请求暂时失败"))
         }
         switch error as? AgentRuntimeError {
-        case .provider(503), .providerDetail(503, _), .retryableModelRequest: return true
+        case .provider(let status), .providerDetail(let status, _):
+            return AgentRuntimeError.unavailableHTTPStatuses.contains(status)
+        case .delayedModelRequest(let detail, _):
+            return AgentRuntimeError.unavailableHTTPStatus(in: detail) != nil || detail.hasPrefix("模型请求暂时失败")
+        case .retryableModelRequest: return true
         default: return false
         }
     }
@@ -516,10 +580,13 @@ public struct AgentRuntime: Sendable {
     private static func pagedOutcomeReference(
         _ outcome: AgentToolOutcome,
         call: AgentToolCall,
-        currentBatchCharacters: Int
+        currentBatchCharacters: Int,
+        digest: String?,
+        unchanged: Bool
     ) -> AgentToolOutcome? {
         let characters = outcome.content.unicodeScalars.count
-        guard characters > inlineToolResultMaximumCharacters
+        let repeated = unchanged && characters > 512
+        guard repeated || characters > inlineToolResultMaximumCharacters
                 || currentBatchCharacters.saturatingAdding(characters)
                     > inlineToolResultBatchMaximumCharacters else {
             return nil
@@ -529,11 +596,11 @@ public struct AgentRuntime: Sendable {
             "source_call_id": call.id,
             "source_tool_name": call.name,
             "total_chars": characters,
-            "sha256": sha256(outcome.content),
+            "sha256": digest ?? sha256(outcome.content),
             "read_tool": toolResultReadToolName,
             "max_page_chars": toolResultReadMaximumCharacters,
             "complete": false,
-            "guidance": "完整结果已保存在当前 Agent Run。请从 offset=0 开始调用 tool_result_read，按 next_offset 顺序拼接 content，直到 complete=true，并校验 sha256。源结果没有被静默截断。",
+            "guidance": repeated ? "本次结果与上次完全相同。沿用已有证据，仅在需要原文时用 tool_result_read 按页读取。" : "完整结果已保存在当前 Agent Run。请从 offset=0 开始调用 tool_result_read，按 next_offset 顺序拼接 content，直到 complete=true，并校验 sha256。源结果没有被静默截断。",
         ]
         return .init(
             canonicalJSONString(descriptor),

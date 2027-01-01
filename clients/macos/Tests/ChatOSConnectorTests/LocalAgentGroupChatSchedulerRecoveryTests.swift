@@ -40,10 +40,34 @@ extension LocalAgentGroupChatSchedulerTests {
             .safeRetry
         )
         checkpoint.inFlightCallID = call.id
-        XCTAssertEqual(
-            LocalAgentGroupChatScheduler.interruptedCheckpointDisposition(checkpoint),
-            .needsReview
-        )
+        XCTAssertEqual(LocalAgentGroupChatScheduler.interruptedCheckpointDisposition(checkpoint), .safeRetry)
+        checkpoint.status = .needsReview
+        XCTAssertEqual(LocalAgentGroupChatScheduler.interruptedCheckpointDisposition(checkpoint), .needsReview)
+    }
+
+    func testOnlyMatchingReadOnlyCheckpointsCanResume() throws {
+        for name in [LocalAgentChatToolProvider.sendMessageToolName, "unknown_read_tool", "plugin"] {
+            let call = AgentToolCall(id: "call", name: name, arguments: "{}")
+            var saved = AgentRunCheckpoint(scope: "manager:test", messages: [])
+            saved.status = .running
+            saved.pendingCalls = [call]
+            saved.inFlightCallID = call.id
+            XCTAssertEqual(LocalAgentGroupChatScheduler.interruptedCheckpointDisposition(saved), .needsReview)
+            for effect in [AgentToolDefinition.Effect.write, .billable, .terminal] {
+                saved.inFlightTool = .init(name: call.name, effect: effect)
+                XCTAssertEqual(LocalAgentGroupChatScheduler.interruptedCheckpointDisposition(saved), .needsReview)
+            }
+            saved.inFlightTool = .init(name: "another", effect: .readOnly)
+            XCTAssertFalse(LocalAgentGroupChatScheduler.interruptedRead(saved))
+            if name == "plugin" {
+                saved.inFlightTool = .init(name: call.name, effect: .readOnly)
+                let restored = try JSONDecoder().decode(AgentRunCheckpoint.self, from: JSONEncoder().encode(saved))
+                XCTAssertTrue(LocalAgentGroupChatScheduler.interruptedRead(restored))
+                saved.inFlightCallID = "different"
+                XCTAssertNil(saved.inFlightTool)
+                XCTAssertFalse(LocalAgentGroupChatScheduler.interruptedRead(saved))
+            }
+        }
     }
 
     func testRecoveryCircuitStopsOnlyRepeatedlyCrashingRunAndContinuesIndependentRun() async throws {

@@ -32,7 +32,8 @@ Use staffing permission to permanently delete another Agent. Pass agent_ref from
 
 # Tool.chat_send_message
 
-Send text or attachments. Use chat_media_create for images, SVG, HTML, Mermaid or video. Put the returned document_ref in document_refs. With attachments, content is optional. Omit the target to reply to the trigger. Otherwise choose one of reply_to_message_ref (message_ref), target_agent_ref (agent_ref) or team_ref. Never supply conversation_ref. Sending does not end the cycle. Handle pending messages and scheduling, then call agent_cycle_complete.
+Provide nonblank content or nonempty document_refs. Skip this tool when there is nothing to say.
+Send text or attachments. Use chat_media_create for images, SVG, HTML, Mermaid or video. Put the returned document_ref in document_refs. With attachments, content is optional. Omit the target to reply to the trigger. Otherwise choose one of reply_to_message_ref (message_ref), target_agent_ref (agent_ref) or team_ref. Never supply conversation_ref. Sending does not end the cycle. Finish this turn with agent_cycle_complete alone.
 
 # Tool.chat_heartbeat_complete
 
@@ -152,7 +153,7 @@ One actionable step in plain language.
 
 # Tool.progressiveInbox
 
-Page through this run’s inbox. wake_context includes the trigger, recent scoped messages and quoted excerpts with original senders and times. The trigger remains available after the last page.
+Page through this run’s inbox. wake_context includes the trigger, recent scoped messages and quoted excerpts with original senders and times. Stop paging when has_more is false. Only read again on a new inbox signal.
 
 # Tool.progressiveActivate
 
@@ -196,14 +197,17 @@ Finish this turn after reading and handling the group message. This sends no mes
 
 # Tool.groupSend
 
+Provide nonblank content or nonempty document_refs. Skip this tool when there is nothing to say.
 Send in this group. By default reply to the trigger. Use chat_media_create and attach media via document_refs. Use reply_to_message_ref to quote a group message or mention_agent_refs to wake only the named members. Without mentions each other member is automatically woken at most once per discussion. Finish with agent_cycle_complete.
 
 # Tool.groupHistory
 
+source defaults to dialogue. Use user for original user messages, receipts for task updates or all for both. Keep source unchanged when paging.
 Read this group’s history within the selected projects. Pass {} for the first page. Use query to search. Keep the same query and pass next_cursor as cursor to continue.
 
 # Tool.historyRead
 
+source defaults to dialogue. Use user for original user messages, receipts for task updates or all for both. Keep source unchanged when paging.
 Read original messages, including unread ones. Pass {} for the current group’s first page or only conversation_ref from the workspace for another group. scope=accessible includes permitted direct chats. Omit query to read unfiltered history. Keep the query unchanged when paging and pass next_cursor as cursor. Never invent placeholders.
 
 # Tool.projectFileRef

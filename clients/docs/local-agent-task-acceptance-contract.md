@@ -1,49 +1,29 @@
-# Task 验收与最终交付契约
+# Task 结果上报与交付
 
-日期：2026-10-13。适用于 shared Rust Host 与 macOS；Windows native/UI 由 Windows 开发对齐。原 8 个 Main Chat Task 工具不增不减。
+## 谁决定结果
 
-## 问题与边界
+Agent 根据用户目标和实际执行情况判断任务结果。ChatOS 负责记录、传递和展示结果，按任务状态调度依赖。用户仍可手动审核交付物。主聊天、私聊和群聊创建的执行任务遵循同一规则。
 
-FinFlow 上轮纯文字测试中，A/B 的最终回复分别为 438/442 个 Unicode scalar，却自行报告 succeeded。执行结束不等于内容通过验收；综合评审正确发现缺口，评审 Task 本身可以成功，被评审产物不能因此标为合格。
+- 普通最终回复直接结束执行。运行正常结束时，缺少单独的验收报告不会让任务受阻。
+- 通过 `task_run_process_report_outcome` 上报时，只要求 `result_status`，支持 `succeeded`、`failed` 和 `blocked`。旧版字段 `status` 仍可读取。报告一经记录即可结束本次执行，无需模型再转述一次。
+- `final_response` 保留 Agent 的交付原文，省略时可显示 `reason`。只提供状态时，系统不生成业务判断。独立的用户问题随回执送达。
+- 工具超时、退出码和部分输出留在执行记录中供 Agent 判断。程序不比对工具调用编号、输出片段或检查项来改写任务结果。预期的超时可以是验证目标的一部分。
+- 执行过程中的取消、实际运行失败、授权检查及结果未知的写操作沿用各自的处理流程。结果未确认的操作不会因此自动重放。
 
-本次 gate 检查验收覆盖、结构、成功判定和显式最终文本长度。自然语言标准的证据仍由模型提供，不是独立事实认证；不会用正则猜测任意“400字”描述，也不把财务测试的上限变成所有任务的固定限制。
+## 任务上下文和可选记录
 
-## 创建与冻结
+`acceptance_criteria`、`expected_outputs`、`final_response_max_chars` 和 `verification_contract` 用于向执行者传递要求。`acceptance_report_version` 标识上下文格式。上报的 `acceptance_checks`、`verification_report` 和 `blocker` 可用于展示进度与安排后续工作。检查项缺失、未通过或未核实都不会覆盖 Agent 的总体结论。
 
-- `create_task`、`create_tasks_with_prerequisites.tasks[]` 新增可选 `final_response_max_chars`，整数 1..32000。
-- 主聊天仅在最终文字交付确有长度限制时填写。Unicode scalar 计数包含全部标题、标点、Markdown、空格及换行；不是 UTF-16 单元、token、单词数或导出文件正文限制。不同计数口径应明确，不能强行转换。
-- Host 为这些工具新建的 Task 注入 `acceptance_report_version=1`，与 `acceptance_criteria`、可选长度限制一起冻结。模型不能选择旧版来关闭验收。
-- 创建工具的 `acceptance_criteria` 可省略或留空。Host 只保留绑定到本任务需求、并与本轮用户原文或所选确认方案的 `source_quote` 一致的检查。批量任务的需求归属由 `expected_outputs` 的标记决定。旧任务和旧报告保留原契约。
-- 新任务没有独立验收项时，上报 `acceptance_checks: []`，在 `reason` 写明实际核验依据或交付缺口。真实阻塞必须提供结构化 `blocker`。专用 `verification_contract` 和已声明的 Git 证据仍须履行。
-- 已有 Task（含重试）没有该标记时维持原契约，不改写历史结果。直接协议创建 Task 的调用方若使用新版，须传入标记与非空标准。
-- 每步向 worker 独立发送 `task_acceptance_contract` 数据，避免历史裁剪丢失标准。指导来自统一 worker policy Skill，业务场景定义来自编排 Skill。
-
-## 上报
-
-`task_run_process_report_outcome` 保留 `status` 与 `reason`。新版 Task 还要求：
+例如用户要求测试超时恢复，Agent 可以提交下面的结果。
 
 ```json
 {
-  "status": "succeeded",
-  "reason": "已逐项检查文字交付；没有执行界面或账务测试",
-  "final_response": "最终给用户的完整原文",
-  "acceptance_checks": [
-    {
-      "criterion_index": 0,
-      "status": "passed",
-      "evidence": "具体产物、检查方法和实际结果"
-    }
-  ]
+  "result_status": "succeeded",
+  "final_response": "首条命令按预期超时，随后只读查询成功。"
 }
 ```
 
-索引零起始，对应冻结标准顺序，每项恰好一次，不可重复或遗漏。检查状态为 `passed/failed/not_verified`，证据非空、每项≤2000 scalar；succeeded 要求所有项 passed。failed/blocked 允许列出失败或未核验项及原因。评审 Task 检查自己的评审标准，并在交付中保留被评审材料的缺口，不替它宣布通过。
-
-最终原文非空，默认上报工具文本上限 32000；显式上限存在时采用它。超限返回实际字符数，可缩短后重报；拒绝不锁死上报，恰好一个**被接受**的报告。接受后是最后一次工具调用。
-
-工具结果保存标准检查与完整原文。下一次无工具模型响应不能改写已检查产物：profiles reducer 使用报告的 `final_response` 作为 terminal content，CommitStep 再检查一致性，终态保存 `task_acceptance`。现有 Task 状态调和继续按上报 succeeded/failed/blocked；Run succeeded 表示执行与交付链结束，不表示失败报告变成 Task 成功。
-
-上报结果还包含程序计算的 `final_response_chars`。前置结果传递时，从已交付原文重新计算 `acceptance_summary`（字符数、冻结上限、长度检查结果、worker声明状态），以独立 JSON 和提示上下文提供给评审；不采信作者在 evidence 中手算的字数。内容部分明确标为 worker 声明、非独立认证。旧 Task 无这些事实，评审应说明未验证范围。
+运行记录中的 `task_acceptance` 保存 Agent 报告。前置任务摘要可携带报告状态、实际字符数和用户指定的长度。Host 不生成字数是否合格的判定。新规则不回写历史记录，也不会重新启动已结束的任务。
 
 ## 已完成前置与回调
 
@@ -78,9 +58,11 @@ macOS CI必须先构建真实Rust Host、执行storage历史回归，再运行Sw
 1. 为单Task及批量item的 schema 增加同一可选长度字段，不增加工具，也不增加单Task不拆分理由。
 2. 恢复旧配置时对**新能力revision**增补 schema，保留已安装插件选择、模型选项等动态字段；不覆盖旧 Run 快照。
 3. 两个调研 companion (`requirement_survey_create` / `requirement_plan_save`) 都去重，迁移重复运行应零发布；仍只生成新revision，不修改历史。
-4. 发布更新后的编排/worker Skill。shared Host 执行验收与文本冻结；Windows 不应自行改写 final content 或将 Run 状态替代 Task 状态。
+4. Windows 展示 shared Host 保存的 Agent 原文和 Task 状态。Run 正常结束也可能对应 Agent 明确上报的失败或受阻。
 5. UI 如展示验收证据，明确它是 worker 记录，不包装成独立审计认证；可从 terminal `task_acceptance` 读取，旧结果保持兼容。
 
 ## 回归重点
 
-全标准覆盖、重复索引拒绝、空证据拒绝、not_verified 不得报成功、失败/阻塞仍可交付、评审发现缺陷本身可成功、含中文/换行/标点的精确边界、超限纠正、检查后模型改写被替换、CommitStep绕过被拒绝、旧 Task不迁移、每步合同恢复、schema迁移幂等及财务项目文件零变化。
+- 首次上报即保存完整原文，覆盖预期超时后查询成功、没有检查清单、检查项与总体结论不同、超过建议字数等情况。
+- 普通回复和仅上报状态都可完成执行。Agent 明确上报失败或受阻时，依赖任务继续等待。
+- 私聊、群聊、任务详情和桌面宠物显示一致。允许展示用户问题及历史报告，同时保留取消、授权和防重复执行检查。

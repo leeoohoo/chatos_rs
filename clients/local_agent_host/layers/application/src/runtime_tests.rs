@@ -147,7 +147,7 @@ async fn runtime_drives_one_durable_step_and_replays_command() {
 }
 
 #[tokio::test]
-async fn iteration_limit_becomes_review_instead_of_success() {
+async fn iteration_limit_is_a_resource_failure() {
     let storage = Arc::new(
         PostgresClientStorage::connect_isolated()
             .await
@@ -195,7 +195,11 @@ async fn iteration_limit_becomes_review_instead_of_success() {
         HostResult::Run { run } => run,
         result => panic!("unexpected result: {result:?}"),
     };
-    assert_eq!(run.status, LocalAgentRunStatus::NeedsReview);
+    assert_eq!(run.status, LocalAgentRunStatus::Failed);
+    assert_eq!(
+        run.terminal_outcome.unwrap()["reason_code"],
+        "iteration_exhausted"
+    );
 }
 
 #[tokio::test]
@@ -257,7 +261,26 @@ async fn task_execution_finishes_without_reporting_an_outcome() {
 
 #[tokio::test]
 async fn task_report_finishes_without_a_relay_model_step() {
-    for result_status in ["succeeded", "failed", "blocked"] {
+    for (result_status, reply, reason) in [
+        (
+            "succeeded",
+            Some("Expected timeout. Follow-up query succeeded."),
+            Some("Review result"),
+        ),
+        (
+            "failed",
+            Some("The reviewed artifact has defects."),
+            Some("Review result"),
+        ),
+        (
+            "blocked",
+            Some("Waiting for access."),
+            Some("Review result"),
+        ),
+        ("succeeded", None, None),
+        ("failed", None, Some("Build failed.")),
+        ("blocked", None, Some("Authorization required.")),
+    ] {
         let storage = Arc::new(PostgresClientStorage::connect_isolated().await.unwrap());
         let runtime = LocalAgentRuntime::with_clock(storage, Arc::new(|| Ok(10_000)));
         runtime.initialize("user-1").await.unwrap();
@@ -348,7 +371,18 @@ async fn task_report_finishes_without_a_relay_model_step() {
             "blocked" => "blocked",
             _ => "not_verified",
         };
-        let report = json!({"reported":true,"result_status":result_status,"status":result_status,"reason":"Review result","final_response":"Review complete: the reviewed artifact has defects.","acceptance_checks":[{"criterion_index":0,"status":first_check_status,"evidence":if result_status=="blocked" {"User must supply the protected artifact"} else {"Compared the requested review criteria"}},{"criterion_index":1,"status":"not_verified","evidence":"One check remains unverified"}]});
+        let mut report =
+            json!({"reported":true,"result_status":result_status,"status":result_status});
+        if let Some(reply) = reply {
+            report["final_response"] = json!(reply);
+            report["acceptance_checks"] = json!([
+                {"criterion_index":0,"status":first_check_status,"evidence":"Checked the requested item"},
+                {"criterion_index":1,"status":"not_verified","evidence":"One check remains unverified"}
+            ]);
+        }
+        if let Some(reason) = reason {
+            report["reason"] = json!(reason);
+        }
         runtime
             .try_handle(envelope(
                 "report",
@@ -371,10 +405,9 @@ async fn task_report_finishes_without_a_relay_model_step() {
             .unwrap();
         assert_eq!(run.status, LocalAgentRunStatus::Succeeded);
         assert_eq!(run.iteration, 1);
-        assert_eq!(
-            run.terminal_outcome.unwrap()["content"],
-            report["final_response"]
-        );
+        let outcome = run.terminal_outcome.unwrap();
+        assert_eq!(outcome["task_acceptance"], report);
+        assert_eq!(outcome["content"], json!(reply.or(reason)));
         let HostResult::TaskRunEvidence { evidence } = runtime
             .try_handle(envelope("evidence-complete", evidence_query()))
             .await
@@ -382,8 +415,16 @@ async fn task_report_finishes_without_a_relay_model_step() {
         else {
             panic!("final evidence")
         };
-        assert_eq!(evidence.acceptance.checks[0].status, first_check_status);
-        assert_eq!(evidence.acceptance.checks[1].status, "not_verified");
+        if reply.is_some() {
+            assert_eq!(evidence.acceptance.checks[0].status, first_check_status);
+            assert_eq!(evidence.acceptance.checks[1].status, "not_verified");
+        } else {
+            assert!(evidence
+                .acceptance
+                .checks
+                .iter()
+                .all(|c| c.status == "pending"));
+        }
         assert_eq!(evidence.acceptance.applicable, 2);
         let usage = evidence.capability_usage.unwrap();
         assert_eq!(usage["tools"][0]["status"], "succeeded");

@@ -63,7 +63,8 @@ final class LocalAgentPromptIntegrationTests: XCTestCase {
                 }
                 XCTAssertFalse(direct[0].content.contains("prior_reply_to_request"))
                 XCTAssertEqual(result[0].content.components(separatedBy: resultGuidance).count, 2)
-                for key in ["prior_reply_to_request", "omitted_prior_replies", "other_pending", "same_request"] {
+                for key in ["prior_reply_to_request", "omitted_prior_replies", "other_pending", "same_request",
+                            "check_recovery", "unresolved_task_refs", "requires_replan", "agent_project_retry_task"] {
                     XCTAssertTrue(resultGuidance.contains(key), key)
                 }
                 XCTAssertTrue(style.contains(language == .english ? "check the facts first" : "先核对事实"))

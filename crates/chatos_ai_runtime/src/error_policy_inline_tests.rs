@@ -78,6 +78,53 @@ fn detects_response_parse_errors() {
 }
 
 #[test]
+fn explicit_denials_win_over_transient_words_and_gateway_statuses() {
+    for message in [
+        "status 401: timeout",
+        "status=403: too many requests",
+        "status 402: upstream connect error",
+        "status 429: insufficient_quota and rate_limit_exceeded",
+        "status 503: insufficient_quota",
+        "status 503: invalid_api_key timeout",
+        "status 500: authentication_error unexpected eof",
+        "status 529: credit balance exhausted",
+        "status 520: insufficient_balance error decoding response body",
+    ] {
+        assert!(!is_transient_network_error(message), "{message}");
+        assert!(
+            classify_transient_retry(message, 0, 2).is_none(),
+            "{message}"
+        );
+    }
+    for message in [
+        "status 500: internal error",
+        "status 529: overloaded",
+        "status 429: provider error page",
+        "status 503: auth_unavailable",
+    ] {
+        assert!(
+            matches!(
+                classify_transient_retry(message, 0, 2),
+                Some(TransientRetryAction::Retry { .. })
+            ),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        transient_retry_kind_label("status 429: provider error page"),
+        "上游限流"
+    );
+    assert_eq!(
+        transient_retry_backoff_ms("status 503 [retry_after_ms=155000]: busy", 1),
+        155000
+    );
+    assert_eq!(
+        transient_retry_backoff_ms("status 503: [retry_after_ms=155000]", 1),
+        1000
+    );
+}
+
+#[test]
 fn detects_transient_network_errors() {
     assert!(is_transient_network_error(
         "error sending request for url (https://api.openai.com/v1/chat/completions)"

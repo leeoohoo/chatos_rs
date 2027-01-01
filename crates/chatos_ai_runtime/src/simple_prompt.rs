@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::error_policy::handle_transient_retry;
+use crate::error_policy::handle_transient_retry_with_abort;
 use crate::{
     AiRequestHandler, AiRequestOptions, AiResponse, ModelRuntimeConfig, StreamCallbacks,
     DEFAULT_MODEL_REQUEST_MAX_RETRIES,
@@ -102,11 +102,12 @@ where
                     no_system_messages = true;
                     continue;
                 }
-                if handle_transient_retry(
+                if handle_transient_retry_with_abort(
                     "simple prompt request",
                     err.as_str(),
                     &mut transient_retry_count,
                     max_transient_retries,
+                    options.abort_token.as_ref(),
                 )
                 .await?
                 {
@@ -364,6 +365,58 @@ mod tests {
 
         assert_eq!(response.content, "ok");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn cancelling_during_provider_backoff_stops_without_resending() {
+        use tokio::time::{sleep, timeout, Duration};
+        let (base_url, attempts, server) =
+            start_retry_provider(1, StatusCode::TOO_MANY_REQUESTS).await;
+        let token = tokio_util::sync::CancellationToken::new();
+        let handler = AiRequestHandler::new();
+        let config = retry_test_config(base_url);
+        let run = run_compatible_prompt_with(
+            &handler,
+            &config,
+            "hello",
+            SimplePromptOptions {
+                abort_token: Some(token.clone()),
+                max_transient_retries: Some(1),
+                ..Default::default()
+            },
+            build_responses_text_input,
+        );
+        let cancel = async {
+            while attempts.load(Ordering::SeqCst) == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            sleep(Duration::from_millis(50)).await;
+            token.cancel();
+        };
+        let (result, ()) = timeout(Duration::from_secs(1), async { tokio::join!(run, cancel) })
+            .await
+            .expect("cancellation must interrupt the two-second cooldown");
+        server.abort();
+        assert_eq!(result.unwrap_err(), "aborted");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn one_gateway_520_recovers_without_restarting_the_prompt() {
+        let (base_url, attempts, server) =
+            start_retry_provider(1, StatusCode::from_u16(520).unwrap()).await;
+        let response = run_compatible_prompt_with(
+            &AiRequestHandler::new(),
+            &retry_test_config(base_url).with_max_transient_retries(Some(1)),
+            "hello",
+            SimplePromptOptions::default(),
+            build_responses_text_input,
+        )
+        .await
+        .expect("the second inference should succeed");
+        server.abort();
+        assert_eq!(response.content, "ok");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

@@ -10,6 +10,17 @@ pub const MISSING_TOOL_OUTPUT: &str = "missing_tool_output";
 /// available to the startup repair query for records without a reason code.
 pub const MISSING_TOOL_OUTPUT_MARKER: &str = "No tool output found for function call";
 
+/// An exhausted model budget is a known resource limit, including after restart.
+pub fn iteration_exhausted_outcome() -> Value {
+    json!({
+        "status": "failed",
+        "reason_code": "iteration_exhausted",
+        "classification": "iteration_exhausted",
+        "error": "模型执行已达到本次运行的轮次上限，任务未完成。",
+        "reason": "maximum model iterations reached"
+    })
+}
+
 pub fn model_failure_reason(error: &str, detail: &Value) -> Option<&'static str> {
     if detail["phase"] != "model_step" {
         return None;

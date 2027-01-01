@@ -431,6 +431,53 @@ pub enum LocalAgentToolOutcome {
     },
 }
 
+/// Safe, bounded evidence for terminal receipts and paged model results.
+/// Raw streams, error text, arguments and credentials stay in the tool ledger.
+pub fn tool_failure_evidence(detail: &Value) -> Value {
+    let mut fields = serde_json::Map::new();
+    for key in [
+        "timed_out",
+        "truncated",
+        "side_effects_started",
+        "automatic_retry_safe",
+    ] {
+        if detail[key].is_boolean() {
+            fields.insert(key.to_string(), detail[key].clone());
+        }
+    }
+    for key in ["exit_code", "timeout_seconds", "deadline_seconds"] {
+        if detail[key].is_number() {
+            fields.insert(key.to_string(), detail[key].clone());
+        }
+    }
+    if detail["remote_completion"] == "unknown" {
+        fields.insert(
+            "remote_completion".into(),
+            detail["remote_completion"].clone(),
+        );
+    }
+    if matches!(
+        detail["error_code"].as_str(),
+        Some(
+            "remote_timeout"
+                | "connection_failed"
+                | "result_unknown"
+                | "ssh_not_started"
+                | "remote_command_result_timeout"
+                | "executor_unavailable"
+        )
+    ) {
+        fields.insert("error_code".into(), detail["error_code"].clone());
+    }
+    if ["stdout", "stderr"]
+        .iter()
+        .any(|key| detail[*key].as_str().is_some_and(|text| !text.is_empty()))
+    {
+        fields.insert("has_output".into(), Value::Bool(true));
+    }
+    Value::Object(fields)
+}
+
 impl LocalAgentToolOutcome {
     pub fn validate(&self) -> Result<(), String> {
         match self {

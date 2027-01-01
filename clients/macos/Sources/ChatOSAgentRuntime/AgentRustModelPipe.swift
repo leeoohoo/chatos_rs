@@ -96,7 +96,12 @@ struct AgentRustModelPipe: Sendable {
                     case "timeout": throw AgentRuntimeError.timeout
                     case "context_overflow": throw AgentRuntimeError.contextOverflow
                     case "retryable":
+                        let ms = object["retry_after_ms"] as? Int
+                        let seconds = ms.map { $0 / 1000 + ($0 % 1000 > 0 ? 1 : 0) }
                         throw AgentRuntimeError.retryableModelRequest(object["retry_kind"] as? String)
+                            .respectingRetryAfter(seconds)
+                    case "insufficient_quota": throw AgentRuntimeError.providerRejected("当前模型额度或余额不足。")
+                    case "authentication_error": throw AgentRuntimeError.providerRejected("模型服务拒绝了请求，请检查凭证和访问权限。")
                     default: throw AgentRuntimeError.responsesFailed(error)
                     }
                 }

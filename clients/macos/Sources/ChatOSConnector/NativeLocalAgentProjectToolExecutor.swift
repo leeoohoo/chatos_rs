@@ -561,16 +561,22 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             } else if NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(
                 invocation.toolName
             ) {
-                guard let remoteConnections,
-                      let remoteConnectionID = context.remoteConnectionID else {
-                    throw NativeLocalAgentPlatformToolError.projectToolFailed
+                guard let remoteConnections else { throw NativeLocalAgentPlatformToolError.unsupportedTool }
+                guard let remoteConnectionID = context.remoteConnectionID else {
+                    throw NativeLocalAgentPlatformToolError.capabilityNotSelected
                 }
                 if let scope = context.toolScope {
                     guard let target = scope.remoteTarget, target.id == remoteConnectionID else {
                         throw NativeLocalAgentPlatformToolError.capabilityNotSelected
                     }
-                    let record = try await remoteClient.get(ownerUserID: ownerUserID, connectionID: target.id)
-                    try target.validate(record, owner: ownerUserID)
+                    do {
+                        let record = try await remoteClient.get(ownerUserID: ownerUserID, connectionID: target.id)
+                        try target.validate(record, owner: ownerUserID)
+                    } catch let error as NativeLocalAgentPlatformToolError {
+                        throw error
+                    } catch {
+                        throw NativeLocalAgentPlatformToolError.projectToolRejected("远程连接校验失败，操作未执行。")
+                    }
                 }
                 let upstreamName = String(invocation.toolName.dropFirst(
                     NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix.count

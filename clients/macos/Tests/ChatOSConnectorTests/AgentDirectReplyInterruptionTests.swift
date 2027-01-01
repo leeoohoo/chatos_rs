@@ -153,7 +153,11 @@ final class AgentDirectReplyInterruptionTests: XCTestCase {
         XCTAssertNotEqual(old?.id, new?.id)
         let requests = await model.requests
         guard requests.count == 5 else { return XCTFail("Unexpected requests \(requests.count)") }
-        XCTAssertEqual(requests[1].1, requests[2].1)
+        let inbox = LocalAgentChatToolProvider.inboxToolName
+        XCTAssertFalse(requests[1].1.contains { $0.name == inbox })
+        XCTAssertEqual(requests[2].1.filter { $0.name == inbox }.count, 1)
+        XCTAssertEqual(requests[1].1, requests[2].1.filter { $0.name != inbox })
+        XCTAssertEqual(requests[1].1, requests[3].1)
         XCTAssertTrue(requests[2].0.starts(with: requests[1].0), "The entire prior model input must be a prefix")
         let suffix = requests[2].0.dropFirst(requests[1].0.count)
         let facts = suffix.filter { $0.role == .system && $0.content.hasPrefix(AgentMessage.previousTurnMarker) }

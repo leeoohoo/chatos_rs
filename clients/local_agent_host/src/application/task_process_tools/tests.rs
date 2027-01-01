@@ -13,11 +13,13 @@ fn definitions_preserve_tool_names_without_requiring_checklists() {
     assert_eq!(tools[0]["name"], TASK_PROCESS_ALLOCATE_SERVICE_TOOL);
     assert_eq!(tools[1]["name"], TASK_PROCESS_RECORD_TOOL);
     assert_eq!(tools[2]["name"], TASK_OUTCOME_REPORT_TOOL);
-    for tool in &tools[1..] {
-        assert!(tool["parameters"]["properties"]
-            .get("acceptance_checks")
-            .is_none());
-    }
+    assert!(tools[1]["parameters"]["properties"]
+        .get("acceptance_checks")
+        .is_none());
+    assert_eq!(
+        tools[2]["parameters"]["properties"]["acceptance_checks"]["type"],
+        "array"
+    );
     assert_eq!(tools[2]["parameters"]["required"], json!(["result_status"]));
     assert!(tools[2]["parameters"]["properties"]["final_response"]
         .get("maxLength")
@@ -27,6 +29,9 @@ fn definitions_preserve_tool_names_without_requiring_checklists() {
             .get("affected_task_ids")
             .is_none()
     );
+    for field in ["checked_excerpt", "checked_call_id", "checked_tool"] {
+        assert!(!tools[2].to_string().contains(field));
+    }
     let prompt = task_process_prompt_item().to_string();
     assert!(prompt.contains("meaningful progress"));
     assert!(prompt.contains(TASK_PROCESS_ALLOCATE_SERVICE_TOOL));
@@ -96,6 +101,20 @@ async fn runtime_with_input(
 async fn persist_successful_evidence_tools(
     runtime: &Arc<LocalAgentRuntime>,
     tools: Vec<(&str, Value, Value)>,
+) {
+    persist_evidence_outcomes(
+        runtime,
+        tools
+            .into_iter()
+            .map(|(name, args, output)| (name, args, LocalAgentToolOutcome::Succeeded { output }))
+            .collect(),
+    )
+    .await;
+}
+
+async fn persist_evidence_outcomes(
+    runtime: &Arc<LocalAgentRuntime>,
+    tools: Vec<(&str, Value, LocalAgentToolOutcome)>,
 ) {
     let HostResult::Claim { claim: Some(claim) } = runtime
         .try_handle(HostRequestEnvelope {
@@ -185,9 +204,7 @@ async fn persist_successful_evidence_tools(
                     invocation_id: tool_claim.invocation.invocation_id,
                     claim_token: tool_claim.claim_token,
                     expected_version: tool_claim.invocation.version,
-                    outcome: LocalAgentToolOutcome::Succeeded {
-                        output: tools[index].2.clone(),
-                    },
+                    outcome: tools[index].2.clone(),
                 }),
             })
             .await
@@ -556,7 +573,7 @@ async fn completed_plugin_attempt_can_report_an_unverified_deliverable() {
 }
 
 #[tokio::test]
-async fn blocked_result_and_criterion_are_preserved_for_the_host_gate() {
+async fn blocked_result_and_criterion_are_preserved_as_reported() {
     let executor = LocalTaskProcessToolExecutor::new(
         runtime_with_input(
             "task_execution",
@@ -646,152 +663,101 @@ async fn planning_task_can_report_a_concrete_external_user_action() {
 }
 
 #[tokio::test]
-async fn missing_user_input_is_replanned_without_overriding_side_effect_review() {
-    let executor = LocalTaskProcessToolExecutor::new(
-        runtime_with_run("task_execution", "task").await,
-        "user-1",
+async fn delegated_reports_keep_the_agent_decision_without_evidence_grading() {
+    let runtime = runtime_with_input(
+        "task_execution",
+        "task",
+        json!({"agent_direct_room_id":"room", "agent_id":"worker", "acceptance_report_version":1,
+               "acceptance_criteria":["collect results", "verify the target"]}),
     )
-    .unwrap();
-    for (classification, question, expected) in [
-        ("user_action_required", None, "replan_required"),
-        ("user_action_required", Some("  "), "replan_required"),
-        (
-            "unknown_side_effects_needs_review",
-            None,
-            "unknown_side_effects_needs_review",
-        ),
+    .await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
+    for report in [
+        json!({"result_status":"succeeded"}),
+        json!({"result_status":"succeeded","final_response":"All done."}),
+        json!({"result_status":"succeeded","final_response":"Recovered on the next attempt.",
+            "blocker":{"classification":"replan_required","evidence":"initial timeout"}}),
+        json!({"result_status":"blocked","reason":"Access unavailable.",
+            "blocker":{"evidence":"Missing access","checked_tool":"legacy","checked_excerpt":"private","affected_task_ids":["other"]}}),
+        json!({"result_status":"succeeded","final_response":"Negative test passed.",
+            "acceptance_checks":[{"criterion_index":0,"status":"failed","evidence":"expected failure"}]}),
+        json!({"result_status":"blocked","final_response":"No access.",
+            "blocker":{"classification":"user_action_required","user_question":"Which account?"}}),
+        json!({"result_status":"blocked","final_response":"Waiting for confirmation.",
+            "blocker":{"classification":"unknown_side_effects_needs_review","evidence":"No response"}}),
+        json!({"result_status":"failed","final_response":"Compilation failed.",
+            "blocker":{"classification":"replan_required","next_method":"check the compiler settings"}}),
+        json!({"result_status":"failed","reason":"The service rejected the request."}),
     ] {
         let LocalAgentToolOutcome::Succeeded { output } = executor
-            .execute_tool(&invocation(
-                TASK_OUTCOME_REPORT_TOOL,
-                json!({
-                    "result_status":"blocked", "reason":"tool unavailable",
-                    "blocker":{"classification":classification, "evidence":"no response",
-                               "next_method":"inspect state", "user_question":question}
-                }),
-            ))
+            .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, report.clone()))
             .await
             .unwrap()
         else {
-            panic!("expected the report to be recorded")
+            panic!("report was rejected: {report}")
         };
-        assert_eq!(output["blocker"]["classification"], expected);
-        assert_eq!(output["blocker"]["next_method"], "inspect state");
-        assert_eq!(output["blocker"]["evidence"], "no response");
+        assert_eq!(output["reported"], true);
+        assert_eq!(output["result_status"], report["result_status"]);
+        assert_eq!(output["final_response"], report["final_response"]);
+        assert_eq!(output["acceptance_checks"], report["acceptance_checks"]);
+        assert_eq!(
+            output["blocker"]["classification"],
+            report["blocker"]["classification"]
+        );
+        assert_eq!(
+            output["blocker"]["user_question"],
+            report["blocker"]["user_question"]
+        );
+        assert_eq!(output["blocker"]["evidence"], report["blocker"]["evidence"]);
+        for field in [
+            "checked_tool",
+            "checked_call_id",
+            "checked_excerpt",
+            "affected_task_ids",
+        ] {
+            assert!(output["blocker"].get(field).is_none());
+        }
+        assert!(output.get("current_check").is_none());
+        assert!(output.get("verification_gap").is_none());
     }
 }
 
 #[tokio::test]
-async fn delegated_question_needs_a_user_only_action_and_evidence() {
+async fn expected_timeout_then_success_is_delivered_on_first_report() {
     let runtime = runtime_with_input(
         "task_execution", "task",
-        json!({"agent_direct_room_id":"chat","acceptance_report_version":1,"prompt":"Verify candidate"}),
+        json!({"agent_direct_room_id":"room","agent_id":"worker","acceptance_report_version":1,
+            "acceptance_criteria":["observe timeout","read uptime and disk","do not modify files"]}),
     ).await;
+    let remote = "remote_connection_controller_run_command";
+    persist_evidence_outcomes(&runtime, vec![
+        (remote, json!({"command":"echo START; sleep 10", "timeout_seconds":3}),
+         LocalAgentToolOutcome::Failed {error:"remote_timeout".into(),
+            detail:json!({"timed_out":true,"stdout":"START","exit_code":137,"automatic_retry_safe":false})}),
+        (remote, json!({"command":"uptime; df -h /; free -h"}),
+         LocalAgentToolOutcome::Succeeded {output:json!({"timed_out":false,"exit_code":0,"stdout":"up 184 days"})}),
+    ]).await;
     let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
-    for (classification, kind, evidence, question, expected) in [
-        (
-            "user_action_required",
-            None,
-            "Build system offline",
-            "Supply builds and regression reports?",
-            "replan_required",
-        ),
-        (
-            "user_action_required",
-            Some("decision"),
-            "  ",
-            "Select target?",
-            "replan_required",
-        ),
-        (
-            "user_action_required",
-            Some("authorization"),
-            "No approval",
-            " ",
-            "replan_required",
-        ),
-        (
-            "user_action_required",
-            Some("authorization"),
-            "Deployment requires approval",
-            "Approve deployment?",
-            "user_action_required",
-        ),
-        (
-            "unknown_side_effects_needs_review",
-            None,
-            "Write timed out",
-            "Run again?",
-            "unknown_side_effects_needs_review",
-        ),
-    ] {
-        let LocalAgentToolOutcome::Succeeded { output } = executor
-            .execute_tool(&invocation(
-                TASK_OUTCOME_REPORT_TOOL,
-                json!({
-                    "result_status":"blocked", "reason":"Verification pending",
-                    "final_response":format!("Delivery pending. {question}"),
-                    "blocker":{"classification":classification,"evidence":evidence,"user_action_kind":kind,
-                               "user_question":question,"next_method":"inspect status"}
-                }),
-            ))
-            .await
-            .unwrap()
-        else {
-            panic!("missing report for {classification}, {kind:?}")
-        };
-        let blocker = &output["blocker"];
-        assert_eq!(blocker["classification"], expected);
-        assert_eq!(blocker["evidence"], evidence);
-        if expected == "user_action_required" {
-            assert_eq!(blocker["user_question"], question);
-            assert_eq!(blocker["user_action_kind"], "authorization");
-        } else {
-            assert!(blocker["user_question"].is_null());
-            assert!(blocker["user_action_kind"].is_null());
-        }
-        if expected == "replan_required" {
-            assert!(blocker["next_method"].is_null());
-            assert_eq!(output["final_response"], "Verification pending");
-        }
+    let response = "首条按预期超时，保留 START。后续只读查询成功，运行 184 天。";
+    let report = json!({"result_status":"succeeded","final_response":response,
+        "reason":"expected timeout and successful follow-up",
+        "acceptance_checks":[{"criterion_index":0,"status":"passed","checked_tool":remote,
+                              "checked_excerpt":r#""timed_out":true"#,"evidence":"Timeout received"}]});
+    let LocalAgentToolOutcome::Succeeded { output } = executor
+        .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, report))
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected report rejection")
+    };
+    assert_eq!(output["result_status"], "succeeded");
+    assert_eq!(output["final_response"], response);
+    assert_eq!(
+        output["acceptance_checks"][0]["evidence"],
+        "Timeout received"
+    );
+    for field in ["checked_tool", "checked_call_id", "checked_excerpt"] {
+        assert!(output["acceptance_checks"][0].get(field).is_none());
     }
-}
-
-#[tokio::test]
-async fn delegated_outcome_requires_evidence_and_preserves_an_explicit_blocker() {
-    let runtime = runtime_with_input(
-        "task_execution", "task",
-        json!({"agent_direct_room_id":"chat","acceptance_report_version":1,"prompt":"Stop the requested service"}),
-    ).await;
-    let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
-    for args in [
-        json!({"result_status":"succeeded","final_response":"done"}),
-        json!({"result_status":"succeeded","reason":"checked","final_response":" "}),
-        json!({"result_status":"succeeded","reason":"checked","final_response":"done",
-               "blocker":{"classification":"replan_required","evidence":"Still running"}}),
-    ] {
-        let result = executor
-            .execute_tool(&invocation(TASK_OUTCOME_REPORT_TOOL, args))
-            .await
-            .unwrap();
-        assert!(matches!(result, LocalAgentToolOutcome::Failed { .. }));
-    }
-    for (status, evidence) in [
-        ("blocked", "Process still running"),
-        ("succeeded", "Group exited and port closed"),
-    ] {
-        let result = executor
-            .execute_tool(&invocation(
-                TASK_OUTCOME_REPORT_TOOL,
-                json!({
-                    "result_status":status,"reason":evidence,"final_response":evidence
-                }),
-            ))
-            .await
-            .unwrap();
-        let LocalAgentToolOutcome::Succeeded { output } = result else {
-            panic!("expected report")
-        };
-        assert_eq!(output["result_status"], status);
-    }
+    assert!(output.get("verification_gap").is_none());
 }

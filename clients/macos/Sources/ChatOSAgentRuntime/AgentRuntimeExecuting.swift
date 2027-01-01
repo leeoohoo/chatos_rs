@@ -89,10 +89,12 @@ extension AgentRuntime: AgentRuntimeExecuting {
 public struct AgentRemoteCallbackError: LocalizedError, Sendable {
     public let detail: String
     public let transient: Bool
+    public let retryAfterSeconds: Int?
 
-    public init(detail: String, transient: Bool) {
+    public init(detail: String, transient: Bool, retryAfterSeconds: Int? = nil) {
         self.detail = detail
         self.transient = transient
+        self.retryAfterSeconds = retryAfterSeconds
     }
 
     public var errorDescription: String? { detail }

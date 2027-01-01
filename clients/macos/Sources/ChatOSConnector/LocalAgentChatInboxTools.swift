@@ -290,7 +290,12 @@ extension LocalAgentChatToolProvider {
                 messageID: replyToMessageID
             )
         } else { replyToReference = nil }
-        let text = automaticNotice.map { notice in
+        // Explicit history and quotes can also contain a pre-upgrade receipt.
+        // Only project a validated task envelope, never rewrite a user's text.
+        let notice = automaticNotice ?? DirectTaskNotice(message).flatMap {
+            $0.summarizedFailure ? $0 : nil
+        }
+        let text = notice.map { notice in
             "[后台任务自动更新] \(notice.title) (\(notice.kind.rawValue))\n\(notice.text)"
         } ?? message.content
         return .init(
@@ -485,7 +490,7 @@ extension LocalAgentChatToolProvider {
         } else {
             history = try await store.agentHistory(
                 context: context, roomID: trigger.roomID, before: before,
-                includeUnassigned: includeUnassigned, limit: historyLimit
+                includeUnassigned: includeUnassigned, excludingTaskReceipts: true, limit: historyLimit
             )
         }
         var recent: [MessageResponse] = []
@@ -528,8 +533,8 @@ extension LocalAgentChatToolProvider {
             trigger: await messageResponse(trigger, profiles: profiles),
             recentHistory: recent.reversed(),
             omittedPriorReplies: omittedPriorReplies > 0 ? omittedPriorReplies : nil,
-            recentTasks: context.messageTools.contains(.tasks) && (deviceHistory || context.isGroupChat || taskResult != nil)
-                ? try await store.directTaskInbox(context) : nil,
+            recentTasks: context.messageTools.contains(.tasks)
+                ? try await store.directTaskInbox(context, result: taskResult) : nil,
             taskResult: taskResult,
             quotedMessage: quote,
             voiceContext: try await store.voiceReference(context: context, trigger: trigger)

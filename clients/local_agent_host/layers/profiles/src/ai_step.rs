@@ -8,7 +8,8 @@ use chatos_ai_runtime::{
     ContextualTurnRunner, DEFAULT_MODEL_REQUEST_MAX_RETRIES, MEMORY_RECALL_CHANGED_CODE,
 };
 use chatos_local_agent_protocol::{
-    completed_task_acceptance_report, LocalAgentRunClaim, LocalAgentStepOutcome, LocalAgentToolCall,
+    completed_task_acceptance_report, task_report_output, LocalAgentRunClaim,
+    LocalAgentStepOutcome, LocalAgentToolCall,
 };
 use chatos_local_agent_runtime::{
     LocalAgentProfile, LocalAgentRuntime, ModelTransportClaim, SavedModelStep,
@@ -384,17 +385,9 @@ impl LocalAgentProfile for DurableAiProfile {
         &self,
         claim: &LocalAgentRunClaim,
     ) -> Result<LocalAgentStepOutcome, String> {
-        if let Some((report, content)) = task_outcome_for_claim(claim)
-            .and_then(|report| {
-                report
-                    .get("final_response")?
-                    .as_str()
-                    .map(|content| (report, content))
-            })
-            .filter(|(_, content)| !content.trim().is_empty())
-        {
+        if let Some(report) = task_outcome_for_claim(claim) {
             let outcome = LocalAgentStepOutcome::Succeed {
-                output: json!({"content": content, "task_acceptance": report}),
+                output: task_report_output(report),
             };
             if let Some(runtime) = self.executor.model_step_runtime() {
                 runtime

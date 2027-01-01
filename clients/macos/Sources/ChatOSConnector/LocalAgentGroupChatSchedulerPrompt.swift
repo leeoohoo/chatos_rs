@@ -13,6 +13,7 @@ extension LocalAgentGroupChatScheduler {
         progressiveCommunication: Bool = true
     ) throws -> [AgentMessage] {
         let language = communicationSkill.language
+        let role = LocalAgentRoleContext.current(profile.draft.rolePrompt)
         func render(_ template: LocalAgentPromptTemplate, values: [String: String] = [:]) -> String {
             LocalAgentPromptCatalog.render(template, language: language, values: values)
         }
@@ -42,7 +43,7 @@ extension LocalAgentGroupChatScheduler {
             let labels = try JSONEncoder().encode(selection.map { $0.label(in: selection) })
             var sections = [
                 render(.directIdentity, values: [
-                    "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt,
+                    "agent_name": profile.draft.name, "role_prompt": role,
                 ]),
                 render(.messageTools), inboxGuidance, render(.directConversationStyle),
                 work,
@@ -81,9 +82,9 @@ extension LocalAgentGroupChatScheduler {
                 values: [
                     "agent_name": profile.draft.name,
                     "responsibility": profile.draft.description.isEmpty
-                        ? profile.draft.rolePrompt
+                        ? role
                         : profile.draft.description,
-                    "role_prompt": profile.draft.rolePrompt,
+                    "role_prompt": role,
                     "capability_discovery_skill": discovery,
                     "staffing_instructions": staffingInstructions,
                     "project_instructions": projectInstructions,
@@ -105,7 +106,7 @@ extension LocalAgentGroupChatScheduler {
             .executorSystem,
             values: [
                 "agent_name": profile.draft.name,
-                "role_prompt": profile.draft.rolePrompt,
+                "role_prompt": role,
                 "capability_discovery_skill": discovery,
                 "executor_instructions": delivery.triggerKind == .todo ? render(.executorCycle) : "",
                 "compact_communication_skill": communicationSkill.promptBlock,

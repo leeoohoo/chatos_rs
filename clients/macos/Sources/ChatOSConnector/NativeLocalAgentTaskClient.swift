@@ -376,7 +376,8 @@ public struct NativeLocalAgentTaskClient: Sendable {
         ownerUserID: String,
         taskID: String,
         expectedVersion: UInt64,
-        retryInstruction: String?
+        retryInstruction: String?,
+        operation: UUID? = nil
     ) async throws -> LocalAgentTaskGraph {
         try await mutate(RetryTaskCommand(
             type: "retry_task",
@@ -384,7 +385,7 @@ public struct NativeLocalAgentTaskClient: Sendable {
             taskID: taskID,
             expectedVersion: expectedVersion,
             retryInstruction: retryInstruction
-        ))
+        ), operation: operation)
     }
 
     public func restart(
@@ -415,9 +416,16 @@ public struct NativeLocalAgentTaskClient: Sendable {
     }
 
     private func mutate<Command: Encodable & Sendable>(
-        _ command: Command
+        _ command: Command, operation: UUID? = nil
     ) async throws -> LocalAgentTaskGraph {
-        let result: TaskGraphResult = try await host.request(command)
+        let result: TaskGraphResult
+        if let operation, let replayable = host as? any LocalAgentReplayableHost {
+            try Task.checkCancellation()
+            let bytes = try await replayable.request(command: JSONEncoder().encode(command), operation: operation)
+            result = try JSONDecoder().decode(TaskGraphResult.self, from: bytes)
+        } else {
+            result = try await host.request(command)
+        }
         guard result.type == "task_graph" else { throw NativeLocalAgentHostError.invalidResponse }
         return result.graph
     }

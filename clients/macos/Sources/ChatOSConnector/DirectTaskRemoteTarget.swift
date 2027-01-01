@@ -93,7 +93,7 @@ struct DirectTaskRemoteTarget: Codable, Equatable, Sendable {
         !value.isEmpty && value.count <= 256 && !value.contains(where: \.isNewline)
     }
 
-    private static func mentions(_ target: String, in message: String) -> Bool {
+    static func mentions(_ target: String, in message: String) -> Bool {
         guard isValidLabel(target), message.range(of: target, options: .caseInsensitive) != nil else { return false }
         // Allow adjacent Chinese text, but not a partial hostname, address or path.
         let token = "[a-zA-Z0-9_/@-]"
@@ -136,49 +136,87 @@ extension PostgresAgentGroupChatStore {
         try DirectTaskRemoteTarget.resolve(
             label, message: trigger.content, owner: context.ownerUserID, connections: connections, projectID: project?.id
         ) { before in
-            try Task.checkCancellation()
-            _ = try activeDirectProfile(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
-            guard let selected = context.selectedProjects else { return [] }
-            // Only look backwards from the actual delivery. Stop at the first change
-            // of scope, including switching away and back. Page size bounds each
-            // read, not the age of a valid target. Never read voice transcripts.
-            let turns: [DirectTaskRemoteTarget.PriorTurn?] = try query("""
-                WITH recent AS (
-                  SELECT m.id, m.insertion_order, m.created_at_unix_ms, m.content, m.project_selection_json
-                  FROM project_agent_messages m
-                  JOIN project_agent_messages t ON t.owner_user_id = m.owner_user_id AND t.room_id = m.room_id
-                  WHERE m.owner_user_id = ?1 AND m.room_id = ?2 AND t.id = ?3
-                    AND t.voice_call_id IS NULL AND m.voice_call_id IS NULL
-                    AND m.insertion_order < LEAST(t.insertion_order, ?5::bigint) AND m.sender_kind = 'human' AND m.sender_id = ?1
-                  ORDER BY m.insertion_order DESC LIMIT 24
-                ), targets AS (
-                  SELECT d.request_json::json #>> '{source,triggerMessageID}' AS message_id,
-                         json_agg(json_build_object('target', d.request_json::json->'remoteTarget',
-                                                   'projectID', d.request_json::json #>> '{project,id}',
-                                                   'label', d.request_json::json->>'remoteLabel')) AS bindings
-                  FROM local_agent_direct_task_dispatches d
-                  WHERE d.owner_user_id = ?1 AND d.request_json::json #>> '{source,roomID}' = ?2
-                    AND d.request_json::json #>> '{source,agentID}' = ?4
-                    AND d.request_json::json #>> '{source,triggerMessageID}' IN (SELECT id FROM recent)
-                    AND d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL
-                  GROUP BY 1
-                )
-                SELECT r.project_selection_json, r.content, r.created_at_unix_ms, targets.bindings, r.insertion_order
-                FROM recent r LEFT JOIN targets ON targets.message_id = r.id
-                ORDER BY r.insertion_order DESC
-                """, [.text(context.ownerUserID), .text(context.roomID), .text(context.triggerMessageID),
-                      .text(context.agentID), .integer(before ?? .max)]) { row in
-                let decoder = JSONDecoder()
-                guard let json = Self.optionalString(row, 0),
-                      let projects = try? decoder.decode([ProjectAgentMessageProject].self, from: Data(json.utf8)),
-                      projects.count == selected.count, Set(projects.map(\.id)) == Set(selected.map(\.id)) else { return nil }
-                let bindings = try decoder.decode([DirectTaskRemoteTarget.PriorTurn.Binding].self,
-                    from: Data((Self.optionalString(row, 3) ?? "[]").utf8))
-                return .init(message: Self.string(row, 1), createdAtUnixMs: row.integer(2), bindings: bindings, order: row.integer(4))
-            }
-            var page = turns.prefix { $0 != nil }.compactMap { $0 }
-            if page.count < 24, !page.isEmpty { page[page.count - 1].order = nil }
-            return page
+            try remoteHistory(context, before: before)
         }
+    }
+
+    /// Resolve only the last explicit choice for this exact scope. Never send
+    /// the account's connection directory or a guessed alias to the model.
+    func previousRemoteTarget(context: LocalAgentChatRunContext, trigger: ProjectAgentMessage,
+                              project: ProjectAgentMessageProject?, connections: [LocalRemoteConnectionRecord])
+        throws -> (String, DirectTaskRemoteTarget) {
+        typealias Target = DirectTaskRemoteTarget
+        let owned = connections.filter { $0.ownerUserID == context.ownerUserID }
+        guard trigger.id == context.triggerMessageID, trigger.causationID?.hasPrefix("voice-task-") != true,
+              Target.namedConnections(in: trigger.content, among: owned).isEmpty
+        else { throw Target.ResolutionError.superseded }
+        var before: Int64?
+        repeat {
+            let turns = try remoteHistory(context, before: before)
+            for turn in turns {
+                let matches = Target.namedConnections(in: turn.message, among: owned)
+                guard matches.count <= 1 else { throw Target.ResolutionError.ambiguous }
+                let bound = turn.bindings.filter { $0.projectID == project?.id }
+                let quoted = matches.first.flatMap { record in
+                    [record.name, record.host].first { Target.mentions($0, in: turn.message) }
+                }
+                guard let label = bound.first?.label ?? quoted else {
+                    if turn.bindings.isEmpty { continue }
+                    throw Target.ResolutionError.notNamed
+                }
+                // Reuse the exact same scope, version, ambiguity and edit checks
+                // as an explicit label. A failed match cannot skip to an older one.
+                return (label, try resolveDirectRemoteTarget(label, context: context, trigger: trigger,
+                    project: project, connections: owned))
+            }
+            before = turns.last?.order
+        } while before != nil
+        throw Target.ResolutionError.notNamed
+    }
+
+    private func remoteHistory(_ context: LocalAgentChatRunContext, before: Int64?) throws -> [DirectTaskRemoteTarget.PriorTurn] {
+        try Task.checkCancellation()
+        _ = try activeDirectProfile(owner: context.ownerUserID, room: context.roomID, agent: context.agentID)
+        guard let selected = context.selectedProjects else { return [] }
+        // Only look backwards from the actual delivery. Stop at the first change
+        // of scope, including switching away and back. Page size bounds each
+        // read, not the age of a valid target. Never read voice transcripts.
+        let turns: [DirectTaskRemoteTarget.PriorTurn?] = try query("""
+            WITH recent AS (
+              SELECT m.id, m.insertion_order, m.created_at_unix_ms, m.content, m.project_selection_json
+              FROM project_agent_messages m
+              JOIN project_agent_messages t ON t.owner_user_id = m.owner_user_id AND t.room_id = m.room_id
+              WHERE m.owner_user_id = ?1 AND m.room_id = ?2 AND t.id = ?3
+                AND t.voice_call_id IS NULL AND m.voice_call_id IS NULL
+                AND m.insertion_order < LEAST(t.insertion_order, ?5::bigint) AND m.sender_kind = 'human' AND m.sender_id = ?1
+              ORDER BY m.insertion_order DESC LIMIT 24
+            ), targets AS (
+              SELECT d.request_json::json #>> '{source,triggerMessageID}' AS message_id,
+                     json_agg(json_build_object('target', d.request_json::json->'remoteTarget',
+                                               'projectID', d.request_json::json #>> '{project,id}',
+                                               'label', d.request_json::json->>'remoteLabel')) AS bindings
+              FROM local_agent_direct_task_dispatches d
+              WHERE d.owner_user_id = ?1 AND d.request_json::json #>> '{source,roomID}' = ?2
+                AND d.request_json::json #>> '{source,agentID}' = ?4
+                AND d.request_json::json #>> '{source,triggerMessageID}' IN (SELECT id FROM recent)
+                AND d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL
+              GROUP BY 1
+            )
+            SELECT r.project_selection_json, r.content, r.created_at_unix_ms, targets.bindings, r.insertion_order
+            FROM recent r LEFT JOIN targets ON targets.message_id = r.id
+            ORDER BY r.insertion_order DESC
+            """, [.text(context.ownerUserID), .text(context.roomID), .text(context.triggerMessageID),
+                  .text(context.agentID), .integer(before ?? .max)]) { row in
+            let decoder = JSONDecoder()
+            guard let json = Self.optionalString(row, 0),
+                  let projects = try? decoder.decode([ProjectAgentMessageProject].self, from: Data(json.utf8)),
+                  projects.count == selected.count, Set(projects.map(\.id)) == Set(selected.map(\.id)) else { return nil }
+            let bindings = try decoder.decode([DirectTaskRemoteTarget.PriorTurn.Binding].self,
+                from: Data((Self.optionalString(row, 3) ?? "[]").utf8))
+            return .init(message: Self.string(row, 1), createdAtUnixMs: row.integer(2), bindings: bindings, order: row.integer(4))
+        }
+        var page = turns.prefix { $0 != nil }.compactMap { $0 }
+        if page.count < 24, !page.isEmpty { page[page.count - 1].order = nil }
+        return page
     }
 }

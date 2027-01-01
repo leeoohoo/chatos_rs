@@ -44,9 +44,10 @@ search_text 的兼容别名，query 会映射到 pattern。
 
 # Project.TaskStart
 
+仅对同一会话同一项目此前消息中 pending、ready、running 的任务使用 replaces 或 keep_task_refs，排除 blocked、已结束和本条消息刚创建的任务。
 创建后台任务，可同时替换旧任务。按消息要求的成果委托，确认交付方式和范围。后台独立执行并自动回报，剩余工作依赖结果时用 agent_cycle_complete 结束本轮。已有任务的进度和结果用 {{get_task}} 查看。
 
-同一会话、同一目标项目有旧任务时，用 replaces 传入冲突任务的 task_ref 和 version，用 keep_task_refs 列出保留的独立任务引用。替换会同时取消旧任务并创建新任务。
+本条消息已续办的任务和系统确认互不影响的项目只读工作默认保留，无需逐项声明。其余可能冲突的旧任务中，要保留的填入 keep_task_refs，按最新要求替换的在 replaces 中传入 task_ref 和 version。替换会同时取消旧任务并创建新任务。同一委托内重复调用会返回原 task_ref。只改标题、补上默认权限或收到成功回执都不会创建新任务，只有独立的后续目标才需另行派发。
 
 # Project.LocalTask
 
@@ -70,7 +71,7 @@ search_text 的兼容别名，query 会映射到 pattern。
 
 # Project.TaskRetry
 
-收到新的继续要求或补充信息后，可在原授权范围内重试受阻或失败的任务。使用查询返回的任务编号和版本，说明新方法或补充信息。先核对副作用。自动结果通知不能触发重试。
+先核对授权和副作用。用查询返回的 task_ref 和最新 version 续办 retryable 的原任务，说明新方法或补充信息。每条新的继续要求对同一任务只续办一次。自动回执仅当 requires_replan 也为 true 且有未试过的具体修复和复测方案时可续办，不能另建副本。
 
 # Project.Markdown
 

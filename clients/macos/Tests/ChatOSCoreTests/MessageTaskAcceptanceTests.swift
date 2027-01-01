@@ -23,6 +23,15 @@ final class MessageTaskAcceptanceTests: XCTestCase {
         }
     }
 
+    func testOptionalEvidenceDoesNotHideObservationsOrOverrideTheAgent() throws {
+        let report = try XCTUnwrap(MessageTaskAcceptanceReport.decode(json:
+            #"{"result_status":"succeeded","acceptance_checks":[{"criterion_index":0,"status":"failed"},{"criterion_index":1,"status":"passed","evidence":"second command succeeded"}]}"#
+        ))
+        XCTAssertNil(report.disposition)
+        XCTAssertEqual(report.checks.map(\.status), [.failed, .passed])
+        XCTAssertEqual(report.checks.map(\.evidence), ["", "second command succeeded"])
+    }
+
     func testMalformedLegacyDetailsCannotHideAnExplicitOutcome() {
         for json in ["{}", "not json"] {
             XCTAssertNil(MessageTaskAcceptanceReport.decode(json: json))

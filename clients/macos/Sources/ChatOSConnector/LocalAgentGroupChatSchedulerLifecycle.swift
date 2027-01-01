@@ -534,8 +534,15 @@ extension LocalAgentGroupChatScheduler {
                     ))
                     return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID, outcome: .suspended, detail: detail)
                 }
+                if Self.interruptedRead(savedRun.checkpoint),
+                   Self.isAutomaticTriggerRecoveryEligible(savedRun.checkpoint) {
+                    // Leave the durable delivery running for the normal recovery drain,
+                    // including its pause checks and consecutive-crash accounting.
+                    return .init(deliveryID: delivery.id, agentID: delivery.targetAgentID,
+                                 outcome: .suspended, detail: detail)
+                }
                 savedRunID = savedRun.context.runID
-                interruptedInFlightCall = savedRun.checkpoint.inFlightCallID != nil
+                interruptedInFlightCall = savedRun.checkpoint.inFlightCallID != nil && !Self.interruptedRead(savedRun.checkpoint)
                 savedRun.checkpoint.status = interruptedInFlightCall ? .needsReview : .failed
                 savedRun.checkpoint.stopReason = interruptedInFlightCall
                     ? "独立执行进程在工具结果确认前中断；副作用结果未知，需要人工核实，不能自动重放。"

@@ -104,6 +104,68 @@ async fn start_request_test_server(app: Router) -> (String, tokio::task::JoinHan
     (format!("http://{address}"), server)
 }
 
+#[tokio::test]
+async fn gateway_pages_never_reach_retry_records_or_final_task_errors() {
+    use crate::error_policy::{classify_transient_retry, TransientRetryAction};
+    for (status, body) in [
+        (
+            520,
+            r#"{"error":{"message":"\u003chtml\u003e\n\u003chead\u003e PRIVATE"}}"#,
+        ),
+        (502, r#"{"error":{"message":"\u003cHTML\u003e PRIVATE"#),
+        (503, "<!DOCTYPE html><body>PRIVATE</body>"),
+    ] {
+        let (url, server) = start_request_test_server(Router::new().route(
+            "/responses",
+            post(move || async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    [("retry-after", "7"), ("x-request-id", "request-123")],
+                    body,
+                )
+            }),
+        ))
+        .await;
+        let error = AiRequestHandler::new()
+            .handle_request(
+                &url,
+                "test-key",
+                json!([{"role":"user","content":"hello"}]),
+                "gpt-test".into(),
+                None,
+                None,
+                None,
+                None,
+                StreamCallbacks::default(),
+                Some("openai".into()),
+                None,
+            )
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(
+            error.starts_with(&format!("status {status} [retry_after_ms=7000]")),
+            "{error}"
+        );
+        assert!(!error.contains("PRIVATE"));
+        assert!(!error.contains("unknown status code"));
+        assert!(matches!(
+            classify_transient_retry(&error, 0, 1),
+            Some(TransientRetryAction::Retry {
+                next_retry_count: 1,
+                backoff_ms: 7000..,
+                ..
+            })
+        ));
+        let Some(TransientRetryAction::Exhausted { error_message }) =
+            classify_transient_retry(&error, 1, 1)
+        else {
+            panic!("must stop after one retry")
+        };
+        assert_eq!(error_message, format!("模型服务暂时不可用（HTTP {status}）。已自动重试 1 次，仍未收到有效响应。请稍后重试。"));
+    }
+}
+
 #[test]
 fn explicit_read_timeout_overrides_the_environment_default() {
     let handler = AiRequestHandler::new_with_read_timeout(std::time::Duration::from_secs(123));

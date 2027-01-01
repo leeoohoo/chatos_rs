@@ -73,7 +73,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
         // Backward compatibility for checkpoints recorded before the typed failure event.
         return failure.kind == "model_request_failed"
             && stopped.detail == checkpoint.stopReason
-            && stopped.detail.hasPrefix("模型请求失败（HTTP 503）")
+            && AgentRuntimeError.unavailableHTTPStatus(in: stopped.detail) != nil
             && failure.detail.hasSuffix(stopped.detail)
     }
 

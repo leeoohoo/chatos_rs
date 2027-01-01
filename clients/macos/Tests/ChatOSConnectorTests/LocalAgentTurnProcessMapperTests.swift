@@ -4,6 +4,28 @@ import Foundation
 import XCTest
 
 final class LocalAgentTurnProcessMapperTests: XCTestCase {
+    func testLegacyGatewayPageIsSummarizedBeforePreviewingEvents() throws {
+        let error = #"status 520 <unknown status code> [provider_request_id=abc]: {"error":{"message":"\u003chtml\u003eprivate-page"}}"#
+        let retry = try JSONSerialization.data(withJSONObject: [
+            "retry_kind": "上游服务暂不可用", "next_model_attempt": 2, "error": error,
+        ])
+        let log = "build reported status 520 [provider_request_id=abc]: missing fixture"
+        let stages = [("run_failed", ["error": error]), ("retry_scheduled", ["reason": String(decoding: retry, as: UTF8.self)]),
+                      ("run_failed", ["error": log])]
+        let data = try JSONSerialization.data(withJSONObject: stages.enumerated().map { index, stage in
+            [
+                "cursor": index + 1, "event_id": "event-\(index)", "run_id": "run-1",
+                "event_type": stage.0, "created_at_unix_ms": index, "payload": stage.1,
+            ] as [String: Any]
+        })
+        let events = try JSONDecoder().decode([LocalAgentEventRecord].self, from: data)
+        let details = LocalAgentTurnProcessMapper.map(events).compactMap(\.detail)
+        XCTAssertTrue(details.first?.contains("HTTP 520") == true)
+        XCTAssertFalse(details.contains { $0.contains("private-page") })
+        XCTAssertTrue(details.contains("上游服务暂不可用，等待第 2 次模型请求"))
+        XCTAssertEqual(details.last, log)
+    }
+
     func testLeaseRecoveryAndModelOutputShowDistinctStages() throws {
         let stages = [
             ("run_claimed", ""),

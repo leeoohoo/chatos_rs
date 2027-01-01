@@ -430,6 +430,41 @@ mod tests {
     }
 
     #[test]
+    fn gateway_failure_only_retries_the_inference_within_its_budget() {
+        let request = ModelRequest::openai_compatible(
+            "http://127.0.0.1:1",
+            "test",
+            "test",
+            "openai",
+            Value::Array(Vec::new()),
+        )
+        .with_max_transient_retries(Some(1));
+        let error = r#"status 520 <unknown status code> [provider_request_id=unavailable]: {"error":{"message":"\u003chtml"}}"#;
+        assert!(matches!(
+            retry_or_fail(error.into(), &request, 1),
+            AiSingleStepOutcome::Retry {
+                next_model_attempt: 2,
+                ..
+            }
+        ));
+        assert!(matches!(retry_or_fail(error.into(), &request, 2),
+            AiSingleStepOutcome::Failed { error } if error.contains("HTTP 520") && !error.contains("html")));
+        for terminal in [
+            "status 5200",
+            "status 401: status 520",
+            "Chat output interrupted after streaming began: status 520",
+        ] {
+            assert!(matches!(
+                retry_or_fail(terminal.into(), &request, 1),
+                AiSingleStepOutcome::Failed { .. }
+            ));
+        }
+        let disabled = request.with_max_transient_retries(Some(0));
+        assert!(matches!(retry_or_fail("status=520".into(), &disabled, 1),
+            AiSingleStepOutcome::Failed { error } if error.contains("HTTP 520") && !error.contains("已自动重试")));
+    }
+
+    #[test]
     fn request_identity_rejects_zero_attempts() {
         let mut request = AiSingleStepRequest::new(
             ModelRequest::openai_compatible(

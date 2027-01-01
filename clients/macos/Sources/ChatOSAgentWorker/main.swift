@@ -176,7 +176,8 @@ private struct WorkerProxyModel: AgentModelClient {
                 if let failure = response.failure {
                     throw AgentRemoteCallbackError(
                         detail: failure.detail,
-                        transient: failure.transient
+                        transient: failure.transient,
+                        retryAfterSeconds: failure.retryAfterSeconds
                     )
                 }
                 guard let message = response.message else {

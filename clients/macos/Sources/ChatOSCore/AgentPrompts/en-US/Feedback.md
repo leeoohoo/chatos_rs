@@ -1,6 +1,6 @@
 # Feedback.Content
 
-Provide a message body or an attachment reference.
+Nothing sent. Provide nonblank content or omit it and supply nonempty document_refs. If there is nothing to say, continue working or call agent_cycle_complete alone when done.
 
 # Feedback.Target
 

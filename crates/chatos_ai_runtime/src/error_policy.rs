@@ -74,8 +74,30 @@ pub fn is_response_parse_error(err: &str) -> bool {
         || message.contains("eof while parsing")
 }
 
+// A structured access or billing rejection overrides gateway codes and
+// incidental words like "timeout" in the provider's diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRejection {
+    Authentication,
+    Quota,
+}
+
+pub fn permanent_provider_error(err: &str) -> Option<ProviderRejection> {
+    let message = err.to_lowercase();
+    match provider_status(&message) {
+        Some(401 | 403) => Some(ProviderRejection::Authentication),
+        Some(402) => Some(ProviderRejection::Quota),
+        _ if is_non_retryable_quota_error(&message) => Some(ProviderRejection::Quota),
+        _ if is_provider_authentication_error(&message) => Some(ProviderRejection::Authentication),
+        _ => None,
+    }
+}
+
 pub fn is_transient_network_error(err: &str) -> bool {
     let message = err.to_lowercase();
+    if permanent_provider_error(&message).is_some() {
+        return false;
+    }
     message.contains("error sending request for url")
         || message.contains("connection closed before message completed")
         || message.contains("connection reset")
@@ -90,21 +112,7 @@ pub fn is_transient_network_error(err: &str) -> bool {
         || message.contains("failed to lookup address information")
         || message.contains("status 408")
         || message.contains("status=408")
-        || message.contains("status 502")
-        || message.contains("status=502")
-        || message.contains("status 503")
-        || message.contains("status=503")
-        || message.contains("status 504")
-        || message.contains("status=504")
-        || message.contains("status 522")
-        || message.contains("status=522")
-        || message.contains("status 523")
-        || message.contains("status=523")
-        || message.contains("status 524")
-        || message.contains("status=524")
-        || message.contains("error code: 522")
-        || message.contains("error code: 523")
-        || message.contains("error code: 524")
+        || gateway_status(&message).is_some()
         || is_upstream_auth_unavailable_error(err)
         || is_retryable_failed_provider_response(err)
         || is_retryable_provider_backpressure_error(err)
@@ -169,16 +177,16 @@ pub fn is_retryable_provider_overload_error(err: &str) -> bool {
 
 pub fn is_rate_limited_provider_error(err: &str) -> bool {
     let message = err.to_lowercase();
-    if is_non_retryable_quota_error(message.as_str()) {
+    if permanent_provider_error(&message).is_some() {
         return false;
     }
 
-    message.contains("rate limit exceeded")
+    provider_status(&message) == Some(429)
+        || message.contains("rate limit exceeded")
         || message.contains("rate limit reached")
         || message.contains("rate_limit_exceeded")
         || message.contains("too many requests")
         || message.contains("requests rate limit")
-        || (message.contains("status 429") && message.contains("try again later"))
 }
 
 pub fn is_retryable_provider_backpressure_error(err: &str) -> bool {
@@ -187,7 +195,9 @@ pub fn is_retryable_provider_backpressure_error(err: &str) -> bool {
 
 pub fn is_provider_authentication_error(err: &str) -> bool {
     let message = err.to_lowercase();
-    message.contains("status 401")
+    provider_status(&message) == Some(401)
+        || message.contains("invalid_api_key")
+        || message.contains("authentication_error")
         || message.contains("unauthorized")
         || message.contains("invalid token")
         || message.contains("invalid api key")
@@ -215,7 +225,8 @@ pub fn classify_user_facing_ai_error(err: &str) -> Option<(&'static str, String)
 }
 
 pub fn is_transient_transport_or_parse_error(err: &str) -> bool {
-    is_transient_network_error(err) || is_response_parse_error(err)
+    is_transient_network_error(err)
+        || (is_response_parse_error(err) && permanent_provider_error(err).is_none())
 }
 
 pub fn transient_retry_kind_label(err: &str) -> &'static str {
@@ -269,34 +280,56 @@ pub fn transient_retry_backoff_ms(err: &str, retry_count: usize) -> u64 {
         .min(16);
     let exponential_ms = base_ms.saturating_mul(1_u64 << exponent).min(cap_ms);
     retry_after_hint_ms(err)
-        .map(|hint_ms| exponential_ms.max(hint_ms.min(120_000)))
+        .map(|hint_ms| exponential_ms.max(hint_ms))
         .unwrap_or(exponential_ms)
 }
 
-fn retry_after_hint_ms(err: &str) -> Option<u64> {
-    const MARKER: &str = "retry_after_ms=";
-    let start = err.find(MARKER)? + MARKER.len();
-    let digits = err[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>();
-    (!digits.is_empty())
-        .then(|| digits.parse::<u64>().ok())
-        .flatten()
+/// Only the transport-generated header slot can set a delay. Never treat a
+/// marker echoed in the response body or request ID as a scheduling hint.
+pub fn retry_after_hint_ms(err: &str) -> Option<u64> {
+    let prefix = err.strip_prefix("status ")?.split(':').next()?;
+    let (status, hint) = prefix.split_once(" [retry_after_ms=")?;
+    if status.contains('[') || status.split_whitespace().next()?.parse::<u16>().is_err() {
+        return None;
+    }
+    hint.split_once(']')?
+        .0
+        .parse::<u64>()
+        .ok()
+        .filter(|ms| i64::try_from(*ms).is_ok())
+}
+
+// Read the first HTTP status, never a second status quoted in the
+// response body. A provider's own error code may contain more digits.
+fn provider_status(message: &str) -> Option<u16> {
+    let marker = ["status ", "status=", "error code: "]
+        .iter()
+        .filter_map(|marker| message.find(marker).map(|pos| (pos, marker.len())))
+        .min()?;
+    let digits = message[marker.0 + marker.1..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?;
+    if digits.len() != 3 {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn gateway_status(message: &str) -> Option<u16> {
+    provider_status(message).filter(|code| matches!(code, 500 | 502..=504 | 520..=524 | 529))
 }
 
 fn is_retryable_gateway_error(err: &str) -> bool {
     let message = err.to_lowercase();
-    [502, 503, 504, 522, 523, 524].into_iter().any(|status| {
-        message.contains(format!("status {status}").as_str())
-            || message.contains(format!("status={status}").as_str())
-    }) || message.contains("upstream connect error")
+    gateway_status(&message).is_some()
+        || message.contains("upstream connect error")
         || message.contains("disconnect/reset before headers")
 }
 
 fn jittered_transient_retry_backoff_ms(err: &str, retry_count: usize) -> u64 {
     let backoff_ms = transient_retry_backoff_ms(err, retry_count);
-    let jitter_window_ms = (backoff_ms / 5).max(1);
+    // Keep jitter small even when a gateway specifies a long cooldown.
+    let jitter_window_ms = (backoff_ms / 5).clamp(1, 6_000);
     let time_entropy = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.subsec_nanos() as u64)
@@ -313,6 +346,25 @@ pub fn exhausted_transient_retry_message(
     max_transient_retries: usize,
     err: &str,
 ) -> String {
+    if provider_status(err) == Some(429) {
+        return if max_transient_retries == 0 {
+            "模型服务当前限流（HTTP 429），请稍后重试。".into()
+        } else {
+            format!(
+                "模型服务当前限流（HTTP 429），已自动重试 {max_transient_retries} 次。请稍后重试。"
+            )
+        };
+    }
+    if let Some(code) = gateway_status(err) {
+        if matches!(code, 500 | 520..=524 | 529) || err.ends_with(": provider error page") {
+            let attempts = if max_transient_retries == 0 {
+                String::new()
+            } else {
+                format!("已自动重试 {max_transient_retries} 次，仍未收到有效响应。")
+            };
+            return format!("模型服务暂时不可用（HTTP {code}）。{attempts}请稍后重试。");
+        }
+    }
     if is_ai_request_timeout_error(err) {
         return format!(
             "AI 请求失败：{}，已自动重试 {} 次；请检查模型服务状态后重试。",
@@ -449,9 +501,16 @@ pub async fn handle_transient_retry_with_abort(
 
 fn is_non_retryable_quota_error(message: &str) -> bool {
     message.contains("insufficient_quota")
+        || message.contains("quota_exceeded")
+        || message.contains("insufficient_balance")
+        || message.contains("insufficient quota")
+        || message.contains("insufficient balance")
         || message.contains("exceeded your current quota")
-        || message.contains("billing")
+        || message.contains("billing_hard_limit")
+        || message.contains("billing_not_active")
         || message.contains("credit balance")
+        || message.contains("余额不足")
+        || message.contains("额度不足")
 }
 
 #[cfg(test)]

@@ -29,7 +29,11 @@ extension NativeLocalAgentMessageTaskGraphService {
         if string("reason_code", in: outcome) == "execution_interrupted" {
             return NSLocalizedString("任务执行意外中断，无法确认当前步骤的结果。请先检查执行记录，再决定是否重试，避免重复操作。", comment: "Interrupted task execution")
         }
-        return string("error", in: outcome) ?? string("reason", in: outcome)
+        return (string("error", in: outcome) ?? string("reason", in: outcome)).map(taskFailureDetail)
+    }
+
+    static func taskFailureDetail(_ detail: String) -> String {
+        ModelFailureSummary.detail(detail)
     }
 
     static func modelOutput(_ outcome: LocalAgentJSONValue) -> String? {

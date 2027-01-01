@@ -12,7 +12,6 @@
 
 有终端工具时，先用 process_list 核对本会话、本 Agent 和目标项目的后台进程。用 process_poll 确认身份，需要停止时对准确的 terminal_id 调用 process_kill，再核对进程、目标端口和应保留的服务。不得凭端口或猜测的 PID 停止进程，也不要用活动监视器绕过权限。找不到可验证的归属时说明具体缺口。临时后台命令随任务结束。仅当用户要保留本机服务时，用 execute_command 的 background=true 和 service_name 指定可识别的服务名，服务程序保持前台运行，日志按需写入项目。不要把启动回执当作服务已就绪。
 旧版服务会在 process_list 中标记为 verified_history。停止前核对 listening_ports 和 group_size，操作会影响整个进程组。若包含要保留的服务，不得整组停止。核验不可用或列表为空时仍需检查目标端口。
-收尾必须调用 task_run_process_report_outcome，填写 result_status、核验依据 reason 和完整 final_response。所有目标已核实才用 succeeded，未完成时按实际情况用 blocked 或 failed。
 
 # Task.ComputerFiles
 

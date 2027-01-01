@@ -348,6 +348,12 @@ fn build_model_response_event_payload(
 }
 
 fn model_response_error_kind(error: &str) -> &'static str {
+    use crate::error_policy::{permanent_provider_error, ProviderRejection};
+    match permanent_provider_error(error) {
+        Some(ProviderRejection::Authentication) => return "authentication",
+        Some(ProviderRejection::Quota) => return "quota",
+        None => {}
+    }
     let normalized = error.to_ascii_lowercase();
     if normalized.contains("incomplete responses sse stream") {
         "incomplete_sse_stream"
@@ -355,8 +361,6 @@ fn model_response_error_kind(error: &str) -> &'static str {
         "timeout"
     } else if normalized.contains("status 429") || normalized.contains("rate limit") {
         "rate_limit"
-    } else if normalized.contains("status 401") || normalized.contains("status 403") {
-        "authentication"
     } else if normalized.contains("parse") || normalized.contains("malformed") {
         "parse"
     } else if normalized.contains("connect") || normalized.contains("transport") {

@@ -5,6 +5,20 @@ import Foundation
 import XCTest
 
 final class NativeAgentPluginToolProviderTests: XCTestCase {
+    func testArtifactProcessingFailurePreservesReplyWithoutLeakingOrEncouragingReplay() throws {
+        for failed in [true, false] {
+            let result = NativeAgentPluginToolProvider.resultProcessingFailure(.object([
+                "isError": .bool(failed), "content": .string("private path and data"),
+            ]))
+            XCTAssertTrue(result.isError)
+            XCTAssertFalse(result.content.contains("private path"))
+            let detail = try JSONDecoder().decode(NativeJSONValue.self, from: Data(result.content.utf8)).jsonObject
+            XCTAssertEqual(detail?["plugin_replied"], .bool(true))
+            XCTAssertEqual(detail?["plugin_reported_error"], .bool(failed))
+            XCTAssertEqual(detail?["automatic_retry_safe"], .bool(false))
+        }
+    }
+
     func testSharedPluginDisplayNameUsesDistinctComponentQualifiers() {
         let components = ["solution-authoring-mcp", "solution-executor-mcp"]
 

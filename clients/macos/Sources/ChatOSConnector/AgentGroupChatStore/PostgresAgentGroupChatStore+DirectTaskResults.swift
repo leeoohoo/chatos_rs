@@ -190,14 +190,54 @@ extension PostgresAgentGroupChatStore {
         guard let (request, _, notice) = try currentTaskResult(context) else { return nil }
         var result = DirectTaskInboxItem(notice)
         result.sameRequest = true
-        result.otherPending = try query("""
-            SELECT count(*) FROM local_agent_direct_task_dispatches
-            WHERE owner_user_id = ? AND finished = 0 AND graph_id <> ?
-              AND request_json::json #>> '{source,roomID}' = ?
-              AND request_json::json #>> '{source,agentID}' = ?
-              AND request_json::json #>> '{source,triggerMessageID}' = ?
+        // An explicit continuation can resume an older graph while dispatching
+        // other parts of the same request. Group by that message for reporting
+        // only. No task control or delivery ownership is transferred.
+        let group = try query("""
+            SELECT current.continuation_note, current.continuation_message_id,
+              count(*) FILTER (WHERE sibling.finished = 0),
+              count(*) FILTER (WHERE sibling.finished = 1 AND sibling.published_status IN ('blocked','failed')),
+              to_json((array_agg(sibling.graph_id ORDER BY sibling.graph_id)
+                  FILTER (WHERE sibling.finished = 1 AND sibling.published_status IN ('blocked','failed')))[1:12])::text
+            FROM local_agent_direct_task_dispatches current
+            LEFT JOIN local_agent_direct_task_dispatches sibling
+              ON sibling.owner_user_id = current.owner_user_id AND sibling.graph_id <> current.graph_id
+             AND sibling.request_json::json #>> '{source,roomID}' = ?3
+             AND sibling.request_json::json #>> '{source,agentID}' = ?4
+             AND CASE WHEN json_array_length(?5::json) = 0
+                      THEN sibling.request_json::json #>> '{project,id}' IS NULL
+                       AND sibling.request_json::jsonb #> '{source,selectedProjects}' = '[]'::jsonb
+                      ELSE sibling.request_json::json #>> '{project,id}' IN (SELECT value FROM json_array_elements_text(?5::json))
+                 END
+             AND COALESCE(sibling.continuation_message_id, sibling.request_json::json #>> '{source,triggerMessageID}') =
+                 COALESCE(current.continuation_message_id, current.request_json::json #>> '{source,triggerMessageID}')
+            WHERE current.owner_user_id = ?1 AND current.graph_id = ?2
+            GROUP BY current.graph_id, current.continuation_note, current.continuation_message_id
             """, [.text(context.ownerUserID), .text(request.graphID), .text(context.roomID),
-                  .text(context.agentID), .text(context.triggerMessageID)]) { Int($0.integer(0)) }.first
+                  .text(context.agentID), .text(try encodeStrings((context.selectedProjects ?? []).map(\.id)))]) { row in
+            (note: Self.optionalString(row, 0), message: Self.optionalString(row, 1),
+             pending: Int(row.integer(2)), unresolved: Int(row.integer(3)),
+             refs: try Self.optionalString(row, 4).map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) })
+        }.first
+        result.reportingMessageID = group?.message
+        // Keep the actual follow-up distinct from an executor's paraphrase,
+        // even after it has fallen outside the recent dialogue window.
+        if let id = group?.message,
+           let followUp = try agentHistory(context: context, roomID: context.roomID,
+               onlyMessageID: id, excludingTaskReceipts: true, limit: 1).first?.message,
+           followUp.causationID?.hasPrefix("voice-task-") != true,
+           // agentHistory already excludes projects outside this wake. The
+           // follow-up must still include the actual task target.
+           let selected = followUp.selectedProjects,
+           request.project.map({ project in selected.contains { $0.id == project.id } }) ?? selected.isEmpty,
+           followUp.senderKind == .human || (context.isGroupChat && followUp.senderKind == .agent),
+           !VoicePrivacy.sensitive(followUp.content) {
+            result.continuationRequest = DirectTaskInboxItem.preview(followUp.content, limit: 800)
+        }
+        result.otherPending = group?.pending
+        result.otherUnresolved = group?.unresolved
+        result.unresolvedTaskRefs = group?.refs
+        result.bind(request, change: group?.note)
         return result
     }
 }

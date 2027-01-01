@@ -24,7 +24,7 @@ enum AgentModelRequestBodyTransport {
         guard let response = response as? HTTPURLResponse else {
             throw AgentRuntimeError.invalidResponse
         }
-        return (data, response.statusCode)
+        return try AgentModelHTTPTransport.checked(data, response: response)
     }
 
     static func stream(

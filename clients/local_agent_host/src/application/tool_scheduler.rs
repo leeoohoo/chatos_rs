@@ -316,9 +316,13 @@ impl LocalToolScheduler {
                             detail: json!({"phase": "local_tool_execution"}),
                         },
                     },
-                    None => LocalAgentToolOutcome::NeedsReview {
-                        reason: "local tool executor is not registered".to_string(),
-                        detail: json!({"tool_name": claim.invocation.tool_name}),
+                    None => LocalAgentToolOutcome::Failed {
+                        error: "local tool executor is not registered".to_string(),
+                        detail: json!({
+                            "tool_name": claim.invocation.tool_name,
+                            "error_code": "executor_unavailable",
+                            "side_effects_started": false
+                        }),
                     },
                 },
             },

@@ -106,7 +106,7 @@ struct NativeRemoteStream: Sendable {
     init(draft: RemoteConnectionDraft) {
         execute = { command, timeout, limit, spool in
             try await NativeOpenSSHClient.performBlockingWork { controller in
-                try NativeOpenSSHClient.withRuntime(draft: draft) { runtime in
+                try NativeOpenSSHClient.withCommandRuntime(draft: draft) { runtime in
                     try Self.capture(
                         executable: "/usr/bin/ssh",
                         arguments: ["-T", "-F", runtime.config.path, "chatos-target", command],

@@ -26,13 +26,11 @@ extension LocalAgentChatToolProvider {
             await roomChangeHandler(posted.message.roomID)
             return try await sendOutcome(for: posted)
         }
+        if let feedback = Self.messagePayload(language: productSkills.promptLanguage).rejection(call.arguments) {
+            return .failure(feedback)
+        }
         let arguments = try Self.arguments(call)
         let content = try Self.optionalString(arguments, key: "content") ?? ""
-        if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard content.isEmpty, try !Self.optionalStringArray(arguments, key: "document_refs").isEmpty else {
-                return .failure(prompt(.feedbackContent))
-            }
-        }
         let lengthFailure = messageLengthFailure(content)
         await recordMessageAttempt(content, rejected: lengthFailure != nil)
         if let lengthFailure { return lengthFailure }
@@ -194,6 +192,10 @@ extension LocalAgentChatToolProvider {
             }
         }
 
+        if targetRoomID == context.roomID, !content.isEmpty,
+           let feedback = try await LocalAgentCommunicationToolDisclosure.sendingSession?.checkSubmittedTasks(beforeSending: content) {
+            return feedback
+        }
         let resolution = try await resolveDocumentDrafts(arguments: arguments, targetRoomID: targetRoomID, callID: call.id)
         guard case let .ready(documentReferences, attachmentDrafts) = resolution else {
             if case let .failure(failure) = resolution { return failure }

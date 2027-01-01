@@ -3,20 +3,7 @@
 
 use serde_json::Value;
 
-/// Agent dispatches have a separate delivery and execution lifecycle. A model
-/// finishing its turn is not evidence that the delegated objective was met.
-pub fn requires_task_outcome(input: &Value) -> bool {
-    input
-        .get("agent_direct_room_id")
-        .and_then(Value::as_str)
-        .is_some()
-        && input.get("team_executor_context").is_none()
-        && input
-            .get("acceptance_report_version")
-            .and_then(Value::as_u64)
-            == Some(1)
-}
-
+/// Read the Agent's recorded report without grading its contents.
 pub fn completed_task_acceptance_report(continuation: Option<&Value>) -> Option<&Value> {
     continuation?
         .get("invocations")?
@@ -30,4 +17,18 @@ pub fn completed_task_acceptance_report(continuation: Option<&Value>) -> Option<
             .then(|| invocation.get("result"))
             .flatten()
         })
+}
+
+/// An explicit report ends the task even if the Agent supplied no separate reply.
+/// Keep the report intact, without generating a verdict or a second model turn.
+pub fn task_report_output(report: &Value) -> Value {
+    let mut output = serde_json::json!({"task_acceptance": report});
+    if let Some(text) = ["final_response", "reason"]
+        .into_iter()
+        .filter_map(|key| report.get(key)?.as_str())
+        .find(|text| !text.trim().is_empty())
+    {
+        output["content"] = Value::String(text.to_owned());
+    }
+    output
 }

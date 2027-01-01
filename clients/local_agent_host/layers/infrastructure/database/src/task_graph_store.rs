@@ -33,6 +33,32 @@ pub(super) async fn insert_graph(
                     "Agent private task is missing its source or workspace binding".to_string(),
                 ));
             }
+            // Admission runs inside the serialized writer transaction, after
+            // command replay. A second graph ID cannot duplicate the same work.
+            // Compare the entire effective input, including the Agent, bound
+            // project, permissions, target and acceptance criteria. Only Host
+            // retry metadata may have been appended after the first submission.
+            let duplicate: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                   SELECT 1 FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id
+                   WHERE g.owner_user_id = $1 AND g.source_entity_type = 'agent_direct_message'
+                     AND g.source_entity_id = $2 AND g.graph_id <> $3
+                     AND (payload_projection(t.input_json)::jsonb - 'retry_instructions' - 'retry_coordinator_run_id')
+                         = payload_projection($4)::jsonb
+                 )",
+            )
+            .bind(&graph.owner_user_id)
+            .bind(&graph.source_entity_id)
+            .bind(&graph.graph_id)
+            .bind(task.input.to_string())
+            .fetch_one(&mut *connection)
+            .await
+            .db()?;
+            if duplicate {
+                return Err(ClientStorageError::Conflict(
+                    "Duplicate Agent dispatch for this message".into(),
+                ));
+            }
             // A missing project must match this exact private room's contact binding.
             // Never reinterpret a stale project conversation as a local workspace.
             let (kind, resource) = if let Some(project) = project {
@@ -140,12 +166,24 @@ pub(super) async fn insert_graph(
         } else {
             LocalTaskStatus::Ready
         };
+        // New tasks cannot forge retry ownership. Strip the field before
+        // encoding so PostgreSQL does not have to cast arbitrary user text
+        // (including escaped NULs) to jsonb or rewrite the original payload.
+        let input = if task.input.get("retry_coordinator_run_id").is_some() {
+            let mut input = task.input.clone();
+            if let Some(object) = input.as_object_mut() {
+                object.remove("retry_coordinator_run_id");
+            }
+            serde_json::to_string(&input)?
+        } else {
+            serde_json::to_string(&task.input)?
+        };
         let insert = sqlx::query(
             "INSERT INTO local_tasks(\
              task_id, graph_id, title, profile_key, model_config_ref, model_config_revision, \
              capability_policy_revision, input_json, max_iterations, status, active_run_id, \
              version, created_at_unix_ms, updated_at_unix_ms) \
-             VALUES($1, $2, $3, $4, $5, $6, $7, ($8::jsonb - 'retry_coordinator_run_id')::text, $9, $10, NULL, 1, $11, $12)",
+             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, 1, $11, $12)",
         )
         .bind(&task.task_id)
         .bind(&graph.graph_id)
@@ -154,7 +192,7 @@ pub(super) async fn insert_graph(
         .bind(&task.model_config_ref)
         .bind(&task.model_config_revision)
         .bind(&task.capability_policy_revision)
-        .bind(serde_json::to_string(&task.input)?)
+        .bind(input)
         .bind(i64::from(task.max_iterations))
         .bind(status.as_str())
         .bind(now_unix_ms)

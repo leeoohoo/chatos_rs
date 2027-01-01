@@ -790,6 +790,12 @@
 "任务服务提示" = "Task Service Notice";
 "任务服务多次启动失败，联系人和项目暂时无法加载。请重新打开应用；若仍失败，请查看诊断日志。" = "The task service could not start after several attempts. Contacts and projects cannot be loaded yet. Reopen the app; if the problem persists, check the diagnostic logs.";
 "任务组件缺失，请重新安装应用。" = "The Task component is missing. Please reinstall the app.";
+"模型服务当前限流（HTTP 429），请稍后重试。" = "The model service is rate limiting requests (HTTP 429). Try again later.";
+"当前模型额度或余额不足（HTTP %@）。" = "The model has insufficient quota or balance (HTTP %@).";
+"模型服务拒绝了请求（HTTP %@），请检查凭证和访问权限。" = "The model service rejected the request (HTTP %@). Check credentials and permissions.";
+"模型请求失败（HTTP %@）。" = "The model request failed (HTTP %@).";
+"模型服务暂时不可用（HTTP %@）。请稍后重试。" = "The model service is temporarily unavailable (HTTP %@). Try again later.";
+"模型服务暂时不可用（HTTP %@）。已自动重试 %@ 次，仍未收到有效响应。请稍后重试。" = "The model service is temporarily unavailable (HTTP %@). No valid response was received after %@ automatic retries. Try again later.";
 "任务执行意外中断，无法确认当前步骤的结果。请先检查执行记录，再决定是否重试，避免重复操作。" = "Execution was interrupted and the result of the current step could not be confirmed. Review the execution record before retrying to avoid repeating an operation.";
 "请先处理对应的前置任务；其交付条件满足后，后续任务才应重新执行。" = "Complete the prerequisite task first. Retry this task after the prerequisite delivery conditions are met.";
 "验收依据来自执行者报告；不等同于浏览器或工具运行状态。" = "Acceptance evidence comes from the executor report; it does not represent browser or tool execution status.";

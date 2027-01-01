@@ -128,13 +128,26 @@ async fn run() -> Result<Value, Box<dyn std::error::Error>> {
         {
             return Ok(json!({"error":"timeout"}))
         }
-        Ok(AiSingleStepOutcome::Retry { retry_kind, .. }) => {
-            return Ok(json!({"error":"retryable","retry_kind":retry_kind}))
+        Ok(AiSingleStepOutcome::Retry {
+            retry_kind, error, ..
+        }) => {
+            let mut response = json!({"error":"retryable","retry_kind":retry_kind});
+            if let Some(ms) = chatos_ai_runtime::error_policy::retry_after_hint_ms(&error) {
+                response["retry_after_ms"] = ms.into();
+            }
+            return Ok(response);
         }
-        Ok(AiSingleStepOutcome::Failed { error })
-            if chatos_ai_runtime::is_context_length_exceeded_error(&error) =>
-        {
-            return Ok(json!({"error":"context_overflow"}))
+        Ok(AiSingleStepOutcome::Failed { error }) => {
+            use chatos_ai_runtime::error_policy::{permanent_provider_error, ProviderRejection};
+            let category = match permanent_provider_error(&error) {
+                Some(ProviderRejection::Quota) => "insufficient_quota",
+                Some(ProviderRejection::Authentication) => "authentication_error",
+                None if chatos_ai_runtime::is_context_length_exceeded_error(&error) => {
+                    "context_overflow"
+                }
+                None => "model_request_failed",
+            };
+            return Ok(json!({"error":category}));
         }
         _ => return Ok(json!({"error":"model_request_failed"})),
     };

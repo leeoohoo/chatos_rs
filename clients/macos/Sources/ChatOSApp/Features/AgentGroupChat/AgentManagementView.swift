@@ -709,9 +709,9 @@ struct AgentManagementView<Chat: View>: View {
     }
 
     private func userFacingStopReason(_ reason: String) -> String {
-        if reason.hasPrefix("模型请求失败（HTTP 503）") {
-            return model.localized("这次模型请求未完成，记录的错误码为 503。",
-                                   english: "The model request did not finish. Recorded error code: 503.")
+        if let status = AgentRuntimeError.unavailableHTTPStatus(in: reason) {
+            return model.localized("模型服务暂时不可用（HTTP \(status)），请稍后重试。",
+                                   english: "The model service is temporarily unavailable (HTTP \(status)). Try again later.")
         }
         if reason.localizedCaseInsensitiveContains("no such column") {
             return "当时本地数据升级未完成，运行已中断；现在可以重试。"

@@ -50,6 +50,24 @@ import XCTest
         }
     }
 
+    func testWorkerReceivesProviderCooldownFromParentCallback() async throws {
+        struct LimitedModel: AgentModelClient {
+            func complete(messages: [AgentMessage], tools: [AgentToolDefinition], timeout: TimeInterval) throws -> AgentMessage {
+                throw AgentRuntimeError.delayedModelRequest(detail: "模型请求暂时失败", minimumSeconds: 45)
+            }
+        }
+        var policy = testPolicy()
+        policy.maximumRequestRetries = 1
+        policy.runTimeoutSeconds = 10
+        let result = try await Self.runIsolatedWorker(
+            client: .init(executableURL: workerExecutable(), shutdownGraceSeconds: 5),
+            scope: "worker-cooldown", model: LimitedModel(), policy: policy
+        )
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(result.modelCalls, 1)
+        XCTAssertTrue(result.stopReason?.contains("45 秒") == true)
+    }
+
     func testSequentialRunsReleaseParentFileDescriptors() async throws {
         let executable = try workerExecutable()
         let client = AgentWorkerProcessClient(

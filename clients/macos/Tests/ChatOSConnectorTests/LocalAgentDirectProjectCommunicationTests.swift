@@ -76,7 +76,15 @@ final class LocalAgentDirectProjectCommunicationTests: XCTestCase {
         XCTAssertTrue(expanded.names.contains("agent_skill_read_resource"))
         XCTAssertFalse(expanded.names.contains("agent_workspace_snapshot"))
         let readCall = AgentToolCall(id: "read", name: "chat_read_inbox", arguments: "{}")
-        let batch = try await provider.execute(readCall)
+        let batch = try await disclosure.execute(readCall)
+        XCTAssertFalse(try XCTUnwrap(batch.toolVisibility).names.contains("chat_read_inbox"))
+        let duplicate = try await disclosure.execute(.init(id: "second", name: readCall.name, arguments: "{}"))
+        XCTAssertFalse(duplicate.madeProgress)
+        XCTAssertFalse(duplicate.content.contains("wake_context"))
+        let another = try await disclosure.execute(activateHistory)
+        XCTAssertTrue(another.content.contains("already_open"))
+        XCTAssertFalse(another.madeProgress)
+        XCTAssertFalse(try XCTUnwrap(another.toolVisibility).names.contains("chat_read_inbox"))
         XCTAssertTrue(batch.content.contains("Ask Alpha"))
         XCTAssertFalse(batch.content.contains("Ask Beta"))
         XCTAssertFalse(batch.content.contains("Compare both"))
@@ -212,12 +220,43 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, recovery: true)
     }
 
+    func testResumeSurvivesLostChatReceiptWithoutAnotherHostRetry() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, recovery: true, loseReceipt: true)
+    }
+
+    func testPreflightAfterResumeNeedsNoNewKeepDecision() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, recovery: true, preflight: .onResume)
+    }
+
+    func testIndependentPreflightKeepsWorkResumedByAnEarlierMessage() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, recovery: true, preflight: .later)
+    }
+
     func testNoAutomaticRequeueWithoutANewMethod() async throws {
         try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .first)
     }
 
     func testGroupTaskStopsWhenEvidenceChangesWithoutANewMethod() async throws {
         try await exerciseProjectTask(overlappingReconcile: false, groupSender: .agent, noAlternative: .afterRetry)
+    }
+
+    func testAgentReportedBlockAcceptsASingleManagerAlternativeInBothChats() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .verified)
+        try await exerciseProjectTask(overlappingReconcile: false, groupSender: .agent, noAlternative: .verified)
+    }
+
+    func testRepeatedExecutorSuggestionAllowsADifferentManagerMethod() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .duplicateMethod)
+    }
+
+    func testHistoryLookupFailurePreservesReceiptWithoutRetrying() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .historyAtPublication)
+    }
+
+    func testAgentCanReplanWithoutHostGradingButNewInstructionsAndMissingHistoryStillWin() async throws {
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .superseded)
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .unverified)
+        try await exerciseProjectTask(overlappingReconcile: false, noAlternative: .missingHistory)
     }
 
     func testFirstAttemptWaitsForActualUserInputOrUncertainEffectsWithoutRetrying() async throws {
@@ -236,6 +275,7 @@ extension LocalAgentDirectProjectCommunicationTests {
 
     func testProgressLookupSurvivesStartOnlyActivationAndResumeWithoutCreatingWork() async throws {
         try await exerciseProjectTask(overlappingReconcile: false, checkProgress: true)
+        try await exerciseProjectTask(overlappingReconcile: false, checkProgress: true, groupSender: .agent)
     }
 
     func testTaskResultDeliversTheExactProjectFileInPrivateChat() async throws {
@@ -273,6 +313,33 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, groupSender: .human, switchProject: true)
     }
 
+    private func verifyCorrectedUpdate(_ resumed: LocalAgentCommunicationToolDisclosure,
+                                       store: PostgresAgentGroupChatStore, context: LocalAgentChatRunContext,
+                                       ref: String, snapshots: [String: String]) async throws {
+        let send = LocalAgentChatToolProvider.sendMessageToolName
+        let empty = try await resumed.execute(.init(id: "empty", name: send, arguments: "{}"))
+        XCTAssertTrue(empty.isError)
+        XCTAssertEqual(empty.toolVisibility?.pendingTaskStatuses, snapshots)
+        let confirmation = try await resumed.execute(.init(id: "ack", name: send,
+            arguments: #"{"content":"已提交"}"#))
+        XCTAssertFalse(confirmation.isError, confirmation.content)
+        XCTAssertEqual(confirmation.toolVisibility?.pendingTaskStatuses, snapshots)
+        let stale = try await resumed.execute(.init(id: "outdated", name: send,
+            arguments: #"{"content":"任务正在排队"}"#))
+        XCTAssertTrue(stale.isError, stale.content)
+        XCTAssertTrue(stale.content.contains(#""status":"running""#), stale.content)
+        XCTAssertTrue(stale.content.contains(ref))
+        XCTAssertFalse(stale.content.contains("Verify Beta"))
+        XCTAssertNil(stale.toolVisibility?.pendingTaskStatuses)
+        let corrected = AgentToolCall(id: "corrected", name: send, arguments: #"{"content":"任务已启动"}"#)
+        for _ in 0..<2 {
+            let answer = try await resumed.execute(corrected)
+            XCTAssertFalse(answer.isError, answer.content)
+        }
+        let postedMessages = try await store.listMessages(ownerUserID: "alice", roomID: context.roomID)
+        XCTAssertEqual(postedMessages.filter { $0.senderID == context.agentID }.map(\.content), ["已提交", "任务已启动"])
+    }
+
     private enum FollowUp { case sameScope, changedScope }
 
     private func exerciseProjectTask(
@@ -280,7 +347,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         checkProgress: Bool = false, cancelBlocked: Bool = false, namedServer: Bool = false,
         followUp: FollowUp? = nil, deliverDocument: Bool = false, checkPause: Bool = false,
         groupSender: ProjectAgentMessageSenderKind? = nil, cancelDuringRead: Bool = false,
-        switchProject: Bool = false, noAlternative: BlockedAttempt? = nil
+        switchProject: Bool = false, noAlternative: BlockedAttempt? = nil, preflight: PreflightTurn? = nil,
+        loseReceipt: Bool = false
     ) async throws {
         guard ProcessInfo.processInfo.environment["CHATOS_CODE_READ_WORKER_PATH"] != nil else {
             throw XCTSkip("Set CHATOS_CODE_READ_WORKER_PATH to the built Code Read Worker")
@@ -418,8 +486,11 @@ extension LocalAgentDirectProjectCommunicationTests {
         let missing = try await registry.execute(.init(id: "ambiguous", name: privateTask.name,
             arguments: #"{"title":"Wrong","objective":"Wrong"}"#))
         XCTAssertTrue(missing.isError)
-        let call = AgentToolCall(id: "delegate", name: LocalAgentTaskTools.startTaskName,
+        var call = AgentToolCall(id: "delegate", name: LocalAgentTaskTools.startTaskName,
             arguments: #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","suggested_method":"try the existing script","capabilities":["project_read"]}"#)
+        if checkProgress {
+            call.arguments = #"{"environment":"18362","acceptance_criteria":["Order received","Inventory updated"],"# + call.arguments.dropFirst()
+        }
         if namedServer {
             func withField(_ key: String, _ value: String) -> AgentToolCall {
                 .init(id: "remote", name: call.name, arguments: "{\"" + key + "\":\"" + value + "\"," + call.arguments.dropFirst())
@@ -428,7 +499,10 @@ extension LocalAgentDirectProjectCommunicationTests {
                 let rejected = try await registry.execute(attempt)
                 XCTAssertTrue(rejected.isError)
             }
-            let sent = try await registry.execute(withField("remote_target", "stage"))
+            let remoteCall = followUp == nil ? withField("remote_target", "stage") :
+                AgentToolCall(id: "same-server", name: call.name,
+                              arguments: "{\"reuse_remote_target\":true," + call.arguments.dropFirst())
+            let sent = try await registry.execute(remoteCall)
             if followUp == .changedScope {
                 XCTAssertTrue(sent.isError)
                 let creates = await host.creates
@@ -445,7 +519,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertEqual(saved.computerFileReadWrite, false)
             XCTAssertEqual(saved.input?["remote_connection_id"], .string("saved-server"))
             XCTAssertEqual(saved.input?["source_user_message"], .string(remoteMessage))
-            _ = try await registry.execute(withField("remote_target", "stage"))
+            _ = try await registry.execute(remoteCall)
             let creates = await host.creates
             XCTAssertEqual(creates, 1)
             return
@@ -454,7 +528,22 @@ extension LocalAgentDirectProjectCommunicationTests {
         if followUp != nil {
             submission.arguments = #"{"project_slot":2,"title":"Verify Beta","objective":"Verify Beta","suggested_method":"try the existing script"}"#
         }
-        let submitted = try await registry.execute(submission)
+        let submitted: AgentToolOutcome
+        if checkProgress {
+            let chat = try await LocalAgentRelayMCPServer(service: service).connect(
+                context: context, progressiveCommunication: true, productSkillSession: skills
+            )
+            let scoped = try await AgentToolProviderRegistry(providers: [chat, tools, control])
+            let session = try await LocalAgentCommunicationToolDisclosure(
+                registry: scoped, chat: chat, saved: XCTUnwrap(checkpoint.toolVisibility)
+            )
+            _ = try await session.restore()
+            _ = try await session.execute(.init(id: "delegate-open", name: "agent_skill_activate",
+                arguments: #"{"skill_ref":"product-skill:chatos-direct-tasks","tool_names":["agent_project_start_task"]}"#))
+            submitted = try await session.execute(submission)
+        } else {
+            submitted = try await registry.execute(submission)
+        }
         XCTAssertFalse(submitted.isError, submitted.content)
         let facts = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(submitted.content.utf8))
         XCTAssertEqual(facts["project_slot"], .number(2))
@@ -469,6 +558,21 @@ extension LocalAgentDirectProjectCommunicationTests {
             let newSelection = groupSender == .agent ? [] : [selected[0]]
             try await checkTaskControlAfterSwitch(context, service: taskService, connector: connector,
                 store: store, taskRef: taskRef, sender: sender, selection: newSelection)
+            return
+        }
+        if checkProgress, groupSender != nil {
+            let chat = try await LocalAgentRelayMCPServer(service: service).connect(
+                context: context, progressiveCommunication: true, productSkillSession: skills
+            )
+            let scoped = try await AgentToolProviderRegistry(providers: [chat, tools, control])
+            let saved = try XCTUnwrap(submitted.toolVisibility)
+            let resumed = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: chat, saved: saved)
+            _ = try await resumed.restore()
+            await host.startRunning()
+            try await verifyCorrectedUpdate(resumed, store: store, context: context, ref: directTaskReference(submitted.content),
+                                            snapshots: XCTUnwrap(saved.pendingTaskStatuses))
+            let created = await host.creates
+            XCTAssertEqual(created, 1)
             return
         }
         if groupSender != nil {
@@ -494,7 +598,34 @@ extension LocalAgentDirectProjectCommunicationTests {
                 id: "follow-up", name: call.name, arguments: call.arguments.replacingOccurrences(
                     of: #""title":"Verify Beta""#, with: #""title":"Verify Beta report""#)))
             XCTAssertFalse(next.isError, next.content)
-            XCTAssertNotEqual(try directTaskReference(next.content), ref)
+            XCTAssertEqual(try directTaskReference(next.content), ref)
+            let copies = await host.creates
+            XCTAssertEqual(copies, 1)
+            // A genuinely different step in the same request is still allowed.
+            let independent = try await taskService.start(context: wake, project: selected[1], call: .init(
+                id: "different-step", name: call.name, arguments: call.arguments.replacingOccurrences(
+                    of: #""objective":"Verify Beta""#, with: #""objective":"Export Beta report""#)))
+            XCTAssertFalse(independent.isError, independent.content)
+            let blocked = try directTaskReference(independent.content)
+            XCTAssertNotEqual(blocked, ref)
+            await host.startRunning()
+            await host.block("replan_required", nextMethod: nil, currentCheck: true, version: 3)
+            try await taskService.drain(ownerUserID: "alice")
+            let partial = try await store.directTaskResult(wake)
+            XCTAssertEqual(partial?.unresolvedTaskRefs, [blocked])
+            let check = try await taskService.manage(context: wake, call: .init(
+                id: "inspect-block", name: LocalAgentTaskTools.getTaskName,
+                arguments: #"{"task_ref":"\#(blocked)"}"#))
+            XCTAssertTrue(check.content.contains(#""requires_replan":true"#), check.content)
+            let corrected = try await taskService.manage(context: wake, call: .init(
+                id: "fix-sibling", name: LocalAgentTaskTools.retryTaskName,
+                arguments: #"{"task_ref":"\#(blocked)","version":3,"instruction":"Read the existing XML and validate totals"}"#))
+            XCTAssertFalse(corrected.isError, corrected.content)
+            let progress = try await store.directTaskResult(wake)
+            XCTAssertEqual(progress?.otherPending, 1)
+            XCTAssertEqual(progress?.otherUnresolved, 0)
+            let total = await host.creates
+            XCTAssertEqual(total, 2)
             return
         }
         if followUp != nil {
@@ -507,6 +638,39 @@ extension LocalAgentDirectProjectCommunicationTests {
             return
         }
         _ = try await registry.execute(call)
+        if checkProgress {
+            var renamed = call
+            renamed.id = "same-work-new-title"
+            renamed.arguments = call.arguments.replacingOccurrences(of: #""title":"Verify Beta""#, with: #""title":"Check again""#)
+            let same = try await registry.execute(renamed)
+            XCTAssertEqual(try directTaskReference(same.content), try directTaskReference(submitted.content))
+            for (i, replacement) in ["", #","capabilities":["terminal","project_read"],"file_scope":"project""#].enumerated() {
+                var equivalent = call
+                equivalent.id = "equivalent-\(i)"
+                equivalent.arguments = call.arguments.replacingOccurrences(of: #","capabilities":["project_read"]"#, with: replacement)
+                let result = try await registry.execute(equivalent)
+                XCTAssertEqual(try directTaskReference(result.content), try directTaskReference(submitted.content))
+            }
+            let original = try LocalAgentChatToolProvider.arguments(call)
+            func identity(_ args: [String: Any], _ project: ProjectAgentMessageProject) throws -> AgentTaskCallIdentity {
+                try AgentTaskCallIdentity(context: context, project: project, call: call, arguments: args)
+            }
+            let key = try identity(original, selected[1])
+            XCTAssertNotEqual(try identity(original, selected[0]).signature, key.signature)
+            for (field, value) in [
+                "objective": "Verify a different flow", "capabilities": ["project_write"],
+                "remote_target": "stage", "acceptance_criteria": ["Different criterion"], "file_scope": "computer"
+            ] as [String: Any] {
+                var changed = original
+                changed[field] = value
+                XCTAssertNotEqual(try identity(changed, selected[1]).signature, key.signature, field)
+            }
+            var invalidTitle = renamed
+            invalidTitle.id = "invalid-title"
+            invalidTitle.arguments = renamed.arguments.replacingOccurrences(of: "Check again", with: "  ")
+            let invalidResult = try await registry.execute(invalidTitle)
+            XCTAssertTrue(invalidResult.isError)
+        }
         let creates = await host.creates
         XCTAssertEqual(creates, 1)
         let queued = try await taskService.activity(ownerUserID: "alice", agentID: profile.id)
@@ -564,6 +728,10 @@ extension LocalAgentDirectProjectCommunicationTests {
             let get = LocalAgentTaskTools.getTaskName
             let receipt = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(submitted.content.utf8))
             XCTAssertEqual(receipt["status"], .string("ready"))
+            XCTAssertEqual(receipt["started"], .bool(false))
+            XCTAssertEqual(receipt["attempt_finished"], .bool(false))
+            XCTAssertEqual(receipt["environment"], .string("18362"))
+            XCTAssertEqual(receipt["acceptance_criteria"], .array([.string("Order received"), .string("Inventory updated")]))
             XCTAssertEqual(receipt["title"], .string("Verify Beta"))
             XCTAssertEqual(receipt["objective_preview"], .string("Verify Beta"))
             XCTAssertEqual(receipt["result_delivery"], .string("automatic_wake"))
@@ -588,6 +756,10 @@ extension LocalAgentDirectProjectCommunicationTests {
             var saved = try XCTUnwrap(opened.toolVisibility)
             XCTAssertEqual(saved.skillRef, "product-skill:chatos-direct-tasks")
             saved.skillRef = "product-skill:chatos-async-task-orchestration"
+            let snapshots = try XCTUnwrap(submitted.toolVisibility?.pendingTaskStatuses)
+            XCTAssertEqual(snapshots, [try directTaskReference(submitted.content): "ready"])
+            saved.pendingTaskStatuses = snapshots
+            saved = try JSONDecoder().decode(AgentToolVisibility.self, from: JSONEncoder().encode(saved))
             XCTAssertTrue(saved.names.contains(privateTask.name))
             XCTAssertTrue(saved.names.contains(LocalAgentTaskTools.cancelTaskName))
             XCTAssertTrue(saved.names.contains(get))
@@ -595,12 +767,16 @@ extension LocalAgentDirectProjectCommunicationTests {
             let resumed = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: relay, saved: saved)
             let visible = try await resumed.restore()
             XCTAssertTrue(visible.names.contains(get))
+            XCTAssertTrue(visible.names.contains("list_dir"))
             XCTAssertEqual(visible.skillRef, "product-skill:chatos-direct-tasks")
             let messaging = try await resumed.execute(.init(id: "message", name: "agent_skill_activate",
                 arguments: #"{"skill_ref":"product-skill:chatos-collaboration-messaging","tool_names":["chat_document_create"]}"#))
             XCTAssertTrue(messaging.toolVisibility?.names.contains("chat_document_create") == true)
             XCTAssertTrue(messaging.toolVisibility?.names.contains(get) == true)
+            XCTAssertTrue(messaging.toolVisibility?.names.contains("list_dir") == true)
+            XCTAssertTrue(messaging.toolVisibility?.names.contains(privateTask.name) == true)
             let ref = try XCTUnwrap(running.first?.id)
+            try await verifyCorrectedUpdate(resumed, store: store, context: context, ref: ref, snapshots: snapshots)
             let status = try await resumed.execute(.init(id: "progress", name: get,
                 arguments: #"{"task_ref":"\#(ref)"}"#))
             XCTAssertFalse(status.isError, status.content)
@@ -608,8 +784,21 @@ extension LocalAgentDirectProjectCommunicationTests {
             let facts = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(status.content.utf8))
             XCTAssertEqual(facts["task_ref"], receipt["task_ref"])
             XCTAssertEqual(facts["status"], .string("running"))
+            XCTAssertEqual(facts["started"], .bool(true))
+            XCTAssertEqual(facts["attempt_finished"], .bool(false))
+            XCTAssertEqual(facts["acceptance_criteria"], receipt["acceptance_criteria"])
+            XCTAssertEqual(facts["environment"], receipt["environment"])
             XCTAssertEqual(facts["result_delivery"], .string("automatic_wake"))
             XCTAssertTrue(status.content.contains("agent_cycle_complete"))
+            // An unavailable Host must not recreate the graph or authorize stale wait claims.
+            await host.forgetGraph()
+            let lost = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: relay, saved: saved)
+            _ = try await lost.restore()
+            let unknown = try await lost.execute(.init(id: "unavailable", name: LocalAgentChatToolProvider.sendMessageToolName,
+                arguments: #"{"content":"The task is queued."}"#))
+            XCTAssertTrue(unknown.isError, unknown.content)
+            XCTAssertFalse(unknown.content.contains(ref))
+            XCTAssertNil(unknown.toolVisibility?.pendingTaskStatuses)
             let total = await host.creates
             XCTAssertEqual(total, 1)
             return
@@ -713,7 +902,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
         if recovery {
             try await exerciseRecovery(host: host, service: taskService, store: store,
-                                       context: context, registry: registry, graphID: XCTUnwrap(queued.first?.id))
+                                       context: context, registry: registry, graphID: XCTUnwrap(queued.first?.id),
+                                       preflight: preflight, loseReceipt: loseReceipt)
             return
         }
         await host.finish()

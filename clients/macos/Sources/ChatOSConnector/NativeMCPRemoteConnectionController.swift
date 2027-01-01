@@ -173,9 +173,10 @@ struct NativeMCPRemoteConnectionController: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw NativeRemoteFailure.uncertain
+            throw NativeRemoteFailure.commandFailure(error)
         }
         return .object([
+            "timeout_seconds": .number(Double(Self.commandTimeoutSeconds(arguments["timeout_seconds"]))),
             "command": .string(command),
             "exit_code": .number(Double(result.exitCode)),
             "success": .bool(result.exitCode == 0 && !result.timedOut),

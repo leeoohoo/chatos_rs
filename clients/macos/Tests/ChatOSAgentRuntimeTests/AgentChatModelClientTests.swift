@@ -101,7 +101,8 @@ final class AgentChatModelClientTests: XCTestCase {
               let number = UInt16(port) else { throw XCTSkip("requires loopback model fixture") }
         let budget = try AgentModelCapabilitySnapshot(revision: "device-v2-3000", contextWindowTokens: 3000,
             outputReserveTokens: 0, protocolOverheadEstimatorID: "json", tokenizerID: nil)
-        for (status, category) in [(429, "上游限流"), (503, "上游服务暂不可用")] {
+        for (status, category) in [(429, "上游限流"), (500, "上游服务暂不可用"), (503, "上游服务暂不可用"),
+                                   (520, "上游服务暂不可用"), (529, "上游服务暂不可用")] {
             let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(number)/error-\(status)"))
             let config = try AgentWorkerModelTransportConfiguration.responses(.init(
                 baseURL: url, model: "demo", apiKey: "mock-secret", thinking: nil,
@@ -118,6 +119,49 @@ final class AgentChatModelClientTests: XCTestCase {
                 XCTAssertFalse(error.localizedDescription.contains("private-provider-detail"))
             }
         }
+    }
+
+    func testNativeAndRustRequestsRespectCooldownAndRejectPermanentErrors() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CHATOS_TEST_MODEL_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("requires loopback model fixture") }
+        for (profile, retryable, wait, reason) in [
+            ("cooldown", true, 45 as Int?, "上游"), ("rate-page", true, nil, "限流"),
+            ("auth-timeout", false, nil, "凭证"), ("quota", false, nil, "额度"),
+        ] {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(profile)"))
+            let clients: [any AgentModelClient] = try [
+                loopbackResponsesClient(profile),
+                AgentChatModelClient(baseURL: url, model: "demo", apiKey: "mock-secret"),
+                AgentResponsesModelClient(baseURL: url, model: "demo", apiKey: "mock-secret"),
+            ]
+            for client in clients {
+                for stream in [true, false] {
+                    let messages = [AgentMessage(role: .user, content: "test")]
+                    let label = "\(profile) \(type(of: client)) stream=\(stream)"
+                    do {
+                        if stream {
+                            _ = try await client.stream(messages: messages, tools: [], timeout: 5) { _ in }
+                        } else {
+                            _ = try await client.complete(messages: messages, tools: [], timeout: 5)
+                        }
+                        XCTFail("Expected a provider failure for \(label)")
+                    } catch let error as AgentRuntimeError {
+                        XCTAssertEqual(AgentRuntimeError.isTransient(error), retryable, label)
+                        XCTAssertEqual(AgentRuntimeError.minimumRetryDelay(error), wait, label)
+                        XCTAssertTrue(error.localizedDescription.contains(reason), "\(label) \(error)")
+                        XCTAssertFalse(error.localizedDescription.contains("private-provider-detail"))
+                    }
+                }
+            }
+        }
+    }
+
+    func testRetryAfterUsesServerClockAndIgnoresInvalidHints() {
+        let now = "Fri, 01 Jan 2027 12:00:00 GMT"
+        XCTAssertEqual(AgentModelHTTPTransport.retryDelay("Fri, 01 Jan 2027 12:00:45 GMT", date: now), 45)
+        XCTAssertEqual(AgentModelHTTPTransport.retryDelay(" 155 ", date: nil), 155)
+        XCTAssertNil(AgentModelHTTPTransport.retryDelay("later", date: now))
+        XCTAssertNil(AgentModelHTTPTransport.retryDelay("-1", date: now))
     }
 
     func testToolFreeRequestsDoNotAdvertiseToolCalling() async throws {

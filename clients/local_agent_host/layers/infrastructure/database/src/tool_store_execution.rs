@@ -5,7 +5,9 @@ use super::{
     conversation_lifecycle, task_conversation_writeback, task_lifecycle,
     tool_store_record::decode_invocation, ClientStorageError, PgResultExt, PostgresClientStorage,
 };
-use chatos_local_agent_protocol::{completed_task_acceptance_report, LocalAgentToolStatus};
+use chatos_local_agent_protocol::{
+    completed_task_acceptance_report, task_report_output, LocalAgentToolStatus,
+};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Row};
 use std::io;
@@ -175,10 +177,27 @@ pub(super) async fn advance_run_after_tool(
 ) -> Result<(), ClientStorageError> {
     if completed_status == LocalAgentToolStatus::NeedsReview {
         let continuation = tool_batch_continuation(connection, run_id, batch_id).await?;
+        let uncertain = continuation["invocations"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["status"] == "needs_review"));
+        let evidence = uncertain
+            .map(|item| chatos_local_agent_protocol::tool_failure_evidence(&item["result"]))
+            .unwrap_or_default();
+        let error = match evidence["error_code"].as_str() {
+            Some("remote_command_result_timeout") => {
+                "远程命令到达等待时限，SSH 客户端仍未返回结果。需核实远端执行状态，未自动重放。"
+            }
+            Some("result_unknown") => {
+                "远程操作已中断，无法确认是否生效。需核实目标状态，未自动重放。"
+            }
+            _ => "工具执行结果未确认，需核实操作是否生效，未自动重放。",
+        };
         let outcome = json!({
             "status": "needs_review",
             "reason_code": "tool_result_requires_review",
-            "error": "A tool result could not be confirmed safely. Review the execution record before retrying."
+            "classification": "needs_side_effect_review",
+            "error": error,
+            "detail": evidence
         });
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'needs_review', version = version + 1, \
@@ -412,12 +431,8 @@ pub(super) async fn advance_run_after_tool(
     } else {
         None
     };
-    if let Some((report, content)) = reported
-        .as_ref()
-        .and_then(|report| Some((&report.report, report.final_response.as_deref()?)))
-        .filter(|(_, content)| !content.trim().is_empty())
-    {
-        let output = json!({"content": content, "task_acceptance": report});
+    if let Some(report) = reported {
+        let output = task_report_output(&report.report);
         let updated = sqlx::query(
             "UPDATE local_agent_runs SET status = 'succeeded', version = version + 1,
              pending_tool_batch_json = NULL, continuation_input_json = NULL,

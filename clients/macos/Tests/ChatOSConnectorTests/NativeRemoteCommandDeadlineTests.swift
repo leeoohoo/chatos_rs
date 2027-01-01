@@ -42,7 +42,7 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
         XCTAssertEqual(detail["timed_out"], .bool(true))
     }
 
-    func testWorkerFlagsReturnedRemoteTimeoutForReviewWithOriginalEvidence() async throws {
+    func testWorkerReturnsRemoteTimeoutToAgentWithEvidenceWithoutReplaying() async throws {
         let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "remote_connection_controller_run_command")
         let worker = NativeLocalAgentPlatformToolWorker(
             client: .init(host: host), executor: RemoteTimeoutExecutor(), workerID: "worker-1"
@@ -55,10 +55,21 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
         }
         let outcome = try await host.committedOutcome()
         await worker.reset()
-        XCTAssertEqual(outcome?["type"], .string("needs_review"))
-        XCTAssertEqual(outcome?["detail"], RemoteTimeoutExecutor.output)
+        XCTAssertEqual(outcome?["type"], .string("failed"))
+        guard case let .object(fields)? = outcome?["detail"] else { return XCTFail("Missing detail") }
+        XCTAssertEqual(fields["error_code"], .string("remote_timeout"))
+        XCTAssertEqual(fields["remote_completion"], .string("unknown"))
+        XCTAssertEqual(fields["automatic_retry_safe"], .bool(false))
+        XCTAssertEqual(fields["timeout_seconds"], .number(20))
+        XCTAssertEqual(fields["exit_code"], .number(137))
+        XCTAssertEqual(fields["stderr"], .string("partial"))
+        XCTAssertEqual(fields["stdout"], .string("log"))
+        XCTAssertEqual(fields["truncated"], .bool(true))
+        let commits = await host.commitCount()
+        XCTAssertEqual(commits, 1)
     }
-    func testLostSSHConnectionAndUncertainJobRequireReviewButKnownExitIsRecoverable() async throws {
+
+    func testLostSSHConnectionAndKnownExitReturnToAgent() async throws {
         let jobs = NativeRemoteJobs()
         let scope = NativeRemoteJobScope(owner: "user-1", workspace: "ws", run: "run-1", connection: "server", version: 1)
         let stream = NativeRemoteStream { _, _, _, _ in
@@ -67,11 +78,15 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
         let job = try await jobs.start(scope: scope, operation: .command("fixture", 30), stream: stream)
         let id = try XCTUnwrap(job.jsonObject?["job_id"]?.jsonString)
         let status = try await jobs.status(id, scope: scope, wait: 3)
-        XCTAssertEqual(status.jsonObject?["status"], .string("needs_review"))
+        XCTAssertEqual(status.jsonObject?["status"], .string("failed"))
+        XCTAssertEqual(status.jsonObject?["remote_completion"], .string("unknown"))
+        XCTAssertEqual(status.jsonObject?["automatic_retry_safe"], .bool(false))
+        XCTAssertEqual(status.jsonObject?["error_code"], .string("connection_failed"))
         await jobs.release()
         let cases: [(String, LocalAgentJSONValue, String)] = [
-            ("job_status", .init(native: status), "needs_review"),
-            ("run_command", .object(["success": .bool(false), "exit_code": .number(255)]), "needs_review"),
+            ("job_status", .init(native: status), "failed"),
+            ("job_status", .object(["error_code": .string("result_unknown")]), "needs_review"),
+            ("run_command", .object(["success": .bool(false), "exit_code": .number(255)]), "failed"),
             ("run_command", .object(["success": .bool(false), "exit_code": .number(2)]), "failed")
         ]
         for (tool, output, expected) in cases {
@@ -87,13 +102,44 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
             let outcome = try await host.committedOutcome()
             await worker.reset()
             XCTAssertEqual(outcome?["type"], .string(expected))
-            XCTAssertEqual(outcome?["detail"], output)
+            guard case let .object(original) = output, case let .object(detail)? = outcome?["detail"]
+            else { return XCTFail("Missing command evidence") }
+            for (key, value) in original { XCTAssertEqual(detail[key], value) }
+            if detail["exit_code"] == .number(255) {
+                XCTAssertEqual(detail["automatic_retry_safe"], .bool(false))
+            }
         }
     }
 
+    func testBackgroundTimeoutAndPrelaunchFailureHaveDifferentEvidence() async throws {
+        let jobs = NativeRemoteJobs()
+        let scope = NativeRemoteJobScope(owner: "u", workspace: "ws", run: "r", connection: "c", version: 1)
+        for started in [true, false] {
+            let stream = NativeRemoteStream { _, _, _, _ in
+                guard started else { throw NativeOpenSSHError.launchFailed("private local path") }
+                return CapturedProcessResult(exitCode: 137, stdout: Data(), stderr: Data(), timedOut: true, outputDiscarded: false)
+            }
+            let job = try await jobs.start(scope: scope, operation: .command("fixture", 45), stream: stream)
+            let id = try XCTUnwrap(job.jsonObject?["job_id"]?.jsonString)
+            let status = try await jobs.status(id, scope: scope, wait: 3).jsonObject
+            XCTAssertEqual(status?["status"], .string("failed"))
+            XCTAssertEqual(status?["error_code"], .string(started ? "remote_timeout" : "ssh_not_started"))
+            XCTAssertEqual(status?["timeout_seconds"], .number(45))
+            XCTAssertEqual(status?["timed_out"], started ? .bool(true) : nil)
+            XCTAssertEqual(status?["side_effects_started"], started ? nil : .bool(false))
+            XCTAssertEqual(status?["automatic_retry_safe"], started ? .bool(false) : nil)
+        }
+        await jobs.release()
+    }
+
     func testRemoteFailuresReturnSafeCodesAndUnknownEffectsStillRequireReview() async throws {
-        for failure in [NativeRemoteFailure.exists, .uncertain] {
-            let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "remote_connection_controller_upload_file")
+        let cases: [(String, NativeRemoteFailure, NativeRemoteFailure)] = [
+            ("upload_file", .exists, .exists), ("upload_file", .uncertain, .uncertain),
+            ("read_file", .uncertain, .readInterrupted), ("list_directory", .uncertain, .readInterrupted),
+            ("run_command", .launchFailed, .launchFailed), ("run_command", .uncertain, .uncertain),
+        ]
+        for (tool, failure, expected) in cases {
+            let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "remote_connection_controller_" + tool)
             let worker = NativeLocalAgentPlatformToolWorker(
                 client: .init(host: host), executor: RemoteFailureExecutor(failure: failure), workerID: "worker"
             )
@@ -105,9 +151,10 @@ final class NativeRemoteCommandDeadlineTests: XCTestCase {
             }
             let result = try await host.committedOutcome()
             await worker.reset()
-            XCTAssertEqual(result?["type"], .string(failure == .uncertain ? "needs_review" : "failed"))
+            XCTAssertEqual(result?["type"], .string(expected == .uncertain ? "needs_review" : "failed"))
             guard case let .object(detail)? = result?["detail"] else { return XCTFail("Missing remote error code") }
-            XCTAssertEqual(detail["error_code"], .string(failure.rawValue))
+            XCTAssertEqual(detail["error_code"], .string(expected.rawValue))
+            if expected == .launchFailed { XCTAssertEqual(detail["side_effects_started"], .bool(false)) }
         }
     }
 }
@@ -125,6 +172,7 @@ private struct RemoteTimeoutExecutor: NativeLocalAgentPlatformToolExecuting {
     static let output: LocalAgentJSONValue = .object([
         "success": .bool(false), "exit_code": .number(137),
         "timed_out": .bool(true), "stderr": .string("partial"),
+        "stdout": .string("log"), "truncated": .bool(true),
     ])
 
     func execute(ownerUserID: String, invocation: LocalAgentToolInvocationRecord) async throws -> LocalAgentJSONValue {

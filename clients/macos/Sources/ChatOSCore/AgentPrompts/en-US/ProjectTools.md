@@ -44,9 +44,10 @@ Terminal and selected project read access are included. Choose project_write exp
 
 # Project.TaskStart
 
+Only pending, ready or running work from earlier messages in this chat and target project belongs in replaces or keep_task_refs. Omit blocked, ended and same-message tasks.
 Create a background task and optionally replace earlier work. Delegate the requested outcome with its scope and delivery method. The background task reports automatically. When remaining work depends on the result, call agent_cycle_complete. Check existing work with {{get_task}}.
 
-For existing tasks in this chat with the same target project, pass conflicting task_ref and version pairs in replaces and independent task references in keep_task_refs. Replacement cancels the old tasks and creates the new one atomically.
+Tasks resumed by this message and verified independent project reads are kept automatically. For remaining potential conflicts, list retained references in keep_task_refs. Provide task_ref and version in replaces for work superseded by the latest instruction. Replacement cancels the old tasks and creates the new one atomically. Reuse the returned task_ref for the same work, even on result wakes. Title changes and explicit defaults refer to the same task. Dispatch a new task only for a distinct next step.
 
 # Project.LocalTask
 
@@ -70,7 +71,7 @@ Cancel a running, queued or blocked task in this chat when the current message e
 
 # Project.TaskRetry
 
-When a new message requests continuation or supplies missing information, retry a blocked or failed task within the original authorization. Supply the task reference and version from the lookup and describe the new approach or information. Verify side effects first. Automatic result wakes cannot trigger retries.
+Verify authorization and side effects. Resume a retryable task with the latest task_ref and version and a new approach or missing information. Resume once per new request to continue. On a result wake only resume if requires_replan is also true and you have an untried concrete fix and retest plan. Never duplicate the task.
 
 # Project.Markdown
 

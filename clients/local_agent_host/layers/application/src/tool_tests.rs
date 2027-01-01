@@ -146,6 +146,67 @@ async fn expired_side_effecting_tool_requires_review() {
 }
 
 #[tokio::test]
+async fn returned_timeout_advances_same_run_without_requeuing_the_invocation() {
+    let (runtime, _, claim) = prepare_claimed_tool(true).await;
+    let detail = json!({"exit_code":137,"timed_out":true,"automatic_retry_safe":false,
+        "remote_completion":"unknown","stdout":"partial output"});
+    let response = runtime
+        .handle(envelope(
+            "timeout",
+            HostCommand::CommitTool(CommitToolCommand {
+                owner_user_id: "user-1".into(),
+                invocation_id: claim.invocation.invocation_id,
+                claim_token: claim.claim_token,
+                expected_version: claim.invocation.version,
+                outcome: LocalAgentToolOutcome::Failed {
+                    error: "remote_timeout".into(),
+                    detail: detail.clone(),
+                },
+            }),
+        ))
+        .await;
+    let HostResult::ToolCommit { result } = response.result.unwrap() else {
+        panic!("commit")
+    };
+    assert_eq!(result.run.status, LocalAgentRunStatus::ContinuationReady);
+    assert!(result.run.terminal_outcome.is_none());
+    let next = runtime
+        .handle(envelope(
+            "next-model",
+            HostCommand::ClaimNextRun(ClaimNextRunCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "model-2".into(),
+                lease_duration_ms: 10_000,
+            }),
+        ))
+        .await;
+    let HostResult::Claim { claim: Some(next) } = next.result.unwrap() else {
+        panic!("model continuation")
+    };
+    assert_eq!(next.run.run_id, result.run.run_id);
+    let input = next.run.continuation_input.unwrap();
+    assert_eq!(input["invocations"][0]["status"], "failed");
+    assert_eq!(input["invocations"][0]["result"], detail);
+    let tool = runtime
+        .handle(envelope(
+            "no-replay",
+            HostCommand::ClaimNextTool(ClaimNextToolCommand {
+                owner_user_id: "user-1".into(),
+                worker_id: "tool-2".into(),
+                lease_duration_ms: 1_000,
+                include_tool_names: None,
+                exclude_tool_names: vec![],
+                execution_route: None,
+            }),
+        ))
+        .await;
+    assert!(matches!(
+        tool.result.unwrap(),
+        HostResult::ToolClaim { claim: None }
+    ));
+}
+
+#[tokio::test]
 async fn tool_needing_review_retains_a_model_continuation_result() {
     let (runtime, _, claim) = prepare_claimed_tool(true).await;
     let response = runtime
@@ -158,7 +219,7 @@ async fn tool_needing_review_retains_a_model_continuation_result() {
                 expected_version: claim.invocation.version,
                 outcome: LocalAgentToolOutcome::NeedsReview {
                     reason: "execution result is uncertain".to_string(),
-                    detail: json!({"phase": "native_platform_execution"}),
+                    detail: json!({"phase": "native_platform_execution","error_code":"result_unknown","stderr":"private log"}),
                 },
             }),
         ))
@@ -168,6 +229,9 @@ async fn tool_needing_review_retains_a_model_continuation_result() {
         result => panic!("unexpected result: {result:?}"),
     };
     assert_eq!(result.run.status, LocalAgentRunStatus::NeedsReview);
+    let terminal = result.run.terminal_outcome.unwrap();
+    assert_eq!(terminal["detail"]["error_code"], "result_unknown");
+    assert!(!terminal.to_string().contains("private log"));
     let continuation = result
         .run
         .continuation_input

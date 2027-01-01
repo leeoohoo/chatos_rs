@@ -31,8 +31,16 @@ struct LocalAgentReplyHandoff: Sendable {
         let checkpoint = prepared.checkpoint
         let fresh = prepared.messages
         guard !sourceIDs.isEmpty, !users.isEmpty else { return fresh }
+        // A superseding message reopens the previously drained inbox. This
+        // change alone does not invalidate the earlier message prefix. Continue
+        // comparing every grant, skill, privacy flag and required tool.
+        var comparable = checkpoint.toolVisibility
+        let inbox = LocalAgentChatToolProvider.inboxToolName
+        if visibility?.names.contains(inbox) == false {
+            comparable?.names.removeAll { $0 == inbox }
+        }
         let canReuse = checkpoint.modelCalls == 0 && model == capability && !prefix.isEmpty
-            && checkpoint.toolVisibility == visibility
+            && comparable == visibility
             && checkpoint.messages.filter({ $0.role == .system }) == instructions
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -205,6 +213,9 @@ extension PostgresAgentGroupChatStore {
             handoff.instructions = saved.instructions
             handoff.capability = saved.capability
             handoff.visibility = saved.visibility
+            // A new delivery can reuse opened tools, but its next reply must not
+            // be corrected against the interrupted delivery's submission receipts.
+            handoff.visibility?.pendingTaskStatuses = nil
         }
         var seenTasks = Set<String>()
         facts.registeredTasks = facts.registeredTasks.filter { seenTasks.insert($0.graphID).inserted }

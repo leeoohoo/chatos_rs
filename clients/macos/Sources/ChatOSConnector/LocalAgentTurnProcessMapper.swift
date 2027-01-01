@@ -96,7 +96,7 @@ enum LocalAgentTurnProcessMapper {
         case "continuation_requested": ("继续推理", nil, .streaming, .reasoning)
         case "retry_scheduled": (
             "等待重试",
-            safeDetail(payload["reason"]?.string),
+            safeDetail(payload["reason"]?.string.map(retryDetail)),
             .queued,
             .update
         )
@@ -148,7 +148,7 @@ enum LocalAgentTurnProcessMapper {
         case "run_succeeded": ("执行完成", nil, .completed, .update)
         case "run_failed": (
             "执行失败",
-            safeDetail(payload["error"]?.string),
+            safeDetail(payload["error"]?.string.map(ModelFailureSummary.detail)),
             .failed,
             .update
         )
@@ -184,6 +184,14 @@ enum LocalAgentTurnProcessMapper {
     private static func displayName(_ value: String) -> String {
         value.replacingOccurrences(of: "__", with: " · ")
             .replacingOccurrences(of: "_", with: " ")
+    }
+
+    private static func retryDetail(_ reason: String) -> String {
+        if reason.hasPrefix("{"), let fields = try? JSONSerialization.jsonObject(with: Data(reason.utf8)) as? [String: Any],
+           let kind = fields["retry_kind"] as? String, let attempt = fields["next_model_attempt"] as? Int {
+            return "\(kind)，等待第 \(attempt) 次模型请求"
+        }
+        return ModelFailureSummary.detail(reason)
     }
 
     private static func safeDetail(_ value: String?) -> String? {

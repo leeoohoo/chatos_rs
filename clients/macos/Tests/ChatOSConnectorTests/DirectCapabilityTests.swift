@@ -5,6 +5,14 @@ import Foundation
 import XCTest
 
 final class DirectCapabilityTests: XCTestCase {
+    func testRoleContextDropsOnlyLegacyHiringFacts() {
+        let rule = "只做用户交办的工作。"
+        let boundary = "不要自行开工或假定已加入任何群。"
+        let prompt = rule + "目前用户只要求再增加一名全栈开发工程师，尚未指定项目或具体开发任务；" + boundary
+        XCTAssertEqual(LocalAgentRoleContext.current(prompt), rule + boundary)
+        XCTAssertEqual(LocalAgentRoleContext.current(rule + "尚未指定项目时先核对范围。"), rule + "尚未指定项目时先核对范围。")
+    }
+
     func testDiscoveryActivationPrivacyAndRevocationWithoutProjectOrPlugin() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

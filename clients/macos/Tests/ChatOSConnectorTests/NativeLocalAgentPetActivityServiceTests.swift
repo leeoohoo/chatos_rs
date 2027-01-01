@@ -76,6 +76,40 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         }))
     }
 
+    func testGatewayErrorIsReadableInPetAndTaskHistoryEvenForTruncatedLegacyJSON() async throws {
+        let old = #"status 520 <unknown status code> [provider_request_id=unavailable]: {"error":{"message":"\u003chtml\u003e\n\u003chead\u003e PRIVATE"#
+        let retried = "AI 请求失败：上游服务暂不可用，已重试 3 次，最后错误：status 502 Bad Gateway [retry_after_ms=4500] [provider_request_id=a]: <html>PRIVATE"
+        let current = "模型服务暂时不可用（HTTP 520）。已自动重试 2 次，仍未收到有效响应。请稍后重试。"
+        for (message, code, count) in [(old, "520", ""), (retried, "502", "3"), (current, "520", "2")] {
+            let service = NativeLocalAgentPetActivityService(host: PetActivityHostStub(taskError: message))
+            await service.configure(ownerUserID: "user-1")
+            let activities = try await service.fetchOpenActivities()
+            let task = try XCTUnwrap(activities.first { $0.source == .taskExecution })
+            let detail = try XCTUnwrap(task.detail)
+            XCTAssertEqual(task.kind, .failed)
+            XCTAssertEqual(task.route.runID, "run-task")
+            XCTAssertEqual(detail, NativeLocalAgentMessageTaskGraphService.executionError(.object(["error": .string(message)])))
+            XCTAssertTrue(detail.contains("HTTP \(code)"))
+            if !count.isEmpty { XCTAssertTrue(detail.contains(" \(count) ")) }
+            for token in ["PRIVATE", "html", "provider_request_id", "unknown status", "retry_after_ms"] {
+                XCTAssertFalse(detail.contains(token))
+            }
+        }
+        for (raw, expected) in [
+            ("status 503 [retry_after_ms=45000]: insufficient_quota", "额度"),
+            ("status 401: authentication_error", "凭证"),
+            (#"status 503 Service Unavailable [provider_request_id=abc]: {"error":{"code":"insufficient_quota","message":"PRIVATE"}}"#, "额度"),
+        ] {
+            let detail = NativeLocalAgentMessageTaskGraphService.taskFailureDetail(raw)
+            XCTAssertTrue(detail.contains(expected))
+            XCTAssertFalse(detail.contains("PRIVATE"))
+            XCTAssertFalse(detail.contains("暂时不可用"))
+        }
+        for normal in ["build failed", "preflight status 520: local test", "status 5200 [provider_request_id=abc]"] {
+            XCTAssertEqual(NativeLocalAgentMessageTaskGraphService.taskFailureDetail(normal), normal)
+        }
+    }
+
     func testInterruptedActivityUsesTheSameLocalizedReasonAsTaskDetails() async throws {
         let host = PetActivityHostStub(interruptedTask: true)
         let service = NativeLocalAgentPetActivityService(host: host)
@@ -130,14 +164,15 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         XCTAssertNotNil(passed.first?.expiresAt)
     }
 
-    func testAgentDeliversTechnicalBlockersAndPetRoutesOnlyVerifiedQuestionsToChat() async throws {
+    func testPetDisplaysAgentQuestionsWithoutGradingSupportingFields() async throws {
         let technical = try await taskActivities([
             .init(report: "blocked", agent: true), .init(id: "old", report: "succeeded")
         ])
         XCTAssertTrue(technical.isEmpty)
         let legacy = try await taskActivities([.init(taskStatus: "blocked", report: "blocked", agent: true,
             classification: "user_action_required", question: "Supply builds and regression reports?")])
-        XCTAssertTrue(legacy.isEmpty)
+        XCTAssertEqual(legacy.map(\.kind), [.waitingForUser])
+        XCTAssertEqual(legacy.first?.detail, "Supply builds and regression reports?")
         let standalone = try await taskActivities([.init(taskStatus: "blocked", report: "blocked",
             classification: "user_action_required", question: "Select an account?")])
         XCTAssertEqual(standalone.first?.detail, "Select an account?")
@@ -166,13 +201,13 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         XCTAssertEqual(current.map(\.route.runID), ["latest"])
     }
 
-    func testOlderHostUsesLatestReportOrRequiresEvidenceForDirectTasks() async throws {
+    func testOlderHostUsesLatestAgentReportOrPlainRunStatus() async throws {
         let blocked = try await taskActivities([.init(report: "blocked"), .init(id: "old", report: "succeeded")])
         XCTAssertEqual(blocked.map(\.kind), [.blocked])
         let failed = try await taskActivities([.init(report: "failed")])
         XCTAssertEqual(failed.map(\.kind), [.failed])
         let missing = try await taskActivities([.init()])
-        XCTAssertEqual(missing.map(\.kind), [.blocked])
+        XCTAssertEqual(missing.map(\.kind), [.succeeded])
     }
 
     func testLiveModelPhaseUsesOnlyTheCurrentRunVersion() throws {
@@ -340,6 +375,7 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
     private let taskSurvey: Bool
     private let resolvedSurvey: Bool
     private let interruptedTask: Bool
+    private let taskError: String
     private let terminalRunVersion: Int
     private let includesTeamExecutorRun: Bool
 
@@ -348,6 +384,7 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
         taskSurvey: Bool = false,
         resolvedSurvey: Bool = false,
         interruptedTask: Bool = false,
+        taskError: String = "build failed",
         terminalRunVersion: Int = 4,
         includesTeamExecutorRun: Bool = false,
         attempts: [Attempt]? = nil
@@ -357,6 +394,7 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
         self.taskSurvey = taskSurvey
         self.resolvedSurvey = resolvedSurvey
         self.interruptedTask = interruptedTask
+        self.taskError = taskError
         self.terminalRunVersion = terminalRunVersion
         self.includesTeamExecutorRun = includesTeamExecutorRun
     }
@@ -465,7 +503,7 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
             "version": terminalRunVersion,
             "terminal_outcome": interruptedTask
                 ? ["reason_code": "execution_interrupted", "error": "Execution was interrupted"]
-                : ["error": "build failed"],
+                : ["error": taskError],
             "created_at_unix_ms": Self.now - 2_000,
             "updated_at_unix_ms": Self.now,
         ]

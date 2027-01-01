@@ -1,6 +1,15 @@
 import ChatOSCore
 import Foundation
 
+extension LocalAgentChatRunContext {
+    /// Order defines project_slot in a single message, but does not change the
+    /// set of projects whose receipts can be reported together across messages.
+    func hasSameReportingScope(as other: [ProjectAgentMessageProject]?) -> Bool {
+        guard let selectedProjects, let other else { return false }
+        return selectedProjects.map(\.id).sorted() == other.map(\.id).sorted()
+    }
+}
+
 /// A snapshot of the last published facts, separate from the person's messages
 /// and from long-term Memory. A fresh inbox read can observe a later attempt.
 struct DirectTaskInboxItem: Codable, Sendable {
@@ -8,8 +17,18 @@ struct DirectTaskInboxItem: Codable, Sendable {
     let status: String
     let blockerHandling: String?
     let finished: Bool
+    // Internal join key only, deliberately absent from CodingKeys.
+    var reportingMessageID: String?
     var sameRequest: Bool?
     var otherPending: Int?
+    var otherUnresolved: Int?
+    var unresolvedTaskRefs: [String]?
+    var objective: String?
+    var latestInstruction: String?
+    var continuationRequest: String?
+    var acceptanceCriteria: [String]?
+    var environment: String?
+    var remoteTarget: String?
     let updatedAtUnixMs: Int64
     let project: String?
     let title: String?
@@ -20,25 +39,54 @@ struct DirectTaskInboxItem: Codable, Sendable {
         case blockerHandling = "blocker_handling"
         case sameRequest = "same_request"
         case otherPending = "other_pending"
+        case otherUnresolved = "other_unresolved"
+        case unresolvedTaskRefs = "unresolved_task_refs"
+        case objective, environment
+        case latestInstruction = "latest_instruction"
+        case continuationRequest = "continuation_request"
+        case acceptanceCriteria = "acceptance_criteria"
+        case remoteTarget = "remote_target"
         case status, finished, project, title, detail
         case updatedAtUnixMs = "updated_at_unix_ms"
     }
 
-    init(_ notice: DirectTaskNotice) {
+    init(_ notice: DirectTaskNotice, publishedStatus: String? = nil) {
         taskRef = notice.graphID
-        status = notice.kind.rawValue
+        // The Host can accept a retry before the next progress message exists.
+        // Never present a superseded blocker or question as current in that gap.
+        let current = publishedStatus == "retry_scheduled" ? "ready" : publishedStatus
+        let resumed = notice.kind.isFinal && AgentTaskState.active(current)
+        status = resumed ? (current ?? "ready") : (notice.stateHint == .retrying ? "ready" : notice.kind.rawValue)
         // Guidance for delivery only. The current Host report owns the evidence and question.
         blockerHandling = switch (notice.kind, notice.stateHint) {
+        case _ where resumed: nil
         case (.blocked, .userInput): "verify_user_action"
         case (.blocked, .review): "needs_review"
-        case (.blocked, _): "report_only"
+        case (.blocked, _): "check_recovery"
         default: nil
         }
-        finished = notice.kind.isFinal
+        finished = notice.kind.isFinal && !resumed
         updatedAtUnixMs = notice.createdAtUnixMs
         project = notice.project?.name
         title = VoicePrivacy.sensitive(notice.title) ? nil : String(notice.title.prefix(160))
-        detail = notice.text.isEmpty || VoicePrivacy.sensitive(notice.text) ? nil : Self.preview(notice.text, limit: 750)
+        detail = resumed || notice.text.isEmpty || VoicePrivacy.sensitive(notice.text) ? nil : Self.preview(notice.text, limit: 750)
+    }
+
+    mutating func bind(_ request: LocalAgentDirectTaskRequest, change: String?) {
+        func excerpt(_ value: String?, limit: Int) -> String? {
+            guard let value, !VoicePrivacy.sensitive(value) else { return nil }
+            return Self.preview(value, limit: limit)
+        }
+        if case let .string(goal)? = request.input?["objective"] { objective = excerpt(goal, limit: 480) }
+        latestInstruction = excerpt(change, limit: 600)
+        environment = excerpt(request.environment, limit: 240)
+        if request.remoteTarget != nil { remoteTarget = excerpt(request.remoteLabel, limit: 256) }
+        if case let .array(values)? = request.input?["acceptance_criteria"] {
+            acceptanceCriteria = values.prefix(12).compactMap {
+                if case let .string(text) = $0 { return excerpt(text, limit: 160) }
+                return nil
+            }
+        }
     }
 
     /// Keep the conclusion or question at the end of a long report or earlier reply.
@@ -54,14 +102,14 @@ struct DirectTaskInboxItem: Codable, Sendable {
 }
 
 extension PostgresAgentGroupChatStore {
-    func directTaskInbox(_ context: LocalAgentChatRunContext) throws -> [DirectTaskInboxItem]? {
+    func directTaskInbox(_ context: LocalAgentChatRunContext, result: DirectTaskInboxItem? = nil) throws -> [DirectTaskInboxItem]? {
         guard let selected = context.selectedProjects, context.lane == .manager else { return nil }
         _ = try taskAgentProfile(context)
         // A graph can publish many updates, including retries after a blocked
         // result. Match the app-owned dispatch, then pick only its newest receipt.
         let rows = try query("""
             WITH latest AS (
-              SELECT DISTINCT ON (d.graph_id) m.id, m.insertion_order
+              SELECT DISTINCT ON (d.graph_id) m.id, m.insertion_order, d.graph_id
               FROM project_agent_messages m
               JOIN local_agent_direct_task_dispatches d
                 ON d.owner_user_id = m.owner_user_id
@@ -85,16 +133,23 @@ extension PostgresAgentGroupChatStore {
             )
             SELECT m.owner_user_id, m.id, m.room_id, m.sender_kind, m.sender_id, m.content, m.reply_to_message_id,
                    m.source_run_id, m.causation_id, m.root_message_id, m.hop_count, m.created_at_unix_ms,
-                   m.project_selection_json
+                   m.project_selection_json, d.request_json, d.continuation_message_id, d.continuation_note, d.published_status
             FROM latest JOIN project_agent_messages m ON m.owner_user_id = ?1 AND m.id = latest.id
+            JOIN local_agent_direct_task_dispatches d ON d.owner_user_id = ?1 AND d.graph_id = latest.graph_id
             ORDER BY m.created_at_unix_ms DESC, latest.insertion_order DESC LIMIT 3
             """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID),
-                  .text(try encodeStrings(selected.map(\.id)))], row: readMessageBase)
-        let items = rows.compactMap(DirectTaskNotice.init).map { notice in
-            var item = DirectTaskInboxItem(notice)
-            item.sameRequest = notice.sourceID == context.triggerMessageID
+                  .text(try encodeStrings(selected.map(\.id)))]) { row -> DirectTaskInboxItem? in
+            guard let notice = DirectTaskNotice(try readMessageBase(row)) else { return nil }
+            var item = DirectTaskInboxItem(notice, publishedStatus: Self.optionalString(row, 16))
+            item.sameRequest = (Self.optionalString(row, 14) ?? notice.sourceID)
+                == (result?.reportingMessageID ?? context.triggerMessageID)
+            if let request = try? JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(row, 13).utf8)),
+               request.graphID == notice.graphID, request.source.hasSameReportingScope(as: selected) {
+                item.bind(request, change: Self.optionalString(row, 15))
+            }
             return item
         }
+        let items = rows.compactMap { $0 }
         return items.isEmpty ? nil : items
     }
 }
@@ -156,6 +211,22 @@ extension PostgresAgentGroupChatStore {
 /// The automatic wake keeps a compact preview. Explicit lookup pages the durable
 /// dispatches, including a task that has not produced a progress message yet.
 extension PostgresAgentGroupChatStore {
+    func taskReportingID(owner: String, graph: String,
+                         resolving resume: (LocalAgentDirectTaskRequest, LocalAgentTaskRecord)? = nil) throws -> String? {
+        let row = try query("""
+            SELECT COALESCE(continuation_message_id, request_json::json #>> '{source,triggerMessageID}'),
+                   pending_resume IS NOT NULL
+            FROM local_agent_direct_task_dispatches WHERE owner_user_id = ? AND graph_id = ?
+            """, [.text(owner), .text(graph)]) { (message: Self.string($0, 0), pending: $0.integer(1) != 0) }.first
+        // Ordinary progress lookups remain read-only. Lock the dispatch only
+        // when the Host may hold an acknowledgement the chat store missed.
+        if row?.pending == true, let (request, task) = resume {
+            try reconcileResume(request, task: task)
+            return try taskReportingID(owner: owner, graph: graph)
+        }
+        return row?.message
+    }
+
     func directTaskPage(_ context: LocalAgentChatRunContext, before: String?,
                         limit: Int = 12) throws -> [String: LocalAgentJSONValue] {
         guard let selected = context.selectedProjects, context.lane == .manager, (1...50).contains(limit)
@@ -163,9 +234,11 @@ extension PostgresAgentGroupChatStore {
         _ = try taskAgentProfile(context)
         // Result wakes and voice calls never confer control over earlier text tasks.
         let control = try isDirectControlTurn(context) && canManageAgentTasks(context)
+        let reportingID = try (control ? nil : directTaskResult(context)?.reportingMessageID) ?? context.triggerMessageID
         let rows: [[String: LocalAgentJSONValue]] = try query("""
             WITH candidates AS (
-              SELECT d.graph_id, d.published_status, d.finished, m.insertion_order, m.created_at_unix_ms, m.id,
+              SELECT d.graph_id, d.published_status, d.finished, m.insertion_order, m.created_at_unix_ms,
+                     COALESCE(d.continuation_message_id, m.id) AS reporting_id,
                      d.request_json::json #>> '{command,tasks,0,title}' AS title,
                      d.request_json::json #>> '{project,name}' AS project,
                      d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL AS remote_bound,
@@ -189,7 +262,7 @@ extension PostgresAgentGroupChatStore {
                                        WHERE owner_user_id = ?1 AND room_id = ?2 AND id = ?8)
               )
             )
-            SELECT graph_id, published_status, finished, created_at_unix_ms, id, title, project, remote_bound, remote_label, selected
+            SELECT graph_id, published_status, finished, created_at_unix_ms, reporting_id, title, project, remote_bound, remote_label, selected
             FROM scoped WHERE ?5::text IS NULL OR (insertion_order, graph_id) <
               (SELECT insertion_order, graph_id FROM scoped WHERE graph_id = ?5)
             ORDER BY insertion_order DESC, graph_id DESC LIMIT ?6
@@ -201,7 +274,7 @@ extension PostgresAgentGroupChatStore {
                 "status": .string(Self.optionalString(row, 1) ?? "submitted"),
                 "finished": .bool(row.integer(2) != 0),
                 "requested_at_unix_ms": .number(Double(row.integer(3))),
-                "same_request": .bool(Self.string(row, 4) == context.triggerMessageID),
+                "same_request": .bool(Self.string(row, 4) == reportingID),
             ]
             let inSelection = row.integer(9) != 0
             if inSelection { item["remote_bound"] = .bool(row.integer(7) != 0) }

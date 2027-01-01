@@ -263,7 +263,7 @@ public actor LocalAgentVoiceSession {
                        onText: @escaping @Sendable (String) async -> Void) async throws -> String? {
         guard !closed, turns.last?.role == .user else { throw CancellationError() }
         let instructions = LocalAgentPromptCatalog.render(.voice, language: language, values: [
-            "agent_name": profile.draft.name, "role_prompt": profile.draft.rolePrompt,
+            "agent_name": profile.draft.name, "role_prompt": LocalAgentRoleContext.current(profile.draft.rolePrompt),
         ])
         var recent = [AgentMessage]()
         var remaining = 12_000

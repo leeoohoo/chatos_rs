@@ -147,6 +147,35 @@ fn cumulative_large_results_use_references_before_the_runtime_total_budget() {
 }
 
 #[test]
+fn remote_timeout_is_nonfatal_and_evidence_survives_paging() {
+    for bytes in [4, 180_000] {
+        let mut claim = claim("task_execution", json!({"message":"check"}));
+        let detail = json!({"error_code":"remote_timeout","timed_out":true,"exit_code":137,
+            "automatic_retry_safe":false, "remote_completion":"unknown", "timeout_seconds":20,
+            "truncated":true,"stdout":"x".repeat(bytes),"stderr":"private log","command":"private command"});
+        claim.run.continuation_input = Some(json!({
+            "type":"tool_results","invocations":[{
+                "call_id":"call-timeout","tool_name":"remote_connection_controller_run_command",
+                "status":"failed","error":"remote_timeout","result":detail
+            }]
+        }));
+        let result = external_tool_results(&claim).unwrap().remove(0);
+        assert!(result.is_error && !result.fatal_error && !result.success);
+        let projected = result.result.unwrap();
+        if bytes == 4 {
+            assert_eq!(projected, detail);
+        } else {
+            assert_eq!(projected["type"], "tool_result_reference");
+            assert_eq!(projected["failure"]["exit_code"], 137);
+            assert_eq!(projected["failure"]["timed_out"], true);
+            assert_eq!(projected["failure"]["automatic_retry_safe"], false);
+            assert_eq!(projected["failure"]["remote_completion"], "unknown");
+            assert!(!result.content.contains("private"));
+        }
+    }
+}
+
+#[test]
 fn failed_external_tools_preserve_actionable_details_for_both_profiles() {
     for profile in [MAIN_CHAT_PROFILE_KEY, "task_execution"] {
         let mut claim = claim(profile, json!({"message": "browse", "turn_id": "turn-1"}));
