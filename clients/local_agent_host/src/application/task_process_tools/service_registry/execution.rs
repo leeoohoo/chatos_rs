@@ -97,7 +97,8 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                         })
                     }
                 };
-                if chatos_local_agent_protocol::requires_task_outcome(&run.input)
+                let delegated = chatos_local_agent_protocol::requires_task_outcome(&run.input);
+                if delegated
                     && (args.reason.trim().is_empty()
                         || args
                             .final_response
@@ -113,17 +114,36 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                         detail: json!({"phase": "task_outcome_validation", "reported": false}),
                     });
                 }
-                // Preserve the report and evidence even if a model labels an internal
-                // problem as user-owned without identifying anything the user can supply.
+                // Older reports have no action kind. A free-text question alone
+                // cannot transfer a delegated task back to the user.
+                let mut final_response = args.final_response;
                 let blocker = args.blocker.map(|mut blocker| {
-                    if blocker.classification == BlockerClassification::UserActionRequired
-                        && blocker
+                    if blocker.classification == BlockerClassification::UserActionRequired {
+                        let missing_question = blocker
                             .user_question
                             .as_deref()
-                            .is_none_or(|q| q.trim().is_empty())
-                    {
-                        blocker.classification = BlockerClassification::ReplanRequired;
+                            .is_none_or(|q| q.trim().is_empty());
+                        if missing_question
+                            || (delegated
+                                && (blocker.user_action_kind.is_none()
+                                    || blocker.evidence.trim().is_empty()))
+                        {
+                            blocker.classification = BlockerClassification::ReplanRequired;
+                            // An ambiguous request must not authorize an automatic retry.
+                            if delegated
+                                && (!missing_question || blocker.user_action_kind.is_some())
+                            {
+                                blocker.next_method = None;
+                                // Do not send the same unsupported request via the free-text reply.
+                                final_response = Some(args.reason.clone());
+                            }
+                            blocker.user_question = None;
+                        }
+                    } else if delegated {
                         blocker.user_question = None;
+                    }
+                    if blocker.classification != BlockerClassification::UserActionRequired {
+                        blocker.user_action_kind = None;
                     }
                     blocker
                 });
@@ -141,8 +161,8 @@ impl LocalToolExecutor for LocalTaskProcessToolExecutor {
                     "status": result_status,
                     "reason": reason,
                     "acceptance_checks": args.acceptance_checks,
-                    "final_response_chars": args.final_response.as_ref().map(|text| text.chars().count()),
-                    "final_response": args.final_response,
+                    "final_response_chars": final_response.as_ref().map(|text| text.chars().count()),
+                    "final_response": final_response,
                     "verification_report": args.verification_report,
                     "blocker": blocker,
                     "acceptance_report_version": run.input.get("acceptance_report_version")

@@ -39,7 +39,7 @@ pub fn task_process_model_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "name": TASK_OUTCOME_REPORT_TOOL,
-            "description": "Optionally submit a final Task outcome with a structured status and the complete user-facing response. The Host records your conclusion and delivers the response as written. Use your own judgment and evidence to decide when to finish. A plain final response also ends the Run.",
+            "description": "For delegated Agent tasks submit a final Task outcome with a structured status and the complete user-facing response. The Host records your conclusion and delivers the response as written. Use your own judgment and evidence to decide when to finish. A plain final response also ends the Run. Delegated tasks require a report with reason and final_response for acceptance.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -65,11 +65,17 @@ pub fn task_process_model_tools() -> Vec<Value> {
                             "previous_method": {"type":"string", "minLength":1, "maxLength":1000},
                             "next_method": {"type":"string", "minLength":1, "maxLength":1000,
                                 "description":"Supply only a concrete, safe, untried alternative available now. Omit this field when progress depends on an unmet prerequisite."},
-                            "user_question": {"type":"string", "minLength":1, "maxLength":1000}
+                            "user_action_kind": {
+                                "type":"string",
+                                "enum":["decision","authorization","interactive_login","private_input"],
+                                "description":"For user_action_required only. Identify a choice reserved to the user, missing authorization, interactive login, or private input only the user possesses. Explain why it is essential in evidence. Never request secrets or delegate the work back to the user."
+                            },
+                            "user_question": {"type":"string", "minLength":1, "maxLength":1000,
+                                "description":"Ask for one specific user-only action. Do not ask the user to run commands, fix dependencies, create builds, generate reports or perform technical checks."}
                         },
                         "required": ["classification", "evidence"],
                         "additionalProperties": false,
-                        "description": "For a blocker, describe the evidence and previous method. Use retry_with_changed_method or replan_required for internal tool or environment limits. Reserve user_action_required for a concrete user-only decision or missing input and state it in user_question. If a side effect is uncertain use unknown_side_effects_needs_review."
+                        "description": "Try feasible alternatives in the current run and finish independent work first. For technical blockers describe the evidence and previous method, use replan_required and omit user_question. For a user-only action supply both user_action_kind and user_question. If a side effect is uncertain use unknown_side_effects_needs_review."
                     }
                 },
                 "required": ["result_status"],

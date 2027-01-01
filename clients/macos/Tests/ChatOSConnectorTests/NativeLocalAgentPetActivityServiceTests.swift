@@ -130,6 +130,30 @@ final class NativeLocalAgentPetActivityServiceTests: XCTestCase {
         XCTAssertNotNil(passed.first?.expiresAt)
     }
 
+    func testAgentDeliversTechnicalBlockersAndPetRoutesOnlyVerifiedQuestionsToChat() async throws {
+        let technical = try await taskActivities([
+            .init(report: "blocked", agent: true), .init(id: "old", report: "succeeded")
+        ])
+        XCTAssertTrue(technical.isEmpty)
+        let legacy = try await taskActivities([.init(taskStatus: "blocked", report: "blocked", agent: true,
+            classification: "user_action_required", question: "Supply builds and regression reports?")])
+        XCTAssertTrue(legacy.isEmpty)
+        let standalone = try await taskActivities([.init(taskStatus: "blocked", report: "blocked",
+            classification: "user_action_required", question: "Select an account?")])
+        XCTAssertEqual(standalone.first?.detail, "Select an account?")
+        let decision = try await taskActivities([.init(taskStatus: "blocked", report: "blocked",
+            evidence: "Release requires approval", agent: true, classification: "user_action_required",
+            question: "Approve release?", action: "authorization")])
+        XCTAssertEqual(decision.map(\.kind), [.waitingForUser])
+        XCTAssertEqual(decision.first?.route.agentTeamRoomID, "room")
+        XCTAssertEqual(decision.first?.detail, "Approve release?")
+        let review = try await taskActivities([.init(taskStatus: "blocked", report: "blocked", agent: true,
+            classification: "unknown_side_effects_needs_review")])
+        XCTAssertEqual(review.map(\.kind), [.reviewing])
+        let failed = try await taskActivities([.init(taskStatus: "failed", report: "failed", agent: true)])
+        XCTAssertEqual(failed.map(\.kind), [.failed])
+    }
+
     func testRetryDiscardsPreviousAttemptsAndTheirCompletionBanners() async throws {
         let ready = try await taskActivities([.init(taskStatus: "ready")])
         XCTAssertTrue(ready.isEmpty)
@@ -287,6 +311,10 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
         var currentID: String?
         var report: String?
         var evidence = "Maven dependency unavailable"
+        var agent = false
+        var classification = "replan_required"
+        var question: String?
+        var action: String?
 
         func record(_ base: [String: Any]) -> [String: Any] {
             var task = base
@@ -294,11 +322,14 @@ private actor PetActivityHostStub: LocalAgentHostClientServicing {
             task["status"] = "succeeded"
             task["task_status"] = taskStatus
             task["current_task_run_id"] = currentID ?? (taskStatus == nil || taskStatus == "ready" ? nil : id)
-            task["input"] = ["agent_direct_room_id": "room", "acceptance_report_version": 1] as [String: Any]
+            var input: [String: Any] = ["agent_direct_room_id": "room", "acceptance_report_version": 1]
+            if agent { input["agent_id"] = "agent" }
+            task["input"] = input
+            var blocker = ["classification": classification, "evidence": evidence]
+            blocker["user_question"] = question
+            blocker["user_action_kind"] = action
             task["terminal_outcome"] = report.map { status in
-                ["task_acceptance": ["result_status": status, "blocker": [
-                    "classification": "replan_required", "evidence": evidence,
-                ]] as [String: Any]]
+                ["task_acceptance": ["result_status": status, "blocker": blocker] as [String: Any]]
             }
             return task
         }

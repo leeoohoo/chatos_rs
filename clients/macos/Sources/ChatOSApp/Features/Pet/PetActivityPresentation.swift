@@ -5,6 +5,8 @@ import SwiftUI
 enum PetActivityPresentation {
     static func genericMessage(for activity: PetActivity, model: AppModel) -> String {
         switch activity.kind {
+        case .waitingForUser where activity.route.agentTeamRoomID != nil:
+            model.localized("请在原会话中查看问题并回复。", english: "Review the question and reply in the original chat.")
         case .waitingForUser: model.localized("打开对应输入表单后即可继续任务。", english: "Open the input form to continue the task.")
         case .working: model.localized("任务仍在执行，可以打开查看完整过程。", english: "The task is still running. Open it to view the full process.")
         case .reviewing: model.localized("任务已暂停，需要检查执行结果后再处理。", english: "The task is paused. Review the result before continuing.")

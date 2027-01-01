@@ -82,9 +82,12 @@ enum NativeTerminalSandbox {
             }
             profile += "\n(allow process-exec (literal (param \"PROJECT_DOCKER_WRAPPER\")))"
             args += ["-D", "PROJECT_DOCKER_WRAPPER=" + scratch.path + "/bin/docker"]
-            args += ["-D", "DOCKER_CLI=" + docker.cli, "-D", "PROJECT_SOCKET=" + docker.socketPath]
+            args += ["-D", "DOCKER_CLI=" + docker.cli]
             profile += "\n(allow file-read* process-exec (literal (param \"DOCKER_CLI\")))"
-            profile += "\n(allow network-outbound (remote unix-socket (literal (param \"PROJECT_SOCKET\"))))"
+            if let socket = docker.socketPath {
+                args += ["-D", "PROJECT_SOCKET=" + socket]
+                profile += "\n(allow network-outbound (remote unix-socket (literal (param \"PROJECT_SOCKET\"))))"
+            }
         }
         // Extending file access must not bypass signal isolation, the project
         // Docker proxy or the read-only ceiling of the task.

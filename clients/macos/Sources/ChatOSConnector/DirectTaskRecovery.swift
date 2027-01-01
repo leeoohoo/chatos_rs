@@ -8,10 +8,12 @@ struct DirectTaskIssue {
     let evidence: String?
     let previousMethod: String?
     let nextMethod: String?
+    let userActionKind: String?
     let question: String?
+    let unverifiedQuestion: Bool
     let needsReview: Bool
 
-    init(run: LocalAgentRunRecord?) {
+    init(run: LocalAgentRunRecord?, delegated: Bool = true) {
         var blocker: [String: LocalAgentJSONValue] = [:]
         if case let .object(outcome)? = run?.terminalOutcome,
            case let .object(report)? = outcome["task_acceptance"],
@@ -25,11 +27,18 @@ struct DirectTaskIssue {
         }
         let kind = field("classification")
         needsReview = run?.status == "needs_review" || kind == "unknown_side_effects_needs_review"
-        question = !needsReview && kind == "user_action_required" ? field("user_question") : nil
-        classification = kind == "user_action_required" && question == nil ? "replan_required" : kind
         evidence = field("evidence")
+        let action = field("user_action_kind")
+        let supported = ["decision", "authorization", "interactive_login", "private_input"]
+        let requested = kind == "user_action_required" ? field("user_question") : nil
+        let validAction = !needsReview && (!delegated || (evidence != nil && supported.contains(action ?? "")))
+        question = validAction ? requested : nil
+        userActionKind = question == nil ? nil : action
+        unverifiedQuestion = kind == "user_action_required" && (requested != nil || action != nil) && question == nil
+        classification = kind == "user_action_required" && question == nil ? "replan_required" : kind
         previousMethod = field("previous_method")
-        nextMethod = field("next_method")
+        // A legacy question grants neither authorization nor a new retry.
+        nextMethod = unverifiedQuestion ? nil : field("next_method")
     }
 
     // A replan classification describes the obstacle. Only a proposed alternative
@@ -279,6 +288,7 @@ extension NativeLocalAgentDirectProjectTasks {
         }
         include("run_status", run?.status)
         include("classification", issue.classification)
+        include("user_action_kind", issue.userActionKind)
         include("user_question", issue.question)
         include("evidence", issue.evidence)
         include("previous_method", issue.previousMethod)
@@ -289,7 +299,8 @@ extension NativeLocalAgentDirectProjectTasks {
             }
             try Task.checkCancellation()
         } else {
-            include("result", run?.terminalOutcome?.conversationDisplayText ?? task.resultSummary)
+            let result = run?.terminalOutcome?.conversationDisplayText ?? task.resultSummary
+            include("result", issue.unverifiedQuestion ? issue.evidence : result)
         }
         return try LocalAgentChatToolProvider.outcome(result)
     }

@@ -72,6 +72,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         let wake = try await claimResult(context, store: store)
         let result = try await store.directTaskResult(wake)
         XCTAssertEqual(result?.detail, "Saved changes. CLI unavailable, validation pending.")
+        XCTAssertEqual(result?.blockerHandling, "report_only")
         let lookup = try await service.manage(context: wake, call: .init(
             id: "status", name: LocalAgentTaskTools.getTaskName,
             arguments: #"{"task_ref":"\#(graphID)"}"#
@@ -143,6 +144,9 @@ extension LocalAgentDirectProjectCommunicationTests {
         await host.block("user_action_required", question: "Which account?", version: 8)
         try await service.drain(ownerUserID: owner, reconcileFinished: true)
         let question = try await store.listMessages(ownerUserID: owner, roomID: context.roomID).compactMap(DirectTaskNotice.init)
+        let decision = try await read()
+        XCTAssertEqual(decision["user_action_kind"], .string("decision"))
+        XCTAssertEqual(decision["user_question"], .string("Which account?"))
         XCTAssertEqual(question.last?.stateHint, .userInput)
         XCTAssertTrue(question.last?.text.contains("Which account?") == true)
         // The earlier block is superseded. The only queued result is v8,
@@ -151,6 +155,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         var current = try await claimResult(context, store: store)
         let result = try await store.directTaskResult(current)
         XCTAssertEqual(result?.detail, "Which account?")
+        XCTAssertEqual(result?.blockerHandling, "verify_user_action")
         let archived = try await store.directTaskArchive(ownerUserID: owner, agentID: context.agentID)
         let blocked = try XCTUnwrap(archived.first { $0.id == graphID })
         XCTAssertTrue(blocked.isTerminal)

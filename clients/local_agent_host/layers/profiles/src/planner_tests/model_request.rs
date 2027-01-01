@@ -131,6 +131,23 @@ async fn task_retry_instructions_are_sent_as_fresh_program_owned_context() {
         json!(["重新读取完整方案，不要复用上一次的截断结论"])
     );
     assert_eq!(retry_context["fresh_evidence_required"], true);
+    assert!(retry_context.get("prior_attempts").is_none());
+
+    task_claim.run.input["agent_direct_room_id"] = json!("room");
+    task_claim.run.input["retry_instructions"] =
+        json!(["Keep the service. Plan A", "Try method B"]);
+    let prepared = planner.prepare_ai_step(&task_claim).await.unwrap();
+    let retry = prepared
+        .request
+        .prefixed_input_items
+        .iter()
+        .filter_map(|item| item["content"].as_str())
+        .filter_map(|content| serde_json::from_str::<Value>(content).ok())
+        .find(|content| content["type"] == "task_retry_context")
+        .unwrap();
+    assert_eq!(retry["instructions"], json!(["Try method B"]));
+    assert_eq!(retry["prior_attempts"], json!(["Keep the service. Plan A"]));
+    assert_eq!(retry["fresh_evidence_required"], true);
 }
 
 #[test]

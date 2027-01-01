@@ -752,7 +752,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             if let question = issue.question {
                 // The execution detail still contains the full report and technical evidence.
                 finalText = question
-            } else if finalText?.isEmpty != false {
+            } else if issue.unverifiedQuestion || finalText?.isEmpty != false {
                 finalText = issue.evidence
             }
         }

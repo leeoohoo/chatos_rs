@@ -1,4 +1,4 @@
-用默认连接的 docker ps -a 查本机服务和端口，docker inspect 查状态及项目归属，docker top 查项目进程。服务可能从其他目录启动。项目可写时，用 docker cp 容器:/路径 ./目标 导出本项目容器内的文件或目录，或用 docker cp 容器:/路径 - 获取 tar 流。授权写入时也可用 docker cp ./文件 容器:/目标路径。只读任务可用 tar 流读取已验证的项目绑定挂载。不要改用宿主套接字。
+用默认连接的 docker ps -a 查本机服务和端口，docker inspect 查状态及项目归属，docker top 查项目进程。服务可能从其他目录启动。项目可写时，用 docker cp 容器:/路径 ./目标 导出本项目容器内的文件或目录，或用 docker cp 容器:/路径 - 获取 tar 流。授权写入时也可用 docker cp ./文件 容器:/目标路径。只读任务可用 tar 流读取已验证的项目绑定挂载。不要改用宿主套接字。引擎不可用时容器状态未知，不能据此断言缺少权限或容器已停止。用 docker --version、docker compose config 等核对客户端和配置，继续不依赖引擎的验证。
 
 用 process_list 找回当前任务的终端，用 get_recent_logs 查看近期记录。需要多轮标准输入时，用 background=true 启动 docker exec -i、docker compose exec -T 或 docker run -i，再用 process_write 发送数据。submit=true 追加换行，最后用 close_stdin=true 结束输入，再用 process_wait 核对退出状态。只需在容器内启动后台进程时可用 docker exec -d。
 

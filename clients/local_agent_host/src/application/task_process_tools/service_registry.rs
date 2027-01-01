@@ -200,6 +200,17 @@ enum BlockerClassification {
     UnknownSideEffectsNeedsReview,
 }
 
+/// The kind of input that cannot be supplied by the assigned executor.
+/// Build artifacts, reports and other work products are not user inputs.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UserActionKind {
+    Decision,
+    Authorization,
+    InteractiveLogin,
+    PrivateInput,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlockerReport {
@@ -214,6 +225,8 @@ struct BlockerReport {
     // Cached tool definitions may still send this field. Recovery uses the Host-owned Task identity.
     #[serde(default, rename = "affected_task_ids", skip_serializing)]
     _legacy_affected_task_ids: Option<serde::de::IgnoredAny>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_action_kind: Option<UserActionKind>,
     #[serde(default)]
     user_question: Option<String>,
 }

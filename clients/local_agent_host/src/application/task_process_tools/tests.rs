@@ -682,6 +682,82 @@ async fn missing_user_input_is_replanned_without_overriding_side_effect_review()
 }
 
 #[tokio::test]
+async fn delegated_question_needs_a_user_only_action_and_evidence() {
+    let runtime = runtime_with_input(
+        "task_execution", "task",
+        json!({"agent_direct_room_id":"chat","acceptance_report_version":1,"prompt":"Verify candidate"}),
+    ).await;
+    let executor = LocalTaskProcessToolExecutor::new(runtime, "user-1").unwrap();
+    for (classification, kind, evidence, question, expected) in [
+        (
+            "user_action_required",
+            None,
+            "Build system offline",
+            "Supply builds and regression reports?",
+            "replan_required",
+        ),
+        (
+            "user_action_required",
+            Some("decision"),
+            "  ",
+            "Select target?",
+            "replan_required",
+        ),
+        (
+            "user_action_required",
+            Some("authorization"),
+            "No approval",
+            " ",
+            "replan_required",
+        ),
+        (
+            "user_action_required",
+            Some("authorization"),
+            "Deployment requires approval",
+            "Approve deployment?",
+            "user_action_required",
+        ),
+        (
+            "unknown_side_effects_needs_review",
+            None,
+            "Write timed out",
+            "Run again?",
+            "unknown_side_effects_needs_review",
+        ),
+    ] {
+        let LocalAgentToolOutcome::Succeeded { output } = executor
+            .execute_tool(&invocation(
+                TASK_OUTCOME_REPORT_TOOL,
+                json!({
+                    "result_status":"blocked", "reason":"Verification pending",
+                    "final_response":format!("Delivery pending. {question}"),
+                    "blocker":{"classification":classification,"evidence":evidence,"user_action_kind":kind,
+                               "user_question":question,"next_method":"inspect status"}
+                }),
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("missing report for {classification}, {kind:?}")
+        };
+        let blocker = &output["blocker"];
+        assert_eq!(blocker["classification"], expected);
+        assert_eq!(blocker["evidence"], evidence);
+        if expected == "user_action_required" {
+            assert_eq!(blocker["user_question"], question);
+            assert_eq!(blocker["user_action_kind"], "authorization");
+        } else {
+            assert!(blocker["user_question"].is_null());
+            assert!(blocker["user_action_kind"].is_null());
+        }
+        if expected == "replan_required" {
+            assert!(blocker["next_method"].is_null());
+            assert_eq!(output["final_response"], "Verification pending");
+        }
+    }
+}
+
+#[tokio::test]
 async fn delegated_outcome_requires_evidence_and_preserves_an_explicit_blocker() {
     let runtime = runtime_with_input(
         "task_execution", "task",

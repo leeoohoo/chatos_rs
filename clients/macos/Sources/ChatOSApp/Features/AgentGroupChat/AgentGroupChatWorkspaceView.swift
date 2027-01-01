@@ -499,6 +499,8 @@ struct AgentGroupChatWorkspaceView: View {
         todoTarget = target.todoID == nil ? nil : target
         if let agentID = target.agentID {
             destination = .agent(agentID)
+        } else if viewModel.directConversations.contains(where: { $0.id == target.roomID }) {
+            destination = .direct(target.roomID)
         } else {
             destination = .room(target.roomID)
         }

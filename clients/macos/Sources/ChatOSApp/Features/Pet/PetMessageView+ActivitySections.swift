@@ -235,7 +235,8 @@ extension PetMessageView {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                if activity.kind == .succeeded || activity.kind == .cancelled {
+                let replyInChat = activity.kind == .waitingForUser && activity.route.agentTeamRoomID != nil
+                if activity.kind == .succeeded || activity.kind == .cancelled || replyInChat {
                     Button("知道了") {
                         interactionState.isMessageExpanded = false
                         store.dismiss(activity, disposition: .acknowledged)
@@ -264,11 +265,15 @@ extension PetMessageView {
                 }
                 if shouldShowGenericDetailButton(activity) {
                     Button(activity.kind == .waitingForUser
-                           ? model.localized("打开并填写", english: "Open and Reply")
+                           ? (replyInChat ? model.localized("去会话回复", english: "Reply in Chat")
+                              : model.localized("打开并填写", english: "Open and Reply"))
                            : (canLoadTask(activity)
                               ? model.localized("查看执行过程", english: "View Execution Process")
                               : model.localized("打开详情", english: "Open Details"))) {
-                        if activity.route.requirementSurveyID != nil {
+                        if replyInChat {
+                            onOpen(activity)
+                            store.dismiss(activity, disposition: .acknowledged)
+                        } else if activity.route.requirementSurveyID != nil {
                             onOpen(activity)
                         } else if canLoadTask(activity) {
                             showTaskProcess(activity)
@@ -477,6 +482,8 @@ extension PetMessageView {
     func compactHint(for activity: PetActivity) -> String {
         switch activity.kind {
         case .waitingForApproval: model.localized("点击查看命令并审批", english: "Review the command and decide")
+        case .waitingForUser where activity.route.agentTeamRoomID != nil:
+            model.localized("点击查看问题，回到原会话答复", english: "View the question and reply in chat")
         case .waitingForUser: model.localized("点击查看需要填写的内容", english: "View the requested input")
         case .failed, .blocked: model.localized("点击查看并重新处理", english: "Review and retry")
         case .working: model.localized("点击查看执行详情", english: "View execution details")

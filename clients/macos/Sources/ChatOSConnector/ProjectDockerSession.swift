@@ -7,8 +7,8 @@ final class ProjectDockerSession: Sendable {
     let cli: String
     let composePath: String?
     let buildxPath: String?
-    let socketPath: String
-    private let listener: DispatchSourceRead
+    let socketPath: String?
+    private let listener: DispatchSourceRead?
     private let clients = Clients()
 
     private final class Clients: @unchecked Sendable {
@@ -39,12 +39,16 @@ final class ProjectDockerSession: Sendable {
         }
     }
 
-    static func localEndpoint() -> (cli: String, engine: String)? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+    static var localCLI: String? {
         let binaries = ["/Applications/Docker.app/Contents/Resources/bin/docker",
                         "/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
+        return binaries.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+    }
+
+    static func localEndpoint() -> (cli: String, engine: String)? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
         let engines = [home + "/.docker/run/docker.sock", "/var/run/docker.sock"]
-        guard let cli = binaries.first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
+        guard let cli = localCLI,
               let engine = engines.first(where: { path in
                   var info = stat()
                   return stat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
@@ -54,7 +58,9 @@ final class ProjectDockerSession: Sendable {
 
     static func local(project: URL, writable: Bool = false, peers: [String] = [],
                       cleanup: ProjectDockerCleanup = .init()) -> ProjectDockerSession? {
-        guard let (cli, engine) = localEndpoint() else { return nil }
+        guard let (cli, engine) = localEndpoint() else {
+            return localCLI.map { ProjectDockerSession(offlineCLI: $0) }
+        }
         let api = ProjectDockerAPI(project: project, engine: engine, writable: writable, peers: peers)
         let compose = ProjectCompose(root: api.root, peers: peers, cli: cli, engine: engine, writable: writable, cleanup: cleanup)
         return try? ProjectDockerSession(cli: cli, api: api, compose: compose)
@@ -69,6 +75,16 @@ final class ProjectDockerSession: Sendable {
         return directories.lazy.map { $0 + "/" + name }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
             .map(NativePluginSandboxProfile.canonicalPath)
+    }
+
+    // Client-side checks still work before Docker Desktop has created its socket.
+    // No proxy or engine connection is provisioned in this mode.
+    init(offlineCLI: String) {
+        cli = NativePluginSandboxProfile.canonicalPath(offlineCLI)
+        composePath = Self.pluginPath("docker-compose")
+        buildxPath = Self.pluginPath("docker-buildx")
+        socketPath = nil
+        listener = nil
     }
 
     init(cli: String, api: ProjectDockerAPI, compose: ProjectCompose? = nil) throws {
@@ -130,7 +146,7 @@ final class ProjectDockerSession: Sendable {
     }
 
     func stop() {
-        listener.cancel()
+        listener?.cancel()
         clients.stop()
     }
     deinit { stop() }

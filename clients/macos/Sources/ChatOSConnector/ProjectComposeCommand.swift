@@ -154,7 +154,8 @@ extension ProjectCompose {
         return args + positional
     }
 
-    static func install(directory: String, cli: String, compose: String?, buildx: String?, socket: String) throws {
+    static func install(directory: String, cli: String, compose: String?, buildx: String?, socket: String?) throws {
+        let socket = socket ?? ""
         let bin = URL(fileURLWithPath: directory).appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         let file = bin.appendingPathComponent("docker")
@@ -165,9 +166,22 @@ extension ProjectCompose {
         unsetopt BG_NICE
         unset DOCKER_CONTEXT
         export DOCKER_HOST='unix://\#(socket)'
+        engine_unavailable() {
+          echo "Docker CLI installed. Local Docker engine unavailable (no socket). Check Docker Desktop and retry after startup. Container state is unknown." >&2
+          exit 1
+        }
+        if [[ -z '\#(socket)' ]]; then export DOCKER_HOST="unix://$TMPDIR/unavailable-docker.sock"; fi
         if [[ $# == 2 && "$1" == buildx && "$2" == version ]]; then
           buildx=\#(NativeOpenSSHClient.shellQuote(buildx ?? ""))
           if [[ -n "$buildx" ]]; then exec "$buildx" version; fi
+        fi
+        if [[ -z '\#(socket)' ]]; then
+          case "${1:-}" in
+            --version|-v|--help|help) exec \#(NativeOpenSSHClient.shellQuote(cli)) "$@";;
+            version) \#(NativeOpenSSHClient.shellQuote(cli)) --version; engine_unavailable;;
+            compose) ;;
+            *) engine_unavailable;;
+          esac
         fi
         if [[ "${1:-}" == container && "${2:-}" == (exec|rm|run|stats) ]]; then shift; fi
         if [[ "${1:-}" == (image|builder|buildx) && "${2:-}" == build ]]; then shift; fi
@@ -218,6 +232,7 @@ extension ProjectCompose {
           if [[ -z "${1:-}" || "$1" == --help || "$1" == help || "${2:-}" == --help ]]; then
             exec "$compose" "${opts[@]}" "${globals[@]}" "$@"
           fi
+          if [[ -z '\#(socket)' && "$1" != (version|config) ]]; then engine_unavailable; fi
           if (( preview )); then
             commandName="$1"; shift; set -- "$commandName" --dry-run "$@"
           fi

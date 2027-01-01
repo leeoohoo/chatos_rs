@@ -65,6 +65,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         blocker?["next_method"] = nextMethod
         blocker?["failure_fingerprint"] = fingerprint
         blocker?["user_question"] = question
+        if question != nil { blocker?["user_action_kind"] = "decision" }
         tasks[0]["status"] = "blocked"
         tasks[0].removeValue(forKey: "active_run_id")
         tasks[0]["terminal_run_id"] = "task-run"

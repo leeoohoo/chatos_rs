@@ -17,19 +17,49 @@ struct ProjectDockerCompatibilityTests {
         }
         let docker = try ProjectDockerSession(cli: "/bin/echo", api: api)
         defer { docker.stop() }
-        let launch = try NativeTerminalSandbox.launch(
-            command: """
+        let text = try sandboxOutput(docker, command: """
             set -e
             docker buildx version
             docker buildx version --extra
             docker buildx build --help
-            """,
-            root: root, readOnly: true, restrictToWorkspace: true, docker: docker
+            """)
+        #expect(text.hasPrefix(docker.buildxPath == nil ? "version\n" : "github.com/docker/buildx "))
+        #expect(text.hasSuffix("\nbuildx version --extra\nbuild --help\n"))
+    }
+
+    @Test
+    func offlineDockerKeepsClientChecksAndReportsMissingEngine() throws {
+        let docker = ProjectDockerSession(offlineCLI: ProjectDockerSession.localCLI ?? "/bin/echo")
+        defer { docker.stop() }
+        #expect(docker.socketPath == nil)
+        let text = try sandboxOutput(docker, command: """
+            set -e
+            docker --version
+            docker buildx version
+            docker compose version
+            echo 'services: { app: { image: example } }' > "$TMPDIR/compose.yaml"
+            docker compose -f "$TMPDIR/compose.yaml" config --services
+            docker ps 2>&1 && exit 8 || [[ $? == 1 ]]
+            docker compose ps 2>&1 && exit 9 || [[ $? == 1 ]]
+            """)
+        #expect(text.contains(docker.cli == "/bin/echo" ? "--version" : "Docker version"))
+        #expect(text.contains(docker.buildxPath == nil ? "version\n" : "github.com/docker/buildx "))
+        #expect(text.contains(docker.composePath == nil ? "config --services" : "\napp\n"))
+        #expect(text.components(separatedBy: "Local Docker engine unavailable").count == 3)
+        #expect(!text.contains("operation not permitted"))
+    }
+
+    private func sandboxOutput(_ docker: ProjectDockerSession, command: String) throws -> String {
+        let launch = try NativeTerminalSandbox.launch(
+            command: command, root: root, readOnly: true, restrictToWorkspace: true, docker: docker
         )
+        if docker.socketPath == nil {
+            #expect(!launch.arguments.contains { $0.contains("PROJECT_SOCKET") })
+        }
         defer { try? FileManager.default.removeItem(at: launch.scratchDirectory) }
         let scratch = launch.scratchDirectory.path
         // With no installed plugin, echo its argv to check the same routing offline.
-        try ProjectCompose.install(directory: scratch, cli: docker.cli, compose: nil,
+        try ProjectCompose.install(directory: scratch, cli: docker.cli, compose: docker.composePath ?? "/bin/echo",
                                    buildx: docker.buildxPath ?? "/bin/echo", socket: docker.socketPath)
         var env = ["PATH": "/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch]
         docker.configure(&env)
@@ -45,8 +75,7 @@ struct ProjectDockerCompatibilityTests {
         let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
         #expect(process.terminationStatus == 0)
-        #expect(text.hasPrefix(docker.buildxPath == nil ? "version\n" : "github.com/docker/buildx "))
-        #expect(text.hasSuffix("\nbuildx version --extra\nbuild --help\n"))
+        return text
     }
 
     @Test

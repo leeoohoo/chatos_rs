@@ -61,7 +61,17 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             if Self.isTerminal(run.status) && run.updatedAtUnixMs < recentCutoffUnixMs { return false }
             guard run.ownerEntityType == "task" else { return true }
             if run.taskStatus != nil && run.currentTaskRunID != run.runID { return false }
-            return seenTasks.insert(run.ownerEntityID).inserted
+            guard seenTasks.insert(run.ownerEntityID).inserted else { return false }
+            // The agent delivers technical blockers in the originating conversation.
+            // Keep them in execution history without a second prompt to retry.
+            if Self.delegatedBlockRoom(run) != nil {
+                let issue = DirectTaskIssue(run: run)
+                if !issue.needsReview, issue.question == nil, let outcome = run.terminalOutcome,
+                   Self.string("result_status", inObject: "task_acceptance", in: outcome) == "blocked" {
+                    return false
+                }
+            }
+            return true
         }.prefix(max(1, limit))
         let waitingRunIDs = Set(runs.filter { $0.status == "waiting_user" }.map(\.runID))
         var surveysByRun: [String: LocalAgentHostRequirementSurvey] = [:]
@@ -243,7 +253,8 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
             ?? string("source_turn_id", in: run.input)
             ?? (run.ownerEntityType == "conversation_turn" ? run.ownerEntityID : nil)
         let taskID = run.ownerEntityType == "task" ? run.ownerEntityID : nil
-        let agentTeamRoomID = string("room_id", inObject: "agent_execution_context", in: run.input)
+        let agentTeamRoomID = delegatedBlockRoom(run)
+            ?? string("room_id", inObject: "agent_execution_context", in: run.input)
             ?? string("team_id", inObject: "team_executor_context", in: run.input)
         let agentTodoID = string("todo_id", in: run.input)
             ?? string("todo_id", inObject: "team_executor_context", in: run.input)
@@ -280,10 +291,25 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
         )
     }
 
+    private static func delegatedBlockRoom(_ run: LocalAgentRunRecord) -> String? {
+        guard run.ownerEntityType == "task", run.status == "succeeded",
+              case let .object(input) = run.input, input["team_executor_context"] == nil,
+              input["acceptance_report_version"] == .number(1),
+              nonEmptyString("agent_id", in: run.input) != nil,
+              (run.taskStatus ?? legacyTaskStatus(run)) == "blocked" else { return nil }
+        return nonEmptyString("agent_direct_room_id", in: run.input)
+    }
+
     private static func activityKind(_ run: LocalAgentRunRecord) -> PetActivityKind {
         if run.ownerEntityType == "task", isTerminal(run.status) {
             switch run.taskStatus ?? legacyTaskStatus(run) {
-            case "blocked": return .blocked
+            case "blocked":
+                if delegatedBlockRoom(run) != nil {
+                    let issue = DirectTaskIssue(run: run)
+                    if issue.needsReview { return .reviewing }
+                    if issue.question != nil { return .waitingForUser }
+                }
+                return .blocked
             case "failed": return .failed
             case "cancelled": return .cancelled
             case "succeeded": return .succeeded
@@ -323,8 +349,9 @@ public actor NativeLocalAgentPetActivityService: PetActivityStreaming {
     }
 
     private static func detail(_ run: LocalAgentRunRecord, kind: PetActivityKind) -> String? {
-        if run.ownerEntityType == "task", run.status == "succeeded", kind == .blocked || kind == .failed {
-            let issue = DirectTaskIssue(run: run)
+        if run.ownerEntityType == "task", run.status == "succeeded",
+           kind == .blocked || kind == .failed || delegatedBlockRoom(run) != nil {
+            let issue = DirectTaskIssue(run: run, delegated: delegatedBlockRoom(run) != nil)
             let reason = run.terminalOutcome.flatMap { string("reason", inObject: "task_acceptance", in: $0) }
             return [issue.question, issue.evidence, reason].compactMap { $0 }.first {
                 !$0.isEmpty && !VoicePrivacy.sensitive($0)

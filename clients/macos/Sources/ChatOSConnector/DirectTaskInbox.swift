@@ -6,6 +6,7 @@ import Foundation
 struct DirectTaskInboxItem: Codable, Sendable {
     let taskRef: String
     let status: String
+    let blockerHandling: String?
     let finished: Bool
     var sameRequest: Bool?
     var otherPending: Int?
@@ -16,6 +17,7 @@ struct DirectTaskInboxItem: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case taskRef = "task_ref"
+        case blockerHandling = "blocker_handling"
         case sameRequest = "same_request"
         case otherPending = "other_pending"
         case status, finished, project, title, detail
@@ -25,6 +27,13 @@ struct DirectTaskInboxItem: Codable, Sendable {
     init(_ notice: DirectTaskNotice) {
         taskRef = notice.graphID
         status = notice.kind.rawValue
+        // Guidance for delivery only. The current Host report owns the evidence and question.
+        blockerHandling = switch (notice.kind, notice.stateHint) {
+        case (.blocked, .userInput): "verify_user_action"
+        case (.blocked, .review): "needs_review"
+        case (.blocked, _): "report_only"
+        default: nil
+        }
         finished = notice.kind.isFinal
         updatedAtUnixMs = notice.createdAtUnixMs
         project = notice.project?.name

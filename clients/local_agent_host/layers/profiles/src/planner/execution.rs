@@ -304,7 +304,7 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     "system",
                     Value::String(json!({
                         "type": "agent_task_runtime",
-                        "method_selection": "Use the human request and actual project requirements to distinguish required outcomes from the agent's proposed means. Prior plans, receipts and retry suggestions do not impose new requirements. When a chosen approach lacks a dependency, search by the outstanding action, inspect authorized alternatives and switch methods in this run. A working tool is evidence only for the action verified. Preserve precise user constraints, scope, privacy and safety.",
+                        "method_selection": "Use the human request and actual project requirements to distinguish required outcomes from the agent's proposed means. Prior plans, receipts and retry suggestions do not impose new requirements. Distinguish testing a target, assessing release readiness and deploying. Apply approval requirements to the actual operation they govern. When a chosen approach lacks a dependency, search by the outstanding action, inspect authorized alternatives and switch methods in this run. A working tool is evidence only for the action verified. Preserve precise user constraints, scope, privacy and safety.",
                         "guidance": "The initial plan can be revised during execution. Search the live capability catalog with capability_search for tools you need even when plugin_hints is empty, including browser access to pages, settings and login flows. Describe and use available tools yourself. Before asking the user, resolve internal tool, build and setup issues and continue all independent work. Recheck current state and avoid replaying uncertain changes. Only ask for a specific user-only action or decision. Prior task prompts and retry notes may describe obsolete tool limitations. Respect the user's scope.",
                         "terminal": if direct && claim.run.input.get("project_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
                             work_guidance::project_docker(&claim.run.input)
@@ -345,18 +345,34 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                 .and_then(Value::as_array)
                 .filter(|instructions| !instructions.is_empty())
             {
-                capabilities.prefixed_input_items.push(message_item(
-                    "user",
-                    Value::String(
-                        json!({
-                            "type": "task_retry_context",
-                            "instructions": instructions,
-                            "fresh_evidence_required": true,
-                            "guidance": "This is a fresh Task retry. Treat conclusions and tool outputs from earlier Runs as historical only. Re-execute every read or validation needed to address the retry instructions. Do not repeat a previous blocker unless fresh evidence from this Run still demonstrates it."
-                        })
-                        .to_string(),
-                    ),
-                ));
+                let context = if direct {
+                    // Keep earlier corrections and boundaries available without presenting
+                    // superseded execution plans as new imperatives on every retry.
+                    let (history, current) = instructions.split_at(instructions.len() - 1);
+                    json!({
+                        "type": "task_retry_context",
+                        "instructions": current,
+                        "prior_attempts": history,
+                        "fresh_evidence_required": true,
+                        "guidance": "Apply the latest update within the original scope. Treat prior_attempts as history. Preserve explicit user corrections, stop instructions, project rules and authorization boundaries. Earlier methods and assumptions do not restrict your options. Recheck changed or uncertain facts, reuse verified results and do not replay completed work."
+                    })
+                } else {
+                    json!({
+                        "type": "task_retry_context",
+                        "instructions": instructions,
+                        "fresh_evidence_required": true,
+                        "guidance": "This is a fresh Task retry. Treat conclusions and tool outputs from earlier Runs as historical only. Re-execute every read or validation needed to address the retry instructions. Do not repeat a previous blocker unless fresh evidence from this Run still demonstrates it."
+                    })
+                };
+                let retry = message_item("user", Value::String(context.to_string()));
+                if direct {
+                    reassert_after_latest_compaction(
+                        &mut current_input_items,
+                        &retry,
+                        "task_retry_context",
+                    );
+                }
+                capabilities.prefixed_input_items.push(retry);
             }
         }
         if let Some(binding) = claim.run.input.get("requirement_plan_binding").filter(|b| {

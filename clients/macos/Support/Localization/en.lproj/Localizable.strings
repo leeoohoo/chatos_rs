@@ -198,6 +198,7 @@
 "正在加载输入内容…" = "Loading Input…";
 "正在加载运行详情…" = "Loading Run Details…";
 "正在恢复登录状态…" = "Restoring Session…";
+"如果 macOS 弹出钥匙串访问请求，请核对应用名称，在系统弹窗中处理。" = "If macOS asks for Keychain access, check the app name and respond in the system dialog.";
 "正在执行" = "Running";
 "正在检查本机运行环境…" = "Checking the runtime…";
 "正在等待 AI 返回执行进度…" = "Waiting for AI execution progress…";
