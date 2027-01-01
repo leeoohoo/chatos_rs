@@ -14,12 +14,6 @@ struct ProjectCompose: Sendable {
     let writable: Bool
     var cleanup = ProjectDockerCleanup()
 
-    static let binaries = ["/Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose",
-                           "/opt/homebrew/bin/docker-compose", "/usr/local/bin/docker-compose"]
-    static var executable: String? {
-        binaries.first { FileManager.default.isExecutableFile(atPath: $0) }.map(NativePluginSandboxProfile.canonicalPath)
-    }
-
     struct Rejected: Error {
         let message: String
         init(_ message: String) { self.message = message }

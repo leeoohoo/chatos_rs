@@ -89,7 +89,9 @@ extension PostgresAgentGroupChatStore {
 extension NativeLocalAgentDirectProjectTasks {
     /// The Host may have advanced before the cancellation reaches the chat store.
     /// Check both records even when replaying an unpublished intent after restart.
-    func verifyTaskResult(_ source: LocalAgentChatRunContext, store: PostgresAgentGroupChatStore) async throws {
+    func verifyTaskResult(
+        _ source: LocalAgentChatRunContext, store: PostgresAgentGroupChatStore, forDispatch: Bool = false
+    ) async throws {
         let expired = PostgresAgentGroupChatStore.expiredTaskResult
         guard let (parent, version, notice) = try await store.currentTaskResult(source) else { throw expired }
         do {
@@ -98,6 +100,11 @@ extension NativeLocalAgentDirectProjectTasks {
                   task.replacementTaskIDs?.isEmpty != false, try await store.currentTaskResult(source) != nil else { throw expired }
         } catch NativeLocalAgentHostError.hostError("not_found", _, _) {
             throw expired
+        }
+        // Also check a saved dispatch intent when it is resumed after a restart.
+        // A blocked result must not create a new graph in place of a retry.
+        if forDispatch && notice.kind != .succeeded {
+            throw DirectTaskDecisionError("任务受阻或失败的回执不能再次派发任务。请核实并交付结果，说明尚缺的条件。")
         }
     }
 }

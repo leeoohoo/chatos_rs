@@ -154,7 +154,7 @@ extension ProjectCompose {
         return args + positional
     }
 
-    static func install(directory: String, cli: String, compose: String?, socket: String) throws {
+    static func install(directory: String, cli: String, compose: String?, buildx: String?, socket: String) throws {
         let bin = URL(fileURLWithPath: directory).appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         let file = bin.appendingPathComponent("docker")
@@ -165,6 +165,10 @@ extension ProjectCompose {
         unsetopt BG_NICE
         unset DOCKER_CONTEXT
         export DOCKER_HOST='unix://\#(socket)'
+        if [[ $# == 2 && "$1" == buildx && "$2" == version ]]; then
+          buildx=\#(NativeOpenSSHClient.shellQuote(buildx ?? ""))
+          if [[ -n "$buildx" ]]; then exec "$buildx" version; fi
+        fi
         if [[ "${1:-}" == container && "${2:-}" == (exec|rm|run|stats) ]]; then shift; fi
         if [[ "${1:-}" == (image|builder|buildx) && "${2:-}" == build ]]; then shift; fi
         if [[ "${2:-}" == --help || "${3:-}" == --help && "${1:-}" == (image|volume|network|container) ]]; then
@@ -187,7 +191,7 @@ extension ProjectCompose {
         explicit=0
         capture=0
         if [[ "$mode" == compose ]]; then
-          compose='\#(compose ?? "")'
+          compose=\#(NativeOpenSSHClient.shellQuote(compose ?? ""))
           [[ -n "$compose" ]] || { echo "Local Docker Compose plugin unavailable" >&2; exit 2; }
           typeset -a opts globals
           opts=()

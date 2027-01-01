@@ -70,7 +70,7 @@ Cancel a running, queued or blocked task in this chat when the current message e
 
 # Project.TaskRetry
 
-After a result or follow-up message, retry a blocked or failed task within the original authorization. Supply the task reference and version from the lookup, and describe the new approach or information. Verify side effects first.
+When a new message requests continuation or supplies missing information, retry a blocked or failed task within the original authorization. Supply the task reference and version from the lookup and describe the new approach or information. Verify side effects first. Automatic result wakes cannot trigger retries.
 
 # Project.Markdown
 

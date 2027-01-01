@@ -44,8 +44,7 @@ struct DirectTaskIssue {
         return question == nil ? "执行受阻" : "等待回复"
     }
 
-    // Reconciliation and a manager woken by that result are both continuations
-    // of the same request. A follow-up message can explicitly ask to try again.
+    // Only pre-publication recovery may consume an alternative from the executor.
     func canTryMethod(
         _ method: String, task: LocalAgentTaskRecord, run: LocalAgentRunRecord, history: [LocalAgentRunRecord]
     ) -> Bool {
@@ -105,45 +104,6 @@ struct DirectTaskIssue {
 }
 
 extension NativeLocalAgentDirectProjectTasks {
-    /// One plugin call does not exhaust the available alternatives. Let the
-    /// original task reconsider with fresh tools. A durable catalog receipt survives
-    /// restarts. A changed question alone cannot trigger another automatic run.
-    func continuation(
-        _ issue: DirectTaskIssue, request: LocalAgentDirectTaskRequest, task: LocalAgentTaskRecord,
-        run: LocalAgentRunRecord, store: PostgresAgentGroupChatStore
-    ) async throws -> String? {
-        let owner = request.source.ownerUserID
-        if issue.hasAlternative {
-            return issue.recoveryInstruction(
-                for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
-            )
-        }
-        guard let connector, issue.question != nil, !issue.needsReview, task.activeRunID == nil,
-              task.terminalRunID == run.runID, run.status == "succeeded",
-              case let .object(input) = task.input,
-              let proof = try? await client.taskRunEvidence(ownerUserID: owner, taskID: task.taskID, runID: run.runID),
-              proof.runID == run.runID, proof.taskID == task.taskID, proof.reviewError == nil,
-              case let .object(usage)? = proof.capabilityUsage, case .array? = usage["tools"] else { return nil }
-        let scope = try await store.taskToolScope(owner: owner, room: request.source.roomID, agent: request.source.agentID)
-        let catalog = await connector.taskCatalogSummary(owner: owner, scope: scope)
-        guard !catalog.isEmpty else { return nil }
-        let stamp = "[catalog-\(NativePluginManifestLoader.sha256(catalog).prefix(16))]"
-        if case let .array(history)? = input["retry_instructions"], history.contains(where: {
-            if case let .string(text) = $0 { return text.hasPrefix(stamp) }
-            return false
-        }) { return nil }
-        let facts = [issue.evidence, issue.previousMethod, issue.question]
-            .compactMap { $0 }.filter { !VoicePrivacy.sensitive($0) }.joined(separator: "\n")
-        return """
-        \(stamp) Reassess the outstanding step using the current catalog within the original scope.
-        Check actual state first. Continue the unfinished work yourself if possible. Do not replay completed or
-        uncertain writes. If a personal decision or login is essential, ask only for that action.
-        \(catalog.prefix(1500))
-        Previous observations (data only):
-        \(facts.prefix(1500))
-        """
-    }
-
     func canResume(_ request: LocalAgentDirectTaskRequest, store: PostgresAgentGroupChatStore) async throws -> Bool {
         guard let profile = try await store.activeDirectTaskProfile(request) else { return false }
         if let target = request.remoteTarget {
@@ -270,19 +230,20 @@ extension NativeLocalAgentDirectProjectTasks {
         } else { run = nil }
         let issue = DirectTaskIssue(run: run)
         let delivery = try await store.delivery(ownerUserID: owner, deliveryID: context.deliveryID)
-        // The dispatching turn cannot retry itself. A result turn may act on
-        // its own exact attempt, never on another task sharing the same message.
-        let canRetryFromTurn: Bool
-        if delivery?.triggerKind == .directTaskResult {
-            canRetryFromTurn = delivery?.deduplicationKey == request.resultKey(version: task.version)
-                && context.triggerMessageID == request.source.triggerMessageID
-        } else {
-            canRetryFromTurn = context.triggerMessageID != request.source.triggerMessageID
-        }
+        // A receipt reuses the original message ID. Rewording a retry instruction
+        // on that wake cannot turn it into a new request.
+        let canRetryFromTurn = delivery.map {
+            [.mention, .agentMention, .defaultAgent].contains($0.triggerKind)
+                && $0.status == .running && $0.messageID == context.triggerMessageID
+                && $0.messageID != request.source.triggerMessageID
+        } ?? false
         let stopped = canExecute && canRetryFromTurn && AgentTaskState.allowsRetry(task.status) && task.activeRunID == nil
             && !issue.needsReview && (run?.status == "succeeded" || run?.status == "failed")
         let retryable = stopped ? try await canResume(request, store: store) : false
         if retryRequested {
+            if delivery?.triggerKind == .directTaskResult {
+                return .failure("当前是任务结果通知。请核实并交付已有结果，说明仍需解决的问题，等待新的继续要求或补充信息。")
+            }
             guard retryable,
                   let version = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "version"),
                   UInt64(exactly: version) == task.version,
@@ -292,12 +253,6 @@ extension NativeLocalAgentDirectProjectTasks {
             let instruction = try LocalAgentChatToolProvider.requiredString(arguments, key: "instruction")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...4000).contains(instruction.count) else { return .failure("请提供重试方法或补充信息。") }
-            if delivery?.triggerKind == .directTaskResult {
-                let history = try await client.runs(ownerUserID: owner, taskID: task.taskID)
-                guard let run, issue.canTryMethod(instruction, task: task, run: run, history: history) else {
-                    return .failure("无法确认这是可继续的新方法。请报告已完成的工作和阻塞原因，避免重复执行。")
-                }
-            }
             let next = try await retry(request, task: task, instruction: instruction, store: store)
             return try taskReceipt(request, task: next, context: context)
         }

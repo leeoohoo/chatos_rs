@@ -229,8 +229,10 @@ public actor NativeLocalAgentDirectProjectTasks {
             return .failure("任务范围与当前消息不匹配。")
         }
 
-        if delivery.triggerKind == .directTaskResult, try await store.currentTaskResult(context) == nil {
-            return .failure(PostgresAgentGroupChatStore.expiredTaskResult.message)
+        if delivery.triggerKind == .directTaskResult {
+            do {
+                try await verifyTaskResult(context, store: store, forDispatch: true)
+            } catch let error as DirectTaskDecisionError { return .failure(error.message) }
         }
         guard try await store.hasMessageGrant(.taskExecution, context: context) else {
             return .failure("任务授权已变化。")
@@ -521,7 +523,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
             do {
                 if try await store.readDelivery(ownerUserID: owner, deliveryID: request.source.deliveryID)?.triggerKind == .directTaskResult {
-                    try await verifyTaskResult(request.source, store: store)
+                    try await verifyTaskResult(request.source, store: store, forDispatch: true)
                 }
             } catch let error as DirectTaskDecisionError {
                 try await store.discardRejectedDispatch(request)
@@ -720,10 +722,13 @@ public actor NativeLocalAgentDirectProjectTasks {
             run = nil
         }
         let issue = DirectTaskIssue(run: run)
-        if !publication.finished, let run, issue.hasAlternative || issue.question != nil,
-           AgentTaskState.allowsRetry(task.status),
+        // Resolve an explicit alternative before publishing. A question or an
+        // available plugin alone supplies no new input to the executor.
+        if !publication.finished, let run, issue.hasAlternative, AgentTaskState.allowsRetry(task.status),
            try await canResume(request, store: store),
-           let instruction = try await continuation(issue, request: request, task: task, run: run, store: store) {
+           let instruction = issue.recoveryInstruction(
+               for: task, run: run, history: try await client.runs(ownerUserID: owner, taskID: task.taskID)
+           ) {
             // A lost reply is reconciled on the next drain. Never publish the stale block
             // after a concurrent retry has advanced the Host version.
             do {

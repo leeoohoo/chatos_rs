@@ -10,6 +10,46 @@ struct ProjectDockerCompatibilityTests {
     }
 
     @Test
+    func buildxVersionWorksWithPrivateDockerConfigAndKeepsBuildRouting() throws {
+        let api = ProjectDockerAPI(project: root) { _ in
+            Issue.record("A version query must not contact the engine")
+            throw ProjectDockerAPI.Failure.denied
+        }
+        let docker = try ProjectDockerSession(cli: "/bin/echo", api: api)
+        defer { docker.stop() }
+        let launch = try NativeTerminalSandbox.launch(
+            command: """
+            set -e
+            docker buildx version
+            docker buildx version --extra
+            docker buildx build --help
+            """,
+            root: root, readOnly: true, restrictToWorkspace: true, docker: docker
+        )
+        defer { try? FileManager.default.removeItem(at: launch.scratchDirectory) }
+        let scratch = launch.scratchDirectory.path
+        // With no installed plugin, echo its argv to check the same routing offline.
+        try ProjectCompose.install(directory: scratch, cli: docker.cli, compose: nil,
+                                   buildx: docker.buildxPath ?? "/bin/echo", socket: docker.socketPath)
+        var env = ["PATH": "/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch]
+        docker.configure(&env)
+        env["PATH"] = scratch + "/bin:" + (env["PATH"] ?? "")
+        let process = Process()
+        process.environment = env
+        process.currentDirectoryURL = root
+        process.executableURL = launch.executableURL
+        process.arguments = launch.arguments
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(text.hasPrefix(docker.buildxPath == nil ? "version\n" : "github.com/docker/buildx "))
+        #expect(text.hasSuffix("\nbuildx version --extra\nbuild --help\n"))
+    }
+
+    @Test
     func deploymentSelectsOnlyRequestedServicesResourcesAndDependencies() throws {
         let api = ProjectDockerAPI(project: root, writable: true) { path in
             switch path {

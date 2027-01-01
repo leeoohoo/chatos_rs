@@ -1,11 +1,12 @@
 import Darwin
 import Foundation
 
-/// One private Docker endpoint per project shell. Only the CLI executable and
-/// this socket enter the sandbox. The engine socket and user config stay outside.
+/// One private Docker endpoint per project shell. The CLI, installed plugin
+/// executables and this socket enter the sandbox. The engine socket and user config stay outside.
 final class ProjectDockerSession: Sendable {
     let cli: String
     let composePath: String?
+    let buildxPath: String?
     let socketPath: String
     private let listener: DispatchSourceRead
     private let clients = Clients()
@@ -59,8 +60,20 @@ final class ProjectDockerSession: Sendable {
         return try? ProjectDockerSession(cli: cli, api: api, compose: compose)
     }
 
+    // The project has its own DOCKER_CONFIG, so CLI discovery cannot depend on
+    // symlinks or plugin directories from the user's Docker configuration.
+    private static func pluginPath(_ name: String) -> String? {
+        let directories = ["/Applications/Docker.app/Contents/Resources/cli-plugins",
+                           "/opt/homebrew/bin", "/usr/local/bin",
+                           "/opt/homebrew/lib/docker/cli-plugins", "/usr/local/lib/docker/cli-plugins"]
+        return directories.lazy.map { $0 + "/" + name }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+            .map(NativePluginSandboxProfile.canonicalPath)
+    }
+
     init(cli: String, api: ProjectDockerAPI, compose: ProjectCompose? = nil) throws {
-        composePath = compose == nil ? nil : ProjectCompose.executable
+        composePath = compose == nil ? nil : Self.pluginPath("docker-compose")
+        buildxPath = Self.pluginPath("docker-buildx")
         self.cli = NativePluginSandboxProfile.canonicalPath(cli)
         // A standard macOS TMPDIR plus a UUID can exceed sockaddr_un.sun_path.
         let directory = "/private/tmp/chatos-docker-" + UUID().uuidString

@@ -72,12 +72,25 @@ extension LocalAgentDirectProjectCommunicationTests {
         let wake = try await claimResult(context, store: store)
         let result = try await store.directTaskResult(wake)
         XCTAssertEqual(result?.detail, "Saved changes. CLI unavailable, validation pending.")
+        let lookup = try await service.manage(context: wake, call: .init(
+            id: "status", name: LocalAgentTaskTools.getTaskName,
+            arguments: #"{"task_ref":"\#(graphID)"}"#
+        ))
+        let facts = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(lookup.content.utf8))
+        XCTAssertEqual(facts["retryable"], .bool(false))
         let repeated = attempt == .first ? "cli" : "CHECK  local cache"
         let replay = try await service.manage(context: wake, call: .init(
             id: "repeat", name: LocalAgentTaskTools.retryTaskName,
             arguments: #"{"task_ref":"\#(graphID)","version":\#(version),"instruction":"\#(repeated)"}"#
         ))
         XCTAssertTrue(replay.isError, replay.content)
+        let rewritten = try await service.manage(context: wake, call: .init(
+            id: "rewrite", name: LocalAgentTaskTools.retryTaskName,
+            arguments: #"{"task_ref":"\#(graphID)","version":\#(version),"instruction":"Check the remaining local items with a fresh approach."}"#
+        ))
+        XCTAssertTrue(rewritten.isError, rewritten.content)
+        let current = try await store.directTaskResult(wake)
+        XCTAssertEqual(current?.taskRef, graphID)
         let finalRetries = await host.retries
         XCTAssertEqual(finalRetries, previous)
     }

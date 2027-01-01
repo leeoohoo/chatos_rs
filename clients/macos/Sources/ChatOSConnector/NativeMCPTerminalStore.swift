@@ -115,7 +115,7 @@ actor NativeMCPTerminalStore {
                 }
                 if let docker {
                     try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
-                                               compose: docker.composePath, socket: docker.socketPath)
+                                               compose: docker.composePath, buildx: docker.buildxPath, socket: docker.socketPath)
                     environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
                 }
             }

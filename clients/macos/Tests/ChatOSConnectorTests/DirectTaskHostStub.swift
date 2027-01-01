@@ -223,6 +223,11 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             ]
             graph = saved
             result = ["type": "task_graph", "graph": saved]
+        case "get_task_run_evidence":
+            if blocker?["user_question"] != nil {
+                XCTFail("Waiting for input must not launch a plugin-catalog recovery check")
+            }
+            throw NativeLocalAgentHostError.invalidResponse
         case "get_run", "get_task_runs":
             let tasks = try XCTUnwrap(graph?["tasks"] as? [[String: Any]])
             let task = try XCTUnwrap(tasks.first)

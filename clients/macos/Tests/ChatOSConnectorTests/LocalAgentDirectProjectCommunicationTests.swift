@@ -226,7 +226,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
     }
 
-    func testResultWakeCanAdjustSameTaskWithoutAnotherHumanMessage() async throws {
+    func testPublishedBlockCannotStartAnotherAttemptFromItsOwnResult() async throws {
         try await exerciseProjectTask(overlappingReconcile: false, waitingFor: "unclassified")
     }
 
@@ -374,7 +374,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         let conversations = NativeLocalAgentProjectConversationService(host: host, workspace: workspace)
         await conversations.configure(ownerUserID: "alice")
         let taskService = NativeLocalAgentDirectProjectTasks(
-            host: host, conversations: conversations, projects: projects, groupChat: service, wakeWorker: {}
+            host: host, conversations: conversations, projects: projects, groupChat: service,
+            connector: waitingFor == "user_action_required" ? connector : nil, wakeWorker: {}
         )
         let skills = ProductToolSkillSession()
         let tools = LocalAgentDirectProjectTools(
@@ -680,32 +681,33 @@ extension LocalAgentDirectProjectCommunicationTests {
                 id: "retry", name: LocalAgentTaskTools.retryTaskName,
                 arguments: #"{"task_ref":"\#(ref)","version":3,"instruction":"inspect local output"}"#
             )
-            if waitingFor == "unclassified" {
-                let resumed = try await taskService.manage(context: wake, call: retry)
-                XCTAssertFalse(resumed.isError, resumed.content)
-                let duplicate = try await taskService.manage(context: wake, call: retry)
-                XCTAssertTrue(duplicate.isError)
+            let resumed = try await taskService.manage(context: wake, call: retry)
+            XCTAssertTrue(resumed.isError, resumed.content)
+            if waitingFor == "unclassified" || userInput {
+                let clone = try await taskService.start(context: wake, project: selected[1], call: .init(
+                    id: "clone", name: call.name, arguments: call.arguments
+                ))
+                XCTAssertTrue(clone.isError, clone.content)
                 let current = try await store.directTaskResult(wake)
-                XCTAssertNil(current)
+                XCTAssertEqual(current?.taskRef, ref)
                 let instructions = await host.retries
-                XCTAssertEqual(instructions, ["inspect local output"])
+                XCTAssertTrue(instructions.isEmpty)
+                let count = await host.creates
+                XCTAssertEqual(count, 1)
+                if userInput { XCTAssertEqual(notices.first?.stateHint, .userInput) }
             } else {
-                XCTAssertEqual(notices.first?.stateHint, userInput ? .userInput : .review)
-                if !userInput {
-                    let unsafe = try await taskService.manage(context: wake, call: retry)
-                    XCTAssertTrue(unsafe.isError)
-                    let archive = try await store.directTaskArchive(ownerUserID: "alice", agentID: profile.id)
-                    let refreshed = try await taskService.refreshBlockedActivities(archive, owner: "alice", agent: profile.id)
-                    let target = try XCTUnwrap(refreshed.first { $0.id == ref })
-                    XCTAssertTrue(target.canCancel)
-                    try await taskService.cancelActivity(ownerUserID: "alice", agentID: profile.id, activity: target)
-                    let history = try await store.directTaskReport(ownerUserID: "alice", agentID: profile.id,
-                                                                   roomID: room.id, graphID: ref)
-                    XCTAssertTrue(history.contains { $0.kind == .blocked })
-                    XCTAssertEqual(history.last?.kind, .cancelled)
-                    let oldResult = try await store.directTaskResult(wake)
-                    XCTAssertNil(oldResult)
-                }
+                XCTAssertEqual(notices.first?.stateHint, .review)
+                let archive = try await store.directTaskArchive(ownerUserID: "alice", agentID: profile.id)
+                let refreshed = try await taskService.refreshBlockedActivities(archive, owner: "alice", agent: profile.id)
+                let target = try XCTUnwrap(refreshed.first { $0.id == ref })
+                XCTAssertTrue(target.canCancel)
+                try await taskService.cancelActivity(ownerUserID: "alice", agentID: profile.id, activity: target)
+                let history = try await store.directTaskReport(ownerUserID: "alice", agentID: profile.id,
+                                                               roomID: room.id, graphID: ref)
+                XCTAssertTrue(history.contains { $0.kind == .blocked })
+                XCTAssertEqual(history.last?.kind, .cancelled)
+                let oldResult = try await store.directTaskResult(wake)
+                XCTAssertNil(oldResult)
             }
             return
         }
