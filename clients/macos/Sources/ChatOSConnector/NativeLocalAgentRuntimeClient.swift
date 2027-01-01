@@ -57,6 +57,15 @@ public struct LocalAgentRunPage: Decodable, Sendable, Equatable {
 }
 
 public struct LocalAgentEventRecord: Decodable, Sendable, Equatable {
+    // Match the Host's run transitions, including recovery. Review is resumable:
+    // refresh the receipt, but keep resources until the run actually ends.
+    static let terminalRunEvents: Set<String> = [
+        "run_succeeded", "run_failed", "run_cancelled", "iteration_limit_reached",
+    ]
+    package static let runOutcomeEvents = terminalRunEvents.union([
+        "run_needs_review", "claim_expired_needs_review", "tool_claim_expired_needs_review",
+    ])
+
     public let cursor: Int64
     public let eventID: String
     public let runID: String

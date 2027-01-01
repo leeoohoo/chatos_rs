@@ -4,6 +4,7 @@ import OSLog
 
 enum NativeLocalAgentPlatformToolPollingPolicy {
   static let activityWindow = Duration.seconds(15)
+  static let pollInterval = Duration.milliseconds(250)
 
   static func shouldWake(forEventTypes eventTypes: [String]) -> Bool {
     eventTypes.contains { eventType in
@@ -14,9 +15,7 @@ enum NativeLocalAgentPlatformToolPollingPolicy {
   }
 
   static func shouldReleaseRunResources(forEventType eventType: String) -> Bool {
-    eventType == "run_succeeded"
-      || eventType == "run_failed"
-      || eventType == "run_cancelled"
+    LocalAgentEventRecord.terminalRunEvents.contains(eventType)
   }
 }
 
@@ -41,6 +40,35 @@ public actor NativeLocalAgentPlatformToolWorker {
     case refill
   }
 
+  /// Owned by the worker actor. Only the fallback timer is interruptible.
+  /// A wake during IPC stays pending until the next lookup starts.
+  private struct PollWake {
+    private(set) var pending = false
+    private var timer: Task<Void, Never>?
+
+    mutating func signal() {
+      pending = true
+      timer?.cancel()
+    }
+
+    mutating func consume() -> Bool {
+      defer { pending = false }
+      return pending
+    }
+
+    mutating func delay(for duration: Duration) -> Task<Void, Never> {
+      let task = Task<Void, Never> { try? await Task.sleep(for: duration) }
+      timer = task
+      return task
+    }
+
+    mutating func reset() {
+      timer?.cancel()
+      timer = nil
+      pending = false
+    }
+  }
+
   private let client: NativeLocalAgentToolClient
   private let executor: any NativeLocalAgentPlatformToolExecuting
   private let terminalStore: NativeLocalAgentTerminalStore?
@@ -51,14 +79,15 @@ public actor NativeLocalAgentPlatformToolWorker {
   private let claimLeaseDurationMilliseconds: UInt64
   private let claimHeartbeatInterval: Duration
   private let activityWindow: Duration
+  private let pollInterval: Duration
   private let maximumConcurrentClaims: Int
   private var ownerUserID: String?
   private var generation = UUID()
   private var pollingTask: Task<Void, Never>?
   private var approvalTask: Task<Void, Never>?
   private var eventWakeTask: Task<Void, Never>?
-  private var pendingWake = false
-  private var pendingApprovalWake = false
+  private var claimWake = PollWake()
+  private var approvalWake = PollWake()
   private var terminating = false
   private var claimsInFlight = 0
 
@@ -114,6 +143,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     claimLeaseDurationMilliseconds = 30_000
     claimHeartbeatInterval = .seconds(10)
     activityWindow = NativeLocalAgentPlatformToolPollingPolicy.activityWindow
+    pollInterval = NativeLocalAgentPlatformToolPollingPolicy.pollInterval
     self.maximumConcurrentClaims = NativeLocalAgentConcurrencyPolicy.validated(
       maximumConcurrentClaims
     ) ?? NativeLocalAgentConcurrencyPolicy.adaptiveDefault
@@ -128,6 +158,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     claimLeaseDurationMilliseconds: UInt64 = 30_000,
     claimHeartbeatInterval: Duration = .seconds(10),
     activityWindow: Duration = NativeLocalAgentPlatformToolPollingPolicy.activityWindow,
+    pollInterval: Duration = NativeLocalAgentPlatformToolPollingPolicy.pollInterval,
     maximumConcurrentClaims: Int = NativeLocalAgentConcurrencyPolicy.adaptiveDefault
   ) {
     self.client = client
@@ -140,6 +171,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     self.claimLeaseDurationMilliseconds = claimLeaseDurationMilliseconds
     self.claimHeartbeatInterval = claimHeartbeatInterval
     self.activityWindow = activityWindow
+    self.pollInterval = pollInterval
     self.maximumConcurrentClaims = NativeLocalAgentConcurrencyPolicy.validated(
       maximumConcurrentClaims
     ) ?? NativeLocalAgentConcurrencyPolicy.adaptiveDefault
@@ -181,8 +213,7 @@ public actor NativeLocalAgentPlatformToolWorker {
     // The Rust scheduler and this native worker start independently. Keep a
     // short reconciliation window so Tasks materialized just after bootstrap
     // cannot leave their first platform tool invocation pending forever.
-    scheduleApprovalResolution(ownerUserID: ownerUserID)
-    schedulePolling(ownerUserID: ownerUserID, maximumIdleDuration: activityWindow)
+    wake()
   }
 
   public func reset() async {
@@ -197,8 +228,8 @@ public actor NativeLocalAgentPlatformToolWorker {
   @discardableResult
   public func prepareForTermination(timeout: Duration = .seconds(30)) async -> Bool {
     terminating = true
-    pendingWake = false
-    pendingApprovalWake = false
+    claimWake.reset()
+    approvalWake.reset()
     approvalTask?.cancel()
     eventWakeTask?.cancel()
     let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -236,17 +267,13 @@ public actor NativeLocalAgentPlatformToolWorker {
     guard !terminating, let ownerUserID else { return }
     startEventMonitoring(ownerUserID: ownerUserID)
     scheduleApprovalResolution(ownerUserID: ownerUserID)
-    guard pollingTask == nil else {
-      pendingWake = true
-      return
-    }
-    schedulePolling(ownerUserID: ownerUserID, maximumIdleDuration: activityWindow)
+    schedulePolling(ownerUserID: ownerUserID)
   }
 
   private func scheduleApprovalResolution(ownerUserID: String) {
     guard approvalHandler != nil else { return }
     guard approvalTask == nil else {
-      pendingApprovalWake = true
+      approvalWake.signal()
       return
     }
     let token = generation
@@ -266,24 +293,30 @@ public actor NativeLocalAgentPlatformToolWorker {
     maximumIdleDuration: Duration
   ) async {
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: maximumIdleDuration)
-    var idleDelay = Duration.milliseconds(250)
+    var deadline = clock.now.advanced(by: maximumIdleDuration)
+    var idleDelay = pollInterval
     defer {
       if generation == expectedGeneration {
         approvalTask = nil
-        if pendingApprovalWake, let ownerUserID = self.ownerUserID {
-          pendingApprovalWake = false
-          scheduleApprovalResolution(ownerUserID: ownerUserID)
-        }
+        let restart = approvalWake.pending && !terminating
+        approvalWake.reset()
+        if restart { scheduleApprovalResolution(ownerUserID: ownerUserID) }
       }
     }
-    while !Task.isCancelled,
-      generation == expectedGeneration,
-      self.ownerUserID == ownerUserID
+    while !terminating, !Task.isCancelled,
+      generation == expectedGeneration, self.ownerUserID == ownerUserID
     {
+      if approvalWake.consume() {
+        deadline = clock.now.advanced(by: maximumIdleDuration)
+        idleDelay = pollInterval
+      }
       do {
         if try await approvalHandler?.resolveNextPending(ownerUserID: ownerUserID) == true {
-          idleDelay = .milliseconds(250)
+          guard !terminating, !Task.isCancelled, generation == expectedGeneration else { return }
+          // The decision has been written back. Do not require its event to make
+          // progress. The Host still admits only eligible, approved claims.
+          schedulePolling(ownerUserID: ownerUserID)
+          idleDelay = pollInterval
           continue
         }
       } catch is CancellationError {
@@ -292,12 +325,10 @@ public actor NativeLocalAgentPlatformToolWorker {
         Self.logger.error("\(error.localizedDescription, privacy: .public)")
         return
       } catch {}
+      guard !terminating, !Task.isCancelled, generation == expectedGeneration else { return }
+      if approvalWake.pending { continue }
       guard maximumIdleDuration != .zero, clock.now < deadline else { return }
-      do {
-        try await Task.sleep(for: idleDelay)
-      } catch {
-        return
-      }
+      await approvalWake.delay(for: idleDelay).value
       idleDelay = min(idleDelay * 2, .seconds(2))
     }
   }
@@ -307,48 +338,50 @@ public actor NativeLocalAgentPlatformToolWorker {
     let expectedGeneration = generation
     guard eventWakeTask == nil else { return }
     eventWakeTask = Task { [weak self, eventHub] in
+      guard !Task.isCancelled else { return }
       await eventHub.configure(ownerUserID: ownerUserID)
       let updates = await eventHub.updates()
       for await update in updates {
-        guard !Task.isCancelled,
-          update.ownerUserID == ownerUserID
-        else { continue }
-        guard case .events(let events) = update.kind else { continue }
-        await self?.handleEventUpdate(
-          events,
-          ownerUserID: ownerUserID,
-          generation: expectedGeneration
-        )
+        guard !Task.isCancelled else { return }
+        guard update.ownerUserID == ownerUserID else { continue }
+        await self?.handleEventUpdate(update, generation: expectedGeneration)
       }
     }
   }
 
-  private func handleEventUpdate(
-    _ events: [LocalAgentEventRecord],
-    ownerUserID: String,
-    generation: UUID
-  ) async {
-    guard self.ownerUserID == ownerUserID,
-      self.generation == generation
-    else { return }
-
+  private func handleEventUpdate(_ update: NativeLocalAgentEventHub.Update, generation: UUID) async {
+    guard !terminating, self.ownerUserID == update.ownerUserID, self.generation == generation else { return }
+    guard case .events(let events) = update.kind else {
+      // Initial subscription, reconnect or a dropped page: consult durable state.
+      wake()
+      return
+    }
     var releasedRunIDs = Set<String>()
     for event in events where
       NativeLocalAgentPlatformToolPollingPolicy.shouldReleaseRunResources(
         forEventType: event.eventType
       ) && releasedRunIDs.insert(event.runID).inserted
     {
+      guard !Task.isCancelled, self.generation == generation else { return }
       await executor.release(runID: event.runID)
     }
-
-    if NativeLocalAgentPlatformToolPollingPolicy.shouldWake(
-      forEventTypes: events.map(\.eventType)
-    ) {
-      wake()
+    // A replacement in this page can need its predecessor's exclusive bridge.
+    guard !terminating, !Task.isCancelled, self.generation == generation else { return }
+    let types = events.map(\.eventType)
+    if types.contains("tool_batch_requested") {
+      scheduleApprovalResolution(ownerUserID: update.ownerUserID)
+    }
+    if NativeLocalAgentPlatformToolPollingPolicy.shouldWake(forEventTypes: types) {
+      schedulePolling(ownerUserID: update.ownerUserID)
     }
   }
 
-  private func schedulePolling(ownerUserID: String, maximumIdleDuration: Duration) {
+  private func schedulePolling(ownerUserID: String) {
+    guard pollingTask == nil else {
+      claimWake.signal()
+      return
+    }
+    let maximumIdleDuration = activityWindow
     let token = generation
     pollingTask = Task { [weak self] in
       await self?.poll(
@@ -365,34 +398,30 @@ public actor NativeLocalAgentPlatformToolWorker {
     maximumIdleDuration: Duration
   ) async {
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: maximumIdleDuration)
-    var idleDelay = Duration.milliseconds(250)
+    var deadline = clock.now.advanced(by: maximumIdleDuration)
+    var idleDelay = pollInterval
     defer {
       if generation == expectedGeneration {
         pollingTask = nil
-        if pendingWake, let ownerUserID = self.ownerUserID {
-          pendingWake = false
-          schedulePolling(
-            ownerUserID: ownerUserID,
-            maximumIdleDuration: activityWindow
-          )
-        }
+        let restart = claimWake.pending && !terminating
+        claimWake.reset()
+        if restart { schedulePolling(ownerUserID: ownerUserID) }
       }
     }
     await withTaskGroup(of: PollGroupResult.self) { group in
       var activeClaimCount = 0
       var refillPending = false
-      while !Task.isCancelled,
-        generation == expectedGeneration,
-        self.ownerUserID == ownerUserID
+      while !terminating, !Task.isCancelled,
+        generation == expectedGeneration, self.ownerUserID == ownerUserID
       {
         do {
           while activeClaimCount < maximumConcurrentClaims,
-            !terminating,
-            !Task.isCancelled,
-            generation == expectedGeneration,
-            self.ownerUserID == ownerUserID
+            !terminating, !Task.isCancelled, generation == expectedGeneration
           {
+            if claimWake.consume() {
+              deadline = clock.now.advanced(by: maximumIdleDuration)
+              idleDelay = pollInterval
+            }
             claimsInFlight += 1
             var handedOff = false
             defer { if !handedOff { claimsInFlight -= 1 } }
@@ -401,10 +430,6 @@ public actor NativeLocalAgentPlatformToolWorker {
               workerID: workerID,
               leaseDurationMilliseconds: claimLeaseDurationMilliseconds
             ) else { break }
-            // Bootstrap reconciliation may discover persisted work before the
-            // event monitor is active. Once it does, subscribe for later tool
-            // batches in the same Run.
-            startEventMonitoring(ownerUserID: ownerUserID)
             activeClaimCount += 1
             handedOff = true
             group.addTask { [weak self] in
@@ -417,56 +442,41 @@ public actor NativeLocalAgentPlatformToolWorker {
                 ))
             }
           }
-          if terminating {
-            await group.waitForAll()
+        } catch {
+          // A one-shot pass joins issued commands without cancelling them.
+          // With active work, a transient refill error must not leave the group
+          // waiting only on a long command and unable to respond to new work.
+          if maximumIdleDuration == .zero, !claimWake.pending { return }
+        }
+        guard !terminating, !Task.isCancelled, generation == expectedGeneration else { return }
+        if activeClaimCount < maximumConcurrentClaims {
+          if claimWake.pending { continue }
+          if activeClaimCount == 0, clock.now >= deadline { return }
+          // The same wake interrupts both idle backoff and the refill timer
+          // while independent commands are running. Never cancel the group.
+          if !refillPending {
+            refillPending = true
+            let delay = claimWake.delay(for: activeClaimCount == 0 ? idleDelay : pollInterval)
+            if activeClaimCount == 0 { idleDelay = min(idleDelay * 2, .seconds(2)) }
+            group.addTask {
+              await delay.value
+              return .refill
+            }
+          }
+        }
+        guard let result = await group.next() else { return }
+        switch result {
+        case .claimFinished(let committed):
+          activeClaimCount -= 1
+          if committed {
+            idleDelay = pollInterval
+          } else if maximumIdleDuration == .zero {
             return
           }
-          if activeClaimCount > 0 {
-            // New tool batches can arrive while an earlier Plugin call is still
-            // running. Keep a lightweight refill waiter in the group whenever
-            // capacity remains; otherwise group.next() would wait only for the
-            // long-running call and later independent claims would stay pending.
-            if activeClaimCount < maximumConcurrentClaims, !refillPending {
-              refillPending = true
-              group.addTask {
-                do {
-                  try await Task.sleep(for: .milliseconds(250))
-                } catch {}
-                return .refill
-              }
-            }
-            if let result = await group.next() {
-              switch result {
-              case .claimFinished(let committed):
-                activeClaimCount -= 1
-                if committed {
-                  idleDelay = .milliseconds(250)
-                } else if maximumIdleDuration == .zero {
-                  return
-                }
-              case .refill:
-                refillPending = false
-              }
-              continue
-            }
-          }
-        } catch {
-          if Task.isCancelled { return }
+        case .refill:
+          refillPending = false
         }
-        // An empty or failed refill only ends admission. A normal task-group
-        // return joins existing children without cancelling their commands.
-        guard !terminating, maximumIdleDuration != .zero, clock.now < deadline else { return }
-        do {
-          try await Task.sleep(for: idleDelay)
-        } catch {
-          group.cancelAll()
-          await group.waitForAll()
-          return
-        }
-        idleDelay = min(idleDelay * 2, .seconds(2))
       }
-      group.cancelAll()
-      await group.waitForAll()
     }
   }
 
@@ -492,9 +502,6 @@ public actor NativeLocalAgentPlatformToolWorker {
         claim: claim,
         outcome: outcome
       )
-      // Long-running commands can outlive the monitoring window. Refresh it
-      // at the commit boundary before the model requests another tool.
-      startEventMonitoring(ownerUserID: ownerUserID)
       return true
     } catch {
       return false
@@ -697,8 +704,8 @@ public actor NativeLocalAgentPlatformToolWorker {
     approvalTask = nil
     eventWakeTask?.cancel()
     eventWakeTask = nil
-    pendingWake = false
-    pendingApprovalWake = false
+    claimWake.reset()
+    approvalWake.reset()
     return tasks
   }
 

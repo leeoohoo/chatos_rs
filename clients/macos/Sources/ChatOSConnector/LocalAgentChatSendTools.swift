@@ -192,10 +192,6 @@ extension LocalAgentChatToolProvider {
             }
         }
 
-        if targetRoomID == context.roomID, !content.isEmpty,
-           let feedback = try await LocalAgentCommunicationToolDisclosure.sendingSession?.checkSubmittedTasks(beforeSending: content) {
-            return feedback
-        }
         let resolution = try await resolveDocumentDrafts(arguments: arguments, targetRoomID: targetRoomID, callID: call.id)
         guard case let .ready(documentReferences, attachmentDrafts) = resolution else {
             if case let .failure(failure) = resolution { return failure }

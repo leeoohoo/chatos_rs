@@ -189,8 +189,6 @@ public struct AgentToolVisibility: Codable, Equatable, Sendable {
     public var needsStaffVerification: Bool?
     /// Persist the privacy boundary across worker restarts in this run.
     public var containsPrivateNotes: Bool?
-    /// Submission snapshots for this run only. Recheck through the current authorized registry.
-    public var pendingTaskStatuses: [String: String]?
 
     public init(names: [String], skillRef: String? = nil, openedNames: [String] = [], hasSkillResources: Bool = false) {
         self.names = names

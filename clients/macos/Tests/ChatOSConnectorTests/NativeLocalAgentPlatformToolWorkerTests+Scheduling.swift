@@ -4,6 +4,99 @@ import Foundation
 import XCTest
 
 extension NativeLocalAgentPlatformToolWorkerTests {
+    // A long fallback keeps the tests independent of poll jitter. A timeout
+    // proves that the signal was lost instead of passing on the next tick.
+    private func waitForWorker(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func testWakeInterruptsBothIdlePollsAndApprovalWakesClaimsWithoutAnEvent() async throws {
+        let host = PlatformToolHostStub(mode: .eventDrivenClaim)
+        let approvals = TestApprovals()
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: CountingPlatformToolExecutor(),
+            approvalHandler: approvals, workerID: "worker-1", pollInterval: .seconds(30)
+        )
+        await worker.configure(ownerUserID: "user-1")
+        try await waitForWorker { await approvals.lookups == 1 }
+        try await waitForWorker { await host.claimAttemptCount() == 1 }
+        await worker.wake()
+        try await waitForWorker { await approvals.lookups == 2 }
+        try await waitForWorker { await host.claimAttemptCount() == 2 }
+        // No hub is installed. Approval writeback itself must wake the claim loop.
+        await approvals.allowClaim(on: host)
+        try await waitForWorker { await host.commitCount() == 1 }
+        await worker.reset()
+        let commits = await host.commitCount()
+        XCTAssertEqual(commits, 1)
+    }
+
+    func testManyWakesDuringOneLookupCoalesceIntoOneAdditionalRead() async throws {
+        let host = PlatformToolHostStub(mode: .idle)
+        await host.holdClaims(true)
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: CountingPlatformToolExecutor(),
+            pollInterval: .seconds(30)
+        )
+        await worker.configure(ownerUserID: "user-1")
+        try await waitForWorker { await host.claimAttemptCount() == 1 }
+        for _ in 0..<20 { await worker.wake() }
+        await host.holdClaims(false)
+        try await waitForWorker { await host.claimAttemptCount() >= 2 }
+        await worker.reset()
+        let reads = await host.claimAttemptCount()
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testReconcileAfterSubscriptionFindsClaimWithoutBatchEvent() async throws {
+        let host = PlatformToolHostStub(mode: .eventDrivenClaim)
+        await host.holdCursor(true)
+        let hub = NativeLocalAgentEventHub(host: host)
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: CountingPlatformToolExecutor(),
+            eventHub: hub, workerID: "worker-1", pollInterval: .seconds(30)
+        )
+        await worker.configure(ownerUserID: "user-1")
+        try await waitForWorker { await host.claimAttemptCount() == 1 }
+        await host.makeClaimAvailable()
+        await host.holdCursor(false)
+        try await waitForWorker { await host.commitCount() == 1 }
+        await worker.reset()
+        await hub.reset()
+        let commits = await host.commitCount()
+        XCTAssertEqual(commits, 1)
+    }
+
+    func testWakeDuringRefillFailureKeepsIndependentCommandsConcurrent() async throws {
+        let host = PlatformToolHostStub(mode: .staggeredClaims)
+        let executor = ConcurrentPlatformToolExecutor(target: 2)
+        let worker = NativeLocalAgentPlatformToolWorker(
+            client: .init(host: host), executor: executor, workerID: "worker-1",
+            activityWindow: .milliseconds(10), pollInterval: .seconds(30), maximumConcurrentClaims: 2
+        )
+        await worker.configure(ownerUserID: "user-1")
+        try await waitForWorker { await executor.startedCount() == 1 }
+        try await waitForWorker { await host.claimAttemptCount() >= 2 }
+        // Hold a refill across the end of the bootstrap window. The first
+        // command cannot finish until an independent second claim starts.
+        await host.holdClaims(true)
+        await host.failNextRefill()
+        await worker.wake()
+        try await waitForWorker { await host.claimAttemptCount() >= 3 }
+        try await Task.sleep(for: .milliseconds(25))
+        await host.makeStaggeredClaimAvailable()
+        await worker.wake()
+        await host.holdClaims(false)
+        try await waitForWorker { await host.commitCount() == 2 }
+        await worker.reset()
+        let started = await executor.startedCount()
+        XCTAssertEqual(started, 2)
+    }
+
     func testRefillFailureAfterPollDeadlineDoesNotCancelRunningCommand() async throws {
         let host = PlatformToolHostStub(mode: .oneSideEffectingClaim, toolName: "execute_command")
         await host.failNextRefill()
@@ -108,7 +201,7 @@ extension NativeLocalAgentPlatformToolWorkerTests {
             executor: FailingPlatformToolExecutor(),
             eventHub: eventHub,
             workerID: "worker-1",
-            activityWindow: .milliseconds(20)
+            activityWindow: .zero
         )
         await worker.configure(ownerUserID: "user-1")
 
@@ -177,7 +270,7 @@ extension NativeLocalAgentPlatformToolWorkerTests {
             executor: FailingPlatformToolExecutor(),
             eventHub: eventHub,
             workerID: "worker-1",
-            activityWindow: .milliseconds(50)
+            pollInterval: .seconds(30)
         )
         await worker.configure(ownerUserID: "user-1")
         await worker.wake()
@@ -292,6 +385,9 @@ extension NativeLocalAgentPlatformToolWorkerTests {
         XCTAssertTrue(NativeLocalAgentPlatformToolPollingPolicy.shouldWake(forEventTypes: [
             "tool_invocation_approved",
         ]))
+        XCTAssertTrue(NativeLocalAgentPlatformToolPollingPolicy.shouldWake(forEventTypes: [
+            "tool_claim_expired_requeued",
+        ]))
         XCTAssertFalse(NativeLocalAgentPlatformToolPollingPolicy.shouldWake(forEventTypes: [
             "tool_invocation_claimed",
             "tool_invocation_completed",
@@ -312,10 +408,26 @@ extension NativeLocalAgentPlatformToolWorkerTests {
                 forEventType: "run_cancelled"
             )
         )
-        XCTAssertFalse(
-            NativeLocalAgentPlatformToolPollingPolicy.shouldReleaseRunResources(
-                forEventType: "tool_invocation_completed"
-            )
-        )
+        XCTAssertTrue(NativeLocalAgentPlatformToolPollingPolicy.shouldReleaseRunResources(
+            forEventType: "iteration_limit_reached"
+        ))
+        for type in ["tool_invocation_completed", "run_needs_review", "tool_claim_expired_needs_review", "run_paused"] {
+            XCTAssertFalse(NativeLocalAgentPlatformToolPollingPolicy.shouldReleaseRunResources(forEventType: type))
+        }
     }
+}
+
+private actor TestApprovals: NativeLocalAgentToolApprovalHandling {
+    private(set) var lookups = 0
+    private var pending: PlatformToolHostStub?
+
+    func resolveNextPending(ownerUserID: String) async throws -> Bool {
+        lookups += 1
+        guard lookups == 2 else { return false }
+        while pending == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await pending?.makeClaimAvailable()
+        return true
+    }
+
+    func allowClaim(on host: PlatformToolHostStub) { pending = host }
 }

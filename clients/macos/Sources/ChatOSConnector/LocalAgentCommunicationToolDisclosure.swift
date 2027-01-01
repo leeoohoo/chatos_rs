@@ -23,7 +23,6 @@ actor LocalAgentCommunicationToolDisclosure {
     private let hasSearch: Bool
     private var pluginTools: Set<String> = []
     private var visibility: AgentToolVisibility
-    @TaskLocal static var sendingSession: LocalAgentCommunicationToolDisclosure?
     private var rejectedHistoryReads = 0
     private var failedPageQuery: Data?
     private var didResetPage = false
@@ -120,11 +119,7 @@ actor LocalAgentCommunicationToolDisclosure {
         } else if call.name == LocalAgentChatToolProvider.agentSkillActivateToolName {
             outcome = try await open(call)
         } else {
-            if call.name == LocalAgentChatToolProvider.sendMessageToolName, visibility.pendingTaskStatuses != nil {
-                outcome = try await Self.$sendingSession.withValue(self) {
-                    try await registry.execute(call)
-                }
-            } else if hasSearch, call.name == Broker.invokeToolName {
+            if hasSearch, call.name == Broker.invokeToolName {
                 let capture = PluginChatImageCapture()
                 outcome = try await PluginChatImageCapture.$current.withValue(capture) {
                     try await registry.execute(call)
@@ -132,9 +127,6 @@ actor LocalAgentCommunicationToolDisclosure {
                 outcome = await chat.withPluginImageReferences(outcome, originals: capture.images)
             } else {
                 outcome = try await registry.execute(call)
-            }
-            if index.tools[call.name]?.providerID == ProductToolProviderID.agentTasks, !outcome.isError {
-                rememberSubmission(call.name, outcome: outcome)
             }
             if call.name == LocalAgentChatToolProvider.proposeMemberToolName, !outcome.isError {
                 visibility.needsStaffVerification = true
@@ -372,79 +364,5 @@ actor LocalAgentCommunicationToolDisclosure {
         }
         if visibility.containsPrivateNotes == true { current = current.filter(availableWithPrivateNotes) }
         visibility.names = registry.definitions.map(\.name).filter(current.contains)
-    }
-}
-
-extension LocalAgentCommunicationToolDisclosure {
-    private struct TaskSnapshot: Codable {
-        let taskRef: String
-        let status: String
-        let started: Bool
-        let waitingFor: String?
-
-        enum CodingKeys: String, CodingKey {
-            case taskRef = "task_ref", status, started, waitingFor = "waiting_for"
-        }
-
-        init?(_ outcome: AgentToolOutcome) {
-            guard !outcome.isError, let value = try? JSONDecoder().decode(Self.self, from: Data(outcome.content.utf8)),
-                  AgentTaskState.active(value.status) || AgentTaskState.ended(value.status) else { return nil }
-            self = value
-        }
-
-        var phase: String { waitingFor ?? status }
-    }
-
-    private func rememberSubmission(_ name: String, outcome: AgentToolOutcome) {
-        guard let snapshot = TaskSnapshot(outcome) else { return }
-        var pending = visibility.pendingTaskStatuses ?? [:]
-        let ref = snapshot.taskRef
-        guard name == LocalAgentTaskTools.startTaskName || name == LocalAgentTaskTools.retryTaskName
-            || pending[ref] != nil else { return }
-        pending[ref] = AgentTaskState.active(snapshot.status) ? snapshot.phase : nil
-        visibility.pendingTaskStatuses = pending.isEmpty ? nil : pending
-    }
-
-    // Runs after send replay, recipient and payload checks, before claiming any attachments.
-    // A saved reference is only a hint. The ordinary read tool revalidates the live grant.
-    func checkSubmittedTasks(beforeSending content: String) async throws -> AgentToolOutcome? {
-        guard let pending = visibility.pendingTaskStatuses else { return nil }
-        // Do not turn a plain submission acknowledgement or an unrelated reply
-        // into an extra tool/model round. Text only selects when to refresh.
-        let text = content.lowercased()
-        let progress = ["排队", "队列", "等候", "等待", "待执行", "待调度", "未开始", "还没", "启动", "已开始",
-                        "执行中", "运行", "正在", "已完成", "已结束", "受阻", "失败", "取消",
-                        "queu", "pending", "ready", "wait", "start", "running", "in progress", "blocked",
-                        "finished", "complete", "failed", "cancel"]
-        guard progress.contains(where: text.contains) else { return nil }
-        let lookup = LocalAgentTaskTools.getTaskName
-        let authorized = visibility.names.contains(lookup) && index.tools[lookup]?.providerID == ProductToolProviderID.agentTasks
-            && index.tools[lookup]?.effect == .readOnly && index.tools[lookup]?.unavailableReason == nil
-        var current: [TaskSnapshot] = []
-        var needsCorrection = false
-        for ref in pending.keys.sorted() {
-            let data = try JSONEncoder().encode(["task_ref": ref])
-            let call = AgentToolCall(id: UUID().uuidString, name: lookup, arguments: String(decoding: data, as: UTF8.self))
-            let result = authorized ? try? await registry.execute(call) : nil
-            try Task.checkCancellation()
-            guard let result, let snapshot = TaskSnapshot(result), snapshot.taskRef == ref else {
-                needsCorrection = true
-                continue
-            }
-            current.append(snapshot)
-            if snapshot.phase != pending[ref] { needsCorrection = true }
-        }
-        // One check per submission, including after a checkpoint restore. A correction
-        // should not prompt another round of changes or a second dispatch.
-        for (ref, phase) in pending where visibility.pendingTaskStatuses?[ref] == phase {
-            visibility.pendingTaskStatuses?[ref] = nil
-        }
-        if visibility.pendingTaskStatuses?.isEmpty == true { visibility.pendingTaskStatuses = nil }
-        guard needsCorrection else { return nil }
-        let details = try JSONEncoder().encode(current)
-        let message = chat.productSkills.promptLanguage == .english
-            ? "Message not sent. Correct the update using these current states. For unverified tasks only confirm submission. Do not dispatch again."
-            : "消息未发送。请按以下最新状态更正后发送。无法核实的任务只说明已提交。不要重复派发。"
-        return .failure(message + "\n" + String(decoding: details, as: UTF8.self))
     }
 }

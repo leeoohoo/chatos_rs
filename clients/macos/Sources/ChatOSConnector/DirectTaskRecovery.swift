@@ -310,14 +310,6 @@ extension NativeLocalAgentDirectProjectTasks {
             result["cancellable"] = .bool(task.directCancellable)
             return try LocalAgentChatToolProvider.outcome(result)
         }
-        if call.name == LocalAgentTaskTools.getTaskName, LocalAgentCommunicationToolDisclosure.sendingSession != nil {
-            // Sending only compares phases. Avoid fetching run transcripts, resolving
-            // pending continuations or evaluating retry eligibility on this path.
-            let facts = taskFacts(request, task: task, context: context)
-            return try LocalAgentChatToolProvider.outcome(facts.filter {
-                ["task_ref", "started", "status", "waiting_for"].contains($0.key)
-            })
-        }
         let run: LocalAgentRunRecord?
         if let id = task.activeRunID ?? task.terminalRunID {
             run = try await client.run(ownerUserID: owner, runID: id)

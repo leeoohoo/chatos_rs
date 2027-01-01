@@ -153,6 +153,9 @@ struct PerformancePolicyTests {
             "run_succeeded",
         ]))
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["run_failed"]))
+        for type in ["iteration_limit_reached", "claim_expired_needs_review", "tool_claim_expired_needs_review"] {
+            #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: [type]))
+        }
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["requirement_plan_saved"]))
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["requirement_plan_waiting"]))
         #expect(RequirementSurveyMonitoringPolicy.shouldRefresh(forEventTypes: ["requirement_plan_confirmed"]))

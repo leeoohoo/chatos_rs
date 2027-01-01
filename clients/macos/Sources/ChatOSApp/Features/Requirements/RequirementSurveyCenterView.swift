@@ -4,16 +4,14 @@ import SwiftUI
 enum RequirementSurveyMonitoringPolicy {
     static let eventDebounce = Duration.milliseconds(250)
     static let consistencyCheckInterval = Duration.seconds(300)
-    private static let refreshEventTypes: Set<String> = [
+    private static let refreshEventTypes = LocalAgentEventRecord.runOutcomeEvents.union([
         "user_input_requested",
         "requirement_survey_waiting",
         "requirement_survey_resolved", "requirement_survey_projection", "requirement_plan_review_written_back",
         "requirement_survey_removed",
         "requirement_plan_revising", "requirement_plan_dispatch_scheduled", "requirement_plan_saved", "requirement_plan_waiting", "requirement_plan_confirmed",
-        "run_cancelled",
-        "run_succeeded", "run_failed", "run_needs_review", "run_paused",
-        "continuation_requested",
-    ]
+        "run_paused", "continuation_requested",
+    ])
 
     static func shouldRefresh(for events: [LocalAgentEventRecord]) -> Bool {
         shouldRefresh(forEventTypes: events.map(\.eventType))

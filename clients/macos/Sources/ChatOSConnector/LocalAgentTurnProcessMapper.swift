@@ -4,7 +4,7 @@ import Foundation
 enum LocalAgentTurnProcessMapper {
     static func map(_ events: [LocalAgentEventRecord]) -> [TurnProcessNode] {
         var nodes: [TurnProcessNode] = []
-        var toolNodeByCallID: [String: Int] = [:]
+        var toolIndexes: [String: [String: Int]] = [:]
         let dispatched = Set(events.compactMap { event in
             event.eventType == "model_request_dispatched" ? modelClaimKey(event) : nil
         })
@@ -15,12 +15,19 @@ enum LocalAgentTurnProcessMapper {
                 continue
             }
             if event.eventType == "tool_batch_requested" {
-                appendToolCalls(event, nodes: &nodes, indexes: &toolNodeByCallID)
+                appendToolCalls(event, nodes: &nodes, indexes: &toolIndexes[event.runID, default: [:]])
                 continue
             }
-            if event.eventType == "tool_invocation_completed" {
-                completeToolCall(event, nodes: &nodes, indexes: toolNodeByCallID)
-                continue
+            if let indexes = toolIndexes[event.runID] {
+                if updateToolCall(event, nodes: &nodes, indexes: indexes) { continue }
+                // The Host closes pending and claimed invocations in the cancellation
+                // transaction without emitting a separate result for each tool.
+                if event.eventType == "run_cancelled" {
+                    for index in indexes.values where [.queued, .streaming].contains(nodes[index].status) {
+                        nodes[index].status = .cancelled
+                        nodes[index].detail = "任务已取消，未收到工具结果"
+                    }
+                }
             }
             if let node = node(event) {
                 nodes.append(node)
@@ -49,26 +56,49 @@ enum LocalAgentTurnProcessMapper {
                 id: "local-tool:\(event.runID):\(callID)",
                 title: "调用工具 · \(displayName(toolName))",
                 detail: nil,
-                status: .streaming,
+                status: .queued,
                 kind: .tool,
                 timestamp: date(event.createdAtUnixMs)
             ))
         }
     }
 
-    private static func completeToolCall(
+    private static func updateToolCall(
         _ event: LocalAgentEventRecord,
         nodes: inout [TurnProcessNode],
         indexes: [String: Int]
-    ) {
+    ) -> Bool {
         guard let payload = event.payload?.object,
               let callID = payload["call_id"]?.string,
-              let index = indexes[callID], nodes.indices.contains(index) else { return }
-        let rawStatus = payload["status"]?.string ?? "failed"
-        nodes[index].status = status(rawStatus)
-        nodes[index].detail = rawStatus == "succeeded"
-            ? "本地工具执行完成"
-            : safeDetail(payload["error"]?.string) ?? "本地工具执行未完成"
+              let index = indexes[callID] else { return false }
+        // Rejection and lease expiry can be the last event for a call. Update
+        // the original tool row even when no completion event will follow.
+        switch event.eventType {
+        case "tool_invocation_claimed":
+            nodes[index].status = .streaming
+            nodes[index].detail = nil
+        case "tool_invocation_approved", "tool_claim_expired_requeued":
+            nodes[index].status = .queued
+            nodes[index].detail = event.eventType == "tool_invocation_approved" ? "已批准，等待执行" : "工具执行已重新排队"
+        case "tool_invocation_rejected":
+            nodes[index].status = .failed
+            nodes[index].detail = safeDetail(payload["reason"]?.string).map { "工具调用被拒绝 · " + $0 } ?? "工具调用被拒绝"
+        case "tool_claim_expired_needs_review":
+            nodes[index].status = .failed
+            nodes[index].detail = "工具执行租约已过期，结果未确认"
+        case "tool_invocation_completed":
+            let raw = payload["status"]?.string ?? "failed"
+            nodes[index].status = status(raw)
+            if raw == "needs_review" {
+                nodes[index].detail = safeDetail(payload["error"]?.string).map { "执行结果未确认 · " + $0 } ?? "执行结果未确认"
+            } else {
+                nodes[index].detail = raw == "succeeded"
+                    ? "本地工具执行完成"
+                    : safeDetail(payload["error"]?.string) ?? "本地工具执行未完成"
+            }
+        default: return false
+        }
+        return true
     }
 
     private static func node(_ event: LocalAgentEventRecord) -> TurnProcessNode? {
@@ -146,6 +176,7 @@ enum LocalAgentTurnProcessMapper {
             .task
         )
         case "run_succeeded": ("执行完成", nil, .completed, .update)
+        case "iteration_limit_reached": ("已达模型调用轮次上限", nil, .failed, .update)
         case "run_failed": (
             "执行失败",
             safeDetail(payload["error"]?.string.map(ModelFailureSummary.detail)),
@@ -174,7 +205,7 @@ enum LocalAgentTurnProcessMapper {
     private static func status(_ value: String) -> TurnStatus {
         switch value.lowercased() {
         case "succeeded", "completed", "ok": .completed
-        case "failed", "error", "rejected": .failed
+        case "failed", "error", "rejected", "needs_review": .failed
         case "cancelled", "canceled": .cancelled
         case "queued", "pending": .queued
         default: .streaming

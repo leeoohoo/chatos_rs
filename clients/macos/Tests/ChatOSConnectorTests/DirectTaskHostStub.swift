@@ -42,6 +42,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
         defer { activitySizes.removeAll() }
         return activitySizes
     }
+    private(set) var graphReads = 0
     private(set) var creates = 0
     private(set) var retries: [String] = []
     private var blocker: [String: String]?
@@ -158,6 +159,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             row["run_status"] = runStatus
             result = ["type": "direct_activities", "items": [row]]
         case "get_task_graph", "get_task_graph_for_task":
+            graphReads += 1
             if let priorCompletedGraph, let id = input["graph_id"] as? String, id == priorCompletedGraph["graph_id"] as? String {
                 result = ["type": "task_graph", "graph": priorCompletedGraph]
                 break

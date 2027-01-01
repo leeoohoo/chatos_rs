@@ -213,9 +213,6 @@ extension PostgresAgentGroupChatStore {
             handoff.instructions = saved.instructions
             handoff.capability = saved.capability
             handoff.visibility = saved.visibility
-            // A new delivery can reuse opened tools, but its next reply must not
-            // be corrected against the interrupted delivery's submission receipts.
-            handoff.visibility?.pendingTaskStatuses = nil
         }
         var seenTasks = Set<String>()
         facts.registeredTasks = facts.registeredTasks.filter { seenTasks.insert($0.graphID).inserted }

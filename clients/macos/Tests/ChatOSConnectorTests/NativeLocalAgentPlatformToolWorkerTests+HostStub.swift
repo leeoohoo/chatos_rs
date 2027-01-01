@@ -28,9 +28,11 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
     private var eventListRequests = 0
     private var concurrentClaimCount = 0
     private var staggeredClaimAvailable = false
+    private var holdingCursor = false
     private var holdingClaims = false
     private var failRefill = false
 
+    func holdCursor(_ value: Bool) { holdingCursor = value }
     func holdClaims(_ value: Bool) { holdingClaims = value }
     func failNextRefill() { failRefill = true }
 
@@ -51,6 +53,7 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
             guard supportsEventStream else {
                 throw CocoaError(.featureUnsupported)
             }
+            while holdingCursor { try await Task.sleep(for: .milliseconds(5)) }
             return try json(["type": "event_cursor", "cursor": 0])
         case "wait_events":
             guard supportsEventStream else {
@@ -58,6 +61,7 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
             }
             eventListRequests += 1
             guard !eventDelivered else {
+                try await Task.sleep(for: .milliseconds(50))
                 return try json(["type": "events", "events": [], "next_cursor": 1])
             }
             try await Task.sleep(for: .milliseconds(100))
@@ -229,6 +233,8 @@ actor PlatformToolHostStub: LocalAgentHostClientServicing {
     func claimAttemptCount() -> Int { claimAttempts }
 
     func eventListRequestCount() -> Int { eventListRequests }
+
+    func makeClaimAvailable() { eventDelivered = true }
 
     func makeStaggeredClaimAvailable() {
         staggeredClaimAvailable = true

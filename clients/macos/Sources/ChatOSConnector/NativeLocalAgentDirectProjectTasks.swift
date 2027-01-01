@@ -682,8 +682,8 @@ public actor NativeLocalAgentDirectProjectTasks {
             $0.eventType == "task_run_created" || $0.eventType == "task_cancelled"
         }.map(\.runID))
         guard !changed.isEmpty || events.contains(where: {
-            ["task_state_reconciled", "run_succeeded", "run_failed", "run_cancelled",
-             "run_needs_review", "task_graph_created", "tool_batch_completed"].contains($0.eventType)
+            LocalAgentEventRecord.runOutcomeEvents.contains($0.eventType)
+                || ["task_state_reconciled", "task_graph_created", "tool_batch_completed"].contains($0.eventType)
         }) else { return }
         try await drain(ownerUserID: ownerUserID, changedRunIDs: changed)
     }

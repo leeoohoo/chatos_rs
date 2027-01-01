@@ -4,6 +4,55 @@ import Foundation
 import XCTest
 
 final class LocalAgentTurnProcessMapperTests: XCTestCase {
+    func testApprovalClaimAndLeaseEventsUpdateOnlyTheirOwnTool() throws {
+        var events = [LocalAgentEventRecord(
+            cursor: 1, eventID: "batch", runID: "run", eventType: "tool_batch_requested",
+            payload: .object(["tool_calls": .array(["first", "second"].map {
+                .object(["tool_name": .string("execute_command"), "call_id": .string($0)])
+            })]), createdAtUnixMs: 1
+        )]
+        func append(_ type: String, call: String = "first", extra: [String: LocalAgentJSONValue] = [:]) {
+            let cursor = Int64(events.count + 1)
+            var payload = extra
+            payload["call_id"] = .string(call)
+            events.append(.init(cursor: cursor, eventID: String(cursor), runID: "run", eventType: type,
+                                payload: .object(payload), createdAtUnixMs: cursor))
+        }
+        append("tool_invocation_approved")
+        XCTAssertEqual(LocalAgentTurnProcessMapper.map(events).map(\.status), [.queued, .queued])
+        append("tool_invocation_claimed")
+        append("tool_invocation_rejected", call: "second", extra: ["reason": .string("password=secret")])
+        let running = LocalAgentTurnProcessMapper.map(events)
+        XCTAssertEqual(running.map(\.status), [.streaming, .failed])
+        XCTAssertFalse(try XCTUnwrap(running.last?.detail).contains("secret"))
+        let cancellation = LocalAgentEventRecord(
+            cursor: 10, eventID: "cancelled", runID: "run", eventType: "run_cancelled",
+            payload: nil, createdAtUnixMs: 10
+        )
+        let cancelled = LocalAgentTurnProcessMapper.map(events + [cancellation])
+        XCTAssertEqual(cancelled.map(\.status), [.cancelled, .failed, .cancelled])
+        XCTAssertEqual(cancelled.first?.detail, "任务已取消，未收到工具结果")
+        append("tool_claim_expired_requeued")
+        XCTAssertEqual(LocalAgentTurnProcessMapper.map(events).map(\.status), [.queued, .failed])
+        append("tool_invocation_claimed")
+        append("tool_claim_expired_needs_review")
+        XCTAssertEqual(LocalAgentTurnProcessMapper.map(events).map(\.status), [.failed, .failed])
+        events.removeLast()
+        append("tool_invocation_completed", extra: ["status": .string("needs_review")])
+        let reviewed = LocalAgentTurnProcessMapper.map(events)
+        XCTAssertEqual(reviewed.map(\.status), [.failed, .failed])
+        XCTAssertEqual(reviewed.first?.detail, "执行结果未确认")
+    }
+
+    func testIterationExhaustionHasAnExplicitTerminalNode() {
+        let nodes = LocalAgentTurnProcessMapper.map([
+            .init(cursor: 1, eventID: "stop", runID: "run", eventType: "iteration_limit_reached",
+                  payload: nil, createdAtUnixMs: 1),
+        ])
+        XCTAssertEqual(nodes.first?.status, .failed)
+        XCTAssertEqual(nodes.first?.title, "已达模型调用轮次上限")
+    }
+
     func testLegacyGatewayPageIsSummarizedBeforePreviewingEvents() throws {
         let error = #"status 520 <unknown status code> [provider_request_id=abc]: {"error":{"message":"\u003chtml\u003eprivate-page"}}"#
         let retry = try JSONSerialization.data(withJSONObject: [

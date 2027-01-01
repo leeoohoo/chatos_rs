@@ -313,31 +313,26 @@ extension LocalAgentDirectProjectCommunicationTests {
         try await exerciseProjectTask(overlappingReconcile: false, groupSender: .human, switchProject: true)
     }
 
-    private func verifyCorrectedUpdate(_ resumed: LocalAgentCommunicationToolDisclosure,
-                                       store: PostgresAgentGroupChatStore, context: LocalAgentChatRunContext,
-                                       ref: String, snapshots: [String: String]) async throws {
+    private func verifyIndependentSend(
+        _ resumed: LocalAgentCommunicationToolDisclosure, store: PostgresAgentGroupChatStore,
+        context: LocalAgentChatRunContext, host: DirectTaskHostStub
+    ) async throws {
         let send = LocalAgentChatToolProvider.sendMessageToolName
+        let readsBefore = await host.graphReads
         let empty = try await resumed.execute(.init(id: "empty", name: send, arguments: "{}"))
         XCTAssertTrue(empty.isError)
-        XCTAssertEqual(empty.toolVisibility?.pendingTaskStatuses, snapshots)
-        let confirmation = try await resumed.execute(.init(id: "ack", name: send,
-            arguments: #"{"content":"已提交"}"#))
-        XCTAssertFalse(confirmation.isError, confirmation.content)
-        XCTAssertEqual(confirmation.toolVisibility?.pendingTaskStatuses, snapshots)
-        let stale = try await resumed.execute(.init(id: "outdated", name: send,
-            arguments: #"{"content":"任务正在排队"}"#))
-        XCTAssertTrue(stale.isError, stale.content)
-        XCTAssertTrue(stale.content.contains(#""status":"running""#), stale.content)
-        XCTAssertTrue(stale.content.contains(ref))
-        XCTAssertFalse(stale.content.contains("Verify Beta"))
-        XCTAssertNil(stale.toolVisibility?.pendingTaskStatuses)
-        let corrected = AgentToolCall(id: "corrected", name: send, arguments: #"{"content":"任务已启动"}"#)
+        // The submission is still true after ready -> running. A command or a
+        // measurement name is not a claim about the current queue position.
+        let text = "已提交只读测试，先执行 echo START，再查询运行时间、磁盘和内存。"
+        let confirmation = AgentToolCall(id: "ack", name: send, arguments: #"{"content":"\#(text)"}"#)
         for _ in 0..<2 {
-            let answer = try await resumed.execute(corrected)
+            let answer = try await resumed.execute(confirmation)
             XCTAssertFalse(answer.isError, answer.content)
         }
-        let postedMessages = try await store.listMessages(ownerUserID: "alice", roomID: context.roomID)
-        XCTAssertEqual(postedMessages.filter { $0.senderID == context.agentID }.map(\.content), ["已提交", "任务已启动"])
+        let posted = try await store.listMessages(ownerUserID: "alice", roomID: context.roomID)
+        XCTAssertEqual(posted.filter { $0.senderID == context.agentID }.map(\.content), [text])
+        let readsAfter = await host.graphReads
+        XCTAssertEqual(readsAfter, readsBefore, "Sending or replaying a message must not query task graphs")
     }
 
     private enum FollowUp { case sameScope, changedScope }
@@ -569,8 +564,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             let resumed = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: chat, saved: saved)
             _ = try await resumed.restore()
             await host.startRunning()
-            try await verifyCorrectedUpdate(resumed, store: store, context: context, ref: directTaskReference(submitted.content),
-                                            snapshots: XCTUnwrap(saved.pendingTaskStatuses))
+            try await verifyIndependentSend(resumed, store: store, context: context, host: host)
             let created = await host.creates
             XCTAssertEqual(created, 1)
             return
@@ -756,10 +750,10 @@ extension LocalAgentDirectProjectCommunicationTests {
             var saved = try XCTUnwrap(opened.toolVisibility)
             XCTAssertEqual(saved.skillRef, "product-skill:chatos-direct-tasks")
             saved.skillRef = "product-skill:chatos-async-task-orchestration"
-            let snapshots = try XCTUnwrap(submitted.toolVisibility?.pendingTaskStatuses)
-            XCTAssertEqual(snapshots, [try directTaskReference(submitted.content): "ready"])
-            saved.pendingTaskStatuses = snapshots
-            saved = try JSONDecoder().decode(AgentToolVisibility.self, from: JSONEncoder().encode(saved))
+            // Resume an older checkpoint that still stored a submission snapshot.
+            var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+            legacy["pendingTaskStatuses"] = [try directTaskReference(submitted.content): "ready"]
+            saved = try JSONDecoder().decode(AgentToolVisibility.self, from: JSONSerialization.data(withJSONObject: legacy))
             XCTAssertTrue(saved.names.contains(privateTask.name))
             XCTAssertTrue(saved.names.contains(LocalAgentTaskTools.cancelTaskName))
             XCTAssertTrue(saved.names.contains(get))
@@ -776,7 +770,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertTrue(messaging.toolVisibility?.names.contains("list_dir") == true)
             XCTAssertTrue(messaging.toolVisibility?.names.contains(privateTask.name) == true)
             let ref = try XCTUnwrap(running.first?.id)
-            try await verifyCorrectedUpdate(resumed, store: store, context: context, ref: ref, snapshots: snapshots)
+            try await verifyIndependentSend(resumed, store: store, context: context, host: host)
             let status = try await resumed.execute(.init(id: "progress", name: get,
                 arguments: #"{"task_ref":"\#(ref)"}"#))
             XCTAssertFalse(status.isError, status.content)
@@ -790,15 +784,14 @@ extension LocalAgentDirectProjectCommunicationTests {
             XCTAssertEqual(facts["environment"], receipt["environment"])
             XCTAssertEqual(facts["result_delivery"], .string("automatic_wake"))
             XCTAssertTrue(status.content.contains("agent_cycle_complete"))
-            // An unavailable Host must not recreate the graph or authorize stale wait claims.
+            // A status outage must not prevent an unrelated reply or recreate a graph.
             await host.forgetGraph()
             let lost = try await LocalAgentCommunicationToolDisclosure(registry: scoped, chat: relay, saved: saved)
             _ = try await lost.restore()
             let unknown = try await lost.execute(.init(id: "unavailable", name: LocalAgentChatToolProvider.sendMessageToolName,
-                arguments: #"{"content":"The task is queued."}"#))
-            XCTAssertTrue(unknown.isError, unknown.content)
+                arguments: #"{"content":"The startup log is available."}"#))
+            XCTAssertFalse(unknown.isError, unknown.content)
             XCTAssertFalse(unknown.content.contains(ref))
-            XCTAssertNil(unknown.toolVisibility?.pendingTaskStatuses)
             let total = await host.creates
             XCTAssertEqual(total, 1)
             return
