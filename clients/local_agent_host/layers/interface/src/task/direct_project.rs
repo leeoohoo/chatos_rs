@@ -3,6 +3,53 @@
 
 use super::{validate_identifier, CreateTaskGraphCommand, Value};
 
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentIdentity<'a> {
+    agent_id: &'a str,
+    agent_name: String,
+    role_prompt: String,
+    revision: i64,
+    thinking_level: Option<&'a str>,
+    group_memory_id: Option<&'a str>,
+}
+
+fn validate_agent_context(input: &Value) -> Result<(), String> {
+    if let Some(value) = input.get("agent_identity") {
+        let identity = AgentIdentity::deserialize(value).map_err(|_| "Invalid Agent identity")?;
+        if input["agent_id"] != identity.agent_id
+            || identity.revision < 0
+            || identity.agent_name.trim().is_empty()
+            || identity.role_prompt.trim().is_empty()
+            || identity.agent_name.contains('\0')
+            || identity.role_prompt.contains('\0')
+            || identity.thinking_level.is_some_and(|v| {
+                !matches!(
+                    v,
+                    "auto" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                )
+            })
+            || (identity.group_memory_id.is_some() && crate::group_memory_identity(input).is_none())
+        {
+            return Err("Invalid Agent identity binding".into());
+        }
+    }
+    if let Some(work) = input.get("agent_work") {
+        if input.get("agent_identity").is_none()
+            || work["work_ref"]
+                .as_str()
+                .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+            || work["revision"].as_u64().is_none()
+            || work["origin"] != "agent_work"
+        {
+            return Err("Invalid Agent work binding".into());
+        }
+    }
+    Ok(())
+}
+
 impl CreateTaskGraphCommand {
     pub fn direct_replacements(&self) -> Result<Vec<(&str, u64)>, String> {
         let [task] = self.tasks.as_slice() else {
@@ -71,11 +118,18 @@ impl CreateTaskGraphCommand {
             "prompt_language",
             "description",
             "source_user_message",
+            "source_sender_kind",
+            "agent_suggested_method",
+            "agent_handoff",
+            "terminal_directory",
+            "project_git_origin_sha256",
             "source_conversation_id",
             "agent_direct_room_id",
             "agent_direct_message_id",
             "agent_scope_digest",
             "agent_id",
+            "agent_identity",
+            "agent_work",
             "remote_connection_id",
             "project_id",
             "project_name",
@@ -85,16 +139,40 @@ impl CreateTaskGraphCommand {
             "tool_options",
         ];
         let input = task.input.as_object().ok_or("Missing private Task input")?;
-        if input.get("agent_scope_digest").is_some_and(|v| {
-            v.as_str()
-                .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
-        }) {
+        validate_agent_context(&task.input)?;
+        if ["agent_scope_digest", "project_git_origin_sha256"]
+            .into_iter()
+            .any(|key| {
+                input.get(key).is_some_and(|v| {
+                    v.as_str()
+                        .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+            })
+        {
             return Err("Invalid Agent scope digest".into());
         }
         if input.keys().any(|key| !fields.contains(&key.as_str()))
+            || input.get("agent_handoff").is_some_and(|v| {
+                !v.is_object() || v["origin"] != "agent" || v["status_scope"] != "task_execution"
+            })
+            || input.get("terminal_directory").is_some_and(|v| {
+                !input.contains_key("project_id")
+                    || v.as_str().is_none_or(|s| {
+                        s.is_empty()
+                            || s.starts_with('/')
+                            || s.split('/').any(|p| p == "..")
+                            || s.chars().any(char::is_control)
+                    })
+            })
             || input
                 .get("prompt_language")
                 .is_some_and(|value| !matches!(value.as_str(), Some("en-US" | "zh-CN")))
+            || input
+                .get("source_sender_kind")
+                .is_some_and(|v| !matches!(v.as_str(), Some("human" | "agent" | "system")))
+            || input
+                .get("agent_suggested_method")
+                .is_some_and(|v| !v.is_string())
             || input.get("agent_direct_message_id").and_then(Value::as_str)
                 != Some(&self.source_entity_id)
         {
@@ -142,6 +220,12 @@ impl CreateTaskGraphCommand {
         } else {
             matches!(local.as_slice(), [kind] if kind.as_str() == Some("TerminalController"))
         };
+        if (input.contains_key("project_git_origin_sha256")
+            || input.contains_key("terminal_directory"))
+            && (project.is_none() || !local.iter().any(|kind| kind == "TerminalController"))
+        {
+            return Err("Project terminal context requires a project terminal".into());
+        }
         if options.keys().any(|key| {
             ![
                 "requires_execution",
@@ -192,6 +276,31 @@ mod tests {
         })).unwrap();
         let validate = |g: &CreateTaskGraphCommand| g.validate_direct_project_task().is_ok();
         assert!(validate(&graph));
+        graph.tasks[0].input["agent_identity"] = json!({
+            "agent_id":"agent","agent_name":"小川","role_prompt":"Role","revision":2,"thinking_level":"high"
+        });
+        graph.tasks[0].input["agent_work"] = json!({
+            "origin":"agent_work","work_ref":"a".repeat(64),"revision":1
+        });
+        assert!(validate(&graph));
+        graph.tasks[0].input["agent_identity"]["agent_id"] = json!("another");
+        assert!(!validate(&graph));
+        graph.tasks[0].input["agent_identity"]["agent_id"] = json!("agent");
+        graph.tasks[0].input["agent_identity"]["permissions"] = json!(["terminal"]);
+        assert!(!validate(&graph));
+        graph.tasks[0].input["agent_identity"]
+            .as_object_mut()
+            .unwrap()
+            .remove("permissions");
+        graph.tasks[0].input["source_sender_kind"] = json!("agent");
+        graph.tasks[0].input["agent_suggested_method"] = json!("try a staging build");
+        assert!(validate(&graph));
+        graph.tasks[0].input["source_sender_kind"] = json!("other");
+        assert!(!validate(&graph));
+        graph.tasks[0].input["source_sender_kind"] = json!("human");
+        graph.tasks[0].input["agent_suggested_method"] = json!({"terminal":true});
+        assert!(!validate(&graph));
+        graph.tasks[0].input["agent_suggested_method"] = json!("inspect logs");
         graph.tasks[0].input["remote_connection_id"] = json!("target");
         assert!(!validate(&graph));
         graph.tasks[0].input["tool_options"]["enabled_builtin_kinds"] =
@@ -204,6 +313,14 @@ mod tests {
             "TerminalController",
             "RemoteConnectionController"
         ]);
+        assert!(validate(&graph));
+        graph.tasks[0].input["terminal_directory"] = json!("../peer");
+        assert!(!validate(&graph));
+        graph.tasks[0].input["terminal_directory"] = json!("candidate");
+        graph.tasks[0].input["agent_handoff"] = json!({"origin":"user"});
+        assert!(!validate(&graph));
+        graph.tasks[0].input["agent_handoff"] =
+            json!({"origin":"agent","status_scope":"task_execution","result":"previous"});
         assert!(validate(&graph));
         for invalid in [json!(null), json!(""), json!(10)] {
             graph.tasks[0].input["remote_connection_id"] = invalid;

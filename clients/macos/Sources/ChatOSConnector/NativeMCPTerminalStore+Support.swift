@@ -9,7 +9,7 @@ extension NativeMCPTerminalStore {
     func snapshot(_ process: ManagedTerminalProcess) -> NativeJSONValue {
         let output = combinedOutput(process, kinds: ["stdout", "stderr"], maximum: 1_200)
         let busy = process.status != "exited"
-        return .object([
+        var result: [String: NativeJSONValue] = [
             "service_name": registry.records[process.id]?.service.map(NativeJSONValue.string) ?? .null,
             "terminal_id": .string(process.id),
             "process_id": .string(process.id),
@@ -30,7 +30,9 @@ extension NativeMCPTerminalStore {
             "output_tail_chars": .number(Double(output.characters)),
             "success": process.exitCode.map { .bool($0 == 0) } ?? .null,
             "exit_code": process.exitCode.map { .number(Double($0)) } ?? .null,
-        ])
+        ]
+        result["connection_results"] = process.connectionResults?.snapshot
+        return .object(result)
     }
 
     func combinedOutput(
@@ -129,8 +131,11 @@ extension NativeMCPTerminalStore {
 }
 
 final class ManagedTerminalProcess: @unchecked Sendable {
+    var connectionResults: ProjectConnectionResults?
+    weak var commandEndpoint: ProjectCommandSocket?
     let id: String
     let sequence: Int
+    var exitSequence = 0
     let command: String
     let purpose: String?
     let cwd: URL
@@ -148,7 +153,9 @@ final class ManagedTerminalProcess: @unchecked Sendable {
     var lastOutputAt: Date?
     var lastOutputInstant = ContinuousClock.now
     var outputOffset = 0
-    var inspectedOutputOffset: Int?
+    // Offset zero is silence, not unread output. A process that redirects
+    // all logs to a file can still exit, time out or be inspected manually.
+    var inspectedOutputOffset = 0
     var taskWaiters: [UUID: AsyncStream<NativeTaskProcessWaitResult>.Continuation] = [:]
     var lastActiveAt: String
     var logs: [TerminalLog]

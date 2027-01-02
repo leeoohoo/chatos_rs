@@ -77,6 +77,7 @@ actor LocalAgentCommunicationToolDisclosure {
     func restore(refreshHistory: Bool = false) async throws -> AgentToolVisibility {
         // A handoff is a hint, never a grant. Rebuild every opened group from
         // the current run's catalog. Older checkpoints stored just one group.
+        if visibility.containsPrivateNotes == true { await chat.managerInboxSession.markPrivate() }
         let saved = visibility.openedNames
         var refs = visibility.openedSkillRefs ?? []
         if let last = visibility.skillRef, !refs.contains(last) { refs.append(last) }
@@ -128,6 +129,26 @@ actor LocalAgentCommunicationToolDisclosure {
             } else {
                 outcome = try await registry.execute(call)
             }
+            if call.name == LocalAgentTaskTools.getTaskName, !outcome.isError,
+               index.tools[call.name]?.providerID == ProductToolProviderID.agentTasks,
+               let data = try? JSONDecoder().decode(NativeJSONValue.self, from: Data(outcome.content.utf8)),
+               let facts = data.jsonObject {
+                // A tool result can reveal an existing action, never authorize
+                // or execute one. Ignore arbitrary names and free-form reports.
+                let actions = [
+                    (LocalAgentTaskTools.guideTaskName, facts["can_append_context"] == .bool(true)),
+                    (LocalAgentTaskTools.retryTaskName, facts["retryable"] == .bool(true)),
+                    (LocalAgentTaskTools.startTaskName, facts["follow_up_tool"] == .string(LocalAgentTaskTools.startTaskName))
+                ]
+                for (name, available) in actions where available {
+                    guard let tool = index.tools[name], tool.unavailableReason == nil,
+                          tool.providerID == ProductToolProviderID.agentTasks, tool.effect == .write,
+                          tool.skillBindingID == ProductToolSkillBindingID.agentTasks,
+                          let ref = skillsByTool[name]?.first else { continue }
+                    try await activateRequiredSkills(for: [name])
+                    remember(ref, names: [name], resources: false)
+                }
+            }
             if call.name == LocalAgentChatToolProvider.proposeMemberToolName, !outcome.isError {
                 visibility.needsStaffVerification = true
             }
@@ -146,6 +167,7 @@ actor LocalAgentCommunicationToolDisclosure {
             }
             if index.tools[call.name]?.providerID == ProductToolProviderID.notepad, !outcome.isError {
                 visibility.containsPrivateNotes = true
+                await chat.managerInboxSession.markPrivate()
                 pluginTools.removeAll()
             }
             if hasSearch, !outcome.isError {
@@ -249,7 +271,19 @@ actor LocalAgentCommunicationToolDisclosure {
         guard requested.allSatisfy(allowed.contains) else {
             return .failure(chat.prompt(.feedbackSkillScope))
         }
-        let opening = requested.isEmpty && allowed.count == 1 ? allowed : requested
+        var opening = requested.isEmpty && allowed.count == 1 ? allowed : requested
+        // Listing, locating and reading a project file share one read grant.
+        // Only group these tools when the actual registered provider matches.
+        if chat.context.messageTools.contains(.projectRead), !allowed.isEmpty,
+           allowed.allSatisfy({ name in
+               guard let tool = index.tools[name] else { return false }
+               return LocalAgentDirectProjectTools.readToolNames.contains(name)
+                   && tool.providerID == ProductToolProviderID.projectRead
+                   && tool.skillBindingID == ProductToolSkillBindingID.projectRead
+                   && tool.effect == .readOnly
+           }) {
+            opening = Array(Set(requested + allowed.filter { index.tools[$0]?.unavailableReason == nil })).sorted()
+        }
         if let denied = opening.first(where: { index.tools[$0]?.unavailableReason != nil }) {
             return .failure(index.label(denied))
         }
@@ -324,12 +358,13 @@ actor LocalAgentCommunicationToolDisclosure {
                tool.effect == .readOnly, tool.unavailableReason == nil {
                 try await activateRequiredSkills(for: [lookup])
                 current.insert(lookup)
-                // Keep the stop action discoverable when the manager opens delegation.
-                let cancel = LocalAgentTaskTools.cancelTaskName
-                if current.contains(LocalAgentTaskTools.startTaskName),
-                   let stop = index.tools[cancel], stop.providerID == tool.providerID,
-                   stop.skillBindingID == tool.skillBindingID, stop.effect == .write, stop.unavailableReason == nil {
-                    current.insert(cancel)
+                if current.contains(LocalAgentTaskTools.startTaskName) {
+                    for name in [LocalAgentTaskTools.cancelTaskName, LocalAgentTaskTools.guideTaskName] {
+                        guard let action = index.tools[name], action.providerID == tool.providerID,
+                              action.skillBindingID == tool.skillBindingID, action.effect == .write,
+                              action.unavailableReason == nil else { continue }
+                        current.insert(name)
+                    }
                 }
             }
         } else if chat.context.selectedProjects == nil {

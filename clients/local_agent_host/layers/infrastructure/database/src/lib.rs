@@ -70,6 +70,7 @@ mod task_evidence;
 mod task_followup_gate;
 mod task_followup_resolution;
 mod task_graph_store;
+mod task_guidance;
 mod task_lifecycle;
 mod task_query_store;
 mod task_replacement_validation;
@@ -283,10 +284,13 @@ impl PostgresClientStorage {
                 .await
                 .db()?;
         }
-        sqlx::raw_sql(include_str!("direct_room_pause.sql"))
-            .execute(&mut *tx)
-            .await
-            .db()?;
+        sqlx::raw_sql(concat!(
+            include_str!("direct_room_pause.sql"),
+            include_str!("task_guidance.sql")
+        ))
+        .execute(&mut *tx)
+        .await
+        .db()?;
         // An artifact directory can survive a cluster replacement and can also be
         // shared with SQLite or a different schema. Keep ownership in PostgreSQL,
         // independently of the path-derived schema name. The startup lock above

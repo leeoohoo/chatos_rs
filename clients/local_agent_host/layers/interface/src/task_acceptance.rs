@@ -5,7 +5,16 @@ use serde_json::Value;
 
 /// Read the Agent's recorded report without grading its contents.
 pub fn completed_task_acceptance_report(continuation: Option<&Value>) -> Option<&Value> {
-    continuation?
+    let continuation = continuation?;
+    // A report already in flight did not see later material for this attempt.
+    if continuation
+        .get("guidance")
+        .and_then(Value::as_array)
+        .is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    continuation
         .get("invocations")?
         .as_array()?
         .iter()

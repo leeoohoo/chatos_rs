@@ -128,7 +128,7 @@ extension LocalAgentGroupChatScheduler {
         let policy = try settings.load().global
         try policy.validate()
         let model = try await services.makeAgentModel(
-            configID: profile.draft.modelConfigID, policy: policy, thinkingLevel: "low"
+            configID: profile.draft.modelConfigID, policy: policy, thinkingLevel: profile.draft.thinkingLevel
         )
         let scope = try AgentMemoryScope(
             tenantID: owner, agentID: agent, agentName: profile.draft.name,
@@ -263,7 +263,7 @@ public actor LocalAgentVoiceSession {
                        onText: @escaping @Sendable (String) async -> Void) async throws -> String? {
         guard !closed, turns.last?.role == .user else { throw CancellationError() }
         let instructions = LocalAgentPromptCatalog.render(.voice, language: language, values: [
-            "agent_name": profile.draft.name, "role_prompt": LocalAgentRoleContext.current(profile.draft.rolePrompt),
+            "agent_name": profile.draft.name, "role_prompt": AgentIdentitySnapshot(profile).role,
         ])
         var recent = [AgentMessage]()
         var remaining = 12_000

@@ -61,6 +61,7 @@ struct ProjectDockerMatrixTests {
             printf 'FROM scratch\\nARG MODE\\nLABEL mode=$MODE\\n' >Dockerfile
             docker build -f Dockerfile --build-arg MODE=dev --network=none -t \(name)/app:dev -t \(name)/app:next .
             id=$(docker image inspect docker.io/\(name)/app:dev -f '{{.Id}}')
+            [[ "$id" == "$(docker inspect "${id[8,19]}" -f '{{.Id}}')" ]]
             [[ -n "$id" && "$id" == "$(docker image inspect \(name)/app:next -f '{{.Id}}')" ]]
             docker image rm docker.io/\(name)/app:next
             if docker image inspect \(name)/app:next; then exit 31; fi

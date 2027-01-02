@@ -42,6 +42,8 @@ struct NativeLocalAgentTaskRunEvidence: Decodable, Sendable {
     let acceptance: MessageTaskAcceptanceProgress
     let capabilityUsage: LocalAgentJSONValue?
     let reviewError: String?
+    let queuedContextRevision: Int64?
+    let claimedContextRevision: Int64?
 
     private enum CodingKeys: String, CodingKey {
         case runID = "run_id"
@@ -50,6 +52,8 @@ struct NativeLocalAgentTaskRunEvidence: Decodable, Sendable {
         case acceptance
         case capabilityUsage = "capability_usage"
         case reviewError = "review_error"
+        case queuedContextRevision = "queued_context_revision"
+        case claimedContextRevision = "claimed_context_revision"
     }
 
     var processLog: String? {

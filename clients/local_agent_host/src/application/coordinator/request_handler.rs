@@ -263,6 +263,7 @@ fn command_wakes_scheduler(command: &HostCommand) -> bool {
         | HostCommand::CreateDirectProjectTaskGraph(_)
         | HostCommand::CancelTask(_)
         | HostCommand::ResolveTaskFollowup(_)
+        | HostCommand::GuideTask(_)
         | HostCommand::RetryTask(_)
         | HostCommand::RestartTask(_)
         | HostCommand::StartTaskWithoutTerminal(_)

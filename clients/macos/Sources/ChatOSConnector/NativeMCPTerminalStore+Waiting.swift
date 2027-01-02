@@ -20,6 +20,7 @@ extension NativeMCPTerminalStore {
         let timedOut = result == .timeout
         let isInspection = result == .checkpoint || result == .inspectionRequested
         let output = combinedOutput(process, kinds: ["stdout", "stderr"], maximum: isInspection ? 4_096 : nil)
+        if allowsTaskInspection { process.inspectedOutputOffset = process.outputOffset }
         let waited = Int(Date().timeIntervalSince(started) * 1_000)
         var response: [String: NativeJSONValue] = [
             "terminal_id": .string(id),
@@ -41,6 +42,7 @@ extension NativeMCPTerminalStore {
             "output_chars": .number(Double(output.characters)),
             "truncated": .bool(output.truncated),
         ]
+        response["connection_results"] = process.connectionResults?.snapshot
         if allowsTaskInspection {
             response["purpose"] = process.purpose.map(NativeJSONValue.string) ?? .null
             response["started_at"] = .string(process.startedAt)
@@ -84,9 +86,6 @@ extension NativeMCPTerminalStore {
         }
         try Task.checkCancellation()
         if process.status == "exited" { return .exited }
-        if result == .inspectionRequested {
-            process.inspectedOutputOffset = process.outputOffset
-        }
         return result
     }
 

@@ -8,6 +8,7 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
     static let startTaskName = "agent_project_start_task"
     static let getTaskName = "agent_project_get_task"
     static let cancelTaskName = "agent_project_cancel_task"
+    static let guideTaskName = "agent_project_append_task_context"
     static let retryTaskName = "agent_project_retry_task"
     let context: LocalAgentChatRunContext
     let connector: NativeLocalConnectorService
@@ -63,6 +64,28 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         )
         retry.discoveryKeywords = ["任务", "重试", "继续", "恢复", "task", "retry", "resume"]
         tools.append(retry)
+        let guideSchema: [String: Any] = [
+            "type": "object", "additionalProperties": false, "required": ["task_ref","version","instruction"],
+            "properties": [
+                "task_ref": ["type": "string", "minLength": 1, "maxLength": 128],
+                "version": ["type": "integer", "minimum": 1],
+                "instruction": ["type": "string", "minLength": 1, "maxLength": 4000],
+                "also": ["type": "array", "items": target, "uniqueItems": true,
+                         "description": productSkills.promptLanguage == .english
+                             ? "Other affected steps of the same work_ref. All versions are checked together."
+                             : "同一 work_ref 下也受影响的其他步骤，一次校验和更新。"]
+            ] as [String: Any]
+        ]
+        var guide = AgentToolDefinition(
+            name: Self.guideTaskName,
+            description: productSkills.promptLanguage == .english
+                ? "Apply new facts or corrections to selected queued or running steps. Preserve existing grants. Use current versions and omit secrets."
+                : "给排队或执行中的步骤追加资料或纠正要求。保留现有授权，使用最新版本，不传凭据。",
+            schema: try JSONSerialization.data(withJSONObject: guideSchema, options: .sortedKeys),
+            effect: .write, providerID: ProductToolProviderID.agentTasks, skillBindingID: binding
+        )
+        guide.discoveryKeywords = ["补充", "材料", "追加", "纠正", "任务", "context", "update", "guide"]
+        tools.append(guide)
         return tools
     }
 
@@ -73,6 +96,13 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         let options = Self.capabilities(for: context).keys.sorted()
         let terminal = context.messageTools.contains(.terminal)
         var properties: [String: Any] = [
+            "continue_task_ref": ["type": "string", "minLength": 1, "maxLength": 128,
+                "description": productSkills.promptLanguage == .english
+                    ? "Earlier task_ref for another step of the same request. Does not reuse tools or permissions."
+                    : "接续同一委托的新步骤可填之前的 task_ref，仅关联工作记录，不继承权限。"],
+            "independent": ["type": "boolean",
+                "description": productSkills.promptLanguage == .english
+                    ? "Separate an unrelated objective in the same message." : "同一消息里另一件独立的事。"],
             "acceptance_criteria": ["type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
                 "items": ["type": "string", "minLength": 1, "maxLength": 500],
                 "description": productSkills.promptLanguage == .english
@@ -106,6 +136,14 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
         }
         var required = ["title", "objective"]
         if !selection.isEmpty {
+            if terminal {
+                properties["terminal_directory"] = [
+                    "type": "string", "minLength": 1, "maxLength": 1024,
+                    "description": productSkills.promptLanguage == .english
+                        ? "Existing project-relative default working directory for shell commands. Same-project continuations reuse it. Use . for the project root."
+                        : "终端默认工作目录，填写项目内已有目录的相对路径。同项目续办沿用，传 . 回到项目根目录。"
+                ]
+            }
             if computerFileGrant && context.messageTools.contains(.personalTools) {
                 properties["file_scope"] = [
                     "type": "string", "enum": ["project", "computer"], "default": "project",
@@ -180,7 +218,7 @@ struct LocalAgentTaskTools: AgentToolProvider, Sendable {
               await connector.state.user?.id == context.ownerUserID else {
             return .failure("当前消息未授权管理任务。")
         }
-        if [Self.getTaskName, Self.retryTaskName, Self.cancelTaskName].contains(call.name) {
+        if [Self.getTaskName, Self.retryTaskName, Self.cancelTaskName, Self.guideTaskName].contains(call.name) {
             return try await taskService.manage(context: context, call: call)
         }
         guard context.messageTools.contains(.taskExecution), call.name == Self.startTaskName else { return .failure("任务工具不可用。") }

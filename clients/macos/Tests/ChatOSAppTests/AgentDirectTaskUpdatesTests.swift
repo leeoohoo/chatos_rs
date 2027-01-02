@@ -31,6 +31,19 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
               runStatus: run, activity: live)
     }
 
+    func testTurnCompletionDoesNotClaimAcceptanceOrChangeUserText() {
+        let old = "业务完成条件已确认"
+        XCTAssertEqual(AgentRunPresentation.detail(.init(kind: "completed", detail: old, modelCalls: 2),
+                                                   language: .simplifiedChinese), "本轮运行已结束")
+        XCTAssertEqual(AgentRunPresentation.detail(.init(kind: "tool_completed", detail: old, modelCalls: 2),
+                                                   language: .simplifiedChinese), old)
+        XCTAssertEqual(AgentRunPresentation.state(nil, language: .simplifiedChinese), "本轮未报告委托进度")
+        let report = AgentRequestReport(state: .blocked, evidence: "Preflight only", constraintOrigin: .agentChoice,
+                                        constraint: nil, alternative: nil, nextStep: nil)
+        XCTAssertEqual(AgentRunPresentation.state(report, language: .english), "Blocked")
+        XCTAssertEqual(AgentRunPresentation.origin(.agentChoice, language: .simplifiedChinese), "Agent 自选方案")
+    }
+
     func testExecutionOverviewPrioritizesRunningTasksAcrossPages() throws {
         let active = activity("a", "model_running", name: "发布验证")
         let ready = activity("b", nil, task: "ready")
@@ -177,6 +190,18 @@ final class AgentDirectTaskUpdatesTests: XCTestCase {
         XCTAssertEqual(items, [ordinary, person, answer])
         XCTAssertTrue(items[0].containsMessage("2"))
         XCTAssertFalse(items.contains { $0.containsMessage("8") })
+    }
+
+    func testRunEndPreservesOutcomeWithoutClaimingTheWholeRequestSucceeded() throws {
+        let detail = "预检完成，生产未发布。"
+        for caption in ["执行已结束", "已完成"] {
+            let receipt = row(8, "succeeded-v5", "**\(title) · \(caption)**\n\n\(detail)")
+            guard case let .message(message) = receipt else { return XCTFail("Missing receipt") }
+            let notice = try XCTUnwrap(DirectTaskNotice(message))
+            XCTAssertEqual(notice.kind, .succeeded)
+            XCTAssertEqual(notice.text, detail)
+            XCTAssertTrue(AgentDirectTimelineItem.timeline([receipt]).isEmpty)
+        }
     }
 
     func testStatusStripCombinesTasksAndStopsAnimatingWhenPausedOrOffline() {

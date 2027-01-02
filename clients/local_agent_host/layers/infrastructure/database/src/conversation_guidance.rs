@@ -9,13 +9,17 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     connection: &mut PgConnection,
     run_id: &str,
     run_version: u64,
+    task: bool,
     now_unix_ms: i64,
 ) -> Result<bool, ClientStorageError> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(if task {
+        "SELECT guidance_id AS message_id, payload_json FROM local_task_guidance
+         WHERE run_id = $1 AND delivered_run_version IS NULL ORDER BY insertion_order"
+    } else {
         "SELECT message_id, payload_json FROM local_conversation_guidance \
          WHERE run_id = $1 AND delivered_run_version IS NULL \
-         ORDER BY created_at_unix_ms, message_id",
-    )
+         ORDER BY created_at_unix_ms, message_id"
+    })
     .bind(run_id)
     .fetch_all(&mut *connection)
     .await
@@ -28,7 +32,13 @@ pub(crate) async fn attach_pending_guidance_to_claim(
     for row in rows {
         message_ids.push(row.try_get::<String, _>("message_id").db()?);
         let payload: String = row.try_get("payload_json").db()?;
-        guidance.push(serde_json::from_str(&payload)?);
+        let mut item: Value = serde_json::from_str(&payload)?;
+        if task {
+            // local_task_guidance contains manager-authored instructions, including
+            // updates queued by older clients. Conversation messages are separate.
+            item["role"] = json!("agent");
+        }
+        guidance.push(item);
     }
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT continuation_input_json FROM local_agent_runs \
@@ -57,13 +67,17 @@ pub(crate) async fn attach_pending_guidance_to_claim(
         )));
     }
     for message_id in message_ids {
-        let delivered = sqlx::query(
+        let delivered = sqlx::query(if task {
+            "UPDATE local_task_guidance SET delivered_run_version = $1, delivered_at_unix_ms = $2
+             WHERE guidance_id = $3 AND run_id = $4 AND delivered_run_version IS NULL"
+        } else {
             "UPDATE local_conversation_guidance SET delivered_run_version = $1, \
-             delivered_at_unix_ms = $2 WHERE message_id = $3 AND delivered_run_version IS NULL",
-        )
+             delivered_at_unix_ms = $2 WHERE message_id = $3 AND run_id = $4 AND delivered_run_version IS NULL"
+        })
         .bind(run_version as i64)
         .bind(now_unix_ms)
         .bind(&message_id)
+        .bind(run_id)
         .execute(&mut *connection)
         .await
         .db()?;

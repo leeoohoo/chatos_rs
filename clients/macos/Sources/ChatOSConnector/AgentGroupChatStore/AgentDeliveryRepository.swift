@@ -203,7 +203,13 @@ enum AgentDeliveryRepository {
                     (d.trigger_kind = 'todo' AND active.trigger_kind = 'todo'
                      AND active.room_id = d.room_id)
                     OR
-                    (d.trigger_kind != 'todo' AND active.trigger_kind != 'todo')
+                    (d.trigger_kind != 'todo' AND active.trigger_kind != 'todo'
+                     AND (d.room_id = active.room_id OR NOT EXISTS (
+                       SELECT 1 FROM project_agent_messages source
+                       WHERE source.owner_user_id = d.owner_user_id
+                         AND source.id IN (d.message_id, active.message_id)
+                         AND source.project_selection_json IS NOT NULL
+                     )))
                   )
               )
             """

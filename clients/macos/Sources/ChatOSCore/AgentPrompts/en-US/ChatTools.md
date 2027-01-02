@@ -191,9 +191,9 @@ Use only next_cursor from the preceding page. Omit on the first page.
 
 Read this group message and recent history in the scope of the selected projects.
 
-# Tool.groupComplete
+# Tool.messageComplete
 
-Finish this turn after reading and handling the group message. This sends no message.
+End this turn without sending a message or stopping background tasks. Optional request_report records your assessment of the whole request.
 
 # Tool.groupSend
 

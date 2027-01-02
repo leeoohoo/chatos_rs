@@ -24,7 +24,7 @@ extension LocalAgentChatToolProvider {
     }
 
     func completeManagerCycle(_ call: AgentToolCall) async throws -> AgentToolOutcome {
-        _ = try Self.arguments(call)
+        let arguments = try Self.arguments(call)
         guard let delivery = try await store.delivery(
             ownerUserID: context.ownerUserID,
             deliveryID: context.deliveryID
@@ -74,17 +74,27 @@ extension LocalAgentChatToolProvider {
                 nextTool: inboxToolForRun
             )
         }
+        let privateTurn = await managerInboxSession.usesPrivateNotes
+        let report = context.selectedProjects != nil && context.messageTools.contains(.tasks) && !privateTurn
+            ? AgentRequestReport.read(arguments["request_report"]) : nil
         _ = try await store.completeManagerCycleDelivery(
             ownerUserID: context.ownerUserID,
             deliveryID: context.deliveryID,
             agentID: context.agentID,
             readThroughMessageIDsByRoom: inboxReceipt.readThrough,
-            nowUnixMs: now()
+            nowUnixMs: now(), observedSuccesses: await managerInboxSession.observedSuccesses,
+            requestReport: report
         )
         for roomID in Set(inboxReceipt.readThrough.keys).union([context.roomID]).sorted() {
             await roomChangeHandler(roomID)
         }
-        return try Self.outcome(["status": "completed"])
+        var display = report
+        if report != nil, let store = store as? PostgresAgentGroupChatStore,
+           let id = try? await store.reportMessageID(delivery),
+           let reports = try? await store.previousRequestReports(context, messageIDs: [id]) {
+            display = reports[id] ?? report
+        }
+        return try Self.outcome(AgentCycleReceipt(status: "completed", requestReport: display))
     }
 
     func resolveDocumentDrafts(

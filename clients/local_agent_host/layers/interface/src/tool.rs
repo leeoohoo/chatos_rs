@@ -52,6 +52,10 @@ pub const LOCAL_AGENT_TASK_TOOL_NAMES: [&str; 10] = [
 pub const SEARCH_PROJECT_HISTORY_TOOL_NAME: &str = "search_project_history";
 
 pub fn bound_history_project(input: &Value) -> Option<&str> {
+    // Project history is partitioned by project alone. It cannot be exposed in a group.
+    if crate::group_memory_identity(input).is_some() {
+        return None;
+    }
     input
         .get("project_id")
         .and_then(Value::as_str)

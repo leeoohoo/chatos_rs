@@ -9,6 +9,12 @@ struct PluginSummary: Encodable {
 struct SearchResponse: Encodable {
     let matches: [PluginSummary]
     var nextOffset: Int?
+    var directTools: [DirectTool]?
+
+    struct DirectTool: Encodable {
+        let name: String
+        let requiredSkillRefs: [String]
+    }
 }
 
 struct ToolSummary: Encodable {

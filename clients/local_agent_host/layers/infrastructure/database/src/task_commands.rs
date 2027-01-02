@@ -350,17 +350,17 @@ async fn cancel_active_run(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn retry_task(
     connection: &mut PgConnection,
     command: &IdempotentCommand,
-    owner_user_id: &str,
-    task_id: &str,
-    expected_version: u64,
-    retry_instruction: Option<&str>,
-    coordinator_run_id: Option<&str>,
+    retry: &chatos_local_agent_protocol::RetryTaskCommand,
     now_unix_ms: i64,
 ) -> Result<LocalTaskGraph, ClientStorageError> {
+    let owner_user_id = retry.owner_user_id.as_str();
+    let task_id = retry.task_id.as_str();
+    let expected_version = retry.expected_version;
+    let retry_instruction = retry.retry_instruction.as_deref();
+    let coordinator_run_id = retry.coordinator_run_id.as_deref();
     if let Some(replay) = PostgresClientStorage::replay(connection, command).await? {
         return Ok(replay);
     }
@@ -427,6 +427,34 @@ pub(super) async fn retry_task(
         return Err(ClientStorageError::Conflict(format!(
             "task changed while retrying: {task_id}"
         )));
+    }
+    if let Some(message) = &retry.resume_message {
+        // Bind the actual message before a worker can claim the new attempt.
+        // The retry method stays in retry_instructions, separate from the sender.
+        let original: serde_json::Value =
+            serde_json::from_str(&row.try_get::<String, _>("input_json").db()?)?;
+        let update = chatos_local_agent_protocol::GuideTaskCommand {
+            owner_user_id: retry.owner_user_id.clone(),
+            task_id: retry.task_id.clone(),
+            graph_id: graph_id.clone(),
+            room_id: message.room_id.clone(),
+            agent_id: message.agent_id.clone(),
+            source_message_id: original["agent_direct_message_id"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            message_id: message.message_id.clone(),
+            source_order: Some(message.source_order),
+            source: Some(message.source.clone()),
+            instruction: message.source.content.clone(),
+            run_id: String::new(),
+            expected_version: expected_version + 1,
+            also: Vec::new(),
+        };
+        update
+            .validate()
+            .map_err(ClientStorageError::InvalidState)?;
+        super::task_guidance::enqueue(connection, &update, None, now_unix_ms).await?;
     }
     propagate_blocked(connection, &graph_id, now_unix_ms).await?;
     unlock_satisfied(connection, &graph_id, now_unix_ms).await?;

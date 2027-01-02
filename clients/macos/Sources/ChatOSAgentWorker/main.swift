@@ -254,6 +254,15 @@ private struct WorkerDirectModel: AgentModelClient {
 private struct WorkerProxyContextProvider: AgentContextProviding {
     let scope: AgentMemoryScope
     let peer: AgentWorkerPeer
+    let liveContextTools: [String]
+
+    func liveContext(beforeModel: Bool) async throws -> AgentLiveContext? {
+        let id = UUID()
+        try await peer.send(.liveContextRequest(id, beforeModel: beforeModel))
+        guard case let .liveContextResponse(requestID, observation) = try await peer.receive(),
+              requestID == id else { throw AgentRuntimeError.invalidResponse }
+        return observation
+    }
 
     func prepare(
         checkpoint initial: AgentRunCheckpoint,
@@ -363,7 +372,7 @@ do {
         )
     }
     let contextProvider: (any AgentContextProviding)? = if start.hasContextProvider {
-        start.checkpoint.memory.map { WorkerProxyContextProvider(scope: $0.scope, peer: peer) }
+        start.checkpoint.memory.map { WorkerProxyContextProvider(scope: $0.scope, peer: peer, liveContextTools: start.liveContextTools ?? []) }
     } else {
         nil
     }

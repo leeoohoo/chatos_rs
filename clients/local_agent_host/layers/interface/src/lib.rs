@@ -139,12 +139,13 @@ pub use task_followup::{ResolveTaskFollowupCommand, TaskFollowupAction, TaskFoll
 pub use task::{
     resolve_local_task_graph_notification_policy, CancelTaskCommand, CreateTaskGraphCommand,
     GetMessageTaskGraphCommand, GetTaskGraphCommand, GetTaskGraphForTaskCommand,
-    GetTaskRunsCommand, ListTaskGraphsCommand, LocalMessageTaskGraph, LocalMessageTaskGraphEdge,
-    LocalMessageTaskGraphNode, LocalMessageTaskGraphRunSummary, LocalMessageTaskPresentation,
-    LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope, LocalTaskGraphNotificationPolicy,
-    LocalTaskGraphPage, LocalTaskGraphStatus, LocalTaskGraphSummary, LocalTaskRecord,
-    LocalTaskSpec, LocalTaskStatus, LocalTaskWriteLockBlocker, RestartTaskCommand,
-    RetryTaskCommand, StartTaskWithoutTerminalCommand, TaskGraphProgress,
+    GetTaskRunsCommand, GuideTaskCommand, ListTaskGraphsCommand, LocalMessageTaskGraph,
+    LocalMessageTaskGraphEdge, LocalMessageTaskGraphNode, LocalMessageTaskGraphRunSummary,
+    LocalMessageTaskPresentation, LocalTaskDependency, LocalTaskGraph, LocalTaskGraphListScope,
+    LocalTaskGraphNotificationPolicy, LocalTaskGraphPage, LocalTaskGraphStatus,
+    LocalTaskGraphSummary, LocalTaskRecord, LocalTaskSpec, LocalTaskStatus,
+    LocalTaskWriteLockBlocker, RestartTaskCommand, RetryTaskCommand, TaskGuidanceSource,
+    StartTaskWithoutTerminalCommand, TaskGraphProgress, TaskGuidanceTarget, TaskResumeMessage,
 };
 pub use task_write_scope::{
     local_task_runtime_write_scope, local_task_runtime_write_scope_for_executor,

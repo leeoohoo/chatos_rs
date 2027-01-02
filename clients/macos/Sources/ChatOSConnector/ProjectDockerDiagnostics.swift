@@ -78,14 +78,21 @@ extension ProjectDockerAPI {
                 }
                 return try json(detail)
             }
-            let path = try endpoint("/" + parts[0], filters(query, allowed: ["label","name","driver","id"]))
+            let scoped = volumes ? (items: query, labels: [String]()) : try scopedLabelQuery(query)
+            let path = try endpoint("/" + parts[0], filters(scoped.items, allowed: ["label","name","driver","id"]))
             let records: [Object]
             if volumes { records = try object(path)["Volumes"] as? [Object] ?? [] }
             else { records = try JSONSerialization.jsonObject(with: fetch(path)) as? [Object] ?? [] }
             let visible = records.filter {
-                names.contains($0["Name"] as? String ?? "") || (volumes ? ownsVolume($0, rows: all) : ownsBridge($0, rows: all))
+                matchesProjectLabels(scoped.labels, labels: $0["Labels"] as? [String: String] ?? [:], network: true) &&
+                    (names.contains($0["Name"] as? String ?? "") || (volumes ? ownsVolume($0, rows: all) : ownsBridge($0, rows: all)))
             }.map { item in
-                item.filter { ["Id","Name","Driver","Scope","Created","CreatedAt"].contains($0.key) }
+                var result = item.filter { ["Id","Name","Driver","Scope","Created","CreatedAt"].contains($0.key) }
+                if !volumes, let labels = item["Labels"] as? [String: String] {
+                    let declared = projectLabels(labels, network: true)
+                    if !declared.isEmpty { result["Labels"] = declared }
+                }
+                return result
             }
             return try volumes ? json(["Volumes": visible]) : json(visible)
         }

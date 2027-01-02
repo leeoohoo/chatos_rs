@@ -295,6 +295,37 @@ extension LocalAgentGroupChatSchedulerTests {
         XCTAssertTrue(stillReviewed?.events.isEmpty == true)
     }
 
+    func testScopedManagersShareOnlyTheirOwnRoomAcrossClaimsAndRecovery() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-independent-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (service, agent, _, direct) = try await managerFixture(folder)
+        let store = try await service.store()
+        let other = try PostgresAgentGroupChatStore(databaseURL: folder.appendingPathComponent("chat.db"))
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "群", agentIDs: [agent.id])
+        for room in [direct, group, group] {
+            _ = try await store.postMessage(
+                ownerUserID: "alice", roomID: room.id,
+                draft: .init(senderKind: .human, senderID: "alice", content: "并行", mentionedAgentIDs: [agent.id],
+                             selectedProjects: []), limits: .init()
+            )
+        }
+        let registry = service.activeDeliveryRegistry
+        for (db, room) in [(store, direct), (other, group)] {
+            let claim = try await db.claimNextDelivery(ownerUserID: "alice", roomID: room.id, agentID: agent.id,
+                                                        lane: .manager, nowUnixMs: 100)
+            let delivery = try XCTUnwrap(claim)
+            let scoped = try await db.usesScopedInbox(delivery)
+            let acquisition = await registry.acquire(deliveryID: delivery.id, ownerUserID: "alice", agentID: agent.id,
+                                                     lane: .manager, roomID: room.id, scoped: scoped)
+            XCTAssertEqual(acquisition, .acquired)
+        }
+        let pending = try await store.claimNextDelivery(ownerUserID: "alice", agentID: agent.id, lane: .manager, nowUnixMs: 101)
+        XCTAssertNil(pending)
+        let sameRoom = await registry.acquire(deliveryID: "recovery", ownerUserID: "alice", agentID: agent.id,
+                                              lane: .manager, roomID: group.id, scoped: true)
+        XCTAssertEqual(sameRoom, .managerActive)
+    }
+
     func testIndependentDatabaseConnectionsCannotClaimTwoManagersAcrossRooms() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("manager-atomic-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

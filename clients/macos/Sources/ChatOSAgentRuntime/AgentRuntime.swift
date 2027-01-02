@@ -99,6 +99,7 @@ public struct AgentRuntime: Sendable {
         // Memory (and runs its required summary) before it pauses. Responses server compaction is
         // still preserved when the configured provider supports it, but it is not the only
         // overflow recovery mechanism.
+        let liveTools = Set(contextProvider?.liveContextTools ?? [])
         var activeModelMessages: [AgentMessage]?
         var activeCheckpointMessageCount = state.messages.count
         let deadline = started.addingTimeInterval(Double(policy.runTimeoutSeconds) - elapsedBefore)
@@ -167,7 +168,7 @@ public struct AgentRuntime: Sendable {
                 if state.completionResult == nil, state.pendingCalls.isEmpty,
                    let completion = try await completionCheck() {
                     state.completionResult = completion
-                    try await emit("completion_detected", "业务数据已通过本地完整性校验，无需再次调用模型")
+                    try await emit("completion_detected", "已收到本轮处理结果，无需再次调用模型")
                 }
                 if let completion = state.completionResult {
                     if let contextProvider {
@@ -177,7 +178,7 @@ public struct AgentRuntime: Sendable {
                         state = synced.checkpoint
                     } else if state.memory != nil { throw AgentContextError.unavailable }
                     state.status = .completed; state.result = completion
-                    try await emit("completed", "业务完成条件已确认")
+                    try await emit("completed", "本轮运行已结束")
                     try await contextProvider?.finalizeMemory()
                     return snapshot(state)
                 }
@@ -367,6 +368,7 @@ public struct AgentRuntime: Sendable {
                     }
                 }
                 messages = Self.projectToolImages(messages, receipts: state.receipts)
+                var observation: AgentLiveContext?
                 var response: AgentMessage?
                 for attempt in 0...policy.maximumRequestRetries {
                     try Task.checkCancellation()
@@ -379,7 +381,12 @@ public struct AgentRuntime: Sendable {
                     guard state.modelCalls < policy.maximumModelCalls else { break }
                     state.modelCalls += 1
                     try await emit("model_request", "模型调用 \(state.modelCalls) / \(policy.maximumModelCalls)")
-                    let requestMessages = messages
+                    if !liveTools.isEmpty {
+                        observation = try await contextProvider?.liveContext(beforeModel: true)
+                    }
+                    let requestMessages = messages + (observation?.content.map {
+                        [AgentMessage(role: .user, content: $0)]
+                    } ?? [])
                     let inactivityTimeout = min(Double(policy.requestTimeoutSeconds), remainingTime())
                     let telemetry = AgentModelAttemptTelemetry()
                     let attemptID = try reply?.beginAttempt()
@@ -464,11 +471,24 @@ public struct AgentRuntime: Sendable {
                 var accumulatedUsage = state.usage ?? AgentUsage()
                 accumulatedUsage.add(response.usage)
                 state.usage = accumulatedUsage
+                // Only an uncommitted proposal can be refreshed. Do not inspect
+                // prose, replay tools or spin on ordinary progress updates.
+                if let observation, state.modelCalls < policy.maximumModelCalls,
+                   response.toolCalls.contains(where: { liveTools.contains($0.name) }),
+                   let latest = try await contextProvider?.liveContext(beforeModel: false),
+                   latest.revisions != observation.revisions {
+                    reply?.closeAttempt()
+                    state.noProgressRounds = 0
+                    try await emit("live_context_changed", "执行结果已更新，正在使用最新状态生成回复")
+                    continue
+                }
                 // A provider may echo the entire projected input in its compaction
                 // envelope. Retain it for this loop's next request, never for Memory
                 // or restart. Normal responses keep the original append path.
-                if reply != nil, activeModelMessages != nil,
-                   messages.contains(where: { $0.role == .system && $0.content.hasPrefix(AgentMessage.previousTurnMarker) }),
+                if activeModelMessages != nil,
+                   observation?.content != nil || (reply != nil && messages.contains(where: {
+                       $0.role == .system && $0.content.hasPrefix(AgentMessage.previousTurnMarker)
+                   })),
                    let sanitized = try response.withoutTemporaryCompaction() {
                     activeModelMessages!.append(response)
                     state.messages.append(sanitized)

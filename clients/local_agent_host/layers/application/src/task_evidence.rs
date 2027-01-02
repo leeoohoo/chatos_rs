@@ -77,6 +77,9 @@ impl LocalAgentRuntime {
             }
             review_error = needs_review_error(run_id, &events).map(str::to_owned);
         }
-        Ok(evidence.finish(&run.task_id, outcome, review_error))
+        let mut result = evidence.finish(&run.task_id, outcome, review_error);
+        result.queued_context_revision = run.queued_context_revision;
+        result.claimed_context_revision = run.claimed_context_revision;
+        Ok(result)
     }
 }

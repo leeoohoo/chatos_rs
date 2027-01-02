@@ -15,6 +15,8 @@ pub enum LocalTaskListFilter {
 
 /// Use the Task's current criteria and plugin configuration with the selected Run.
 pub struct TaskRunEvidenceSource {
+    pub queued_context_revision: Option<i64>,
+    pub claimed_context_revision: Option<i64>,
     pub task_id: String,
     pub task_input: Value,
     pub status: LocalAgentRunStatus,
@@ -204,6 +206,13 @@ pub trait LocalAgentTaskStore: LocalDeliveryStore + Send + Sync {
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
 
+    async fn guide_task(
+        &self,
+        command: &IdempotentCommand,
+        update: &chatos_local_agent_protocol::GuideTaskCommand,
+        now_unix_ms: i64,
+    ) -> Result<LocalTaskGraph, ClientStorageError>;
+
     #[allow(clippy::too_many_arguments)]
     async fn retry_task(
         &self,
@@ -213,6 +222,27 @@ pub trait LocalAgentTaskStore: LocalDeliveryStore + Send + Sync {
         expected_version: u64,
         retry_instruction: Option<&str>,
         coordinator_run_id: Option<&str>,
+        now_unix_ms: i64,
+    ) -> Result<LocalTaskGraph, ClientStorageError> {
+        self.retry_task_command(
+            command,
+            &chatos_local_agent_protocol::RetryTaskCommand {
+                owner_user_id: owner_user_id.into(),
+                task_id: task_id.into(),
+                expected_version,
+                retry_instruction: retry_instruction.map(str::to_owned),
+                coordinator_run_id: coordinator_run_id.map(str::to_owned),
+                resume_message: None,
+            },
+            now_unix_ms,
+        )
+        .await
+    }
+
+    async fn retry_task_command(
+        &self,
+        command: &IdempotentCommand,
+        retry: &chatos_local_agent_protocol::RetryTaskCommand,
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError>;
 

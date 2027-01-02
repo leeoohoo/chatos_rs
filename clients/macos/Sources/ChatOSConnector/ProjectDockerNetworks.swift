@@ -1,5 +1,28 @@
 import Foundation
 
+extension ProjectDockerAPI {
+    /// A build helper may share loopback with its own isolated database.
+    /// Resolve the immutable ID, never a mutable name or a peer's container.
+    func validateIsolatedNetworkOwner(_ id: String) throws {
+        let target = try inspectContainer(id)
+        try authorizeLifecycle(target)
+        let denied = Failure.rejected("Use a running project container on a private internal bridge without published ports.")
+        guard target.labels["com.chatos.run-owner"] == ProjectCompose.rootKey(root),
+              (target.info["State"] as? Object)?["Running"] as? Bool == true,
+              let host = target.info["HostConfig"] as? Object,
+              host["PublishAllPorts"] as? Bool == false,
+              (host["PortBindings"] as? Object ?? [:]).isEmpty,
+              let settings = target.info["NetworkSettings"] as? Object,
+              let endpoints = settings["Networks"] as? [String: Object], endpoints.count == 1,
+              let networkID = endpoints.first?.value["NetworkID"] as? String,
+              networkID.wholeMatch(of: /^[a-f0-9]{64}$/) != nil else { throw denied }
+        let bridge = try object("/networks/" + networkID)
+        guard bridge["Id"] as? String == networkID, bridge["Internal"] as? Bool == true,
+              (bridge["Labels"] as? [String: String])?["com.chatos.project-root"] == ProjectCompose.rootKey(root),
+              Self.safeBridge(bridge), (bridge["Containers"] as? Object)?[id] != nil else { throw denied }
+    }
+}
+
 extension ProjectCompose {
     /// Docker validates addresses, prefixes, overlap and gateway membership.
     /// Keep the local bridge driver and exclude host driver/plugin options.
@@ -24,6 +47,7 @@ extension ProjectCompose {
         guard writable, api.writable, root == api.root, root != "/" else { throw Rejected("Bridge creation needs project_write.") }
         var pending = argv[...]
         var args = ["network","create","--driver=bridge","--label=com.chatos.project-root=" + Self.rootKey(root)]
+        var labels = [String]()
         var name: String?
         while let word = pending.popFirst() {
             if !word.hasPrefix("-"), name == nil { name = word; continue }
@@ -34,6 +58,10 @@ extension ProjectCompose {
                 throw Rejected("Missing bridge option value.")
             }
             if ["-d","--driver"].contains(key), value == "bridge" { continue }
+            if key == "--label" {
+                labels.append(value)
+                continue
+            }
             guard ["--subnet","--ip-range","--gateway","--aux-address"].contains(key) else {
                 throw Rejected("Use a local bridge with Docker IPAM and no host driver options.")
             }
@@ -43,7 +71,7 @@ extension ProjectCompose {
               try !api.networks().contains(where: { $0["Name"] as? String == name }) else {
             throw Rejected("Choose a unique bridge name.")
         }
-        return args + [name]
+        return args + (try Self.projectLabelArguments(labels)) + [name]
     }
 
     func removeNetworkArguments(_ refs: [String], api: ProjectDockerAPI, verified: (Object) -> Void = { _ in }) throws -> [String] {

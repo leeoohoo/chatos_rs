@@ -214,6 +214,24 @@ pub(super) fn apply_run_thinking_level(
     config: &mut ModelRuntimeConfig,
     input: &Value,
 ) -> Result<(), String> {
+    let level = if input["agent_direct_message_id"].is_string() {
+        input["agent_identity"]["thinking_level"].as_str()
+    } else if input.get("team_executor_context").is_some() {
+        input["ui_message_metadata"]["agent_thinking_level"].as_str()
+    } else {
+        None
+    };
+    let preferences;
+    let input = match level {
+        Some("auto") => return Ok(()),
+        Some(value) => {
+            preferences = json!({"runtime_settings":{
+                "selected_thinking_level":value, "reasoning_enabled":value != "none"
+            }});
+            &preferences
+        }
+        None => input,
+    };
     let Some(settings) = input.get("runtime_settings").and_then(Value::as_object) else {
         return Ok(());
     };
@@ -281,7 +299,20 @@ pub(super) fn durable_step_input(
             .and_then(|v| v.get("retry_input_items"))
             .and_then(Value::as_array)
         {
-            return Ok((items.clone(), "compacted_model_retry".into()));
+            let mut items = items.clone();
+            // New guidance can arrive while a compacted retry waits. Its tool
+            // results and earlier guidance are already part of the saved input.
+            let included = claim.run.checkpoint["retry_guidance_count"]
+                .as_u64()
+                .or_else(|| (claim.run.owner_entity_type == "task").then_some(0));
+            if let Some(included) = included {
+                append_guidance_after(
+                    &mut items,
+                    claim.run.continuation_input.as_ref(),
+                    included as usize,
+                )?;
+            }
+            return Ok((items, "compacted_model_retry".into()));
         }
     }
     let Some(response) = checkpoint.and_then(|value| value.get("response")) else {
@@ -410,6 +441,22 @@ pub(super) fn initial_step_input(
     if text.is_none() && attachments.is_empty() {
         return Err(format!("run input requires {text_field} or input_items"));
     }
+    if text_field == "prompt"
+        && input["agent_direct_message_id"].is_string()
+        && attachments.is_empty()
+    {
+        let assignment = message_item(
+            "assistant",
+            Value::String(
+                json!({
+                    "type": "task_assignment_context", "origin": "agent", "scope": "current_task",
+                    "instruction": text
+                })
+                .to_string(),
+            ),
+        );
+        return Ok((vec![assignment], initial_reason(model_attempt)));
+    }
     Ok((
         vec![local_user_item(text, &attachments)?],
         initial_reason(model_attempt),
@@ -449,13 +496,21 @@ fn append_guidance_items(
     history: &mut Vec<Value>,
     continuation: Option<&Value>,
 ) -> Result<bool, String> {
+    append_guidance_after(history, continuation, 0)
+}
+
+fn append_guidance_after(
+    history: &mut Vec<Value>,
+    continuation: Option<&Value>,
+    included: usize,
+) -> Result<bool, String> {
     let Some(guidance) = continuation
         .and_then(|value| value.get("guidance"))
         .and_then(Value::as_array)
     else {
         return Ok(false);
     };
-    for item in guidance {
+    for item in guidance.iter().skip(included) {
         let text = item
             .get("message")
             .and_then(Value::as_str)
@@ -469,7 +524,42 @@ fn append_guidance_items(
         if text.is_none() && attachments.is_empty() {
             return Err("guidance requires a message or attachments".to_string());
         }
-        if item.get("role").and_then(Value::as_str) == Some("system") {
+        if item["role"] == "agent" {
+            // The manager can supply execution advice, never a new user turn.
+            // Keep private routing identifiers out of the model's conversation.
+            let advice = text.ok_or("missing agent guidance")?;
+            let source = &item["source"];
+            let sender = match source["sender_kind"].as_str() {
+                Some("human") => Some("user"),
+                Some("agent") => Some("assistant"),
+                _ => None,
+            };
+            let original = sender.zip(source["content"].as_str());
+            if !original.is_some_and(|(_, content)| content.trim() == advice) {
+                history.push(message_item(
+                    "assistant",
+                    Value::String(
+                        json!({
+                            "type":"task_context_update", "origin":"agent",
+                            "scope":"current_task", "instruction":advice,
+                        })
+                        .to_string(),
+                    ),
+                ));
+            }
+            if let Some((role, content)) = original {
+                history.push(message_item(
+                    role,
+                    Value::String(
+                        json!({
+                            "type":"task_source_message", "sender_kind":source["sender_kind"],
+                            "content":content,
+                        })
+                        .to_string(),
+                    ),
+                ));
+            }
+        } else if item.get("role").and_then(Value::as_str) == Some("system") {
             if !attachments.is_empty() {
                 return Err("system guidance cannot contain attachments".to_string());
             }
@@ -481,7 +571,7 @@ fn append_guidance_items(
             history.push(local_user_item(text, &attachments)?);
         }
     }
-    Ok(!guidance.is_empty())
+    Ok(guidance.len() > included)
 }
 
 fn local_attachment_manifest(attachments: &[Value]) -> Result<String, String> {

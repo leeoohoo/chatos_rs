@@ -15,8 +15,9 @@ extension ProjectDockerAPI {
             (row["Id"] as? String)?.hasPrefix(reference) == true ||
                 (row["Names"] as? [String])?.contains("/" + reference) == true
         }
+        guard !matches.isEmpty else { throw Failure.missingContainer }
         guard matches.count == 1, let id = matches[0]["Id"] as? String else {
-            throw Failure.rejected("Container not found or ambiguous. Check docker ps -a and use its full ID.")
+            throw Failure.rejected("Ambiguous container reference. Check docker ps -a and use its full ID.")
         }
         return try inspectContainer(id)
     }
@@ -48,6 +49,10 @@ extension ProjectDockerAPI {
         guard let host = container.info["HostConfig"] as? Object, host["Privileged"] as? Bool == false,
               ["PidMode","IpcMode","NetworkMode","UTSMode"].allSatisfy({ key in
                   let value = host[key] as? String ?? ""
+                  // Stopping/removing the project's build helper never reopens
+                  // its network. The database may already have been removed.
+                  if retiring, key == "NetworkMode", labels["com.chatos.run-owner"] == ProjectCompose.rootKey(root),
+                     value.wholeMatch(of: /^container:[0-9a-f]{64}$/) != nil { return true }
                   return value != "host" && !value.hasPrefix("container:")
               }),
               (host["Devices"] as? [Object] ?? []).isEmpty, (host["CapAdd"] as? [String] ?? []).isEmpty,

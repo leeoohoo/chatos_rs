@@ -614,29 +614,29 @@ impl LocalAgentTaskStore for PostgresClientStorage {
         Self::finish_write(&mut connection, result).await
     }
 
-    async fn retry_task(
+    async fn guide_task(
         &self,
         command: &IdempotentCommand,
-        owner_user_id: &str,
-        task_id: &str,
-        expected_version: u64,
-        retry_instruction: Option<&str>,
-        coordinator_run_id: Option<&str>,
+        update: &chatos_local_agent_protocol::GuideTaskCommand,
         now_unix_ms: i64,
     ) -> Result<LocalTaskGraph, ClientStorageError> {
         let mut connection = self.acquire_write().await.db()?;
         Self::begin_write(&mut connection).await.db()?;
-        let result = super::task_commands::retry_task(
-            &mut connection,
-            command,
-            owner_user_id,
-            task_id,
-            expected_version,
-            retry_instruction,
-            coordinator_run_id,
-            now_unix_ms,
-        )
-        .await;
+        let result =
+            super::task_guidance::queue(&mut connection, command, update, now_unix_ms).await;
+        Self::finish_write(&mut connection, result).await
+    }
+
+    async fn retry_task_command(
+        &self,
+        command: &IdempotentCommand,
+        retry: &chatos_local_agent_protocol::RetryTaskCommand,
+        now_unix_ms: i64,
+    ) -> Result<LocalTaskGraph, ClientStorageError> {
+        let mut connection = self.acquire_write().await.db()?;
+        Self::begin_write(&mut connection).await.db()?;
+        let result =
+            super::task_commands::retry_task(&mut connection, command, retry, now_unix_ms).await;
         Self::finish_write(&mut connection, result).await
     }
 

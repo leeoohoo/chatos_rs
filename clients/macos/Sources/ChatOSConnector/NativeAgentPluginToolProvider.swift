@@ -80,6 +80,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
     private let fallbackWorkspaceID: String?
     private let fallbackWorkspaceRootURL: URL?
     private let builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>
+    private let remoteTools: Set<String>
     private let readOnlyProject: Bool
     private let executionPresentation: NativeAgentPluginExecutionPresentation
     private let fallbackToSelectedOptions: Bool
@@ -115,6 +116,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         fallbackWorkspaceID: String? = nil,
         fallbackWorkspaceRootURL: URL? = nil,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability>,
+        remoteTools: Set<String> = [],
         readOnlyProject: Bool = false,
         installedPlugins: [NativeInstalledAgentPlugin],
         messageStore: PostgresAgentGroupChatStore? = nil,
@@ -137,6 +139,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         self.fallbackWorkspaceID = fallbackWorkspaceID
         self.fallbackWorkspaceRootURL = fallbackWorkspaceRootURL
         self.builtinCapabilities = builtinCapabilities
+        self.remoteTools = remoteTools
         self.readOnlyProject = readOnlyProject
         self.executionPresentation = executionPresentation
         self.messageStore = messageStore
@@ -262,12 +265,26 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             if let previous = cachedSearches[terms] {
                 return try reusedDiscovery(previous)
             }
+            // Only task execution exposes these tools directly. A known tool name
+            // is not a failed translation that should return every selected plugin.
+            let exact = invokeBuiltinsThroughBroker ? [] : terms.filter(Self.taskToolNames.contains)
+            let local = exact.isEmpty ? [] : NativeLocalTaskBuiltinDiscoveryProvider.authorizedVisibleToolNames(
+                allowedCapabilities: builtinCapabilities, frozenBundle: productSkillBundle
+            ).intersection(exact)
+            let direct = exact.compactMap { name -> SearchResponse.DirectTool? in
+                if remoteTools.contains(name) { return .init(name: name, requiredSkillRefs: []) }
+                guard local.contains(name),
+                      let auth = LocalAgentTodoAuthorizationCatalog.taskToolSkillAuthorization(for: name)
+                else { return nil }
+                return .init(name: name, requiredSkillRefs: auth.binding.requiredSkillNames.map { "product-skill:\($0)" })
+            }
             let browserAction = BrowserDiscovery.matches(terms)
             let matchingBrowsers = options.filter { option in
                 if browserAction, case let .plugin(plugin) = option.kind { return plugin.isChatOSBrowser }
                 return false
             }
             let lexicalMatches = options.filter { option in
+                if case .builtIn = option.kind, !local.isEmpty { return true }
                 let builtInKeywords = if case .builtIn = option.kind {
                     " 文件 读写 代码 终端 shell command filesystem 需求调研 问卷 Human答案 备注 解决方案 执行计划 项目任务 survey requirement solution plan"
                 } else {
@@ -286,7 +303,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
             let ranked = matchingBrowsers + lexicalMatches.filter { option in
                 !matchingBrowsers.contains(where: { $0.token == option.token })
             }
-            let visibleOptions = ranked.isEmpty && fallbackToSelectedOptions ? options : ranked
+            let visibleOptions = ranked.isEmpty && exact.isEmpty && fallbackToSelectedOptions ? options : ranked
             let matches = visibleOptions.prefix(12).map { option in
                 PluginSummary(
                     pluginOption: option.token,
@@ -294,7 +311,7 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
                     description: option.description
                 )
             }
-            let rendered = try outcome(SearchResponse(matches: Array(matches)))
+            let rendered = try outcome(SearchResponse(matches: Array(matches), directTools: direct.isEmpty ? nil : direct))
             if cachedSearches.count >= 32 { cachedSearches.removeAll() }
             cachedSearches[terms] = .init(callID: call.id, outcome: rendered)
             return rendered
@@ -678,6 +695,10 @@ actor NativeAgentCapabilityToolProvider: AgentToolProvider {
         registries[option.token] = registry
         return registry
     }
+
+    private static let taskToolNames = NativeLocalTaskBuiltinDiscoveryProvider.authorizedVisibleToolNames(
+        allowedCapabilities: Set(LocalAgentTodoBuiltinCapability.allCases), frozenBundle: nil
+    ).union(NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames)
 
     private func invocationMode(for option: CapabilityOption) -> String {
         if case .builtIn = option.kind, !invokeBuiltinsThroughBroker {

@@ -46,6 +46,9 @@ extension ProjectCompose {
             return try runCLI(exec, stdin: body, socket: socket, liveInput: liveInput)
         }
         if mode == "exec" { return try runExec(argv, project: nil) }
+        if let operation = RegistryCommand(rawValue: mode) {
+            return try registryCommand(operation, argv: argv, api: api, socket: socket)
+        }
         if mode == "rm" {
             return try runCLI(removeArguments(argv, api: api), stdin: Data(), socket: socket)
         }
@@ -62,8 +65,12 @@ extension ProjectCompose {
         if mode.hasSuffix("-rm"), let kind = ProjectDockerAPI.Resource(rawValue: String(mode.dropLast(3))) {
             return try removeResources(kind, refs: argv, api: api, socket: socket)
         }
-        if mode == "run" {
-            return try runCLI(containerRunArguments(argv, api: api, cwd: String(decoding: json, as: UTF8.self)), stdin: body, socket: socket, liveInput: liveInput)
+        if mode == "run" || mode == "create" {
+            // Reconstruct the same validated options for both verbs. A
+            // subsequent start resolves and checks the created container again.
+            let cwd = String(decoding: json, as: UTF8.self)
+            let args = try containerRunArguments(argv, api: api, cwd: cwd, createOnly: mode == "create")
+            return try runCLI(args, stdin: body, socket: socket, liveInput: liveInput)
         }
         guard mode == "compose" || mode == "compose-existing" else { throw Rejected("Unknown project Docker operation.") }
         var globals: [String] = []
@@ -152,15 +159,20 @@ extension ProjectCompose {
         return result
     }
 
-    func runCLI(_ args: [String], stdin: Data, socket: Int32, liveInput: Bool = false, capture: Bool = false) throws -> CommandResult {
+    func runCLI(_ args: [String], stdin: Data, socket: Int32, liveInput: Bool = false, capture: Bool = false,
+                registryHome: URL? = nil) throws -> CommandResult {
         let process = Process()
         let input = Pipe(), output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = args
-        process.currentDirectoryURL = URL(fileURLWithPath: root)
+        process.currentDirectoryURL = registryHome ?? URL(fileURLWithPath: root)
         process.environment = ["PATH": (cli as NSString).deletingLastPathComponent + ":/usr/bin:/bin",
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path, "DOCKER_HOST": "unix://" + engine,
             "COMPOSE_DISABLE_ENV_FILE": "1", "BUILDKIT_PROGRESS": "plain"]
+        if let registryHome {
+            process.environment?["HOME"] = registryHome.path
+            process.environment?["DOCKER_CONFIG"] = registryHome.path
+        }
         if liveInput {
             process.standardInput = FileHandle(fileDescriptor: socket, closeOnDealloc: false)
         } else {

@@ -43,6 +43,7 @@ extension NativeLocalConnectorService {
         executionRootURL: URL,
         workspaceScopeID: String,
         builtinCapabilities: Set<LocalAgentTodoBuiltinCapability> = [],
+        remoteTools: Set<String> = [],
         agentCatalog: [NativeInstalledAgentPlugin]? = nil,
         loginScope: BrowserLoginScope? = nil,
         pluginSelectionIDs: [String],
@@ -161,6 +162,7 @@ extension NativeLocalConnectorService {
             fallbackWorkspaceID: workspaceScopeID,
             fallbackWorkspaceRootURL: executionRootURL,
             builtinCapabilities: builtinCapabilities,
+            remoteTools: remoteTools,
             readOnlyProject: resolvedProject != nil && !builtinCapabilities.contains(.projectWrite),
             installedPlugins: selectedPlugins,
             pluginSelections: pluginSelections,
@@ -279,21 +281,13 @@ struct NativeLocalTaskBuiltinDiscoveryProvider: AgentToolProvider, Sendable {
         return definitions
     }
 
-    private static func authorizedVisibleToolNames(
+    static func authorizedVisibleToolNames(
         allowedCapabilities: Set<LocalAgentTodoBuiltinCapability>,
         frozenBundle: LocalAgentSkillBundleSnapshot?
     ) -> Set<String> {
-        let visibleNames = Set(
-            NativeLocalAgentPlatformToolCatalog.taskExecutionCapabilityTools.compactMap {
-                value -> String? in
-                guard case let .object(tool) = value,
-                      case let .string(name)? = tool["name"] else { return nil }
-                return name
-            }
-        )
         var names = Set(allowedCapabilities.flatMap {
             LocalAgentTodoAuthorizationCatalog.descriptor(for: $0).toolNames
-        }).intersection(visibleNames)
+        }).intersection(Self.visibleNames)
         if let frozenBundle {
             // Older Runs still have an immutable Skill bundle from before Git
             // tools were bound. Their existing capabilities remain discoverable.
@@ -302,6 +296,10 @@ struct NativeLocalTaskBuiltinDiscoveryProvider: AgentToolProvider, Sendable {
         }
         return names
     }
+
+    // The native catalog has no per-run selections or external MCP entries.
+    // Intersect with the current authorization and frozen bundle on every lookup.
+    private static let visibleNames = NativeLocalAgentPlatformToolCatalog.taskExecutionToolNames
 
     func execute(_ call: AgentToolCall) async throws -> AgentToolOutcome {
         .failure("请通过 Task 原生工具直接调用 `\(call.name)`。")

@@ -110,6 +110,7 @@ impl CommandReceiptPolicy {
             | HostCommand::ReviewTaskDelivery(_)
             | HostCommand::CancelTask(_)
             | HostCommand::ResolveTaskFollowup(_)
+            | HostCommand::GuideTask(_)
             | HostCommand::RetryTask(_)
             | HostCommand::RestartTask(_)
             | HostCommand::StartTaskWithoutTerminal(_)

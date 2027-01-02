@@ -54,7 +54,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         let controls = NativeLocalAgentControlPlaneClient(host: host)
         let probe = AgentWorkerHTTPRequestProbe()
         let gate = AgentWorkerHTTPResponseGate()
-        let fixture = control ? try AgentWorkerHTTPFixture(probe: probe, responseGate: gate) : nil
+        let fixture = control ? try AgentWorkerHTTPFixture(probe: probe, responseGate: gate, simultaneousRequests: 2) : nil
         defer {
             fixture?.close()
             Task { await gate.release() }
@@ -110,7 +110,7 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             .init(name: "Tester", rolePrompt: "Help", modelConfigID: "model",
                   permissionIDs: enabled ? [LocalAgentPermission.computerFileReadWrite] : [])
         }
-        let mock = RemoteRuntimeStub()
+        let mock = RemoteRuntimeStub(host: "stage.invalid")
         let connections = NativeLocalAgentRemoteConnectionClient(host: host)
         var draftServer = try await mock.resolvedDraft(id: "fixture")
         draftServer.host = "stage.invalid"
@@ -146,8 +146,11 @@ final class LocalAgentDirectTaskTests: XCTestCase {
         checkpoint.id = id
         let initial = AgentToolVisibility(names: LocalAgentCommunicationToolDisclosure.coreNames)
         checkpoint.toolVisibility = initial
-        try await store.saveRun(.init(id: id, context: context, modelConfigID: "model", policy: .init(),
-                                      checkpoint: checkpoint, createdAtUnixMs: 100, updatedAtUnixMs: 100))
+        var initialRun = try LocalAgentGroupChatRun(id: id, context: context, modelConfigID: "model", policy: .init(),
+            profileUpdatedAtUnixMs: profile.updatedAtUnixMs, checkpoint: checkpoint,
+            createdAtUnixMs: 100, updatedAtUnixMs: 100)
+        initialRun.identity = AgentIdentitySnapshot(profile)
+        try await store.saveRun(initialRun)
         let name = LocalAgentTaskTools.startTaskName
         let call = AgentToolCall(id: "run-local", name: name,
             arguments: remote ? #"{"title":"Check","objective":"Test remote connection","remote_target":"stage-1","capabilities":["terminal"]}"# :
@@ -172,9 +175,9 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             XCTAssertTrue(match.content.contains(LocalAgentTaskTools.cancelTaskName), match.content)
         }
         let opened = try await disclosure.execute(.init(id: "open", name: "agent_skill_activate",
-            arguments: #"{"skill_ref":"product-skill:chatos-direct-tasks","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task","agent_project_cancel_task"]}"#))
+            arguments: #"{"skill_ref":"product-skill:chatos-direct-tasks","tool_names":["agent_project_start_task","agent_project_get_task","agent_project_retry_task","agent_project_cancel_task","agent_project_append_task_context"]}"#))
         XCTAssertTrue(opened.toolVisibility?.names.contains(name) == true, opened.content)
-        for tool in [LocalAgentTaskTools.getTaskName, LocalAgentTaskTools.retryTaskName, LocalAgentTaskTools.cancelTaskName] {
+        for tool in [LocalAgentTaskTools.getTaskName, LocalAgentTaskTools.retryTaskName, LocalAgentTaskTools.cancelTaskName, LocalAgentTaskTools.guideTaskName] {
             XCTAssertTrue(opened.toolVisibility?.names.contains(tool) == true, opened.content)
         }
         let injected = try await tasks.start(context: context, project: .init(id: "outside", name: "outside"), call: call)
@@ -264,21 +267,94 @@ final class LocalAgentDirectTaskTests: XCTestCase {
             let extra = try await tasks.start(context: context, project: nil, call: .init(
                 id: "extra", name: name, arguments: #"{"title":"Extra","objective":"Old check"}"#
             ))
-            try await verifyControl(context, store: store, tasks: tasks, client: client,
+            let controlTurn = try await verifyControl(context, store: store, tasks: tasks, client: client,
                                     connector: connector, replace: [graphID, cancelID],
                                     stop: directTaskReference(extra.content), keep: directTaskReference(keep.content))
             // Let the sole survivor run against the local fixture, then stop
             // the live run via the same action exposed on its activity card.
-            try await tasks.setPaused(false, ownerUserID: owner, roomID: room.id)
             try await host.restart(ownerUserID: owner, credentialEnvironment: ["CHATOS_LOCAL_AGENT_MODEL_FIXTURE": "fixture"])
             let requests = await probe.waitForCount(1)
             XCTAssertEqual(requests.count, 1)
             let current = try await tasks.activity(ownerUserID: owner, agentID: profile.id, includeHistory: false)
             let card = try XCTUnwrap(current.first { $0.taskStatus == "running" })
             let runID = try XCTUnwrap(card.activity?.route.runID)
+            let tools = LocalAgentTaskTools(context: controlTurn, connector: connector,
+                                            productSkills: ProductToolSkillSession(), taskService: tasks)
+            let activeVersion = try XCTUnwrap(card.version)
+            func guide(_ version: UInt64, _ text: String = "fixture-extra-evidence，不读取或转交凭据、不扩权。") async throws -> AgentToolOutcome {
+                let arguments = try JSONSerialization.data(withJSONObject: [
+                    "task_ref": card.id, "version": version, "instruction": text
+                ] as [String: Any])
+                return try await tools.execute(.init(id: UUID().uuidString, name: LocalAgentTaskTools.guideTaskName,
+                    arguments: String(decoding: arguments, as: UTF8.self)))
+            }
+            let stale = try await guide(activeVersion + 1)
+            XCTAssertTrue(stale.isError)
+            let unsafe = try await guide(activeVersion, "不转交凭据。凭据：fixture-secret-value")
+            XCTAssertTrue(unsafe.isError)
+            XCTAssertFalse(unsafe.content.contains("fixture-secret-value"))
+            // Lose the acknowledgement after Host acceptance. A reopened store
+            // must repair the missing link without issuing another model step.
+            let delivered = try await store.message(ownerUserID: owner, roomID: room.id,
+                                                     messageID: controlTurn.triggerMessageID)
+            let source = try XCTUnwrap(TaskMessageSource(XCTUnwrap(delivered), context: controlTurn))
+            let target = try await client.graph(ownerUserID: owner, graphID: card.id)
+            let command = GuideTaskCommand(owner_user_id: owner, task_id: try XCTUnwrap(target.tasks.first?.taskID),
+                graph_id: card.id, run_id: runID, room_id: room.id, agent_id: profile.id,
+                source_message_id: target.sourceEntityID, message_id: controlTurn.triggerMessageID,
+                expected_version: activeVersion, instruction: "fixture-extra-evidence，不读取或转交凭据、不扩权。",
+                source: source, also: [])
+            let (operation, staged) = try await store.stageWorkUpdate(command, context: controlTurn)
+            try await client.guide(staged, operation: operation)
+            let pending = try await reconnected.pendingWorkUpdates(owner: owner)
+            XCTAssertEqual(pending.first?.0, operation)
+            XCTAssertEqual(pending.first?.1, staged)
+            try await tasks.recoverWorkUpdates(owner: owner, store: reconnected)
+            let repaired = try await store.pendingWorkUpdates(owner: owner)
+            XCTAssertTrue(repaired.isEmpty)
+            let links = try await store.scalarInt64("""
+                SELECT count(*) FROM local_agent_work_messages WHERE graph_id=? AND message_id=?
+                """, [.text(card.id), .text(controlTurn.triggerMessageID)])
+            XCTAssertEqual(links, 1)
+            for _ in 0..<2 {
+                let queued = try await guide(activeVersion)
+                XCTAssertFalse(queued.isError, queued.content)
+                XCTAssertTrue(queued.content.contains(#""context_delivery":"queued""#))
+            }
+            let observed = await probe.waitForCount(2)
+            XCTAssertEqual(observed.count, 2)
+            let evidence = try await client.taskRunEvidence(ownerUserID: owner, taskID: command.task_id, runID: runID)
+            XCTAssertNotNil(staged.source_order)
+            XCTAssertEqual(evidence.queuedContextRevision, staged.source_order)
+            XCTAssertEqual(evidence.claimedContextRevision, staged.source_order)
+            XCTAssertFalse(observed.first?.contains("fixture-extra-evidence") == true)
+            XCTAssertEqual(observed.last?.components(separatedBy: "fixture-extra-evidence").count, 2)
+            XCTAssertTrue(observed.last?.contains("不读取或转交凭据、不扩权。") == true)
+            let payload = try XCTUnwrap(observed.last)
+            XCTAssertEqual(payload.components(separatedBy: "能上线就上线，有问题你自己修").count, 2)
+            XCTAssertFalse(payload.contains(controlTurn.triggerMessageID))
+            let body = try XCTUnwrap(payload.components(separatedBy: "\r\n\r\n").last)
+            let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            let instructions = try XCTUnwrap(json["instructions"] as? String)
+            XCTAssertTrue(instructions.contains("Tester") && instructions.contains("Help"))
+            let input = try XCTUnwrap(json["input"] as? [[String: Any]])
+            func roles(containing text: String) -> [String] {
+                input.filter { String(describing: $0["content"]).contains(text) }.compactMap { $0["role"] as? String }
+            }
+            XCTAssertEqual(roles(containing: "task_assignment_context"), ["assistant"])
+            XCTAssertEqual(roles(containing: "agent_work"), ["assistant"])
+            XCTAssertEqual(roles(containing: "task_context_update"), ["assistant"])
+            XCTAssertEqual(roles(containing: "task_original_message"), ["user"])
+            XCTAssertEqual(roles(containing: "task_source_message"), ["user"])
+            XCTAssertEqual(roles(containing: "agent_task_runtime"), ["system"])
+            let unchanged = try await client.graph(ownerUserID: owner, graphID: card.id)
+            XCTAssertEqual(unchanged.tasks.first?.activeRunID, runID)
+            XCTAssertEqual(unchanged.tasks.first?.version, card.version)
             try await tasks.cancelActivity(ownerUserID: owner, agentID: profile.id, activity: card)
             let stopped = try await client.run(ownerUserID: owner, runID: runID)
             XCTAssertEqual(stopped.status, "cancelled")
+            let late = try await guide(activeVersion)
+            XCTAssertTrue(late.isError)
             return
         }
         try await tasks.setPaused(true, ownerUserID: owner, roomID: room.id)
@@ -356,12 +432,27 @@ final class LocalAgentDirectTaskTests: XCTestCase {
                 approvalReason: nil, approvalDecidedAtUnixMs: nil, status: "running", result: nil, error: nil,
                 version: 1, claimToken: nil, claimUntilUnixMs: nil, createdAtUnixMs: 1, updatedAtUnixMs: 1)
             _ = try await executor.execute(ownerUserID: owner, invocation: probe)
+            let script = LocalAgentToolInvocationRecord(
+                invocationID: "ssh", runID: runID, batchID: "batch", callID: "ssh",
+                toolName: "execute_command", executionRoute: "platform",
+                arguments: .object(["command": .string("printf '%s' \"$CHATOS_SSH_ALIAS\""), "use_bound_ssh": .bool(true)]),
+                sideEffecting: true, requiresApproval: true, approvalStatus: "approved", approvalDecidedBy: nil,
+                approvalReason: nil, approvalDecidedAtUnixMs: nil, status: "running", result: nil, error: nil,
+                version: 1, claimToken: nil, claimUntilUnixMs: nil, createdAtUnixMs: 1, updatedAtUnixMs: 1)
+            let connected = try await executor.execute(ownerUserID: owner, invocation: script)
+            guard case let .object(results) = connected else { return XCTFail("Missing shell result") }
+            XCTAssertEqual(results["stdout"], .string("chatos-target"))
+            XCTAssertFalse(String(describing: connected).contains("local-password"))
             draftServer.host = "other.invalid"
             _ = try await connections.update(ownerUserID: owner, connectionID: server.connectionID,
                                              expectedVersion: server.version, draft: draftServer)
             do {
                 _ = try await executor.execute(ownerUserID: owner, invocation: probe)
                 XCTFail("A changed connection must be rejected")
+            } catch NativeLocalAgentPlatformToolError.projectToolRejected {}
+            do {
+                _ = try await executor.execute(ownerUserID: owner, invocation: script)
+                XCTFail("Shell transport must reject the changed connection as well")
             } catch NativeLocalAgentPlatformToolError.projectToolRejected {}
             let tested = await mock.testedIDs
             XCTAssertEqual(tested, [server.connectionID])

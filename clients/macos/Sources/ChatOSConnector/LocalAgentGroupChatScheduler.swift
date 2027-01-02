@@ -58,6 +58,15 @@ actor LocalAgentActiveDeliveryRegistry {
     private struct ManagerKey: Hashable {
         let ownerUserID: String
         let agentID: String
+        let roomID: String
+        let scoped: Bool
+
+        // Legacy managers drain one shared inbox. Scoped messages (including
+        // an explicit empty project selection) consume only their own room.
+        func conflicts(with other: Self) -> Bool {
+            ownerUserID == other.ownerUserID && agentID == other.agentID
+                && (roomID == other.roomID || (!scoped && !other.scoped))
+        }
     }
 
     private var activeRooms: [String: DirectRoomKey] = [:]
@@ -75,24 +84,27 @@ actor LocalAgentActiveDeliveryRegistry {
     func isActive(_ context: LocalAgentChatRunContext, ownerUserID: String) -> Bool {
         activeRooms[context.deliveryID] != nil
             || (context.lane == .manager
-                && managers[.init(ownerUserID: ownerUserID, agentID: context.agentID)] != nil)
+                && managers.keys.contains { $0.conflicts(with: .init(
+                    ownerUserID: ownerUserID, agentID: context.agentID,
+                    roomID: context.roomID, scoped: context.selectedProjects != nil
+                )) })
     }
 
     /// Atomically claims in-process ownership of a delivery. Manual resume, Human retry, and
-    /// crash recovery all use this gate. Manager ownership is Agent-wide across conversations;
-    /// executor ownership remains independent, and duplicate execution of a Delivery is rejected.
+    /// crash recovery all use the same inbox ownership as nextPendingDeliveryID.
     func acquire(
         deliveryID: String,
         ownerUserID: String,
         agentID: String,
         lane: LocalAgentRunLane,
         roomID: String,
+        scoped: Bool = false,
         cancellation: LocalAgentExecutorCancellationHandle = .init()
     ) -> Acquisition {
         guard activeRooms[deliveryID] == nil else { return .deliveryActive }
         if lane == .manager {
-            let key = ManagerKey(ownerUserID: ownerUserID, agentID: agentID)
-            guard managers[key] == nil else { return .managerActive }
+            let key = ManagerKey(ownerUserID: ownerUserID, agentID: agentID, roomID: roomID, scoped: scoped)
+            guard !managers.keys.contains(where: { $0.conflicts(with: key) }) else { return .managerActive }
             managers[key] = deliveryID
         }
         cancellations[deliveryID] = cancellation

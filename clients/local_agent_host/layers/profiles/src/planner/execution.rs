@@ -146,6 +146,19 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
         if let Some(context) = task_graph_context_item(&claim.run.input, self.profile_key) {
             capabilities.prefixed_input_items.push(context);
         }
+        if self.profile_key == TASK_EXECUTION_PROFILE_KEY {
+            if let Some(original) = direct_task_original(&claim.run.input) {
+                // The original request predates any later corrections. Never
+                // restore it as a new instruction after a pending follow-up.
+                if let Some(index) =
+                    missing_context_after_compaction(&current_input_items, "task_original_message")
+                {
+                    current_input_items.insert(index + 1, original.clone());
+                }
+                capabilities.prefixed_input_items.push(original);
+                restore_work_sources(&mut current_input_items, &claim.run.input);
+            }
+        }
         if let Some(contract) = task_acceptance_contract_item(&claim.run.input, self.profile_key) {
             // Responses history normally retains the original prefix. Provider compaction
             // replaces that history, so restore the exact Host-owned contract once after the
@@ -316,7 +329,24 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     &agent_runtime,
                     "agent_task_runtime",
                 );
-                capabilities.prefixed_input_items.push(agent_runtime);
+                // The runtime treats assistant items in current_input_items as
+                // saved history and skips prefix and memory. An initial task
+                // assignment and early guidance are fresh context, not history.
+                if direct
+                    && claim.run.checkpoint.get("response").is_none()
+                    && claim.run.checkpoint.get("retry_input_items").is_none()
+                    && claim.run.input.get("input_items").is_none()
+                    && current_input_items
+                        .iter()
+                        .any(|item| item["role"] == "assistant")
+                {
+                    capabilities
+                        .prefixed_input_items
+                        .append(&mut current_input_items);
+                    current_input_items.push(agent_runtime);
+                } else {
+                    capabilities.prefixed_input_items.push(agent_runtime);
+                }
             }
             if let Some(notes) = claim
                 .run
@@ -351,6 +381,8 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                     let (history, current) = instructions.split_at(instructions.len() - 1);
                     json!({
                         "type": "task_retry_context",
+                        "origin": "task_retry",
+                        "scope": "current_task",
                         "instructions": current,
                         "prior_attempts": history,
                         "fresh_evidence_required": true,
@@ -364,7 +396,8 @@ impl LocalAiStepPlanner for ControlPlaneLocalAiStepPlanner {
                         "guidance": "This is a fresh Task retry. Treat conclusions and tool outputs from earlier Runs as historical only. Re-execute every read or validation needed to address the retry instructions. Do not repeat a previous blocker unless fresh evidence from this Run still demonstrates it."
                     })
                 };
-                let retry = message_item("user", Value::String(context.to_string()));
+                let role = if direct { "assistant" } else { "user" };
+                let retry = message_item(role, Value::String(context.to_string()));
                 if direct {
                     reassert_after_latest_compaction(
                         &mut current_input_items,
@@ -579,6 +612,61 @@ fn task_graph_context_item(input: &Value, profile_key: &str) -> Option<Value> {
     ))
 }
 
+fn direct_task_original(input: &Value) -> Option<Value> {
+    input["agent_direct_message_id"].as_str()?;
+    let text = input["source_user_message"].as_str()?;
+    let sender = input["source_sender_kind"].as_str().unwrap_or("unknown");
+    let role = if sender == "human" {
+        "user"
+    } else {
+        "assistant"
+    };
+    Some(message_item(
+        role,
+        Value::String(
+            json!({
+                "type": "task_original_message", "sender_kind": sender, "content": text
+            })
+            .to_string(),
+        ),
+    ))
+}
+
+fn restore_work_sources(items: &mut Vec<Value>, input: &Value) {
+    let Some(updates) = input["agent_work_updates"].as_array() else {
+        return;
+    };
+    let Some(compact) = items.iter().rposition(|item| item["type"] == "compaction") else {
+        return;
+    };
+    let Some(original) = items[compact + 1..]
+        .iter()
+        .position(|item| message_has_json_type(item, "task_original_message"))
+    else {
+        return;
+    };
+    let mut position = compact + 2 + original;
+    for update in updates {
+        let role = match update["sender_kind"].as_str() {
+            Some("human") => "user",
+            Some("agent") => "assistant",
+            _ => continue,
+        };
+        let Some(text) = update["content"].as_str() else {
+            continue;
+        };
+        let source = message_item(role, Value::String(json!({
+            "type":"task_source_message", "sender_kind":update["sender_kind"], "content":text
+        }).to_string()));
+        if let Some(offset) = items[position..].iter().position(|item| *item == source) {
+            position += offset + 1;
+        } else {
+            items.insert(position, source);
+            position += 1;
+        }
+    }
+}
+
 fn task_acceptance_contract_item(input: &Value, profile_key: &str) -> Option<Value> {
     (profile_key == TASK_EXECUTION_PROFILE_KEY
         && input
@@ -586,39 +674,56 @@ fn task_acceptance_contract_item(input: &Value, profile_key: &str) -> Option<Val
             .and_then(Value::as_u64)
             == Some(1))
     .then(|| {
-        message_item(
-            "user",
-            Value::String(
-                json!({
-                    "type":"task_acceptance_contract",
-                    "acceptance_report_version":1,
-                    "expected_outputs":input.get("expected_outputs"),
-                    "acceptance_criteria":input.get("acceptance_criteria"),
-                    "acceptance_criteria_grounded":input.get("acceptance_criteria_grounded"),
-
-                    "final_response_max_chars":input.get("final_response_max_chars"),
-                    "source_user_message":input.get("source_user_message"),
-                    "requirements":input.get("requirements"),
-                    "requirement_refs":input.get("requirement_refs"),
-                    "unassigned_requirement_refs":input.get("unassigned_requirement_refs"),
-                    "guidance": "Work within the authorized scope. Use the objective, requested outputs, checks, and source conversation as context. Decide what has been delivered from actual evidence, and report any gaps or uncertainty in your final response."
-                })
-                .to_string(),
-            ),
-        )
+        let mut contract = json!({
+            "type":"task_acceptance_contract",
+            "acceptance_report_version":1,
+            "expected_outputs":input.get("expected_outputs"),
+            "acceptance_criteria":input.get("acceptance_criteria"),
+            "acceptance_criteria_grounded":input.get("acceptance_criteria_grounded"),
+            "final_response_max_chars":input.get("final_response_max_chars"),
+            "source_user_message":input.get("source_user_message"),
+            "requirements":input.get("requirements"),
+            "requirement_refs":input.get("requirement_refs"),
+            "unassigned_requirement_refs":input.get("unassigned_requirement_refs"),
+            "guidance": "Work within the authorized scope. Use the objective, requested outputs, checks, and source conversation as context. Decide what has been delivered from actual evidence, and report any gaps or uncertainty in your final response."
+        });
+        // Direct tasks are delegated by the receiving agent. Preserve the
+        // original sender independently of the agent's plan and checks.
+        if input["agent_direct_message_id"].is_string() {
+            contract["source_user_message"] = Value::Null;
+            if let Some(work) = input.get("agent_work") {
+                contract["agent_work"] = work.clone();
+            }
+            if let Some(handoff) = input.get("agent_handoff") {
+                contract["prior_execution"] = handoff.clone();
+            }
+            if let Some(path) = input.get("terminal_directory") {
+                contract["terminal_directory"] = path.clone();
+            }
+            contract["agent_assignment"] = json!({
+                "origin": "agent",
+                "objective": input.get("objective"),
+                "suggested_method": input.get("agent_suggested_method"),
+                "acceptance_criteria": contract["acceptance_criteria"].take(),
+            });
+            return message_item("assistant", Value::String(contract.to_string()));
+        }
+        message_item("user", Value::String(contract.to_string()))
     })
 }
 
 fn needs_context_after_compaction(items: &[Value], context_type: &str) -> bool {
-    let Some(compaction_index) = items
+    missing_context_after_compaction(items, context_type).is_some()
+}
+
+fn missing_context_after_compaction(items: &[Value], context_type: &str) -> Option<usize> {
+    let compaction_index = items
         .iter()
-        .rposition(|item| item.get("type").and_then(Value::as_str) == Some("compaction"))
-    else {
-        return false;
-    };
-    !items[compaction_index + 1..]
+        .rposition(|item| item.get("type").and_then(Value::as_str) == Some("compaction"))?;
+    (!items[compaction_index + 1..]
         .iter()
-        .any(|item| message_has_json_type(item, context_type))
+        .any(|item| message_has_json_type(item, context_type)))
+    .then_some(compaction_index)
 }
 
 fn reassert_after_latest_compaction(items: &mut Vec<Value>, contract: &Value, contract_type: &str) {

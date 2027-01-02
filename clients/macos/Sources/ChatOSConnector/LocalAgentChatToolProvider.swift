@@ -164,6 +164,12 @@ public struct LocalAgentChatToolProvider: AgentToolProvider, Sendable {
         }
         definitions.removeAll { !permitsCommunicationTool($0.name, grants: grants) }
         if grants.contains(.roomMembers) { definitions = try definitions.map(groupDefinition) }
+        if context.selectedProjects != nil, grants.contains(.tasks),
+           let index = definitions.firstIndex(where: { $0.name == Self.completeManagerCycleToolName }) {
+            definitions[index].description = prompt(.messageComplete)
+            definitions[index].schema = AgentRequestReport.receiptSchema
+            definitions[index].modelSchema = AgentRequestReport.cycleSchema
+        }
         if grants.contains(.personalTools), projectFiles != nil, context.selectedProjects?.isEmpty == false,
            let index = definitions.firstIndex(where: { $0.name == Self.createDocumentToolName }) {
             definitions[index] = try projectDocumentDefinition(definitions[index])

@@ -77,6 +77,11 @@ public actor NativeLocalProjectsService:
         return try ProjectContextSnapshot(record: record, deviceID: deviceID)
     }
 
+    func taskRoot(owner: String, context: LocalConnectorPluginApplicationContext) async throws -> URL {
+        guard let path = context.projectRoot else { throw NativeConnectorError.workspaceUnavailable }
+        return try await connector.projectFileRoot(ownerUserID: owner, projectRootPath: path)
+    }
+
     public func cleanupStalePluginDeliveryFiles(ownerUserID: String) async {
         guard let registry = try? registry(),
               let projects = try? await registry.list(ownerUserID: ownerUserID),

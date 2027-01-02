@@ -8,36 +8,7 @@ final class ProjectDockerSession: Sendable {
     let composePath: String?
     let buildxPath: String?
     let socketPath: String?
-    private let listener: DispatchSourceRead?
-    private let clients = Clients()
-
-    private final class Clients: @unchecked Sendable {
-        private let lock = NSLock()
-        private var active = Set<Int32>()
-        private var stopped = false
-
-        func start(_ fd: Int32) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !stopped else { close(fd); return false }
-            active.insert(fd)
-            return true
-        }
-
-        func finish(_ fd: Int32) {
-            lock.lock()
-            active.remove(fd)
-            close(fd)
-            lock.unlock()
-        }
-
-        func stop() {
-            lock.lock()
-            stopped = true
-            for fd in active { shutdown(fd, SHUT_RDWR) }
-            lock.unlock()
-        }
-    }
+    private let listener: ProjectCommandSocket?
 
     static var localCLI: String? {
         let binaries = ["/Applications/Docker.app/Contents/Resources/bin/docker",
@@ -68,7 +39,7 @@ final class ProjectDockerSession: Sendable {
 
     // The project has its own DOCKER_CONFIG, so CLI discovery cannot depend on
     // symlinks or plugin directories from the user's Docker configuration.
-    private static func pluginPath(_ name: String) -> String? {
+    static func pluginPath(_ name: String) -> String? {
         let directories = ["/Applications/Docker.app/Contents/Resources/cli-plugins",
                            "/opt/homebrew/bin", "/usr/local/bin",
                            "/opt/homebrew/lib/docker/cli-plugins", "/usr/local/lib/docker/cli-plugins"]
@@ -91,50 +62,11 @@ final class ProjectDockerSession: Sendable {
         composePath = compose == nil ? nil : Self.pluginPath("docker-compose")
         buildxPath = Self.pluginPath("docker-buildx")
         self.cli = NativePluginSandboxProfile.canonicalPath(cli)
-        // A standard macOS TMPDIR plus a UUID can exceed sockaddr_un.sun_path.
-        let directory = "/private/tmp/chatos-docker-" + UUID().uuidString
-        let path = directory + "/engine.sock"
-        socketPath = path
-        guard mkdir(directory, 0o700) == 0 else { throw POSIXError(.EACCES) }
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let length = socklen_t(MemoryLayout<sockaddr_un>.size)
-        address.sun_len = UInt8(length)
-        let bound = withUnsafeMutableBytes(of: &address.sun_path) { bytes in
-            guard path.utf8.count < bytes.count else { return false }
-            bytes.copyBytes(from: path.utf8)
-            return true
+        let server = try ProjectCommandSocket(name: "docker") { client, _ in
+            Self.serve(client, api: api, compose: compose)
         }
-        guard fd >= 0, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
-              bound, withUnsafePointer(to: &address, { pointer in
-                  pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) }
-              }) == 0, listen(fd, 8) == 0 else {
-            if fd >= 0 { close(fd) }
-            unlink(path)
-            rmdir(directory)
-            throw POSIXError(.EADDRNOTAVAIL)
-        }
-        let queue = DispatchQueue(label: "com.chatos.project-docker", qos: .utility)
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        listener = source
-        source.setCancelHandler {
-            close(fd)
-            unlink(path)
-            rmdir(directory)
-        }
-        source.setEventHandler { [clients] in
-            let client = accept(fd, nil, nil)
-            guard client >= 0 else { return }
-            guard fcntl(client, F_SETFD, FD_CLOEXEC) == 0 else { close(client); return }
-            guard clients.start(client) else { return }
-            // A follow stream must not block other commands on this endpoint.
-            DispatchQueue.global(qos: .utility).async {
-                defer { clients.finish(client) }
-                Self.serve(client, api: api, compose: compose)
-            }
-        }
-        source.resume()
+        listener = server
+        socketPath = server.path
     }
 
     func configure(_ environment: inout [String: String]) {
@@ -146,8 +78,7 @@ final class ProjectDockerSession: Sendable {
     }
 
     func stop() {
-        listener?.cancel()
-        clients.stop()
+        listener?.stop()
     }
     deinit { stop() }
 
@@ -196,6 +127,8 @@ final class ProjectDockerSession: Sendable {
                 reply = try compose.execute(body, socket: fd, api: api, liveInput: live)
             } catch let error as ProjectCompose.Rejected {
                 reply = .failure(error.message)
+            } catch ProjectDockerAPI.Failure.missingContainer {
+                reply = .failure("No such container. Check docker ps -a and use its full ID.")
             } catch ProjectDockerAPI.Failure.rejected(let reason) {
                 reply = .failure(reason)
             } catch ProjectDockerAPI.Failure.denied {

@@ -73,10 +73,11 @@ extension LocalAgentGroupChatScheduler {
         guard let delivery = try await store.delivery(
             ownerUserID: ownerUserID, deliveryID: deliveryID
         ) else { throw AgentGroupChatError.notFound }
+        let scoped = try await store.usesScopedInbox(delivery)
         let executionPermit = try await acquireExecutionPermit(priority: .interactive)
         switch await activeDeliveryRegistry.acquire(
             deliveryID: deliveryID, ownerUserID: ownerUserID,
-            agentID: delivery.targetAgentID, lane: delivery.lane, roomID: delivery.roomID
+            agentID: delivery.targetAgentID, lane: delivery.lane, roomID: delivery.roomID, scoped: scoped
         ) {
         case .acquired:
             break
@@ -88,7 +89,7 @@ extension LocalAgentGroupChatScheduler {
             return .init(
                 deliveryID: deliveryID, agentID: delivery.targetAgentID,
                 outcome: .suspended,
-                detail: "该 Agent 的沟通层正在处理其他记录，请等待当前运行结束；新消息仍会进入收件箱。"
+                detail: "该收件箱正在处理其他消息，当前回合结束后会继续处理。"
             )
         }
         do {
@@ -234,10 +235,11 @@ extension LocalAgentGroupChatScheduler {
         guard let delivery = try await store.delivery(
             ownerUserID: ownerUserID, deliveryID: deliveryID
         ) else { throw AgentGroupChatError.notFound }
+        let scoped = try await store.usesScopedInbox(delivery)
         let executionPermit = try await acquireExecutionPermit(priority: .interactive)
         switch await activeDeliveryRegistry.acquire(
             deliveryID: deliveryID, ownerUserID: ownerUserID,
-            agentID: delivery.targetAgentID, lane: delivery.lane, roomID: delivery.roomID
+            agentID: delivery.targetAgentID, lane: delivery.lane, roomID: delivery.roomID, scoped: scoped
         ) {
         case .acquired:
             break
@@ -249,7 +251,7 @@ extension LocalAgentGroupChatScheduler {
             return .init(
                 deliveryID: deliveryID, agentID: delivery.targetAgentID,
                 outcome: .suspended,
-                detail: "该 Agent 的沟通层正在处理其他记录，请等待当前运行结束；新消息仍会进入收件箱。"
+                detail: "该收件箱正在处理其他消息，当前回合结束后会继续处理。"
             )
         }
         do {

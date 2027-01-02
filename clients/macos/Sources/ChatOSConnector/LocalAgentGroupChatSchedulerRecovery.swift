@@ -62,7 +62,8 @@ extension LocalAgentGroupChatScheduler {
                     nextRunIndex += 1
                     guard await activeDeliveryRegistry.acquire(
                         deliveryID: deliveryID, ownerUserID: ownerUserID,
-                        agentID: run.context.agentID, lane: run.context.lane, roomID: run.context.roomID
+                        agentID: run.context.agentID, lane: run.context.lane, roomID: run.context.roomID,
+                        scoped: run.context.selectedProjects != nil
                     ) == .acquired else {
                         await executionPermit.releaseAndWait()
                         continue

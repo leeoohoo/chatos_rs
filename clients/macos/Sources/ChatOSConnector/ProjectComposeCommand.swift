@@ -183,18 +183,25 @@ extension ProjectCompose {
             *) engine_unavailable;;
           esac
         fi
-        if [[ "${1:-}" == container && "${2:-}" == (exec|rm|run|stats) ]]; then shift; fi
+        if [[ "${1:-}" == container && "${2:-}" == (create|exec|rm|run|stats) ]]; then shift; fi
         if [[ "${1:-}" == (image|builder|buildx) && "${2:-}" == build ]]; then shift; fi
         if [[ "${2:-}" == --help || "${3:-}" == --help && "${1:-}" == (image|volume|network|container) ]]; then
           if [[ "${1:-}" != compose ]]; then exec '\#(cli)' "$@"; fi
         fi
         case "${1:-}" in
           stats) export DOCKER_CUSTOM_HEADERS='X-Chatos-View=project'; exec '\#(cli)' "$@";;
-          compose|exec|run|rm|build) mode="$1"; shift;;
+          compose|create|exec|run|rm|build|pull) mode="$1"; shift;;
+          buildx)
+            if [[ "${2:-}" != imagetools || "${3:-}" != inspect ]]; then exec '\#(cli)' "$@"; fi
+            mode=imagetools-inspect; shift 3;;
+          manifest)
+            if [[ "${2:-}" != inspect ]]; then exec '\#(cli)' "$@"; fi
+            mode=manifest-inspect; shift 2;;
           rmi) mode=image-rm; shift;;
           network|image|volume)
             case "$1:${2:-}" in
               network:create|volume:create) mode="$1-create";;
+              image:pull) mode=pull;;
               network:rm|network:remove|volume:rm|volume:remove|image:rm|image:remove) mode="$1-rm";;
               *) exec '\#(cli)' "$@";;
             esac
@@ -264,28 +271,45 @@ extension ProjectCompose {
         elif [[ "$mode" == exec || "$mode" == run ]]; then
           capture=1
         fi
-        if [[ "$mode" == (run|build) ]]; then config="$PWD"; fi
+        if [[ "$mode" == (create|run|build) ]]; then config="$PWD"; fi
         request=$(/usr/bin/mktemp "$TMPDIR/docker-request.XXXXXXXX")
         feed=""
-        trap '[[ -z "${feed:-}" ]] || kill "$feed" 2>/dev/null || true; /bin/rm -f "$request" "$request.in"' EXIT
+        trap '[[ -z "${feed:-}" ]] || kill "$feed" 2>/dev/null || true; /bin/rm -f "$request"' EXIT
         printf '%s\0' "$mode" "$explicit" "$#" "$@" "$config" > "$request"
         # Only the checked argv and model precede the handshake. Stream
         # stdin independently so both redirected and live input work.
         zmodload zsh/system
         if (( capture )); then
           unsetopt MULTIOS
-          /usr/bin/mkfifo "$request.in"
-          coproc /usr/bin/nc -U '\#(socket)' < "$request.in"
-          exec {writer}>"$request.in" {reply}<&p
-          printf 'POST /chatos/project-cli HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: chatos-stdio\r\nContent-Length: %d\r\n\r\n' "$(/usr/bin/stat -f %z "$request")" >&$writer
-          /bin/cat "$request" >&$writer
+          # A blocking nc relay can stop reading stdout while writing a
+          # full stdin buffer. Give each direction its own process.
+          zmodload zsh/net/socket
+          zsocket '\#(socket)'
+          reply=$REPLY
+          printf 'POST /chatos/project-cli HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: chatos-stdio\r\nContent-Length: %d\r\n\r\n' "$(/usr/bin/stat -f %z "$request")" >&$reply
+          /bin/cat "$request" >&$reply
           IFS= read -r -u$reply line
           [[ "$line" == 'HTTP/1.1 101 '* ]] || exit 2
           while IFS= read -r -u$reply line && [[ "$line" != $'\r' ]]; do :; done
           exec {source}<&0
-          /bin/cat <&$source >&$writer &
+          # Closing a duplicate fd alone would not signal EOF on the
+          # socket still used for replies. Half-close only the write side.
+          /usr/bin/perl -Te '
+            while (1) {
+              my $n = sysread(STDIN, my $data, 65536);
+              die "Docker stdin: $!" unless defined $n;
+              last unless $n;
+              my $off = 0;
+              while ($off < $n) {
+                my $sent = syswrite(STDOUT, $data, $n - $off, $off);
+                die "Docker stdin: $!" unless $sent;
+                $off += $sent;
+              }
+            }
+            shutdown STDOUT, 1;
+          ' <&$source >&$reply &
           feed=$!
-          exec {writer}>&-
+          exec {source}<&-
         else
           exec {reply}< <(/usr/bin/curl -qNsS --noproxy '*' --unix-socket '\#(socket)' -X POST -T "$request" -H 'Expect:' http://localhost/chatos/project-cli)
         fi

@@ -212,7 +212,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
         do {
             cwd = try Self.approvalWorkingDirectory(
                 for: invocation, projectRoot: approvalScope.rootURL,
-                allowComputerFiles: context.directFileScope == .computer
+                allowComputerFiles: context.directFileScope == .computer,
+                defaultDirectory: context.toolScope?.terminalDirectory
             )
         } catch {
             try await commit(
@@ -255,6 +256,8 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
             editEvidence = nil
         }
         var displayArguments = presentation.arguments
+        var reviewArguments = presentation.evaluationArguments
+        var risk = presentation.risk
         var scopeKey = presentation.scope + ":" + context.conversationID
         var permission = presentation.permission
         if let scope = context.toolScope?.terminalScope,
@@ -281,7 +284,34 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                 }
             }
         }
-        if NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(invocation.toolName) {
+        var boundSSH = false
+        if invocation.toolName == "execute_command", case let .object(args) = invocation.arguments {
+            do {
+                if let transport = try await ProjectTransportScope.resolve(args, context: context) {
+                    var details = [String]()
+                    if let git = transport.git {
+                        details.append("使用桌面 Git 查询项目 origin " + git.origin)
+                        if git.origin.hasPrefix("http://") { details.append("原仓库使用明文 HTTP") }
+                        if let branch = git.pushBranch { details.append("允许普通推送至分支 " + branch) }
+                        scopeKey += ":origin:" + NativePluginManifestLoader.sha256(git.origin) + ":" + (git.pushBranch ?? "")
+                    }
+                    if transport.target != nil {
+                        boundSSH = true
+                        details.append("脚本可通过 SSH 在绑定的服务器上执行命令")
+                    }
+                    displayArguments += details
+                    reviewArguments = (reviewArguments ?? []) + details
+                    permission += "，" + details.joined(separator: "，")
+                    risk = .init(level: "high", reason: permission)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                try await commit(writebackDecision(ownerUserID: ownerUserID, invocation: invocation,
+                    approve: false, reason: error.localizedDescription), ownerUserID: ownerUserID, invocation: invocation)
+                return true
+            }
+        }
+        if boundSSH || NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.contains(invocation.toolName) {
             if let remoteClient {
                 guard let id = context.remoteConnectionID,
                       let record = try await remoteClient.get(ownerUserID: ownerUserID, connectionID: id),
@@ -294,7 +324,9 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
                     ), ownerUserID: ownerUserID, invocation: invocation)
                     return true
                 }
-                displayArguments.append("服务器 \(record.name) (\(record.host):\(record.port))")
+                let server = "服务器 \(record.name) (\(record.host):\(record.port))"
+                displayArguments.append(server)
+                if boundSSH { reviewArguments?.append(server) }
                 scopeKey += ":\(id):\(record.version)"
             }
             if invocation.toolName == "remote_connection_controller_upload_project_file",
@@ -311,14 +343,14 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
             cwd: cwd,
             projectRoot: approvalScope.rootURL,
             source: "Task",
-            risk: presentation.risk,
+            risk: risk,
             purpose: editEvidence?.purpose ?? presentation.purpose,
             requestedPermissionsDescription: permission,
             approvalScopeKey: scopeKey,
             workspaceID: approvalScope.workspaceID,
             projectID: context.projectID,
             evaluationArguments: editEvidence.map { [$0.evaluationSummary] }
-                ?? presentation.evaluationArguments,
+                ?? reviewArguments,
             automaticApprovalEvidenceComplete: editEvidence?.isComplete
                 ?? presentation.automaticApprovalEvidenceComplete
         ))
@@ -396,15 +428,16 @@ struct NativeLocalAgentToolApprovalHandler: NativeLocalAgentToolApprovalHandling
     static func approvalWorkingDirectory(
         for invocation: LocalAgentToolInvocationRecord,
         projectRoot: URL,
-        allowComputerFiles: Bool = false
+        allowComputerFiles: Bool = false,
+        defaultDirectory: String? = nil
     ) throws -> URL {
         guard invocation.toolName == "execute_command" else { return projectRoot }
         guard case let .object(arguments) = invocation.arguments else {
             throw NativeLocalAgentPlatformToolError.invalidField("path")
         }
         return try NativeLocalAgentExecutionDirectoryResolver.resolve(
-            string(arguments["path"]) ?? ".",
-            projectRoot: projectRoot, allowComputerFiles: allowComputerFiles
+            string(arguments["path"]) ?? defaultDirectory ?? ".",
+            projectRoot: projectRoot, allowComputerFiles: allowComputerFiles && arguments["path"] != nil
         )
     }
 

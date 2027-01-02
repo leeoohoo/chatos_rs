@@ -52,10 +52,12 @@ enum NativeGitProcess {
         allowedExitCodes: Set<Int32> = [0],
         timeout: TimeInterval = 120,
         maximumOutputBytes: Int = 16 * 1_024 * 1_024,
+        input: FileHandle? = nil,
+        environmentOverride: [String: String]? = nil,
         controller: NativeGitProcessController = NativeGitProcessController()
     ) throws -> NativeGitProcessOutput {
         try controller.throwIfCancelled()
-        var environment = ProcessInfo.processInfo.environment
+        var environment = environmentOverride ?? ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["LC_ALL"] = "C"
@@ -82,7 +84,7 @@ enum NativeGitProcess {
                     argv,
                     envp,
                     directory.path,
-                    nullInput,
+                    input?.fileDescriptor ?? nullInput,
                     stdoutPipe.writer.fileDescriptor,
                     stderrPipe.writer.fileDescriptor,
                     &processID

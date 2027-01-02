@@ -47,7 +47,7 @@ public enum PetActivityRecoveryMapper {
         case "completed", "done", "succeeded", "success":
             mapping = terminalMapping(
                 .succeeded,
-                title: "任务「\(task.title)」已完成",
+                title: "任务「\(task.title)」执行已结束",
                 detail: task.resultSummary,
                 updatedAt: updatedAt,
                 duration: legacyTaskTerminalRetention,
@@ -200,7 +200,7 @@ public enum PetActivityRecoveryMapper {
             || status == "success" || status == "done" {
             return transient(
                 .succeeded,
-                title: "任务已完成",
+                title: "执行已结束",
                 date: date,
                 duration: legacyTaskTerminalRetention,
                 now: now

@@ -32,7 +32,7 @@ public struct DirectTaskNotice: Identifiable, Equatable, Sendable {
         let labels: [(String, StateHint?)] = switch kind {
         case .running: [("开始执行", nil), ("准备重试", .retrying)]
         case .progress: [("进度", nil)]
-        case .succeeded: [("已完成", nil)]
+        case .succeeded: [("执行已结束", nil), ("已完成", nil)]
         case .failed: [("执行失败", nil)]
         case .cancelled: [("已取消", nil)]
         case .blocked: [("需要处理阻塞", nil), ("执行受阻", nil), ("等待回复", .userInput), ("需要复核", .review)]

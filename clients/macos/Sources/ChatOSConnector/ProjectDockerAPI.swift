@@ -13,7 +13,7 @@ struct ProjectDockerAPI: Sendable {
         var eventStream: String?
         var upload: String?
     }
-    enum Failure: Error { case denied, unavailable, rejected(String) }
+    enum Failure: Error { case denied, unavailable, missingContainer, rejected(String) }
     let root: String
     var ownershipDirectory: URL?
     let fetch: @Sendable (String) throws -> Data
@@ -97,6 +97,14 @@ struct ProjectDockerAPI: Sendable {
             if parts == ["containers", "json"], method == "GET" {
                 return try json(containers(query: url.queryItems ?? [], projectOnly: projectOnly))
             }
+            // docker inspect probes containers first, even for sha256: IDs,
+            // tagged images and namespaced references. These cannot name a
+            // container. Only the read probe should fall through to images.
+            if method == "GET", parts.count >= 3, parts.first == "containers", parts.last == "json",
+               let ref = parts.dropFirst().dropLast().joined(separator: "/").removingPercentEncoding,
+               (ref.contains(":") || ref.contains("/")), Self.isRegistryReference(ref) {
+                throw Failure.missingContainer
+            }
             guard parts.count == 3, parts[0] == "containers", ["json", "top", "archive", "logs", "stats"].contains(parts[2])
             else { throw Failure.rejected("Unsupported Docker API operation in this project terminal.") }
             let (id, info, labels) = try resolveContainer(parts[1])
@@ -122,6 +130,10 @@ struct ProjectDockerAPI: Sendable {
             default:
                 return try inspectService((id, info, labels), mounts: visible)
             }
+        } catch Failure.missingContainer {
+            // Generic docker inspect only probes the image endpoint after a
+            // real 404. Ambiguous and unauthorized references must still fail.
+            return Self.error("No such container.", status: "404 Not Found")
         } catch Failure.rejected(let reason) {
             return Self.error(reason)
         } catch Failure.denied {
@@ -145,11 +157,19 @@ struct ProjectDockerAPI: Sendable {
         let publicFilters: Set<String> = ["label","name","id","status","publish","expose","ancestor","before","since","exited"]
         let selectedFilters: Set<String> = ["network","health"]
         let supported = publicFilters.union(selectedFilters).union(["volume"])
-        for item in query {
+        let scoped = try scopedLabelQuery(query)
+        var localLimit: Int?
+        for item in scoped.items {
             if item.name == "all", ["1", "true"].contains(item.value) {
                 args.append(.init(name: "all", value: "1"))
             } else if item.name == "limit", let value = item.value, let limit = UInt(value) {
-                args.append(.init(name: "limit", value: String(limit)))
+                // Docker applies --last after filtering. A newer container
+                // outside this build must not hide a matching older one.
+                if scoped.labels.isEmpty {
+                    args.append(.init(name: "limit", value: String(limit)))
+                } else if limit > 0 {
+                    localLimit = Int(clamping: limit)
+                }
             } else if item.name == "filters", let value = item.value {
                 guard let filters = try? JSONDecoder().decode([String: [String: Bool]].self, from: Data(value.utf8)),
                       Set(filters.keys).isSubset(of: supported),
@@ -170,15 +190,21 @@ struct ProjectDockerAPI: Sendable {
                 args.append(.init(name: "filters", value: String(decoding: try JSONEncoder().encode(filters), as: UTF8.self)))
             } else { throw Failure.denied }
         }
+        // Docker's positive limit implicitly includes stopped containers.
+        // Preserve that behavior when limiting after project filtering.
+        if localLimit != nil, !args.contains(where: { $0.name == "all" }) {
+            args.append(.init(name: "all", value: "1"))
+        }
         var url = URLComponents()
         url.path = "/containers/json"
         if !args.isEmpty { url.queryItems = args }
         guard let endpoint = url.string,
               let rows = try JSONSerialization.jsonObject(with: fetch(endpoint)) as? [Object] else { throw Failure.unavailable }
-        return rows.compactMap { row -> Object? in
+        let visible = rows.compactMap { row -> Object? in
             let labels = row["Labels"] as? [String: String] ?? [:]
             let directory = composeDirectory(labels)
             let owned = directory != nil
+            if !scoped.labels.isEmpty && (!owned || !matchesProjectLabels(scoped.labels, labels: labels)) { return nil }
             // Do not let resource predicates reveal other projects' attachments.
             if (projectOnly || composeList || filterVolumes) && !owned { return nil }
             let selected = owned || selectedOwner(labels)
@@ -191,6 +217,7 @@ struct ProjectDockerAPI: Sendable {
                 }]
             }
             var tags = Self.serviceLabels(labels, directory: directory)
+            if owned { tags.merge(projectLabels(labels)) { existing, _ in existing } }
             if (projectOnly || composeList), owned, labels["com.docker.compose.project"]?.isEmpty == false {
                 tags["com.docker.compose.project.config_files"] = "-"
             }
@@ -200,6 +227,8 @@ struct ProjectDockerAPI: Sendable {
             } : []
             return result
         }
+        if let localLimit { return Array(visible.prefix(localLimit)) }
+        return visible
     }
 
     private static let labelNames = ["com.docker.compose.project", "com.docker.compose.service",

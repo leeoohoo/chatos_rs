@@ -1,6 +1,51 @@
 use super::*;
 
 #[tokio::test]
+async fn work_identity_and_corrections_survive_provider_compaction() {
+    let planner = ControlPlaneLocalAiStepPlanner::task_execution(
+        OwnerCheckingModelResolver,
+        OwnerCheckingCapabilityResolver,
+    );
+    let mut task = claim(
+        json!({"response":{
+            "request_input_items":[{"type":"compaction","encrypted_content":"summary"}],
+            "response_output_items":[]
+        }}),
+        None,
+    );
+    task.run.profile_key = TASK_EXECUTION_PROFILE_KEY.into();
+    task.run.owner_entity_type = "task".into();
+    task.run.input = json!({
+        "agent_id":"contact","agent_direct_message_id":"original","agent_direct_room_id":"room",
+        "agent_identity":{"agent_name":"小川","role_prompt":"Engineering","agent_id":"contact",
+                          "thinking_level":"high","revision":33},
+        "agent_work":{"steps":[{"result":"candidate verified"}],"revision":17},
+        "agent_work_updates":[{"sender_kind":"human","content":"Do not change production"}],
+        "acceptance_report_version":1,"source_sender_kind":"human",
+        "source_user_message":"Publish", "objective":"Check server","prompt":"Check server",
+        "tool_options":{"requires_execution":false,"enabled_builtin_kinds":[],"plugin_hints":[]}
+    });
+    for _ in 0..2 {
+        let request = planner.prepare_ai_step(&task).await.unwrap().request;
+        let identity = request.model_request.instructions.unwrap();
+        assert!(identity.contains("小川") && identity.contains("Engineering"));
+        assert_eq!(
+            request.model_request.thinking_level.as_deref(),
+            Some("high")
+        );
+        let items = request.current_input_items;
+        let data = json!(items).to_string();
+        assert_eq!(data.matches("candidate verified").count(), 1);
+        assert_eq!(data.matches("Do not change production").count(), 1);
+        let messages: Vec<_> = items.iter().filter(|item| item["role"] == "user").collect();
+        assert_eq!(messages.len(), 2);
+        assert!(message_has_json_type(messages[0], "task_original_message"));
+        assert!(message_has_json_type(messages[1], "task_source_message"));
+        task.run.checkpoint["response"]["request_input_items"] = json!(items);
+    }
+}
+
+#[tokio::test]
 async fn main_chat_receives_the_task_context_compilation_contract() {
     let prepared = ControlPlaneLocalAiStepPlanner::main_chat(
         OwnerCheckingModelResolver,
@@ -179,6 +224,96 @@ async fn requirement_plan_is_sent_each_step_outside_truncated_memory_for_main_an
                         .and_then(|text| serde_json::from_str::<Value>(text).ok())
                         == Some(json!({"type": "requirement_plan_context", "plan": plan}))));
         }
+    }
+}
+
+#[tokio::test]
+async fn direct_task_preserves_message_provenance_and_separates_agent_checks() {
+    let planner = ControlPlaneLocalAiStepPlanner::task_execution(
+        OwnerCheckingModelResolver,
+        OwnerCheckingCapabilityResolver,
+    );
+    for sender in ["human", "agent", "system", "unknown"] {
+        let mut current = claim(
+            Value::Null,
+            Some(json!({"type":"guidance","guidance":[
+                {"role":"agent","message":"Check the logs before deployment"}
+            ]})),
+        );
+        current.run.profile_key = TASK_EXECUTION_PROFILE_KEY.into();
+        current.run.owner_entity_type = "task".into();
+        current.run.input = json!({
+            "acceptance_report_version":1, "agent_direct_message_id":"msg","agent_direct_room_id":"room",
+            "source_sender_kind":sender, "source_user_message":"Publish the change",
+            "objective":"Validate staging", "agent_suggested_method":"Try a new environment",
+            "agent_handoff":{"origin":"agent","result":"Earlier attempt","status_scope":"task_execution"},
+            "terminal_directory":"candidate",
+            "prompt":"Generated plan", "retry_instructions":["New approach"],
+            "acceptance_criteria":["Staging check"],
+            "tool_options":{"requires_execution":false,"enabled_builtin_kinds":[],"plugin_hints":[]}
+        });
+        if sender == "unknown" {
+            current
+                .run
+                .input
+                .as_object_mut()
+                .unwrap()
+                .remove("source_sender_kind");
+        }
+        let request = planner.prepare_ai_step(&current).await.unwrap().request;
+        let final_input = build_contextual_input(
+            None,
+            None,
+            &request.prefixed_input_items,
+            &request.current_input_items,
+            request.model_request.input,
+            None,
+        )
+        .await
+        .unwrap();
+        let items = final_input.as_array().unwrap();
+        assert!(items
+            .iter()
+            .any(|i| message_has_json_type(i, "agent_task_runtime")));
+        assert!(items
+            .iter()
+            .any(|i| message_has_json_type(i, "bound_project_context")));
+        let users: Vec<_> = items.iter().filter(|i| i["role"] == "user").collect();
+        assert_eq!(users.len(), usize::from(sender == "human"));
+        for item in users {
+            assert!(item.to_string().contains("Publish the change"));
+            assert!(!item.to_string().contains("staging"));
+        }
+        for text in [
+            "Generated plan",
+            "Check the logs before deployment",
+            "New approach",
+        ] {
+            let item = items.iter().find(|i| i.to_string().contains(text)).unwrap();
+            assert_eq!(item["role"], "assistant");
+        }
+        assert_eq!(
+            final_input
+                .to_string()
+                .matches("Publish the change")
+                .count(),
+            1
+        );
+        let item = items
+            .iter()
+            .find(|i| message_has_json_type(i, "task_acceptance_contract"))
+            .unwrap();
+        let parsed: Value = serde_json::from_str(item["content"].as_str().unwrap()).unwrap();
+        assert_eq!(item["role"], "assistant");
+        let assignment = &parsed["agent_assignment"];
+        assert_eq!(assignment["origin"], "agent");
+        assert_eq!(assignment["objective"], "Validate staging");
+        assert_eq!(assignment["suggested_method"], "Try a new environment");
+        assert_eq!(parsed["prior_execution"]["result"], "Earlier attempt");
+        assert_eq!(parsed["terminal_directory"], "candidate");
+        assert_eq!(assignment["acceptance_criteria"], json!(["Staging check"]));
+        assert!(parsed["acceptance_criteria"].is_null());
+        assert!(parsed["source_user_message"].is_null());
     }
 }
 

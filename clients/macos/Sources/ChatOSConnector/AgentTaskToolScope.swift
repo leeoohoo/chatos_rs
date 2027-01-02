@@ -11,6 +11,8 @@ struct AgentTaskToolScope: Sendable, Equatable {
     var loginScope: BrowserLoginScope? = nil
     var remoteTarget: DirectTaskRemoteTarget? = nil
     var terminalScope: AgentTerminalScope?
+    var terminalDirectory: String?
+    var gitOriginPin: String?
     var computerFiles = false
 
     func permits(_ id: String) -> Bool {
@@ -109,6 +111,8 @@ extension PostgresAgentGroupChatStore {
         scope.composeReadProjects = request.composeReadProjects ?? []
         scope.remoteTarget = request.remoteTarget
         if request.source.messageTools.contains(.terminal) {
+            scope.terminalDirectory = request.terminalDirectory
+            if case let .string(pin)? = original["project_git_origin_sha256"] { scope.gitOriginPin = pin }
             scope.terminalScope = .init(owner: owner, room: request.source.roomID,
                                         agent: request.source.agentID, project: request.project?.id)
             scope.computerFiles = request.computerFileReadWrite == true &&

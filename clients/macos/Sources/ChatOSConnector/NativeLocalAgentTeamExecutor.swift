@@ -123,6 +123,7 @@ public actor NativeLocalAgentTeamExecutor {
       let language = groupRun.checkpoint.agentPromptLanguage
       let metadata = try messageMetadata(
         language: language,
+        identity: groupRun.identity ?? AgentIdentitySnapshot(profile),
         profile: profile,
         room: room,
         member: member,
@@ -375,6 +376,7 @@ public actor NativeLocalAgentTeamExecutor {
 
   private func messageMetadata(
     language: ChatOSLanguage,
+    identity: AgentIdentitySnapshot,
     profile: LocalAgentProfile,
     room: ProjectAgentRoom,
     member: ProjectAgentRoomMember,
@@ -405,12 +407,13 @@ public actor NativeLocalAgentTeamExecutor {
     return .object([
       "prompt_language": .string(language.rawValue),
       "source": .string("native_agent_team"),
+      "agent_thinking_level": .string(identity.thinkingLevel ?? "auto"),
       "agent_execution_context": .object([
         "schema_version": .number(2),
         "room_id": .string(room.id),
         "agent_id": .string(profile.id),
-        "agent_name": .string(profile.draft.name),
-        "role_prompt": .string(LocalAgentRoleContext.current(profile.draft.rolePrompt)),
+        "agent_name": .string(identity.name),
+        "role_prompt": .string(identity.role),
         "default_plugin_ids": .array(profile.draft.defaultPluginIDs.map(LocalAgentJSONValue.string)),
         "default_skill_ids": .array(profile.draft.defaultSkillIDs.map(LocalAgentJSONValue.string)),
         "permission_ids": .array(profile.draft.permissionIDs.map(LocalAgentJSONValue.string)),

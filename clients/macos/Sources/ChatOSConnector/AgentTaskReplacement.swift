@@ -29,6 +29,18 @@ struct DirectTaskDecisions {
     var replace: [String: UInt64] = [:]
     let keep: Set<String>
 
+    // A result wake already keeps every other task. Normalize this no-op
+    // before computing the call identity so retries cannot create duplicates.
+    static func resultArguments(_ arguments: [String: Any]) throws -> [String: Any] {
+        let decisions = try Self(arguments)
+        guard decisions.replace.isEmpty else {
+            throw DirectTaskDecisionError("任务回执不能替换其他任务。续办时会保留原有任务。")
+        }
+        var normalized = arguments
+        normalized.removeValue(forKey: "keep_task_refs")
+        return normalized
+    }
+
     init(_ arguments: [String: Any]) throws {
         let refs = try LocalAgentChatToolProvider.optionalStringArray(arguments, key: "keep_task_refs")
         let targets = try LocalAgentChatToolProvider.optionalObjectArray(arguments, key: "replaces")

@@ -14,9 +14,16 @@ pub(super) async fn source(
     run_id: &str,
 ) -> Result<Option<TaskRunEvidenceSource>, ClientStorageError> {
     let row = sqlx::query(
-            "SELECT t.task_id, t.input_json, r.status, r.terminal_outcome_json \
+            "SELECT t.task_id, t.input_json, r.status, r.terminal_outcome_json, changes.* \
              FROM local_agent_runs r JOIN local_tasks t ON r.owner_entity_id = t.task_id \
              JOIN local_task_graphs g ON g.graph_id = t.graph_id AND g.owner_user_id = r.owner_user_id \
+             LEFT JOIN LATERAL ( \
+               SELECT max(u.source_order) AS queued_revision, \
+                      max(u.source_order) FILTER (WHERE a.delivered_run_version IS NOT NULL) AS claimed_revision \
+               FROM local_task_work_updates u JOIN local_task_guidance a \
+                 ON a.run_id=r.run_id AND a.guidance_id='task-guidance-' || r.run_id || '-' || u.update_id \
+               WHERE u.task_id=t.task_id AND u.source_order IS NOT NULL \
+             ) changes ON true \
              WHERE r.run_id = $1 AND r.owner_user_id = $2 AND r.owner_entity_type = 'task'",
         )
         .bind(run_id)
@@ -39,6 +46,8 @@ pub(super) async fn source(
         None
     };
     Ok(Some(TaskRunEvidenceSource {
+        queued_context_revision: row.try_get("queued_revision").db()?,
+        claimed_context_revision: row.try_get("claimed_revision").db()?,
         terminal_batch,
         task_id: row.try_get("task_id").db()?,
         task_input: serde_json::from_str(row.try_get("input_json").db()?)?,

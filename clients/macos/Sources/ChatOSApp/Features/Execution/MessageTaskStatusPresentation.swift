@@ -31,7 +31,7 @@ enum MessageTaskStatusPresentation {
         switch status {
         case .waiting: localized("等待执行", "Waiting")
         case .running: localized("执行中", "Running")
-        case .completed: localized("已完成", "Completed")
+        case .completed: localized("执行已结束", "Execution ended")
         case .executionFailed: localized("执行失败", "Execution Failed")
         case .resultBlocked: localized("执行结束 · 交付阻塞", "Execution Ended · Delivery Blocked")
         case .dependencyBlocked: localized("前置任务未满足 · 未启动", "Prerequisite Not Satisfied · Not Started")

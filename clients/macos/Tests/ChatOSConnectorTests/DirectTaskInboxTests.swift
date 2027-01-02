@@ -16,9 +16,9 @@ final class DirectTaskInboxTests: XCTestCase {
         let room = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
         let project = ProjectAgentMessageProject(id: "alpha", name: "Alpha")
         let other = ProjectAgentMessageProject(id: "beta", name: "Beta")
-        func post(_ selection: [ProjectAgentMessageProject]) async throws -> LocalAgentChatRunContext {
+        func post(_ selection: [ProjectAgentMessageProject], _ text: String = "Any update?") async throws -> LocalAgentChatRunContext {
             let post = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
-                senderKind: .human, senderID: "alice", content: "Any update?", selectedProjects: selection
+                senderKind: .human, senderID: "alice", content: text, selectedProjects: selection
             ))
             return try LocalAgentChatRunContext(
                 ownerUserID: "alice", projectID: room.projectID, roomID: room.id, agentID: agent.id,
@@ -71,6 +71,11 @@ final class DirectTaskInboxTests: XCTestCase {
         XCTAssertEqual(stopped.first?.taskRef, graphID)
         XCTAssertEqual(stopped.first?.finished, true)
         XCTAssertEqual(stopped.first?.detail, "CLI unavailable")
+        XCTAssertEqual(stopped.first?.sourceMessage?.content, "Any update?")
+        let sameTurn = try await store.directTaskInbox(context)
+        XCTAssertNil(sameTurn?.first?.sourceMessage)
+        let poll = try await store.directTaskInbox(post([project]), afterOrder: 0)
+        XCTAssertNil(poll?.first?.sourceMessage)
         for selection in [[], [other]] {
             let excluded = try await store.directTaskInbox(post(selection))
             XCTAssertNil(excluded)
@@ -139,6 +144,22 @@ final class DirectTaskInboxTests: XCTestCase {
         for selection in [[], [other]] {
             let outside = try await store.directTaskPage(post(selection), before: nil)
             XCTAssertEqual(outside["tasks"], .array([]))
+        }
+        for (letter, text) in [("1", "能上线就上线，有问题你自己修"),
+                               ("2", "开始" + String(repeating: "核对", count: 420) + "完成"),
+                               ("3", "前" + String(repeating: "x", count: 500) + " password: private " + String(repeating: "y", count: 500))] {
+            let source = try await post([project], text)
+            let task = LocalAgentDirectTaskRequest(
+                graphID: "agent-direct-graph-" + String(repeating: letter, count: 64),
+                source: source, project: project, computerFileReadWrite: false, signature: "fixture", command: .object([:])
+            )
+            try await store.saveDirectTaskRequest(task)
+            _ = try await store.publishDirectProgress(task, version: 1, status: "running-v1",
+                                                       content: "**Check · 开始执行**")
+            let items = try await store.directTaskInbox(post([project]))
+            let recent = try XCTUnwrap(items?.first { $0.taskRef == task.graphID })
+            XCTAssertEqual(recent.sourceMessage?.content, letter == "3" ? nil : DirectTaskInboxItem.preview(text, limit: 800))
+            XCTAssertEqual(recent.sourceMessageTruncated, letter == "3" ? nil : letter == "2")
         }
     }
 }

@@ -50,6 +50,7 @@ struct AgentTaskCallIdentity: Sendable {
         if context.messageTools.contains(.terminal) { capabilities.insert("terminal") }
         fields["capabilities"] = capabilities.sorted()
         if fields["reuse_remote_target"] as? Bool == false { fields.removeValue(forKey: "reuse_remote_target") }
+        if fields["independent"] as? Bool == false { fields.removeValue(forKey: "independent") }
         for name in ["suggested_method", "environment", "remote_target"] {
             if let text = fields[name] as? String { fields[name] = text.trimmingCharacters(in: .whitespacesAndNewlines) }
         }
@@ -97,11 +98,13 @@ extension PostgresAgentGroupChatStore {
             }
             let resultWake = try readDelivery(ownerUserID: owner, deliveryID: context.deliveryID)?.triggerKind == .directTaskResult
             let reportingID: String
+            var parentWork: String?
             if resultWake {
                 guard let parent = try currentTaskResult(context)?.request,
                       let messageID = try taskReportingID(owner: owner, graph: parent.graphID)
                 else { throw Self.expiredTaskResult }
                 reportingID = messageID
+                parentWork = parent.work?.ref
             } else {
                 reportingID = context.triggerMessageID
             }
@@ -120,12 +123,13 @@ extension PostgresAgentGroupChatStore {
                 WHERE c.owner_user_id = ?1 AND c.signature IN (?2, ?3, ?4)
                   AND d.request_json::json #>> '{source,roomID}' = ?5
                   AND d.request_json::json #>> '{source,agentID}' = ?6
+                  AND (?9::text IS NULL OR d.work_ref IS NULL OR d.work_ref = ?9)
                   AND (c.delivery_id = ?7 OR COALESCE(d.continuation_message_id,
                        d.request_json::json #>> '{source,triggerMessageID}') = ?8)
                 ORDER BY (c.delivery_id = ?7) DESC, c.graph_id LIMIT 1
                 """, [.text(owner), .text(identity.signature), .text(identity.titleIndependentSignature),
                       .text(identity.previousSignature), .text(context.roomID), .text(context.agentID),
-                      .text(context.deliveryID), .text(reportingID)]) { Self.string($0, 0) }.first
+                      .text(context.deliveryID), .text(reportingID), .optionalText(parentWork)]) { Self.string($0, 0) }.first
             let saved: LocalAgentDirectTaskRequest
             if let graphID {
                 guard let prior = try directTaskRequest(ownerUserID: owner, graphID: graphID),

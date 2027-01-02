@@ -59,6 +59,7 @@ impl HostCommand {
             Self::GetLegacyTerminalLaunches(command) => Some(&command.owner_user_id),
             Self::CancelTask(command) => Some(&command.owner_user_id),
             Self::ResolveTaskFollowup(command) => Some(&command.owner_user_id),
+            Self::GuideTask(command) => Some(&command.owner_user_id),
             Self::RetryTask(command) => Some(&command.owner_user_id),
             Self::RestartTask(command) => Some(&command.owner_user_id),
             Self::StartTaskWithoutTerminal(command) => Some(&command.owner_user_id),

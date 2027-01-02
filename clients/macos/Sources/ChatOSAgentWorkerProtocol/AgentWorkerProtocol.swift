@@ -3,7 +3,7 @@ import Foundation
 
 public enum ChatOSAgentWorkerProtocol {
     public static let minimumVersion = 4
-    public static let maximumVersion = 5
+    public static let maximumVersion = 6
     public static let maximumInlineBytes = 64 * 1_024 * 1_024
 }
 
@@ -52,6 +52,7 @@ public struct AgentWorkerStartRequest: Codable, Equatable, Sendable {
     public let modelCapabilitySnapshot: AgentModelCapabilitySnapshot?
     public let modelTransportConfiguration: AgentWorkerModelTransportConfiguration?
     public let interruptible: Bool?
+    public let liveContextTools: [String]?
 
     public init(
         checkpoint: AgentRunCheckpoint,
@@ -62,7 +63,8 @@ public struct AgentWorkerStartRequest: Codable, Equatable, Sendable {
         modelUsesServerSideCompaction: Bool,
         modelCapabilitySnapshot: AgentModelCapabilitySnapshot?,
         modelTransportConfiguration: AgentWorkerModelTransportConfiguration?,
-        interruptible: Bool? = nil
+        interruptible: Bool? = nil,
+        liveContextTools: [String]? = nil
     ) {
         self.checkpoint = checkpoint
         self.scope = scope
@@ -73,6 +75,7 @@ public struct AgentWorkerStartRequest: Codable, Equatable, Sendable {
         self.modelCapabilitySnapshot = modelCapabilitySnapshot
         self.modelTransportConfiguration = modelTransportConfiguration
         self.interruptible = interruptible
+        self.liveContextTools = liveContextTools
     }
 }
 
@@ -268,6 +271,8 @@ public enum AgentWorkerMessage: Codable, Equatable, Sendable {
     case completionResponse(AgentWorkerCompletionResponse)
     case incompletionReminderRequest(AgentWorkerIncompletionReminderRequest)
     case incompletionReminderResponse(AgentWorkerIncompletionReminderResponse)
+    case liveContextRequest(UUID, beforeModel: Bool)
+    case liveContextResponse(UUID, AgentLiveContext?)
     case contextRequest(AgentWorkerContextRequest)
     case contextResponse(AgentWorkerContextResponse)
     case recordRequest(AgentWorkerRecordRequest)

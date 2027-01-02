@@ -541,6 +541,13 @@ struct AgentManagementView<Chat: View>: View {
                         .textSelection(.enabled)
                 }
             }
+            if item.summary.status == .completed, item.summary.lane == .manager,
+               details.run.context.selectedProjects != nil {
+                let report = details.run.requestReport
+                if report != nil || item.delivery?.triggerKind == .directTaskResult || details.run.handledBackgroundTask {
+                    AgentRequestReportView(report: report, language: model.interfaceLanguage)
+                }
+            }
             let historyRetry = details.run.canRetryHistoryLookup
             if let reason = displayedStopReason(item) {
                 Label(details.run.historyPauseReason ?? userFacingStopReason(reason),
@@ -588,7 +595,7 @@ struct AgentManagementView<Chat: View>: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(diagnosticEventLabel(event.kind))
                                     .font(.caption.weight(.medium))
-                                Text(event.detail)
+                                Text(verbatim: AgentRunPresentation.detail(event, language: model.interfaceLanguage))
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(3)
@@ -738,6 +745,8 @@ struct AgentManagementView<Chat: View>: View {
 
     private func diagnosticEventLabel(_ kind: String) -> String {
         switch kind {
+        case "completion_detected": model.localized("收到本轮处理结果", english: "Turn result received")
+        case "completed": model.localized("本轮已结束", english: "Turn ended")
         case "memory_connecting": "准备历史上下文"
         case "memory_connected", "memory_reconnected", "memory_bound": "历史上下文已就绪"
         case "memory_syncing": "保存运行记录"
@@ -790,14 +799,14 @@ struct AgentManagementView<Chat: View>: View {
         case .needsReview: "运行中断"
         case .limitReached: "达到限制"
         case .superseded: model.localized("已由新消息接替", english: "Replaced by a new message")
-        case .completed: "已完成"
+        case .completed: model.localized("本轮已结束", english: "Turn ended")
         case .failed: "失败"
         }
     }
 
     private func triggerColor(_ status: AgentRunCheckpoint.Status) -> Color {
         switch status {
-        case .completed: .green
+        case .completed: .secondary
         case .running: .accentColor
         case .paused, .needsReview, .limitReached: .orange
         case .failed: .red

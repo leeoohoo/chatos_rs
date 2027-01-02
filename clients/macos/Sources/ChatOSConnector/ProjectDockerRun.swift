@@ -2,14 +2,16 @@ import Foundation
 
 extension ProjectCompose {
     /// Engine-generated names and explicit names are both resolved to verified IDs on later calls.
-    func containerRunArguments(_ argv: [String], api: ProjectDockerAPI, cwd: String? = nil) throws -> [String] {
+    func containerRunArguments(_ argv: [String], api: ProjectDockerAPI, cwd: String? = nil, createOnly: Bool = false) throws -> [String] {
         guard writable, api.writable, root == api.root, root != "/" else { throw Rejected("Container creation needs project_write and terminal.") }
         var pending = argv[...]
         let key = Self.rootKey(root)
-        var args = ["run", "--security-opt=no-new-privileges", "--label=com.chatos.project-root=" + key,
+        var args = [createOnly ? "create" : "run", "--security-opt=no-new-privileges", "--label=com.chatos.project-root=" + key,
                     "--label=com.chatos.run-owner=" + key, "--label=com.docker.compose.project=",
                     "--label=com.docker.compose.service="]
         var network: String?
+        var aliases = [String]()
+        var labels = [String]()
         var pull = "missing"
         while let flag = pending.first, flag.hasPrefix("-") {
             pending.removeFirst()
@@ -24,11 +26,24 @@ extension ProjectCompose {
             let value = try option.value(&pending)
             switch key {
             case "--network" where network == nil: network = value
+            case "--network-alias" where value.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != nil:
+                aliases.append(value)
             case "--pull" where ["missing","never","always"].contains(value): pull = value
             case "--security-opt" where ["no-new-privileges","no-new-privileges:true"].contains(value): continue
             case "-l", "--label":
-                try Self.validateLabel(String(value.prefix { $0 != "=" }))
-                args += ["--label", value]
+                labels.append(value)
+            case "--tmpfs":
+                let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts[0].hasPrefix("/"), !parts[0].contains(","),
+                      parts.count == 1 || parts[1].split(separator: ",", omittingEmptySubsequences: false)
+                        .allSatisfy({ option in
+                            ["rw","ro","nosuid","nodev","noexec","exec"].contains(option)
+                                || option.wholeMatch(of: /^mode=[01]?[0-7]{3}$/) != nil
+                                || option.wholeMatch(of: /^size=[1-9][0-9]*[bBkKmMgG]?$/) != nil
+                        }) else {
+                    throw Rejected("Use an absolute tmpfs container path and standard mount flags.")
+                }
+                args += ["--tmpfs", value]
             case "-e", "--env":
                 args += ["--env", try Self.assignment(value)]
             case "-v", "--volume", "--mount":
@@ -46,8 +61,21 @@ extension ProjectCompose {
         guard let image = pending.popFirst(), image.wholeMatch(of: /^[A-Za-z0-9][A-Za-z0-9._:@\/-]*$/) != nil else {
             throw Rejected("Specify the image for this container.")
         }
+        args += try Self.projectLabelArguments(labels)
+        if !aliases.isEmpty, network == nil || network == "none" || network == "bridge" || network?.hasPrefix("container:") == true {
+            throw Rejected("Network aliases need a project bridge.")
+        }
         if let network {
             if ["none","bridge"].contains(network) { args += ["--network", network] }
+            else if network.hasPrefix("container:") {
+                guard !createOnly else {
+                    throw Rejected("Use docker run to share the network of a running isolated project container.")
+                }
+                let ref = String(network.dropFirst("container:".count))
+                let id = ref.wholeMatch(of: /^[a-f0-9]{64}$/) != nil ? ref : try api.resolveContainer(ref).id
+                try api.validateIsolatedNetworkOwner(id)
+                args += ["--network", "container:" + id]
+            }
             else {
                 let matches = try api.networks().filter { $0["Name"] as? String == network || $0["Id"] as? String == network }
                 guard matches.count == 1, let item = matches.first, let id = item["Id"] as? String,
@@ -55,6 +83,12 @@ extension ProjectCompose {
                     throw Rejected("Use a local Compose bridge of a selected project.")
                 }
                 args += ["--network", id]
+                if !aliases.isEmpty {
+                    guard (item["Labels"] as? [String: String])?["com.chatos.project-root"] == key else {
+                        throw Rejected("Network aliases require this project's own bridge.")
+                    }
+                    args += aliases.map { "--network-alias=" + $0 }
+                }
             }
         }
         return args + ["--pull=" + pull, "--", image] + Array(pending)

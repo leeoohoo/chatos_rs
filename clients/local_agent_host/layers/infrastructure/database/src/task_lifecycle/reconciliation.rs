@@ -106,6 +106,8 @@ pub(super) async fn reported_task_outcome(
          FROM local_agent_tool_invocations
          WHERE run_id = $1 AND tool_name = $2 AND status = 'succeeded'
            AND payload_field(result_json, '$.reported') IN ('true','1')
+           AND insertion_order > COALESCE((SELECT max(previous_tool_order)
+                                           FROM local_task_guidance WHERE run_id = $1), 0)
          ORDER BY insertion_order DESC LIMIT 1",
     )
     .bind(run_id)

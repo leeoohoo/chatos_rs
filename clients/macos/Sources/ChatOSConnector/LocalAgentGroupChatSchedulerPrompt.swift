@@ -13,7 +13,8 @@ extension LocalAgentGroupChatScheduler {
         progressiveCommunication: Bool = true
     ) throws -> [AgentMessage] {
         let language = communicationSkill.language
-        let role = LocalAgentRoleContext.current(profile.draft.rolePrompt)
+        let identity = AgentIdentitySnapshot(profile)
+        let role = identity.role
         func render(_ template: LocalAgentPromptTemplate, values: [String: String] = [:]) -> String {
             LocalAgentPromptCatalog.render(template, language: language, values: values)
         }
@@ -42,9 +43,7 @@ extension LocalAgentGroupChatScheduler {
             let selection = directProjects ?? []
             let labels = try JSONEncoder().encode(selection.map { $0.label(in: selection) })
             var sections = [
-                render(.directIdentity, values: [
-                    "agent_name": profile.draft.name, "role_prompt": role,
-                ]),
+                render(.directIdentity, values: identity.promptValues),
                 render(.messageTools), inboxGuidance, render(.directConversationStyle),
                 work,
                 render(groupChat ? .group : .direct, values: inboxValues),

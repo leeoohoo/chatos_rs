@@ -218,6 +218,7 @@ struct PetActivityRecoveryMapperTests {
         ))
 
         #expect(completed.kind == .succeeded)
+        #expect(completed.title == "任务「整理调研结论」执行已结束")
         #expect(completed.detail == "已经整理完成")
         #expect(completed.expiresAt != nil)
     }

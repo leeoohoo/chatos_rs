@@ -154,6 +154,8 @@ impl<'a> TaskEvidence<'a> {
             self.update_checks(&report["acceptance_checks"]);
         }
         LocalTaskRunEvidence {
+            queued_context_revision: None,
+            claimed_context_revision: None,
             run_id: self.run_id.to_owned(),
             task_id: task_id.to_owned(),
             process_entries: self.entries,

@@ -106,9 +106,14 @@ extension ProjectDockerAPI {
             guard let image = service["image"] as? String else { return nil }
             return Self.canonicalImage(image)
         })
+        try rememberPulledImages(named: names, previous: previous)
+    }
+
+    func rememberPulledImages(named names: Set<String>, previous: Set<String>) throws {
         for item in try images() {
-            guard let id = item["Id"] as? String, !previous.contains(id),
-                  !names.isDisjoint(with: (item["RepoTags"] as? [String] ?? []).map(Self.canonicalImage)) else { continue }
+            guard let id = item["Id"] as? String, !previous.contains(id) else { continue }
+            let refs = (item["RepoTags"] as? [String] ?? []) + (item["RepoDigests"] as? [String] ?? [])
+            guard !names.isDisjoint(with: refs.map(Self.canonicalImage)) else { continue }
             try remember(.image, item)
         }
     }

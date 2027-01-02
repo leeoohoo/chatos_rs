@@ -111,7 +111,7 @@ public extension ToolSkillCoverageCatalog {
                 .init(
                     id: ProductToolSkillBindingID.agentTasks,
                     providerID: ProductToolProviderID.agentTasks,
-                    toolNames: ["agent_project_start_task", "agent_project_get_task", "agent_project_retry_task", "agent_project_cancel_task"],
+                    toolNames: ["agent_project_start_task", "agent_project_get_task", "agent_project_retry_task", "agent_project_cancel_task", "agent_project_append_task_context"],
                     routerSkillName: "chatos-direct-tasks",
                     specialistSkillName: "chatos-direct-tasks",
                     activationPolicy: .onDemand

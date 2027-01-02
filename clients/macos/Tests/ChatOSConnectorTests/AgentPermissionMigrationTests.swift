@@ -4,6 +4,30 @@ import Foundation
 import XCTest
 
 extension PostgresAgentGroupChatStoreTests {
+    func testVersionElevenUpgradeAddsReportsWithoutReplayingMessages() async throws {
+        let url = databaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let original = try PostgresAgentGroupChatStore(databaseURL: url)
+        let agent = try await original.createAgent(ownerUserID: "alice", draft: .init(name: "Test", rolePrompt: "Review", modelConfigID: "model"))
+        let room = try await original.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let post = try await original.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+            senderKind: .human, senderID: "alice", content: "Check", selectedProjects: []
+        ))
+        let db = try AgentGroupChatDatabase.open(at: url)
+        try db.run("""
+            ALTER TABLE project_agent_deliveries DROP COLUMN request_report_json, DROP COLUMN request_report_message_id;
+            UPDATE desktop_components SET version = 11 WHERE component = 'agent_group_chat'
+            """)
+        _ = try AgentGroupChatDatabase.open(at: url)
+        _ = try AgentGroupChatDatabase.open(at: url)
+        let rows = try db.run("SELECT id, status, request_report_json, request_report_message_id FROM project_agent_deliveries")
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.text(0), post.deliveries.first?.id)
+        XCTAssertEqual(rows.first?.text(1), "pending")
+        XCTAssertNil(rows.first?.text(2))
+        XCTAssertNil(rows.first?.text(3))
+    }
+
     func testVersionEightUpgradePreservesActiveTaskAndAcceptsLateContinuation() async throws {
         let url = databaseURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -103,7 +127,12 @@ extension PostgresAgentGroupChatStoreTests {
             """).isEmpty)
         try legacy.run(#"UPDATE local_agent_profiles SET default_skill_ids_json = '["local.project.list"]'"#)
         _ = try AgentGroupChatDatabase.open(at: url)
-        XCTAssertEqual(try legacy.run(version).first?.integer(0), 10)
+        XCTAssertEqual(try legacy.run(version).first?.integer(0), 13)
+        XCTAssertTrue(try legacy.run("""
+            SELECT work_ref, last_progress_id, last_progress_version FROM local_agent_direct_task_dispatches
+            """).isEmpty)
+        XCTAssertTrue(try legacy.run("SELECT * FROM local_agent_work_messages").isEmpty)
+        XCTAssertTrue(try legacy.run("SELECT * FROM local_agent_work_outbox").isEmpty)
         let row = try XCTUnwrap(legacy.run("SELECT default_skill_ids_json, permission_ids_json FROM local_agent_profiles").first)
         XCTAssertEqual(row.text(0), "[]")
         XCTAssertEqual(row.text(1), #"["local.project.list"]"#)
@@ -168,6 +197,6 @@ extension PostgresAgentGroupChatStoreTests {
         XCTAssertEqual(saved.first?.draft.permissionIDs, [])
         XCTAssertEqual(saved.first?.draft.defaultSkillIDs, ["local.project.list", "agent.staff.hire", "agent.staff.terminate"])
         XCTAssertEqual(saved.first?.draft.rolePrompt, custom)
-        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 10)
+        XCTAssertEqual(try legacy.run("SELECT version FROM desktop_components WHERE component='agent_group_chat'").first?.integer(0), 13)
     }
 }

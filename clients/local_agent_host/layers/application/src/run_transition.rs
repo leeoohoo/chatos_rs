@@ -45,6 +45,13 @@ pub(super) fn transition_for_outcome(
                 checkpoint = json!({});
             }
             checkpoint["retry_input_items"] = json!(items);
+            // Only guidance present at compaction is already represented in items.
+            let included = run
+                .continuation_input
+                .as_ref()
+                .and_then(|value| value["guidance"].as_array())
+                .map_or(0, Vec::len);
+            checkpoint["retry_guidance_count"] = json!(included);
             Some(checkpoint)
         }
         LocalAgentStepOutcome::Continue { checkpoint }

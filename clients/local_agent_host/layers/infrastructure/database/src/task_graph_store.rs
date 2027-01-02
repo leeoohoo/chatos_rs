@@ -35,16 +35,18 @@ pub(super) async fn insert_graph(
             }
             // Admission runs inside the serialized writer transaction, after
             // command replay. A second graph ID cannot duplicate the same work.
-            // Compare the entire effective input, including the Agent, bound
-            // project, permissions, target and acceptance criteria. Only Host
-            // retry metadata may have been appended after the first submission.
+            // The same work may have a fresher progress or profile snapshot.
+            // Keep the real Agent, work reference, grants and targets in the comparison.
             let duplicate: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
                    SELECT 1 FROM local_task_graphs g JOIN local_tasks t ON t.graph_id = g.graph_id
                    WHERE g.owner_user_id = $1 AND g.source_entity_type = 'agent_direct_message'
                      AND g.source_entity_id = $2 AND g.graph_id <> $3
-                     AND (payload_projection(t.input_json)::jsonb - 'retry_instructions' - 'retry_coordinator_run_id')
-                         = payload_projection($4)::jsonb
+                     AND payload_field(t.input_json,'$.agent_work.work_ref')
+                         IS NOT DISTINCT FROM payload_field($4,'$.agent_work.work_ref')
+                     AND (payload_projection(t.input_json)::jsonb - 'retry_instructions' - 'retry_coordinator_run_id'
+                          - 'agent_identity' - 'agent_work')
+                         = (payload_projection($4)::jsonb - 'agent_identity' - 'agent_work')
                  )",
             )
             .bind(&graph.owner_user_id)

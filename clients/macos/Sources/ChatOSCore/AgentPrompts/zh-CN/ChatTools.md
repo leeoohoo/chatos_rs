@@ -191,9 +191,9 @@
 
 读取本轮群消息及所选项目范围内的相关聊天记录。
 
-# Tool.groupComplete
+# Tool.messageComplete
 
-在读取并处理本轮群消息后结束本轮。该操作不会发送消息。
+结束本轮消息处理。不会发送消息或结束后台任务。request_report 可记录你对整个委托的判断。
 
 # Tool.groupSend
 

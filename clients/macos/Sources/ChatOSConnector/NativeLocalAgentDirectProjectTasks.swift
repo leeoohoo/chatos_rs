@@ -18,6 +18,7 @@ struct LocalAgentDirectTaskRequest: Codable, Sendable, Equatable {
     var environment: String? = nil
     // App-resolved, never inferred from the message's other selected projects.
     var composeReadProjects: [ProjectAgentMessageProject]? = nil
+    var work: AgentWorkBinding? = nil
 }
 
 public struct LocalAgentDirectTaskActivity: Identifiable, Equatable, Sendable {
@@ -50,10 +51,10 @@ extension PostgresAgentGroupChatStore {
         try transaction {
             try checkReplyAuthority(owner: request.source.ownerUserID, delivery: request.source.deliveryID)
             try execute("""
-                INSERT INTO local_agent_direct_task_dispatches(owner_user_id, graph_id, request_json)
-                VALUES (?, ?, ?)
+                INSERT INTO local_agent_direct_task_dispatches(owner_user_id, graph_id, request_json, work_ref)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT DO NOTHING
-                """, [.text(request.source.ownerUserID), .text(request.graphID), .text(json)])
+                """, [.text(request.source.ownerUserID), .text(request.graphID), .text(json), .optionalText(request.work?.ref)])
             if database.changes == 0,
                try directTaskRequest(ownerUserID: request.source.ownerUserID, graphID: request.graphID) != request {
                 throw AgentGroupChatError.conflict
@@ -151,6 +152,9 @@ extension PostgresAgentGroupChatStore {
                        AND (continuation_version IS NULL OR continuation_version < ?)
                     """, [.text(continuationID), .optionalText(continuationNote), .integer(Int64(clamping: version)),
                           .text(ownerUserID), .text(graphID), .integer(Int64(clamping: version))])
+                if database.changes == 1 {
+                    try linkWorkMessage(owner: ownerUserID, graph: graphID, message: continuationID)
+                }
                 try advancePublication(ownerUserID: ownerUserID, graphID: graphID, status: status,
                                        version: version, finished: finished)
             }
@@ -266,7 +270,17 @@ public actor NativeLocalAgentDirectProjectTasks {
         guard try await store.hasMessageGrant(.taskExecution, context: context) else {
             return .failure("任务授权已变化。")
         }
-        let arguments = try LocalAgentChatToolProvider.arguments(call)
+        var arguments = try LocalAgentChatToolProvider.arguments(call)
+        if delivery.triggerKind == .directTaskResult {
+            do { arguments = try DirectTaskDecisions.resultArguments(arguments) }
+            catch let error as DirectTaskDecisionError { return .failure(error.message) }
+            if let previous = try LocalAgentChatToolProvider.optionalString(arguments, key: "continue_task_ref") {
+                guard try await store.currentTaskResult(context)?.request.graphID == previous else {
+                    return .failure("接续对象与当前任务回执不匹配。")
+                }
+                arguments.removeValue(forKey: "continue_task_ref")
+            }
+        }
         let slot = try LocalAgentChatToolProvider.optionalInteger(arguments, key: "project_slot")
         let expectedSlot = project.flatMap { context.projectSlot($0.id) }
         guard slot == nil ? selection.count <= 1 : slot.map(Int.init) == expectedSlot else {
@@ -302,8 +316,10 @@ public actor NativeLocalAgentDirectProjectTasks {
         var fields: Set<String> = ["title", "objective", "capabilities", "suggested_method", "acceptance_criteria", "environment", "remote_target", "replaces", "keep_task_refs"]
         if project != nil {
             fields.insert("project_slot")
+            if supported["terminal"] != nil { fields.insert("terminal_directory") }
             if context.messageTools.contains(.personalTools) { fields.insert("file_scope") }
         }
+        fields.formUnion(["continue_task_ref", "independent"])
         if composeProjects != nil { fields.insert("compose_read_slots") }
         if supported["terminal"] == nil { fields.remove("remote_target") }
         else { fields.insert("reuse_remote_target") }
@@ -370,6 +386,10 @@ public actor NativeLocalAgentDirectProjectTasks {
                 return .failure(error.localizedDescription)
             }
         }
+        let handoff = delivery.triggerKind == .directTaskResult
+            ? try await store.taskHandoff(context, project: project, remote: remoteTarget) : nil
+        var directory = try LocalAgentChatToolProvider.optionalString(arguments, key: "terminal_directory")
+        var gitOriginPin: String?
         let conversationID: String
         let computerFileReadWrite: Bool
         if let project {
@@ -383,6 +403,23 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
             kinds.insert("CodeMaintainerRead")
             let projectContext = try await projectService.pluginContext(ownerUserID: context.ownerUserID, projectID: project.id)
+            if supported["terminal"] != nil {
+                let root = try? await projectService.taskRoot(owner: context.ownerUserID, context: projectContext)
+                if let path = directory ?? handoff?.directory, path != "." {
+                    let valid = root.map { TaskHandoff.validDirectory(path, root: $0) } ?? false
+                    if !valid && directory != nil { return .failure("终端目录必须是项目内已有的相对目录。") }
+                    directory = valid ? path : nil
+                }
+                // Snapshot before the first writable command. A continuation
+                // cannot redirect desktop credentials by editing .git/config.
+                if let root {
+                    gitOriginPin = handoff?.originPin
+                    if gitOriginPin == nil {
+                        gitOriginPin = try? await ProjectGitTransport.captureOrigin(root: root)
+                    }
+                }
+                try Task.checkCancellation()
+            }
             conversationID = try await conversations.ensureBoundProject(
                 ownerUserID: context.ownerUserID, projectID: project.id, name: projectContext.projectName ?? project.name
             )
@@ -420,6 +457,15 @@ public actor NativeLocalAgentDirectProjectTasks {
             "plugin_release_snapshots": .array([]),
         ])
         let language = run.checkpoint.agentPromptLanguage
+        let profile = try await store.taskAgentProfile(context)
+        let actorIdentity = run.identity ?? AgentIdentitySnapshot(profile)
+        let work: AgentWorkBinding
+        do {
+            let priorRef = try LocalAgentChatToolProvider.optionalString(arguments, key: "continue_task_ref")
+            let independent = try LocalAgentChatToolProvider.optionalBoolean(arguments, key: "independent") == true
+            work = try await store.resolveWork(context, delivery: delivery, trigger: trigger, previous: priorRef,
+                                               separate: independent ? graphID : nil, predecessor: predecessor)
+        } catch let error as DirectTaskDecisionError { return .failure(error.message) }
         var instructions = LocalAgentPromptCatalog.render(
             .directTask, language: language, values: ["limit": String(AgentChatMediaFormat.maximumMessageMiB)]
         )
@@ -447,10 +493,14 @@ public actor NativeLocalAgentDirectProjectTasks {
             "description": .string(objective),
             "prompt_language": .string(language.rawValue),
             "source_user_message": .string(trigger.content),
+            "source_sender_kind": .string(trigger.senderKind.rawValue),
             "source_conversation_id": .string(conversationID),
             "agent_direct_room_id": .string(context.roomID),
             "agent_direct_message_id": .string(trigger.id),
             "agent_id": .string(context.agentID),
+            "agent_identity": actorIdentity.taskIdentity(context),
+            "agent_work": try await store.workContext(work, context: context, project: project, remote: remoteTarget,
+                                                     excluding: handoff == nil ? nil : delivery.deduplicationKey),
             "acceptance_report_version": .number(1),
             "tool_options": toolOptions,
         ]
@@ -462,13 +512,19 @@ public actor NativeLocalAgentDirectProjectTasks {
             let encoded = try JSONEncoder().encode(scope)
             input["agent_scope_digest"] = .string(NativePluginManifestLoader.sha256(String(decoding: encoded, as: UTF8.self)))
         }
+        if !suggestion.isEmpty, !VoicePrivacy.sensitive(suggestion) {
+            input["agent_suggested_method"] = .string(suggestion)
+        }
         if !criteria.isEmpty {
             input["acceptance_criteria"] = .array(criteria.map(LocalAgentJSONValue.string))
         }
         if let project {
             input["project_id"] = .string(project.id)
             input["project_name"] = .string(project.name)
+            if let directory, directory != "." { input["terminal_directory"] = .string(directory) }
+            if let gitOriginPin { input["project_git_origin_sha256"] = .string(gitOriginPin) }
         }
+        if let handoff { input["agent_handoff"] = handoff.value }
         if !targets.isEmpty {
             input["supersedes_task_ids"] = .array(targets.map { .string($0.taskID) })
             input["direct_replacement_versions"] = .array(targets.map { .number(Double($0.version)) })
@@ -489,7 +545,7 @@ public actor NativeLocalAgentDirectProjectTasks {
         let request = LocalAgentDirectTaskRequest(
             graphID: graphID, source: context, project: project, computerFileReadWrite: computerFileReadWrite,
             signature: identity.signature, command: command, remoteTarget: remoteTarget, remoteLabel: remoteLabel, environment: environment,
-            composeReadProjects: composeProjects
+            composeReadProjects: composeProjects, work: work
         )
         let saved: LocalAgentDirectTaskRequest
         do {
@@ -540,6 +596,7 @@ public actor NativeLocalAgentDirectProjectTasks {
     ) -> [String: LocalAgentJSONValue] {
         var facts: [String: LocalAgentJSONValue] = [
             "task_ref": .string(request.graphID), "status": .string(task.status),
+            "status_scope": .string("task_execution"), "assignment_origin": .string("agent"),
             "version": .number(Double(task.version)),
             "same_request": .bool(request.source.triggerMessageID == context.triggerMessageID)
         ]
@@ -553,6 +610,12 @@ public actor NativeLocalAgentDirectProjectTasks {
             return facts
         }
         facts["remote_bound"] = .bool(request.remoteTarget != nil)
+        if let work = request.work { facts["work_ref"] = .string(work.ref) }
+        if let directory = request.terminalDirectory { facts["terminal_directory"] = .string(directory) }
+        if request.source.hasSameReportingScope(as: context.selectedProjects),
+           case let .string(method)? = request.input?["agent_suggested_method"], !VoicePrivacy.sensitive(method) {
+            facts["suggested_method"] = .string(DirectTaskInboxItem.preview(method, limit: 600))
+        }
         if case let .string(objective)? = request.input?["objective"], !VoicePrivacy.sensitive(objective) {
             facts["objective_preview"] = .string(String(objective.prefix(400)))
         }
@@ -712,6 +775,7 @@ public actor NativeLocalAgentDirectProjectTasks {
 
     private func drainOnce(ownerUserID: String, request: DrainRequest) async throws {
         let store = try await groupChat.store()
+        try await recoverWorkUpdates(owner: ownerUserID, store: store)
         if request.includeFinished {
             for roomID in try await store.pausedDirectRoomIDs(ownerUserID: ownerUserID) {
                 try Task.checkCancellation()
@@ -846,7 +910,7 @@ public actor NativeLocalAgentDirectProjectTasks {
             }
         }
         let label: String = switch task.status {
-        case "succeeded": "已完成"
+        case "succeeded": "执行已结束"
         case "failed": "执行失败"
         default: issue.label
         }

@@ -22,7 +22,21 @@ public struct AgentContextPreparationFailure: Error, Sendable {
     }
 }
 
+/// Transient observations belong to the current model request, never to
+/// immutable Memory, tool receipts or a resumed checkpoint.
+public struct AgentLiveContext: Codable, Equatable, Sendable {
+    public let content: String?
+    public let revisions: Set<String>
+
+    public init(content: String? = nil, revisions: Set<String> = []) {
+        self.content = content
+        self.revisions = revisions
+    }
+}
+
 public protocol AgentContextProviding: Sendable {
+    var liveContextTools: [String] { get }
+    func liveContext(beforeModel: Bool) async throws -> AgentLiveContext?
     var scope: AgentMemoryScope { get }
     func prepare(
         checkpoint initial: AgentRunCheckpoint,
@@ -37,6 +51,8 @@ public protocol AgentContextProviding: Sendable {
 }
 
 public extension AgentContextProviding {
+    var liveContextTools: [String] { [] }
+    func liveContext(beforeModel: Bool) async throws -> AgentLiveContext? { nil }
     func finalizeMemory() async throws {}
 }
 

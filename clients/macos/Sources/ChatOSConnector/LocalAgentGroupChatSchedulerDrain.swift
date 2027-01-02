@@ -622,7 +622,7 @@ extension LocalAgentGroupChatScheduler {
             let ownership = await activeDeliveryRegistry.acquire(
                 deliveryID: work.delivery.id, ownerUserID: ownerUserID,
                 agentID: work.delivery.targetAgentID, lane: work.delivery.lane, roomID: work.delivery.roomID,
-                cancellation: handle
+                scoped: try await store.usesScopedInbox(work.delivery), cancellation: handle
             )
             guard ownership == .acquired else {
                 await store.finishClaimRegistration(work.delivery.id)

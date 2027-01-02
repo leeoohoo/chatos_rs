@@ -110,7 +110,7 @@ public enum LocalAgentPromptTemplate: String, CaseIterable, Sendable {
     case memberCreationConflict = "Feedback.MemberCreationConflict"
     case historyCursor = "Field.HistoryCursor"
     case groupInbox = "Tool.groupInbox"
-    case groupComplete = "Tool.groupComplete"
+    case messageComplete = "Tool.messageComplete"
     case groupSend = "Tool.groupSend"
     case groupHistory = "Tool.groupHistory"
     case historyRead = "Tool.historyRead"

@@ -45,6 +45,7 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
     private(set) var graphReads = 0
     private(set) var creates = 0
     private(set) var retries: [String] = []
+    private(set) var resumeSources: [String] = []
     private var blocker: [String: String]?
     private var pastBlockers: [[String: String]] = []
     private var review = false
@@ -197,6 +198,10 @@ actor DirectTaskHostStub: LocalAgentHostClientServicing {
             XCTAssertEqual(tasks[0]["status"] as? String, "blocked")
             pastBlockers.append(try XCTUnwrap(blocker))
             retries.append(try XCTUnwrap(input["retry_instruction"] as? String))
+            if let message = input["resume_message"] as? [String: Any] {
+                let source = try XCTUnwrap(message["source"] as? [String: Any])
+                resumeSources.append(try XCTUnwrap(source["content"] as? String))
+            }
             original["retry_instructions"] = retries
             tasks[0]["input"] = original
             tasks[0]["version"] = version + 1

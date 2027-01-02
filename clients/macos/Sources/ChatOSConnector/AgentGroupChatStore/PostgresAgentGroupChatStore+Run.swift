@@ -29,6 +29,7 @@ extension PostgresAgentGroupChatStore {
         }
         if let existing = try readRun(ownerUserID: context.ownerUserID, deliveryID: context.deliveryID) {
             guard existing.id == run.id, existing.context == context,
+                  existing.identity == run.identity, existing.modelConfigID == run.modelConfigID,
                   existing.createdAtUnixMs == run.createdAtUnixMs,
                   !existing.wasStopped else { throw AgentGroupChatError.conflict }
         } else if delivery.status == .failed || delivery.status == .cancelled {

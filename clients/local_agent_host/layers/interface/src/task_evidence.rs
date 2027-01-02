@@ -24,6 +24,12 @@ pub struct LocalTaskRunEvidence {
     pub acceptance: LocalTaskAcceptanceProgress,
     pub capability_usage: Option<serde_json::Value>,
     pub review_error: Option<String>,
+    /// Last message accepted for this attempt and last one included in a claim.
+    /// A claim is not proof that a tool ran or a business goal was met.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_context_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_context_revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

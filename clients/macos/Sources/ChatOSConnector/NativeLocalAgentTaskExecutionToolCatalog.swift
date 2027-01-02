@@ -28,6 +28,18 @@ extension NativeLocalAgentPlatformToolCatalog {
       else { return nil }
       if name == "execute_command", case .object(var schema)? = tool["inputSchema"],
          case .object(var properties)? = schema["properties"] {
+        properties["use_bound_ssh"] = .object([
+          "type": .string("boolean"),
+          "description": .string("本次命令及子脚本通过 PATH 中的 ssh 使用任务已绑定服务器。别名 chatos-target（$CHATOS_SSH_ALIAS），支持非交互命令、标准输入和严格主机校验。"),
+        ])
+        properties["use_project_git"] = .object([
+          "type": .string("boolean"),
+          "description": .string("本次命令及子脚本通过 PATH 的 git ls-remote origin 复用桌面 Git 认证。项目原地址为 $CHATOS_PROJECT_ORIGIN，工作副本的 origin 须与之相同。"),
+        ])
+        properties["git_push_branch"] = .object([
+          "type": .string("string"), "minLength": .number(1),
+          "description": .string("配合 use_project_git，允许本次脚本向该分支普通推送 git push origin <提交>:refs/heads/<分支>。"),
+        ])
         properties["service_name"] = .object([
           "type": .string("string"), "pattern": .string("^[A-Za-z0-9_.-]{1,64}$"),
           "description": .string("仅用于 Agent 委托的常驻本机服务。与 background=true 一起使用，任务结束后保留服务。服务以前台方式运行，无终端输入输出。"),

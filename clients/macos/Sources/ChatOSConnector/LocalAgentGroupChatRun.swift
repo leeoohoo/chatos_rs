@@ -16,6 +16,8 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
     public let modelConfigID: String
     public let policy: AgentRunPolicy
     public let profileUpdatedAtUnixMs: Int64?
+    // Older checkpoints predate identity snapshots.
+    var identity: AgentIdentitySnapshot?
     public var checkpoint: AgentRunCheckpoint
     public var events: [AgentRunEvent]
     public let createdAtUnixMs: Int64
@@ -50,6 +52,7 @@ public struct LocalAgentGroupChatRun: Codable, Sendable, Equatable, Identifiable
         try AgentGroupChatValidation.identifier(modelConfigID, field: "modelConfigID")
         try policy.validate()
         guard checkpoint.id == id,
+              identity.map({ $0.agentID == context.agentID && $0.revision == profileUpdatedAtUnixMs }) ?? true,
               checkpoint.scope == Self.runtimeScope(for: context),
               createdAtUnixMs >= 0,
               updatedAtUnixMs >= createdAtUnixMs else {

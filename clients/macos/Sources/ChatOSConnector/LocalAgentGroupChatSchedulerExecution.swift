@@ -204,7 +204,7 @@ extension LocalAgentGroupChatScheduler {
                 ),
             ]
             let createdAt = now()
-            run = try LocalAgentGroupChatRun(
+            var created = try LocalAgentGroupChatRun(
                 id: runID,
                 context: context,
                 modelConfigID: profile.draft.modelConfigID,
@@ -214,6 +214,8 @@ extension LocalAgentGroupChatScheduler {
                 createdAtUnixMs: createdAt,
                 updatedAtUnixMs: createdAt
             )
+            created.identity = AgentIdentitySnapshot(profile)
+            run = created
             try await store.saveRun(run)
             await service.publishChange(.init(
                 ownerUserID: ownerUserID,
@@ -340,6 +342,7 @@ extension LocalAgentGroupChatScheduler {
             }
         }
 
+        let identity = run.identity ?? AgentIdentitySnapshot(profile)
         var directMemory: DirectChatMemory?
         let deviceHistory: Bool
         var memoryProvider: (any AgentContextProviding)?
@@ -348,10 +351,9 @@ extension LocalAgentGroupChatScheduler {
             if room.isGroupChat {
                 // The regular Agent thread spans private conversations. Group recall is
                 // isolated by participant, room and the exact set of selected projects.
-                let keys = [room.id, profile.id] + (selectedProjects ?? []).map(\.id).sorted()
-                let partition = NativePluginManifestLoader.sha256(keys.map { "\($0.utf8.count):\($0)" }.joined())
+                guard let partition = context.groupMemoryPartition else { throw AgentRuntimeError.scopeMismatch }
                 memoryScope = try AgentMemoryScope(
-                    tenantID: ownerUserID, agentID: "group-" + partition, agentName: profile.draft.name,
+                    tenantID: ownerUserID, agentID: partition, agentName: identity.name,
                     projectID: nil, runID: runID, runtimeScope: scope
                 )
                 if let saved = checkpoint.memory?.scope, saved != memoryScope { throw AgentRuntimeError.scopeMismatch }
@@ -363,7 +365,7 @@ extension LocalAgentGroupChatScheduler {
                         tenantID: ownerUserID,
                         todoID: executionTodo.id,
                         agentID: profile.id,
-                        agentName: profile.draft.name,
+                        agentName: identity.name,
                         projectID: projectID,
                         runID: runID,
                         runtimeScope: scope
@@ -372,7 +374,7 @@ extension LocalAgentGroupChatScheduler {
                     memoryScope = try AgentMemoryScope(
                         tenantID: ownerUserID,
                         agentID: profile.id,
-                        agentName: profile.draft.name,
+                        agentName: identity.name,
                         projectID: room.conversationKind == .projectTeam ? projectID
                             : DirectMemoryPartition.projectID(Set(context.selectedProjects?.map(\.id) ?? [])),
                         runID: runID,
@@ -539,10 +541,25 @@ extension LocalAgentGroupChatScheduler {
                 checkpoint.messages.append(.init(role: .system, content: productSkillRouter))
             }
         }
+        // A result wake already names a specific receipt. Queue the ordinary
+        // scoped read after Memory binding so the first inference sees it.
+        // The runtime persists and replays this call like any other read.
+        let inbox = LocalAgentChatToolProvider.inboxToolName
+        if savedRun == nil, delivery.triggerKind == .directTaskResult, context.lane == .manager,
+           context.selectedProjects != nil, context.messageTools.contains(.tasks),
+           checkpoint.toolVisibility?.names.contains(inbox) == true,
+           checkpoint.toolVisibility?.requiredName == nil, checkpoint.pendingCalls.isEmpty,
+           checkpoint.modelCalls == 0 {
+            let call = AgentToolCall(id: "inbox_" + UUID().uuidString.replacingOccurrences(of: "-", with: ""),
+                                     name: inbox, arguments: "{}")
+            checkpoint.messages.append(.init(role: .assistant, toolCalls: [call]))
+            checkpoint.pendingCalls = [call]
+            checkpoint.pendingToolNames = [inbox]
+        }
         let model = try await services.makeAgentModel(
             configID: run.modelConfigID,
             policy: policy,
-            thinkingLevel: profile.draft.thinkingLevel
+            thinkingLevel: identity.thinkingLevel
         )
         checkpoint.acceptsFinalReply = context.lane == .executor ? true : nil
         let reply = AgentReplyControl.current
@@ -596,7 +613,7 @@ extension LocalAgentGroupChatScheduler {
                     return "Todo 已更新并结束本轮执行。"
                 }
                 if current.lane == .manager, current.responseMessageID == nil {
-                    return "Agent 通讯周期已完成。"
+                    return "本轮消息已处理。"
                 }
                 guard let responseMessageID = current.responseMessageID,
                       let response = try await store.message(

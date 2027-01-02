@@ -31,7 +31,7 @@ struct DirectTaskReplan {
 
     func instruction(_ method: String, issue: DirectTaskIssue, task: LocalAgentTaskRecord,
                      run: LocalAgentRunRecord) -> String? {
-        guard !VoicePrivacy.sensitive(method), !method.contains(AgentTaskToolScope.catalogPrefix),
+        guard !TaskInstructionPrivacy.sensitive(method), !method.contains(AgentTaskToolScope.catalogPrefix),
               !method.contains("[chatos-replan:"),
               issue.canTryMethod(method, task: task, run: run, history: history) else { return nil }
         guard case let .object(input) = task.input else { return nil }

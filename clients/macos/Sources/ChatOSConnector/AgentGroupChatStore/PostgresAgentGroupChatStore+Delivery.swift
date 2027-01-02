@@ -131,6 +131,14 @@ extension PostgresAgentGroupChatStore {
         )
     }
 
+    func usesScopedInbox(_ delivery: ProjectAgentDelivery) throws -> Bool {
+        guard delivery.lane == .manager else { return false }
+        return try scalarInt64("""
+            SELECT count(*) FROM project_agent_messages
+            WHERE owner_user_id = ? AND room_id = ? AND id = ? AND project_selection_json IS NOT NULL
+            """, [.text(delivery.ownerUserID), .text(delivery.roomID), .text(delivery.messageID)]) == 1
+    }
+
     // Cover the interval between committing a claim and registering the live worker.
     // This transient handoff cannot survive process exit like a saved checkpoint.
     func claimForScheduling(
@@ -335,7 +343,8 @@ extension PostgresAgentGroupChatStore {
         deliveryID: String,
         agentID: String,
         readThroughMessageIDsByRoom: [String: String],
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        observedSuccesses: Set<String> = [], requestReport: AgentRequestReport? = nil
     ) throws -> ProjectAgentDelivery {
         try validateDeliveryMutation(
             ownerUserID: ownerUserID,
@@ -392,14 +401,16 @@ extension PostgresAgentGroupChatStore {
                     preparedStatement: recordPreparedStatement
                 )
             }
+            let reportID = isScoped && requestReport != nil ? try reportMessageID(delivery) : nil
             try execute(
                 """
                 UPDATE project_agent_deliveries
                 SET status = 'completed', response_message_id = NULL,
-                    completed_at_unix_ms = ?
+                    completed_at_unix_ms = ?, request_report_json = ?, request_report_message_id = ?
                 WHERE owner_user_id = ? AND id = ? AND status = 'running'
                 """,
-                [.integer(nowUnixMs), .text(ownerUserID), .text(deliveryID)]
+                [.integer(nowUnixMs), .optionalText(reportID == nil ? nil : try requestReport?.encoded()),
+                 .optionalText(reportID), .text(ownerUserID), .text(deliveryID)]
             )
             guard database.changes == 1,
                   let updated = try readDelivery(
@@ -408,6 +419,9 @@ extension PostgresAgentGroupChatStore {
                   ) else { throw AgentGroupChatError.conflict }
             // Only wakes actually covered by this run's inbox read can be folded into its cycle.
             // Later arrivals and every existing checkpoint remain independently recoverable.
+            if isScoped, !observedSuccesses.isEmpty {
+                try completeObservedResults(delivery, receipts: observedSuccesses, now: nowUnixMs)
+            }
             if !isScoped {
                 try AgentDeliveryRepository.completeObservedManagerWakes(
                     database, ownerUserID: ownerUserID, agentID: agentID, cursors: cursors,

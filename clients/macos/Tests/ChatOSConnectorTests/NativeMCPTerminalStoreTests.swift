@@ -299,6 +299,52 @@ struct NativeMCPTerminalStoreTests {
     }
 
     @Test
+    func quietTaskWaitDoesNotCheckpointWithoutNewOutput() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(taskReviewInterval: .milliseconds(30))
+        let runID = "silent-build"
+        defer { Task { _ = await store.cancel(ownerRunID: runID) } }
+        let started = try await store.execute(
+            command: "read -r first; echo received; read -r second", cwd: fixture.root,
+            projectRoot: fixture.root, background: true, ownerRunID: runID
+        )
+        let id = try started.string("terminal_id")
+        try await Task.sleep(for: .milliseconds(60))
+        let quiet = try await store.processWait(id: id, projectRoot: fixture.root,
+                                                timeoutMilliseconds: 120, allowsTaskInspection: true)
+        #expect(try quiet.string("wait_status") == "timeout")
+        #expect(try quiet.bool("busy"))
+        #expect(try quiet.number("output_chars") == 0)
+        _ = try await store.call(name: "process_write", arguments: [
+            "terminal_id": .string(id), "data": .string("continue"), "submit": .bool(true),
+        ], projectRoot: fixture.root, ownerRunID: runID)
+        let changed = try await store.processWait(id: id, projectRoot: fixture.root,
+                                                  timeoutMilliseconds: 2_000, allowsTaskInspection: true)
+        #expect(try changed.string("wait_status") == "checkpoint")
+        #expect(try changed.string("output").contains("received"))
+    }
+
+    @Test
+    func foregroundHandoffDoesNotCheckpointTheSameOutputTwice() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(taskReviewInterval: .milliseconds(200))
+        let runID = "foreground-handoff"
+        defer { Task { _ = await store.cancel(ownerRunID: runID) } }
+        let started = try await store.execute(
+            command: "echo started; read -r reply", cwd: fixture.root, projectRoot: fixture.root,
+            background: false, ownerRunID: runID
+        )
+        try #require(try started.bool("background"))
+        try #require(try started.string("output").contains("started"))
+        let wait = try await store.processWait(id: try started.string("terminal_id"), projectRoot: fixture.root,
+                                               timeoutMilliseconds: 350, allowsTaskInspection: true)
+        #expect(try wait.string("wait_status") == "timeout")
+        #expect(try wait.bool("busy"))
+    }
+
+    @Test
     func taskCheckpointLetsTheAgentInspectAndContinueAnAlreadyStartedProcess() async throws {
         let fixture = try TerminalFixture()
         defer { fixture.dispose() }
@@ -755,6 +801,34 @@ struct NativeMCPTerminalStoreTests {
         #expect(try await run(check, root: fixture.root, readOnly: true).isEmpty)
         let bind = #"/usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"0.0.0.0", LocalPort=>0, Listen=>1) or die "$!"; print "bound"'"#
         #expect(try await run(bind, root: fixture.root) == "bound")
+    }
+
+    @Test
+    func longRunningTaskKeepsItsExitResultAfterNewerCommandsHaveFinished() async throws {
+        let fixture = try TerminalFixture()
+        defer { fixture.dispose() }
+        let store = NativeMCPTerminalStore(maximumRetainedExitedProcesses: 2)
+        let owner = "build"
+        defer { Task { _ = await store.cancel(ownerRunID: owner) } }
+        let started = try await store.execute(
+            command: "read -r reply; printf build-log; exit 7", cwd: fixture.root,
+            projectRoot: fixture.root, background: true, ownerRunID: owner
+        )
+        let id = try started.string("terminal_id")
+        for _ in 0..<3 {
+            _ = try await store.execute(command: "echo checking", cwd: fixture.root,
+                                        projectRoot: fixture.root, background: false, ownerRunID: owner)
+        }
+        _ = try await store.call(name: "process_write", arguments: [
+            "terminal_id": .string(id), "data": .string("done"), "submit": .bool(true),
+        ], projectRoot: fixture.root, ownerRunID: owner)
+        _ = try await store.waitForExit(id: id, timeoutMilliseconds: 5_000)
+        let result = try await store.call(name: "process_wait", arguments: [
+            "terminal_id": .string(id),
+        ], projectRoot: fixture.root, ownerRunID: owner)
+        #expect(try result.bool("exited"))
+        #expect(try result.number("exit_code") == 7)
+        #expect(try result.string("output") == "build-log")
     }
 
     @Test

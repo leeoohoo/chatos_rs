@@ -171,6 +171,35 @@ extension LocalAgentGroupChatSchedulerTests {
         }
     }
 
+    func testSchedulerRunsIndependentInboxesOfOneAgentConcurrently() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("parallel-inboxes-\(UUID())")
+        let suite = "parallel-inboxes-\(UUID())"
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let service = NativeAgentGroupChatService(databaseURL: folder.appendingPathComponent("chat.db"))
+        let store = try await service.store()
+        let agent = try await store.createAgent(ownerUserID: "alice", draft: .init(
+            name: "Concurrent", rolePrompt: "Respond", modelConfigID: "parallel-model"
+        ))
+        let direct = try await store.openHumanAgentDirect(ownerUserID: "alice", agentID: agent.id)
+        let group = try await store.createGroupChat(ownerUserID: "alice", name: "Group", agentIDs: [agent.id])
+        for room in [direct, group] {
+            _ = try await store.postMessage(ownerUserID: "alice", roomID: room.id, draft: .init(
+                senderKind: .human, senderID: "alice", content: room.id, mentionedAgentIDs: [agent.id], selectedProjects: []
+            ))
+        }
+        let probe = SchedulerConcurrencyProbe()
+        let scheduler = LocalAgentGroupChatScheduler(service: service, services: ParallelSchedulerTestServices(probe: probe),
+            settings: .init(suiteName: suite), maximumConcurrentExecutions: 2)
+        let results = try await scheduler.drainCommunications(ownerUserID: "alice", maximumRuns: 2)
+        XCTAssertEqual(results.count, 2)
+        XCTAssertTrue(results.allSatisfy { $0.outcome == .completed }, "\(results)")
+        let peak = await probe.maximumConcurrentCalls()
+        XCTAssertEqual(peak, 2)
+    }
+
     func testSchedulerSerializesOneAgentsManagerAcrossRooms() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("local-agent-cross-room-scheduler-\(UUID().uuidString)")

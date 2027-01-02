@@ -171,6 +171,8 @@ struct NativeMCPRemoteConnectionControllerTests {
 }
 
 actor RemoteRuntimeStub: NativeRemoteConnectionRuntimeProviding {
+    private let host: String
+    init(host: String = "server.example.com") { self.host = host }
     private(set) var testedIDs: [String] = []
     func testSaved(id: String, verificationCode: String?) async throws -> RemoteConnectionTestResult {
         testedIDs.append(id)
@@ -180,7 +182,7 @@ actor RemoteRuntimeStub: NativeRemoteConnectionRuntimeProviding {
     func resolvedDraft(id: String) async throws -> RemoteConnectionDraft {
         .init(
             name: "Server",
-            host: "server.example.com",
+            host: host,
             port: 22,
             username: "root",
             authenticationType: .password,

@@ -355,6 +355,39 @@ fn delegated_task_keeps_the_same_optional_report_fields() {
 }
 
 #[test]
+fn direct_terminal_transports_follow_the_task_scope() {
+    let tools = vec![json!({"name":"execute_command","parameters":{"properties":{
+        "command":{},"use_bound_ssh":{},"use_project_git":{},"git_push_branch":{}
+    }}})];
+    let mut input = json!({"project_id":"p","agent_direct_room_id":"r","tool_options":{
+        "requires_execution":true, "enabled_builtin_kinds":["TerminalController","CodeMaintainerRead"],"plugin_hints":[]}});
+    let unpinned = task_scoped_tools(tools.clone(), &input).unwrap();
+    assert_eq!(
+        unpinned[0]["parameters"]["properties"],
+        json!({"command":{}})
+    );
+    input["project_git_origin_sha256"] = json!("a".repeat(64));
+    let read = task_scoped_tools(tools.clone(), &input).unwrap();
+    assert_eq!(
+        read[0]["parameters"]["properties"],
+        json!({"command":{},"use_project_git":{}})
+    );
+    input["tool_options"]["enabled_builtin_kinds"] = json!([
+        "TerminalController",
+        "CodeMaintainerRead",
+        "CodeMaintainerWrite",
+        "RemoteConnectionController"
+    ]);
+    let unbound = task_scoped_tools(tools.clone(), &input).unwrap();
+    assert!(unbound[0]
+        .pointer("/parameters/properties/use_bound_ssh")
+        .is_none());
+    input["remote_connection_id"] = json!("server");
+    let bound = task_scoped_tools(tools.clone(), &input).unwrap();
+    assert_eq!(bound, tools);
+}
+
+#[test]
 fn only_delegated_terminal_tasks_can_register_persistent_services() {
     let tools = vec![json!({"name":"execute_command","parameters":{"properties":{
         "command":{"type":"string"}, "service_name":{"type":"string"}

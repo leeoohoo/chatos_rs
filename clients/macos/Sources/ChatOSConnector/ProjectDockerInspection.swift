@@ -82,9 +82,10 @@ extension ProjectDockerAPI {
                 pool.filter { ["Subnet", "Gateway", "IPRange"].contains($0.key) }
             }]
         }
-        result["Labels"] = (info["Labels"] as? [String: String] ?? [:]).filter {
+        let labels = info["Labels"] as? [String: String] ?? [:]
+        result["Labels"] = labels.filter {
             ["com.docker.compose.project","com.docker.compose.network"].contains($0.key)
-        }
+        }.merging(projectLabels(labels, network: true)) { existing, _ in existing }
         let members = Set(rows.compactMap { row in
             selectedOwner(row["Labels"] as? [String: String] ?? [:]) ? row["Id"] as? String : nil
         })
@@ -133,6 +134,8 @@ extension ProjectDockerAPI {
         }
         if selectedOwner(labels) {
             if owned {
+                visible["Labels"] = Self.serviceLabels(labels, directory: directory)
+                    .merging(projectLabels(labels)) { existing, _ in existing }
                 visible["Env"] = (config["Env"] as? [String] ?? []).filter(Self.visibleFlag)
                 if let entry = config["Entrypoint"] as? [String], Self.visibleEntrypoint(entry) {
                     visible["Entrypoint"] = entry

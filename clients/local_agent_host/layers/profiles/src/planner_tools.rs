@@ -121,9 +121,31 @@ pub(super) fn task_scoped_tools(tools: Vec<Value>, input: &Value) -> Result<Vec<
                 }
                 return Some(tool);
             }
-            if name == "execute_command" && input.get("agent_direct_room_id").is_none() {
-                if let Some(properties) = tool.pointer_mut("/parameters/properties").and_then(Value::as_object_mut) {
-                    properties.remove("service_name");
+            if name == "execute_command" {
+                if let Some(properties) = tool
+                    .pointer_mut("/parameters/properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    let direct = input.get("agent_direct_room_id").is_some();
+                    if !direct {
+                        properties.remove("service_name");
+                    }
+                    if !direct
+                        || !has_bound_remote_connection
+                        || !enabled.contains("RemoteConnectionController")
+                    {
+                        properties.remove("use_bound_ssh");
+                    }
+                    let git = direct
+                        && input["project_git_origin_sha256"].is_string()
+                        && input["project_id"].is_string()
+                        && enabled.contains("CodeMaintainerRead");
+                    if !git {
+                        properties.remove("use_project_git");
+                    }
+                    if !git || !enabled.contains("CodeMaintainerWrite") {
+                        properties.remove("git_push_branch");
+                    }
                 }
             }
             if name.starts_with("task_run_process_") {

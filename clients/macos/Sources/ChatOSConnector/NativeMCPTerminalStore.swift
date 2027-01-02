@@ -23,6 +23,7 @@ actor NativeMCPTerminalStore {
     private(set) var processes: [String: ManagedTerminalProcess] = [:]
     var registry: AgentTerminalRegistry
     private var nextProcessSequence = 0
+    private var nextExitSequence = 0
     private let maximumRetainedExitedProcesses: Int
     private let maximumRetainedExitedLogBytes: Int
     let taskReviewInterval: Duration
@@ -54,7 +55,8 @@ actor NativeMCPTerminalStore {
         composeReadRoots: [String] = [],
         purpose: String? = nil,
         agentScope: AgentTerminalScope? = nil,
-        serviceName: String? = nil
+        serviceName: String? = nil,
+        transport: ProjectCommandTransport? = nil
     ) async throws -> NativeJSONValue {
         let scopeKey = agentScope?.key(root: projectRoot)
         if scopeKey != nil, ownerRunID?.isEmpty != false {
@@ -77,6 +79,13 @@ actor NativeMCPTerminalStore {
         var environment = Self.sanitizedEnvironment(ProcessInfo.processInfo.environment)
         let scratchDirectory: URL?
         let useProjectSandbox = restrictToWorkspace || agentScope != nil
+        if transport != nil && (!useProjectSandbox || serviceName != nil) {
+            throw NativeMCPTerminalError.invalidArguments("项目连接只用于受管任务命令。")
+        }
+        let endpoint: ProjectCommandSocket?
+        let connectionResults = ProjectConnectionResults()
+        do { endpoint = try transport?.listen(results: connectionResults) }
+        catch { throw NativeMCPTerminalError.invalidArguments("项目连接初始化失败，命令未执行。") }
         let docker = useProjectSandbox && projectDocker ? ProjectDockerSession.local(
             project: projectRoot, writable: !readOnlyProject, peers: composeReadRoots,
             cleanup: .init(runID: ownerRunID ?? id)
@@ -85,7 +94,7 @@ actor NativeMCPTerminalStore {
             let launch = try NativeTerminalSandbox.launch(
                 command: command, root: projectRoot, readOnly: readOnlyProject, restrictToWorkspace: useProjectSandbox,
                 docker: docker, computerFiles: agentScope != nil && !restrictToWorkspace,
-                registryDirectory: registry.directory
+                registryDirectory: registry.directory, commandSocket: endpoint?.path
             )
             process.executableURL = launch.executableURL
             process.arguments = launch.arguments
@@ -97,6 +106,10 @@ actor NativeMCPTerminalStore {
             environment["TMPPREFIX"] = launch.scratchDirectory.appendingPathComponent("zsh").path
             if useProjectSandbox {
                 environment["PATH"] = Self.projectSearchPath(environment["PATH"])
+                if environment["DEVELOPER_DIR"] == nil,
+                   FileManager.default.isExecutableFile(atPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/git") {
+                    environment["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"
+                }
                 if restrictToWorkspace {
                     environment["HOME"] = launch.home.path
                     // The JVM gets these from macOS independently of HOME/TMPDIR.
@@ -117,6 +130,13 @@ actor NativeMCPTerminalStore {
                     try ProjectCompose.install(directory: launch.scratchDirectory.path, cli: docker.cli,
                                                compose: docker.composePath, buildx: docker.buildxPath, socket: docker.socketPath)
                     environment["PATH"] = launch.scratchDirectory.path + "/bin:" + (environment["PATH"] ?? "")
+                }
+                if let transport, let endpoint {
+                    do { try transport.install(at: launch.scratchDirectory, socket: endpoint.path, environment: &environment) }
+                    catch {
+                        Self.removeScratchDirectory(launch.scratchDirectory)
+                        throw NativeMCPTerminalError.invalidArguments("无法准备项目连接，命令未执行。")
+                    }
                 }
             }
             if readOnlyProject { environment["GIT_OPTIONAL_LOCKS"] = "0" }
@@ -157,6 +177,10 @@ actor NativeMCPTerminalStore {
             logsWereTruncated: false,
             outputBytesWereTruncated: false
         )
+        if let endpoint {
+            managed.connectionResults = connectionResults
+            managed.commandEndpoint = endpoint
+        }
         processes[id] = managed
         append(kind: "command", content: command + "\n", to: id)
 
@@ -188,6 +212,7 @@ actor NativeMCPTerminalStore {
             try? input.fileHandleForReading.close()
         }
         process.terminationHandler = { [weak self] terminated in
+            endpoint?.stop()
             docker?.stop()
             Self.removeScratchDirectory(scratchDirectory)
             Task { await self?.finish(id: id, exitCode: Int(terminated.terminationStatus)) }
@@ -196,6 +221,7 @@ actor NativeMCPTerminalStore {
         do {
             try process.run()
         } catch {
+            endpoint?.stop()
             processes.removeValue(forKey: id)
             docker?.stop()
             Self.removeScratchDirectory(scratchDirectory)
@@ -248,18 +274,24 @@ actor NativeMCPTerminalStore {
             )
             _ = try? await waitForExit(id: id, timeoutMilliseconds: 1_000)
         }
-        guard let completed = processes[id] else { throw NativeMCPTerminalError.processNotFound }
+        // A foreground caller owns this result even if another exit has
+        // already displaced it from the bounded history.
+        flushPendingOutput(kind: "stdout", id: id)
+        flushPendingOutput(kind: "stderr", id: id)
+        let completed = managed
         let stdout = combinedOutput(completed, kinds: ["stdout"])
         let stderr = combinedOutput(completed, kinds: ["stderr"])
         let combined = combinedOutput(completed, kinds: ["stdout", "stderr"])
         let continued = elapsed && !timedOut && completed.status != "exited"
+        // The foreground response already delivers this output to the caller.
+        if continued { completed.inspectedOutputOffset = completed.outputOffset }
         if continued, let scopeKey, let ownerRunID {
             try trackBackground(managed, scope: scopeKey, run: ownerRunID, service: nil)
         }
         let timeoutDescription = timedOut
             ? "前台命令超过指定的超时时间，已终止。长任务可使用 background=true，再用 process_poll 或 process_wait 跟踪。"
             : nil
-        return .object([
+        var result: [String: NativeJSONValue] = [
             "project_root": .string("."),
             "terminal_id": .string(id),
             "process_id": .string(id),
@@ -279,7 +311,9 @@ actor NativeMCPTerminalStore {
             "finished_by": .string(continued ? "background" : (timedOut ? "timeout" : "exit")),
             "error": timeoutDescription.map(NativeJSONValue.string) ?? .null,
             "exit_code": completed.exitCode.map { .number(Double($0)) } ?? .null,
-        ])
+        ]
+        result["connection_results"] = completed.connectionResults?.snapshot
+        return .object(result)
     }
 
     static func projectSearchPath(_ inherited: String?) -> String {
@@ -301,7 +335,10 @@ actor NativeMCPTerminalStore {
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         ]
-        return environment.filter { !gitLocationKeys.contains($0.key) }
+        return environment.filter {
+            !gitLocationKeys.contains($0.key) && !$0.key.hasPrefix("CHATOS_SSH_")
+                && !["CHATOS_COMMAND_SOCKET", "CHATOS_REAL_GIT", "CHATOS_PROJECT_ORIGIN", "CHATOS_PUSH_BRANCH"].contains($0.key)
+        }
     }
 
     private static func removeScratchDirectory(_ directory: URL?) {
@@ -529,6 +566,7 @@ actor NativeMCPTerminalStore {
 
     func cancelProcess(id: String, reason: String) {
         guard let process = processes[id], process.status != "exited" else { return }
+        process.commandEndpoint?.stop()
         if process.process.isRunning {
             let child = process.process
             let pid = child.processIdentifier
@@ -623,6 +661,8 @@ actor NativeMCPTerminalStore {
         flushPendingOutput(kind: "stdout", id: id)
         flushPendingOutput(kind: "stderr", id: id)
         registry.remove(id)
+        process.exitSequence = nextExitSequence
+        nextExitSequence += 1
         process.status = "exited"
         process.exitCode = exitCode
         process.lastActiveAt = Self.timestamp()
@@ -705,9 +745,11 @@ actor NativeMCPTerminalStore {
     }
 
     private func pruneExitedProcesses() {
+        // Launch order is for process_list. Keep the most recent exits so
+        // short probes cannot evict a long build just as it finishes.
         let exited = processes.values
             .filter { $0.status == "exited" }
-            .sorted { $0.sequence > $1.sequence }
+            .sorted { $0.exitSequence > $1.exitSequence }
         var retainedCount = 0
         var retainedBytes = 0
         for process in exited {

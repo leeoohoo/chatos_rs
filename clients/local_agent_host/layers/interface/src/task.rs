@@ -312,6 +312,120 @@ impl CancelTaskCommand {
     }
 }
 
+/// The app resolves the actual conversation message. Never derive it from a tool argument.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskGuidanceSource {
+    pub sender_kind: String,
+    pub content: String,
+}
+
+/// Additional steps explicitly selected by the same Agent in a single work item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskGuidanceTarget {
+    pub graph_id: String,
+    pub task_id: String,
+    pub run_id: String,
+    pub source_message_id: String,
+    pub expected_version: u64,
+}
+
+/// Supplement an attempt or a queued task without changing grants or identity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GuideTaskCommand {
+    pub owner_user_id: String,
+    pub task_id: String,
+    pub graph_id: String,
+    pub run_id: String,
+    pub room_id: String,
+    pub agent_id: String,
+    pub source_message_id: String,
+    pub message_id: String,
+    pub expected_version: u64,
+    pub instruction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TaskGuidanceSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_order: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<TaskGuidanceTarget>,
+}
+
+impl GuideTaskCommand {
+    pub fn validate(&self) -> Result<(), String> {
+        for (key, value) in [
+            ("owner_user_id", &self.owner_user_id),
+            ("task_id", &self.task_id),
+            ("graph_id", &self.graph_id),
+            ("room_id", &self.room_id),
+            ("agent_id", &self.agent_id),
+            ("source_message_id", &self.source_message_id),
+            ("message_id", &self.message_id),
+        ] {
+            validate_identifier(key, value)?;
+        }
+        if self.expected_version == 0 || self.expected_version > i64::MAX as u64 {
+            return Err("invalid task version".into());
+        }
+        if self
+            .source_order
+            .is_some_and(|n| n <= 0 || self.source.is_none())
+        {
+            return Err("invalid task update order".into());
+        }
+        // Empty run_id denotes a versioned queue entry with no active attempt.
+        if !self.run_id.is_empty() {
+            validate_identifier("run_id", &self.run_id)?;
+        }
+        let mut targets = HashSet::from([&self.graph_id]);
+        for target in &self.also {
+            if !targets.insert(&target.graph_id) {
+                return Err("duplicate task guidance target".into());
+            }
+            self.for_target(target).validate()?;
+        }
+        if let Some(source) = &self.source {
+            if self.source_message_id == self.message_id
+                || !matches!(source.sender_kind.as_str(), "human" | "agent")
+            {
+                return Err("invalid task update source".into());
+            }
+            validate_text("source.content", &source.content, 8_000)?;
+        }
+        validate_text("instruction", &self.instruction, 8_000)
+    }
+
+    pub fn for_target(&self, target: &TaskGuidanceTarget) -> Self {
+        Self {
+            graph_id: target.graph_id.clone(),
+            task_id: target.task_id.clone(),
+            run_id: target.run_id.clone(),
+            source_message_id: target.source_message_id.clone(),
+            expected_version: target.expected_version,
+            owner_user_id: self.owner_user_id.clone(),
+            room_id: self.room_id.clone(),
+            agent_id: self.agent_id.clone(),
+            message_id: self.message_id.clone(),
+            instruction: self.instruction.clone(),
+            source: self.source.clone(),
+            source_order: self.source_order,
+            also: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskResumeMessage {
+    pub room_id: String,
+    pub agent_id: String,
+    pub message_id: String,
+    pub source_order: i64,
+    pub source: TaskGuidanceSource,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RetryTaskCommand {
     pub owner_user_id: String,
@@ -321,6 +435,8 @@ pub struct RetryTaskCommand {
     pub retry_instruction: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinator_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_message: Option<TaskResumeMessage>,
 }
 
 impl RetryTaskCommand {
@@ -335,6 +451,18 @@ impl RetryTaskCommand {
         }
         if let Some(run_id) = self.coordinator_run_id.as_deref() {
             validate_identifier("coordinator_run_id", run_id)?;
+        }
+        if let Some(message) = &self.resume_message {
+            if self.coordinator_run_id.is_some()
+                || message.source_order <= 0
+                || !matches!(message.source.sender_kind.as_str(), "human" | "agent")
+            {
+                return Err("invalid task resume source".into());
+            }
+            validate_identifier("room_id", &message.room_id)?;
+            validate_identifier("agent_id", &message.agent_id)?;
+            validate_identifier("message_id", &message.message_id)?;
+            validate_text("source.content", &message.source.content, 8_000)?;
         }
         Ok(())
     }

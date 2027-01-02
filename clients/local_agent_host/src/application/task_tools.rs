@@ -577,6 +577,7 @@ impl LocalTaskToolExecutor {
                     expected_version: args.expected_version,
                     retry_instruction: Some(correction.to_string()),
                     coordinator_run_id: Some(parent.run_id.clone()),
+                    resume_message: None,
                 };
                 command.validate()?;
                 *side_effects_started = true;

@@ -105,6 +105,12 @@ impl LocalAgentRuntime {
                     .resolve_task_followup(idempotency, &command, self.now()?)
                     .await?,
             }),
+            HostCommand::GuideTask(command) => Ok(HostResult::TaskGraph {
+                graph: self
+                    .store
+                    .guide_task(idempotency, &command, self.now()?)
+                    .await?,
+            }),
             HostCommand::RetryTask(command) => Ok(HostResult::TaskGraph {
                 graph: self.retry_task(idempotency, command).await?,
             }),
@@ -389,15 +395,7 @@ impl LocalAgentRuntime {
     ) -> Result<LocalTaskGraph, LocalAgentRuntimeError> {
         Ok(self
             .store
-            .retry_task(
-                idempotency,
-                &command.owner_user_id,
-                &command.task_id,
-                command.expected_version,
-                command.retry_instruction.as_deref(),
-                command.coordinator_run_id.as_deref(),
-                self.now()?,
-            )
+            .retry_task_command(idempotency, &command, self.now()?)
             .await?)
     }
 
@@ -587,6 +585,7 @@ mod tests {
                     expected_version: 2,
                     retry_instruction: None,
                     coordinator_run_id: None,
+                    resume_message: None,
                 }),
             ))
             .await;

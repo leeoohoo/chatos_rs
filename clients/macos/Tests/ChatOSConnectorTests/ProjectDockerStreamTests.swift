@@ -133,6 +133,8 @@ struct ProjectDockerStreamTests {
             [[ $(wc -c < result/data) -eq 18874368 ]]
             docker cp \(single):/artifact/data - | tar -xOf - | cmp - result/data
             head -c 5242880 result/data | docker exec -i \(single) cat | cmp - <(head -c 5242880 result/data)
+            # Force stdout to fill before the container reads a single byte of stdin.
+            head -c 5242880 result/data | docker exec -i \(single) sh -c 'head -c 5242880 /dev/zero; cat' | cmp - <(head -c 10485760 result/data)
             docker exec \(single) echo {1..160} | grep -q '159 160'
             if docker exec \(single) sh -c 'echo out; echo err >&2; exit 37' >out 2>err; then exit 51; else [[ "$?" == 37 ]]; fi
             grep -x out out

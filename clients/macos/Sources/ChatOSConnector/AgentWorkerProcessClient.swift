@@ -251,7 +251,8 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
             modelUsesServerSideCompaction: model.usesServerSideCompaction,
             modelCapabilitySnapshot: model.memoryCapabilitySnapshot,
             modelTransportConfiguration: modelTransportConfiguration,
-            interruptible: interruptible ? true : nil
+            interruptible: interruptible ? true : nil,
+            liveContextTools: hello.selectedProtocolVersion >= 6 ? contextProvider?.liveContextTools : nil
         )))
         let token = interruptible ? reply?.onInterrupt {
             Task {
@@ -358,6 +359,9 @@ public struct AgentWorkerProcessClient: AgentRuntimeExecuting, Sendable {
                         failure: remoteFailure(error)
                     )))
                 }
+            case let .liveContextRequest(id, beforeModel):
+                let observation = try? await contextProvider?.liveContext(beforeModel: beforeModel)
+                try await controller.send(.liveContextResponse(id, observation))
             case let .contextRequest(request):
                 guard let contextProvider else {
                     try await controller.send(.contextResponse(.init(

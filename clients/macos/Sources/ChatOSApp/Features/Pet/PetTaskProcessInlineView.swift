@@ -331,7 +331,7 @@ struct PetTaskProcessInlineView: View {
 
     private func taskStatusTitle(_ status: String) -> String {
         switch status {
-        case "completed", "succeeded", "success", "done": model.localized("已完成", english: "Completed")
+        case "completed", "succeeded", "success", "done": model.localized("执行已结束", english: "Execution ended")
         case "running", "processing", "in_progress", "doing": model.localized("执行中", english: "Running")
         case "blocked": model.localized("阻塞", english: "Blocked")
         case "failed", "error": model.localized("失败", english: "Failed")

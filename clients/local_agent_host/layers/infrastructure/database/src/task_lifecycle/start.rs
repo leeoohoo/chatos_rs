@@ -105,6 +105,7 @@ pub(super) async fn start_next_task_run(
     .execute(&mut *connection)
     .await
     .db()?;
+    super::task_guidance::bind_queued(connection, &task_id, run_id).await?;
     let updated = sqlx::query(
         "UPDATE local_tasks SET active_run_id = $1, \
          version = version + 1, updated_at_unix_ms = $2 \

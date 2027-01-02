@@ -27,6 +27,45 @@ extension NativeAgentPluginToolProviderTests {
             executionRootURL: project, workspaceScopeID: "workspace-1", builtinCapabilities: [.projectRead],
             agentCatalog: live, pluginSelectionIDs: []
         )
+        let exactRead = try await adaptive.execute(.init(
+            id: "exact-read", name: "capability_search", arguments: #"{"query":"read_file_range"}"#
+        ))
+        XCTAssertTrue(exactRead.content.contains("read_file_range"), exactRead.content)
+        XCTAssertTrue(exactRead.content.contains("product-skill:chatos-project-read"))
+        XCTAssertFalse(exactRead.content.contains(token))
+        let unselected = try await adaptive.execute(.init(
+            id: "unselected-write", name: "capability_search", arguments: #"{"query":"stage_edit_batch"}"#
+        ))
+        XCTAssertFalse(unselected.content.contains("builtin_1"))
+        XCTAssertFalse(unselected.content.contains(token))
+        XCTAssertFalse(unselected.content.contains("stage_edit_batch"))
+        let command = "remote_connection_controller_run_command"
+        let executor = try await service.makeTaskExecutionCapabilityToolProvider(
+            ownerUserID: "alice", runID: "direct-search", conversationID: "conversation-1",
+            projectContext: .init(projectID: "project-1", projectName: "Test", projectRoot: project.path),
+            executionRootURL: project, workspaceScopeID: "workspace-1",
+            builtinCapabilities: [.projectRead, .projectWrite, .terminal],
+            remoteTools: [command], agentCatalog: live, pluginSelectionIDs: []
+        )
+        for name in ["stage_edit_batch", "execute_command", command] {
+            let found = try await executor.execute(.init(
+                id: name, name: "capability_search", arguments: #"{"query":"\#(name)"}"#
+            ))
+            let response = try JSONDecoder().decode(NativeJSONValue.self, from: Data(found.content.utf8))
+            let results = try XCTUnwrap(response.jsonObject?["direct_tools"]?.jsonArray)
+            XCTAssertEqual(results.compactMap { $0.jsonObject?["name"]?.jsonString }, [name])
+            let refs = try XCTUnwrap(results.first?.jsonObject?["required_skill_refs"]?.jsonArray)
+            XCTAssertEqual(refs.isEmpty, name == command)
+            XCTAssertFalse(found.content.contains("test-agent-plugin"))
+            if !refs.isEmpty {
+                let arguments = try JSONEncoder().encode(["skill_refs": refs])
+                let activated = try await executor.execute(.init(
+                    id: "activate-" + name, name: "agent_skill_activate",
+                    arguments: String(decoding: arguments, as: UTF8.self)
+                ))
+                XCTAssertFalse(activated.isError, activated.content)
+            }
+        }
         let calls = [
             ("capability_search", #"{"query":"test"}"#),
             ("capability_describe", #"{"plugin_option":"\#(token)","tool_option":"tool_1"}"#),

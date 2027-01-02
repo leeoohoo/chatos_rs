@@ -271,7 +271,7 @@ struct PetMessageView: View {
     func completedActivitiesSection(_ activities: [PetActivity]) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Label("已完成", systemImage: "checkmark.circle.fill")
+                Label(model.localized("执行已结束", english: "Execution ended"), systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.green)
                 Spacer()

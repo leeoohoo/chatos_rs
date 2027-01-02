@@ -49,6 +49,105 @@ fn raw_file_output_sends_one_copy_of_numbered_source_to_the_model() {
 }
 
 #[test]
+fn task_update_keeps_agent_advice_separate_from_the_actual_sender() {
+    for sender in [Some("human"), Some("agent"), None] {
+        let source =
+            sender.map(|kind| json!({"sender_kind":kind,"content":"出问题就修，继续上线"}));
+        let mut update = claim(
+            Value::Null,
+            Some(json!({
+                "type":"guidance","guidance":[{"role":"agent","message":"Check staging first",
+                    "source":source,"message_id":"private-routing-id"}]
+            })),
+        );
+        update.run.owner_entity_type = "task".into();
+        update.run.profile_key = TASK_EXECUTION_PROFILE_KEY.into();
+        update.run.input = json!({"prompt":"上线"});
+        let (items, _) = durable_step_input(&update, "prompt").unwrap();
+        let advice = &items[1];
+        assert_eq!(advice["role"], "assistant");
+        assert!(message_has_json_type(advice, "task_context_update"));
+        assert!(advice.to_string().contains("Check staging first"));
+        assert!(!advice.to_string().contains("private-routing-id"));
+        if let Some(kind) = sender {
+            assert_eq!(items.len(), 3);
+            assert_eq!(
+                items[2]["role"],
+                if kind == "human" { "user" } else { "assistant" }
+            );
+            assert!(items[2].to_string().contains("出问题就修，继续上线"));
+            assert!(!items[2].to_string().contains("Check staging first"));
+        } else {
+            assert_eq!(items.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn an_agent_forwarding_the_exact_message_does_not_duplicate_the_turn() {
+    let guidance = json!({"guidance":[{"role":"agent","message":"继续",
+        "source":{"sender_kind":"human","content":"继续"}}]});
+    let current = claim(Value::Null, Some(guidance));
+    let (items, _) = durable_step_input(&current, "message").unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["role"], "user");
+    assert!(message_has_json_type(&items[1], "task_source_message"));
+}
+
+#[tokio::test]
+async fn compacted_direct_task_restores_request_once_before_pending_correction() {
+    let planner = ControlPlaneLocalAiStepPlanner::task_execution(
+        OwnerCheckingModelResolver,
+        OwnerCheckingCapabilityResolver,
+    );
+    let mut current = claim(
+        json!({"response":{"request_input_items":[{"type":"compaction","encrypted_content":"opaque"}],
+            "response_output_items":[]}}),
+        Some(
+            json!({"type":"guidance","guidance":[{"role":"agent","message":"Check the build",
+            "source":{"sender_kind":"human","content":"先别上线"}}]}),
+        ),
+    );
+    current.run.profile_key = TASK_EXECUTION_PROFILE_KEY.into();
+    current.run.owner_entity_type = "task".into();
+    current.run.input = json!({
+        "agent_direct_message_id":"original", "agent_direct_room_id":"room",
+        "prompt":"Build and release", "source_sender_kind":"human", "source_user_message":"上线吧",
+        "tool_options":{"requires_execution":false,"enabled_builtin_kinds":[],"plugin_hints":[]}
+    });
+    for _ in 0..2 {
+        let request = planner.prepare_ai_step(&current).await.unwrap().request;
+        let users: Vec<_> = request
+            .current_input_items
+            .iter()
+            .filter(|item| item["role"] == "user")
+            .collect();
+        assert_eq!(users.len(), 2);
+        assert!(users[0].to_string().contains("上线吧"));
+        assert!(users[1].to_string().contains("先别上线"));
+        current.run.checkpoint["response"]["request_input_items"] =
+            Value::Array(request.current_input_items);
+        current.run.continuation_input = None;
+    }
+}
+
+#[test]
+fn compacted_retry_appends_only_task_guidance_received_after_compaction() {
+    let mut retry = claim(
+        json!({"retry_input_items":[{"role":"user","content":"previous"}], "retry_guidance_count":1}),
+        Some(json!({"type":"tool_results", "guidance":[
+            {"message":"previous"}, {"message":"new evidence"}
+        ]})),
+    );
+    retry.run.owner_entity_type = "task".into();
+    retry.run.model_attempt = 2;
+    let (items, _) = durable_step_input(&retry, "prompt").unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["role"], "user");
+    assert!(items[1].to_string().contains("new evidence"));
+}
+
+#[test]
 fn retry_guidance_and_attachments_remain_durable() {
     let mut retry = claim(Value::Null, None);
     retry.run.model_attempt = 2;

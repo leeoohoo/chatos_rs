@@ -5,6 +5,21 @@ import Foundation
 import XCTest
 
 extension LocalAgentDirectProjectCommunicationTests {
+    func testTaskInstructionsKeepCredentialValuesPrivateWhileAllowingProse() {
+        let guidance = "请使用现有通路，不读取或转交凭据、不扩权。"
+        XCTAssertFalse(TaskInstructionPrivacy.sensitive(guidance))
+        XCTAssertFalse(TaskInstructionPrivacy.sensitive("无需提供凭据"))
+        XCTAssertTrue(VoicePrivacy.sensitive(guidance))
+        for sample in [
+            "凭据", "发布凭据：fixture", "发布凭据 = fixture", "发布凭据是fixture",
+            "发布凭据\nfixture", "发布凭据 fixture", "token=fixture", "Bearer fixture",
+            "ssh-ed25519 fixture", "/Users/fixture", "私钥", "read private key"
+        ] {
+            XCTAssertTrue(TaskInstructionPrivacy.sensitive(sample), sample)
+            XCTAssertTrue(TaskInstructionPrivacy.sensitive(guidance + " " + sample), sample)
+        }
+    }
+
     func testImplicitKeepChecksBothExecutionScopes() {
         let project = ProjectAgentMessageProject(id: "a", name: "A")
         func access(_ remote: String? = nil, write: Bool = false, computer: Bool = false,
@@ -86,6 +101,10 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertFalse(DirectTaskIssue(run: gap).hasAlternative)
         let issue = DirectTaskIssue(run: current)
         XCTAssertNotNil(issue.recoveryInstruction(for: task, run: current, history: [current, prior]))
+        let alternative = try run("current", next: "使用已授权通道，不转交凭据。", spent: 3)
+        XCTAssertNotNil(DirectTaskIssue(run: alternative).recoveryInstruction(
+            for: task, run: alternative, history: [alternative, prior]
+        ))
         XCTAssertNil(issue.recoveryInstruction(for: task, run: current, history: [current]))
         for method in ["  \n", "USE   cache", "check lockfile", "Dependency missing", "read private key"] {
             let candidate = try run("current", next: method, spent: 3)
@@ -156,6 +175,7 @@ extension LocalAgentDirectProjectCommunicationTests {
         XCTAssertNil(facts["current_check"])
         let mayReplan = ![BlockedAttempt.superseded, .missingHistory, .historyAtPublication].contains(attempt)
         XCTAssertEqual(facts["retryable"], .bool(mayReplan), lookup.content)
+        XCTAssertNil(facts["follow_up_tool"])
         let repeated = attempt == .afterRetry ? "CHECK  local cache" : "cli"
         let replay = try await service.manage(context: wake, call: .init(
             id: "repeat", name: LocalAgentTaskTools.retryTaskName,
@@ -355,6 +375,8 @@ extension LocalAgentDirectProjectCommunicationTests {
         }
         let resumed = try await resume(8)
         XCTAssertFalse(resumed.isError, resumed.content)
+        let sources = await host.resumeSources
+        XCTAssertEqual(sources, [preflight != nil ? "Continue and check stage" : "Use the test account and continue"])
         let retryFacts = try JSONDecoder().decode([String: LocalAgentJSONValue].self, from: Data(resumed.content.utf8))
         XCTAssertEqual(retryFacts["result_delivery"], .string("automatic_wake"))
         XCTAssertEqual(retryFacts["same_request"], .bool(true))
@@ -378,6 +400,7 @@ extension LocalAgentDirectProjectCommunicationTests {
             let rows = try await store.directTaskRequests(ownerUserID: owner, agentID: current.agentID, includeHistory: false)
             XCTAssertEqual(rows.count, 2)
             XCTAssertEqual(rows.compactMap { $0.0.remoteTarget?.id }, ["saved-server"])
+            XCTAssertEqual(Set(rows.compactMap { $0.0.work?.ref }).count, preflight == .later ? 2 : 1)
             XCTAssertTrue(rows.allSatisfy { $0.0.input?["supersedes_task_ids"] == nil })
             return
         }

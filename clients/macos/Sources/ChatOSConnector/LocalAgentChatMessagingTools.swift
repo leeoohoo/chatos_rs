@@ -50,9 +50,6 @@ extension LocalAgentChatToolProvider {
         case inboxToolForRun:
             tool.description = prompt(.groupInbox)
             return tool
-        case Self.completeManagerCycleToolName:
-            tool.description = prompt(.groupComplete)
-            return tool
         case Self.sendMessageToolName:
             tool.description = prompt(.groupSend)
             excluded = ["target_agent_ref", "team_ref"]

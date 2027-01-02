@@ -372,6 +372,13 @@ public struct NativeLocalAgentTaskClient: Sendable {
         ))
     }
 
+    func guide(_ update: GuideTaskCommand, operation: UUID) async throws {
+        let graph = try await mutate(update, operation: operation)
+        guard graph.ownerUserID == update.owner_user_id, graph.graphID == update.graph_id,
+              graph.tasks.count == 1, graph.tasks.first?.taskID == update.task_id,
+              (graph.tasks.first?.activeRunID ?? "") == update.run_id else { throw NativeLocalAgentHostError.invalidResponse }
+    }
+
     public func retry(
         ownerUserID: String,
         taskID: String,
@@ -379,12 +386,19 @@ public struct NativeLocalAgentTaskClient: Sendable {
         retryInstruction: String?,
         operation: UUID? = nil
     ) async throws -> LocalAgentTaskGraph {
+        try await retry(ownerUserID: ownerUserID, taskID: taskID, expectedVersion: expectedVersion,
+                        retryInstruction: retryInstruction, operation: operation, resumeMessage: nil)
+    }
+
+    func retry(ownerUserID: String, taskID: String, expectedVersion: UInt64, retryInstruction: String?,
+               operation: UUID?, resumeMessage: TaskResumeMessage?) async throws -> LocalAgentTaskGraph {
         try await mutate(RetryTaskCommand(
             type: "retry_task",
             ownerUserID: ownerUserID,
             taskID: taskID,
             expectedVersion: expectedVersion,
-            retryInstruction: retryInstruction
+            retryInstruction: retryInstruction,
+            resumeMessage: resumeMessage
         ), operation: operation)
     }
 
@@ -554,18 +568,44 @@ private struct CancelTaskCommand: Encodable, Sendable {
     }
 }
 
+struct GuideTaskCommand: Codable, Sendable, Equatable {
+    var type = "guide_task"
+    let owner_user_id, task_id, graph_id, run_id, room_id, agent_id: String
+    let source_message_id, message_id: String
+    let expected_version: UInt64
+    let instruction: String
+    let source: TaskMessageSource?
+    let also: [Target]
+    var source_order: Int64?
+
+    struct Target: Codable, Sendable, Equatable {
+        let task_id, graph_id, run_id, source_message_id: String
+        let expected_version: UInt64
+    }
+
+    var graphs: [String] { [graph_id] + also.map(\.graph_id) }
+}
+
+struct TaskResumeMessage: Encodable, Sendable {
+    let room_id, agent_id, message_id: String
+    let source_order: Int64
+    let source: TaskMessageSource
+}
+
 private struct RetryTaskCommand: Encodable, Sendable {
     let type: String
     let ownerUserID: String
     let taskID: String
     let expectedVersion: UInt64
     let retryInstruction: String?
+    let resumeMessage: TaskResumeMessage?
     private enum CodingKeys: String, CodingKey {
         case type
         case ownerUserID = "owner_user_id"
         case taskID = "task_id"
         case expectedVersion = "expected_version"
         case retryInstruction = "retry_instruction"
+        case resumeMessage = "resume_message"
     }
 }
 

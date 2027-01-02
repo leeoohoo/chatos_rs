@@ -18,6 +18,12 @@ def docker(*args, check=True):
 
 def remove_fixture(root, name):
     # Never use a global prune or match an arbitrary substring.
+    if root.name == "isolated":
+        selector = "label=build.id=" + name
+        for cid in docker("ps", "-aq", "--filter", selector):
+            docker("rm", "-fv", cid)
+        for network in docker("network", "ls", "-q", "--filter", selector):
+            docker("network", "rm", network)
     for project in [name, name + "-nativecase"]:
         selector = "label=com.docker.compose.project=" + project
         for cid in docker("ps", "-aq", "--filter", selector):
@@ -53,7 +59,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="chatos-regression-", dir="/private/tmp") as tmp:
         fixtures = {}
         try:
-            for kind in ("MATRIX", "STREAM", "CLEANUP"):
+            kinds = ["MATRIX", "STREAM", "CLEANUP"]
+            if docker("image", "ls", "-q", "postgres:17.6-alpine"):
+                kinds.append("ISOLATED")
+            for kind in kinds:
                 root = Path(tmp) / kind.lower()
                 root.mkdir()
                 name = "chatos-clean-" + secrets.token_hex(8)
@@ -78,7 +87,7 @@ networks:
                     docker("compose", "-p", name + "-nativecase", "-f", str(model),
                            "up", "-d", "--pull", "never", "--no-build")
             subprocess.run(["swift", "test", "--no-parallel", "--filter",
-                            "ProjectDocker(Matrix|Stream|CleanupIntegration)Tests"], check=True)
+                            "ProjectDocker(Matrix|Stream|CleanupIntegration|IsolatedBuild)Tests"], check=True)
         finally:
             errors = []
             for root, name in fixtures.items():

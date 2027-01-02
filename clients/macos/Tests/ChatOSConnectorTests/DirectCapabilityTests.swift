@@ -122,6 +122,14 @@ final class DirectCapabilityTests: XCTestCase {
         let revoked = try await restored.execute(read)
         XCTAssertTrue(revoked.isError)
         XCTAssertFalse(revoked.content.contains("body"))
+        let inbox = try await restored.execute(.init(id: "inbox", name: "chat_read_inbox", arguments: "{}"))
+        XCTAssertFalse(inbox.isError, inbox.content)
+        let finish = try await restored.execute(.init(id: "done", name: "agent_cycle_complete",
+            arguments: #"{"request_report":{"state":"in_progress","evidence":"private body"}}"#))
+        XCTAssertFalse(finish.isError, finish.content)
+        XCTAssertFalse(finish.content.contains("private body"))
+        let reports = try await store.previousRequestReports(direct, messageIDs: [post.message.id])
+        XCTAssertTrue(reports.isEmpty)
     }
 
     func testBilingualGuidanceIsIndependentOfMessageLanguage() throws {

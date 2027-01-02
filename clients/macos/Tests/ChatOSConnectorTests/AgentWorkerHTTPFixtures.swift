@@ -65,6 +65,7 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
     init(
         probe: AgentWorkerHTTPRequestProbe,
         responseGate: AgentWorkerHTTPResponseGate? = nil,
+        simultaneousRequests: Int = 1,
         disconnectCountBeforeResponse: Int = 0,
         html: String? = nil,
         partialStream: String? = nil
@@ -112,13 +113,15 @@ final class AgentWorkerHTTPFixture: @unchecked Sendable {
         }
         self.descriptor = descriptor
         self.baseURL = baseURL
-        Task.detached(priority: .userInitiated) {
-            await Self.serve(
-                descriptor: descriptor,
-                probe: probe,
-                responseGate: responseGate,
-                disconnectCountBeforeResponse: disconnectCountBeforeResponse, html: html, partialStream: partialStream
-            )
+        for _ in 0..<simultaneousRequests {
+            Task.detached(priority: .userInitiated) {
+                await Self.serve(
+                    descriptor: descriptor,
+                    probe: probe,
+                    responseGate: responseGate,
+                    disconnectCountBeforeResponse: disconnectCountBeforeResponse, html: html, partialStream: partialStream
+                )
+            }
         }
     }
 

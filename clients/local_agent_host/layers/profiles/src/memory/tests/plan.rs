@@ -266,6 +266,21 @@ fn team_todo_conversation_turn_leaves_the_user_record_to_conversation_storage() 
 }
 
 #[test]
+fn direct_task_memory_does_not_record_the_plan_as_a_user_message() {
+    let current = claim(
+        TASK_EXECUTION_PROFILE_KEY,
+        json!({
+            "agent_direct_message_id":"trigger", "prompt":"Generated plan",
+            "source_sender_kind":"human", "source_user_message":"Continue"
+        }),
+    );
+    let plan = memory_plan(&current, "local_agent", "prompt").unwrap();
+    let record = plan.user_record.unwrap();
+    assert_eq!(record.role, "assistant");
+    assert_eq!(record.content, "Generated plan");
+}
+
+#[test]
 fn task_retries_and_checkpointed_steps_do_not_resave_initial_user_record() {
     let initial = claim(TASK_EXECUTION_PROFILE_KEY, json!({"prompt": "hello"}));
     assert!(memory_plan(&initial, "local_agent", "prompt")
@@ -343,6 +358,29 @@ fn retried_task_reuses_the_logical_task_memory_thread() {
     assert_eq!(plan.thread_id, "task-1");
     assert_eq!(plan.scope.thread_id, "task-1");
     assert_eq!(plan.turn_id, "run-1");
+}
+
+#[test]
+fn group_task_uses_the_chat_partition_but_keeps_its_own_execution_thread() {
+    let id = format!("group-{}", "b".repeat(64));
+    let mut input = json!({
+        "agent_id":"member","agent_direct_message_id":"m","agent_direct_room_id":"room",
+        "project_id":"alpha","project_name":"Alpha","prompt":"compare",
+        "agent_identity":{"agent_name":"小川","agent_id":"member","group_memory_id":id}
+    });
+    let task = claim(TASK_EXECUTION_PROFILE_KEY, input.clone());
+    let plan = memory_plan(&task, "chatos", "prompt").unwrap();
+    assert_eq!(plan.thread_id, "task-1");
+    assert_eq!(plan.scope.subject_id, Some(format!("agent:{id}")));
+    assert!(plan.scope.context_project_subject_id.is_none());
+    assert!(chatos_local_agent_protocol::bound_history_project(&input).is_none());
+    input["agent_identity"]["agent_id"] = json!("another");
+    assert!(memory_plan(
+        &claim(TASK_EXECUTION_PROFILE_KEY, input),
+        "chatos",
+        "prompt"
+    )
+    .is_err());
 }
 
 #[test]

@@ -24,7 +24,8 @@ enum NativeTerminalSandbox {
 
     static func launch(
         command: String, root: URL, readOnly: Bool, restrictToWorkspace: Bool,
-        docker: ProjectDockerSession? = nil, computerFiles: Bool = false, registryDirectory: URL? = nil
+        docker: ProjectDockerSession? = nil, computerFiles: Bool = false, registryDirectory: URL? = nil,
+        commandSocket: String? = nil
     ) throws -> (executableURL: URL, arguments: [String], scratchDirectory: URL, home: URL) {
         let executable = NativePluginSandboxProfile.executableURL
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -70,6 +71,10 @@ enum NativeTerminalSandbox {
                     profile += "\n(allow file-read-metadata (literal (param \"\(key)\")))"
                 }
             }
+        }
+        if restrictToWorkspace, let commandSocket {
+            args += ["-D", "COMMAND_SOCKET=" + commandSocket]
+            profile += "\n(allow network-outbound (remote unix-socket (literal (param \"COMMAND_SOCKET\"))))"
         }
         if restrictToWorkspace, let docker {
             if let compose = docker.composePath {

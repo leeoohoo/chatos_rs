@@ -16,6 +16,40 @@ struct LocalAgentManagerContextProvider: AgentContextProviding {
 
     var scope: AgentMemoryScope { base.scope }
 
+    var liveContextTools: [String] {
+        guard context.selectedProjects != nil, context.messageTools.contains(.tasks) else { return [] }
+        return [LocalAgentChatToolProvider.sendMessageToolName, LocalAgentChatToolProvider.completeManagerCycleToolName]
+    }
+
+    func liveContext(beforeModel: Bool) async -> AgentLiveContext? {
+        guard !liveContextTools.isEmpty else { return nil }
+        do {
+            let latest = try await store.latestTaskReceiptOrder(context)
+            guard let first = await inboxSession.firstReceiptOrder else {
+                await inboxSession.startObserving(after: latest)
+                return .init()
+            }
+            guard latest > first else { return .init() }
+            guard try await store.hasMessageGrant(.tasks, context: context) else { return nil }
+            let items = try await store.directTaskInbox(context, afterOrder: first) ?? []
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data = try encoder.encode(["task_updates": items])
+            if beforeModel {
+                // A post-inference check is not proof that a model saw this result.
+                await inboxSession.observeSuccesses(Set(items.compactMap {
+                    $0.sameRequest == true && $0.completeSuccessReceipt ? $0.receiptID : nil
+                }))
+            }
+            return .init(content: items.isEmpty ? nil : String(decoding: data, as: UTF8.self),
+                         revisions: Set(items.compactMap { $0.finished ? $0.receiptID : nil }))
+        } catch {
+            // Observations are best effort. The durable wake remains the fallback.
+            if beforeModel { await inboxSession.observeSuccesses([]) }
+            return nil
+        }
+    }
+
     func prepare(
         checkpoint initial: AgentRunCheckpoint,
         tools: [AgentToolDefinition],

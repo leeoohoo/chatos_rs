@@ -346,14 +346,15 @@ impl LocalAgentRunStore for PostgresClientStorage {
                     "run changed while claiming: {run_id}"
                 )));
             }
-            let claimed_version = Self::fetch_run_on(&mut connection, &run_id)
+            let claimed = Self::fetch_run_on(&mut connection, &run_id)
                 .await?
-                .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?
-                .version;
+                .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
+            let claimed_version = claimed.version;
             if conversation_guidance::attach_pending_guidance_to_claim(
                 &mut connection,
                 &run_id,
                 claimed_version,
+                claimed.owner_entity_type == "task",
                 now_unix_ms,
             )
             .await?
@@ -390,6 +391,7 @@ impl LocalAgentRunStore for PostgresClientStorage {
                 .ok_or_else(|| ClientStorageError::NotFound(run_id.clone()))?;
             super::model_step_store::restore_memory(&mut connection, &run, claim_token).await?;
             super::run_continuation::bind_memory_records(&mut connection, &mut run).await?;
+            super::task_guidance::restore_sources(&mut connection, &mut run).await?;
             super::task_followup_gate::attach_context(&mut connection, &mut run).await?;
             if candidate_status == "queued" && run.owner_entity_type == "task" {
                 let task_started = sqlx::query(

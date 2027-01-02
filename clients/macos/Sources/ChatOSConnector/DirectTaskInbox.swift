@@ -10,6 +10,34 @@ extension LocalAgentChatRunContext {
     }
 }
 
+/// A message is never reconstructed from an agent's objective, retry or tool arguments.
+struct TaskMessageSource: Codable, Sendable, Equatable {
+    let senderKind: ProjectAgentMessageSenderKind
+    let content: String
+
+    enum CodingKeys: String, CodingKey {
+        case senderKind = "sender_kind"
+        case content
+    }
+
+    init?(_ message: ProjectAgentMessage, context: LocalAgentChatRunContext) {
+        guard message.ownerUserID == context.ownerUserID, message.roomID == context.roomID,
+              message.id == context.triggerMessageID, message.selectedProjects == context.selectedProjects,
+              message.causationID?.hasPrefix("voice-task-") != true, DirectTaskNotice(message) == nil,
+              message.content.utf8.count <= 8000 else { return nil }
+        self.init(sender: message.senderKind, id: message.senderID, text: message.content, context: context)
+    }
+
+    fileprivate init?(sender: ProjectAgentMessageSenderKind, id: String, text: String,
+                      context: LocalAgentChatRunContext, previewLimit: Int? = nil) {
+        guard (sender == .human && id == context.ownerUserID) || (sender == .agent && context.isGroupChat),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !text.contains("\0"), !VoicePrivacy.sensitive(text) else { return nil }
+        senderKind = sender
+        content = previewLimit.map { DirectTaskInboxItem.preview(text, limit: $0) } ?? text
+    }
+}
+
 /// A snapshot of the last published facts, separate from the person's messages
 /// and from long-term Memory. A fresh inbox read can observe a later attempt.
 struct DirectTaskInboxItem: Codable, Sendable {
@@ -17,12 +45,25 @@ struct DirectTaskInboxItem: Codable, Sendable {
     let status: String
     let blockerHandling: String?
     let finished: Bool
-    // Internal join key only, deliberately absent from CodingKeys.
+    // Internal join keys only, deliberately absent from CodingKeys.
     var reportingMessageID: String?
+    var receiptID: String?
+    var completeSuccessReceipt: Bool = false
     var sameRequest: Bool?
     var otherPending: Int?
     var otherUnresolved: Int?
     var unresolvedTaskRefs: [String]?
+    var previousAgentReport: AgentRequestReport?
+    var workRef: String?
+    var workContext: LocalAgentJSONValue?
+    var terminalDirectory: String?
+    var suggestedMethod: String?
+    var assignmentOrigin: String?
+    var sourceMessage: TaskMessageSource?
+    var sourceMessageTruncated: Bool?
+    var statusScope: String?
+    var taskVersion: UInt64?
+    var detailTruncated: Bool?
     var objective: String?
     var latestInstruction: String?
     var continuationRequest: String?
@@ -41,6 +82,17 @@ struct DirectTaskInboxItem: Codable, Sendable {
         case otherPending = "other_pending"
         case otherUnresolved = "other_unresolved"
         case unresolvedTaskRefs = "unresolved_task_refs"
+        case previousAgentReport = "previous_agent_report"
+        case workRef = "work_ref"
+        case workContext = "agent_work"
+        case terminalDirectory = "terminal_directory"
+        case suggestedMethod = "suggested_method"
+        case assignmentOrigin = "assignment_origin"
+        case sourceMessage = "source_message"
+        case sourceMessageTruncated = "source_message_truncated"
+        case statusScope = "status_scope"
+        case taskVersion = "version"
+        case detailTruncated = "detail_truncated"
         case objective, environment
         case latestInstruction = "latest_instruction"
         case continuationRequest = "continuation_request"
@@ -50,8 +102,10 @@ struct DirectTaskInboxItem: Codable, Sendable {
         case updatedAtUnixMs = "updated_at_unix_ms"
     }
 
-    init(_ notice: DirectTaskNotice, publishedStatus: String? = nil) {
+    init(_ notice: DirectTaskNotice, publishedStatus: String? = nil, detailLimit: Int = 750) {
         taskRef = notice.graphID
+        statusScope = "task_execution"
+        receiptID = notice.id
         // The Host can accept a retry before the next progress message exists.
         // Never present a superseded blocker or question as current in that gap.
         let current = publishedStatus == "retry_scheduled" ? "ready" : publishedStatus
@@ -69,13 +123,22 @@ struct DirectTaskInboxItem: Codable, Sendable {
         updatedAtUnixMs = notice.createdAtUnixMs
         project = notice.project?.name
         title = VoicePrivacy.sensitive(notice.title) ? nil : String(notice.title.prefix(160))
-        detail = resumed || notice.text.isEmpty || VoicePrivacy.sensitive(notice.text) ? nil : Self.preview(notice.text, limit: 750)
+        detail = resumed || notice.text.isEmpty || VoicePrivacy.sensitive(notice.text) ? nil : Self.preview(notice.text, limit: detailLimit)
+        if detail != nil { detailTruncated = detail != notice.text }
+        completeSuccessReceipt = finished && notice.kind == .succeeded && title == notice.title
+            && detail == notice.text && !notice.text.isEmpty
     }
 
     mutating func bind(_ request: LocalAgentDirectTaskRequest, change: String?) {
         func excerpt(_ value: String?, limit: Int) -> String? {
             guard let value, !VoicePrivacy.sensitive(value) else { return nil }
             return Self.preview(value, limit: limit)
+        }
+        assignmentOrigin = "agent"
+        workRef = request.work?.ref
+        terminalDirectory = request.terminalDirectory
+        if case let .string(method)? = request.input?["agent_suggested_method"] {
+            suggestedMethod = excerpt(method, limit: 600)
         }
         if case let .string(goal)? = request.input?["objective"] { objective = excerpt(goal, limit: 480) }
         latestInstruction = excerpt(change, limit: 600)
@@ -102,11 +165,23 @@ struct DirectTaskInboxItem: Codable, Sendable {
 }
 
 extension PostgresAgentGroupChatStore {
-    func directTaskInbox(_ context: LocalAgentChatRunContext, result: DirectTaskInboxItem? = nil) throws -> [DirectTaskInboxItem]? {
+    func latestTaskReceiptOrder(_ context: LocalAgentChatRunContext) throws -> Int64 {
+        try scalarInt64("""
+            SELECT COALESCE(MAX(insertion_order), 0) FROM project_agent_messages
+            WHERE owner_user_id = ? AND room_id = ? AND sender_id = ? AND sender_kind = 'agent'
+              AND voice_call_id IS NULL AND causation_id LIKE 'agent-direct-graph-%'
+            """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID)])
+    }
+
+    func directTaskInbox(_ context: LocalAgentChatRunContext, result: DirectTaskInboxItem? = nil,
+                         afterOrder: Int64? = nil) throws -> [DirectTaskInboxItem]? {
         guard let selected = context.selectedProjects, context.lane == .manager else { return nil }
         _ = try taskAgentProfile(context)
         // A graph can publish many updates, including retries after a blocked
         // result. Match the app-owned dispatch, then pick only its newest receipt.
+        // A result wake has its own task_result. Do not spend a recent_tasks
+        // slot on that exact receipt, or hide other work behind finished tasks.
+        // An accepted retry can reuse the same receipt until its first update.
         let rows = try query("""
             WITH latest AS (
               SELECT DISTINCT ON (d.graph_id) m.id, m.insertion_order, d.graph_id
@@ -120,6 +195,7 @@ extension PostgresAgentGroupChatStore {
                AND d.request_json::json #>> '{source,triggerMessageID}' = m.reply_to_message_id
               WHERE m.owner_user_id = ?1 AND m.room_id = ?2 AND m.sender_kind = 'agent' AND m.sender_id = ?3
                 AND m.voice_call_id IS NULL AND m.causation_id LIKE 'agent-direct-graph-%'
+                AND m.insertion_order > ?6
                 AND CASE WHEN json_array_length(?4::json) = 0
                     THEN d.request_json::json #>> '{project,id}' IS NULL AND m.project_selection_json::jsonb = '[]'::jsonb
                     ELSE json_array_length(m.project_selection_json::json) = 1
@@ -133,23 +209,62 @@ extension PostgresAgentGroupChatStore {
             )
             SELECT m.owner_user_id, m.id, m.room_id, m.sender_kind, m.sender_id, m.content, m.reply_to_message_id,
                    m.source_run_id, m.causation_id, m.root_message_id, m.hop_count, m.created_at_unix_ms,
-                   m.project_selection_json, d.request_json, d.continuation_message_id, d.continuation_note, d.published_status
+                   m.project_selection_json, CASE WHEN ?6 < 0 THEN d.request_json END, d.continuation_message_id,
+                   CASE WHEN ?6 < 0 THEN d.continuation_note END, d.published_status,
+                   original.sender_kind, original.sender_id, original.content, d.work_ref, d.published_task_version
             FROM latest JOIN project_agent_messages m ON m.owner_user_id = ?1 AND m.id = latest.id
             JOIN local_agent_direct_task_dispatches d ON d.owner_user_id = ?1 AND d.graph_id = latest.graph_id
-            ORDER BY m.created_at_unix_ms DESC, latest.insertion_order DESC LIMIT 3
+            LEFT JOIN project_agent_messages original ON ?6 < 0 AND original.owner_user_id = ?1
+              AND original.room_id = ?2 AND original.id = m.reply_to_message_id
+              AND original.voice_call_id IS NULL AND original.voice_task_reference IS NULL
+              AND COALESCE(original.causation_id, '') NOT LIKE 'voice-task-%'
+              AND COALESCE(original.causation_id, '') NOT LIKE 'agent-direct-graph-%'
+              AND original.project_selection_json::jsonb = d.request_json::jsonb #> '{source,selectedProjects}'
+            WHERE d.finished = 0 OR m.id IS DISTINCT FROM ?5::text
+            ORDER BY CASE WHEN ?6 >= 0 AND d.finished = 1 THEN 0
+                          WHEN ?5::text IS NOT NULL AND d.finished = 0 THEN 0 ELSE 1 END,
+                     CASE WHEN ?6 >= 0 THEN latest.insertion_order ELSE m.created_at_unix_ms END DESC,
+                     latest.insertion_order DESC LIMIT ?7
             """, [.text(context.ownerUserID), .text(context.roomID), .text(context.agentID),
-                  .text(try encodeStrings(selected.map(\.id)))]) { row -> DirectTaskInboxItem? in
+                  .text(try encodeStrings(selected.map(\.id))), .optionalText(result?.receiptID),
+                  .integer(afterOrder ?? -1), .integer(afterOrder == nil ? 3 : 8)]) { row -> DirectTaskInboxItem? in
             guard let notice = DirectTaskNotice(try readMessageBase(row)) else { return nil }
             var item = DirectTaskInboxItem(notice, publishedStatus: Self.optionalString(row, 16))
             item.sameRequest = (Self.optionalString(row, 14) ?? notice.sourceID)
                 == (result?.reportingMessageID ?? context.triggerMessageID)
-            if let request = try? JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(row, 13).utf8)),
+            item.workRef = Self.optionalString(row, 20)
+            item.taskVersion = row.text(21).flatMap(UInt64.init)
+            if let current = result?.workRef, let work = item.workRef { item.sameRequest = work == current }
+            // A live update only carries the receipt. The inbox already owns
+            // the objective, instructions and project context.
+            if afterOrder == nil,
+               let request = try? JSONDecoder().decode(LocalAgentDirectTaskRequest.self, from: Data(Self.string(row, 13).utf8)),
                request.graphID == notice.graphID, request.source.hasSameReportingScope(as: selected) {
                 item.bind(request, change: Self.optionalString(row, 15))
+                if request.source.triggerMessageID != context.triggerMessageID,
+                   let sender = Self.optionalString(row, 17).flatMap(ProjectAgentMessageSenderKind.init(rawValue:)),
+                   let text = Self.optionalString(row, 19),
+                   let original = TaskMessageSource(sender: sender, id: Self.string(row, 18), text: text,
+                                                    context: context, previewLimit: 800) {
+                    item.sourceMessage = original
+                    item.sourceMessageTruncated = original.content != text
+                }
+                item.reportingMessageID = Self.optionalString(row, 14) ?? notice.sourceID
             }
             return item
         }
-        let items = rows.compactMap { $0 }
+        var items = rows.compactMap { $0 }
+        // At most three distinct requests. Never read a report for a live progress poll.
+        var reportIDs = Set(items.compactMap(\.reportingMessageID))
+        // The primary task_result already carries this assessment once for
+        // the request. Do not repeat it on every sibling in recent_tasks.
+        if let result { reportIDs.remove(result.reportingMessageID ?? context.triggerMessageID) }
+        let reports = try previousRequestReports(context, messageIDs: reportIDs)
+        for i in items.indices {
+            if let id = items[i].reportingMessageID, reportIDs.remove(id) != nil {
+                items[i].previousAgentReport = reports[id]
+            }
+        }
         return items.isEmpty ? nil : items
     }
 }
@@ -234,11 +349,12 @@ extension PostgresAgentGroupChatStore {
         _ = try taskAgentProfile(context)
         // Result wakes and voice calls never confer control over earlier text tasks.
         let control = try isDirectControlTurn(context) && canManageAgentTasks(context)
-        let reportingID = try (control ? nil : directTaskResult(context)?.reportingMessageID) ?? context.triggerMessageID
+        let wake = try control ? nil : directTaskResult(context)
+        let reportingID = wake?.reportingMessageID ?? context.triggerMessageID
         let rows: [[String: LocalAgentJSONValue]] = try query("""
             WITH candidates AS (
               SELECT d.graph_id, d.published_status, d.finished, m.insertion_order, m.created_at_unix_ms,
-                     COALESCE(d.continuation_message_id, m.id) AS reporting_id,
+                     COALESCE(d.continuation_message_id, m.id) AS reporting_id, d.work_ref, d.published_task_version,
                      d.request_json::json #>> '{command,tasks,0,title}' AS title,
                      d.request_json::json #>> '{project,name}' AS project,
                      d.request_json::json #>> '{remoteTarget,id}' IS NOT NULL AS remote_bound,
@@ -262,7 +378,8 @@ extension PostgresAgentGroupChatStore {
                                        WHERE owner_user_id = ?1 AND room_id = ?2 AND id = ?8)
               )
             )
-            SELECT graph_id, published_status, finished, created_at_unix_ms, reporting_id, title, project, remote_bound, remote_label, selected
+            SELECT graph_id, published_status, finished, created_at_unix_ms, reporting_id, title, project,
+                   remote_bound, remote_label, selected, work_ref, published_task_version
             FROM scoped WHERE ?5::text IS NULL OR (insertion_order, graph_id) <
               (SELECT insertion_order, graph_id FROM scoped WHERE graph_id = ?5)
             ORDER BY insertion_order DESC, graph_id DESC LIMIT ?6
@@ -277,7 +394,14 @@ extension PostgresAgentGroupChatStore {
                 "same_request": .bool(Self.string(row, 4) == reportingID),
             ]
             let inSelection = row.integer(9) != 0
-            if inSelection { item["remote_bound"] = .bool(row.integer(7) != 0) }
+            if inSelection {
+                item["remote_bound"] = .bool(row.integer(7) != 0)
+                if let work = Self.optionalString(row, 10) {
+                    item["work_ref"] = .string(work)
+                    if let current = wake?.workRef { item["same_request"] = .bool(current == work) }
+                }
+                if let version = row.text(11).flatMap(UInt64.init) { item["version"] = .number(Double(version)) }
+            }
             else { item["control_only"] = .bool(true) }
             for (key, column) in [("title", Int32(5)), ("project", 6), ("remote_target", 8)] {
                 if !inSelection && key == "remote_target" { continue }

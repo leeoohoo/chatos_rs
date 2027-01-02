@@ -10,7 +10,7 @@ extension LocalAgentDirectTaskTests {
         tasks: NativeLocalAgentDirectProjectTasks, client: NativeLocalAgentTaskClient,
         connector: NativeLocalConnectorService,
         replace: [String], stop: String, keep: String
-    ) async throws {
+    ) async throws -> LocalAgentChatRunContext {
         let owner = source.ownerUserID, room = source.roomID, agent = source.agentID
         func reply(_ turn: LocalAgentChatRunContext, _ key: String, _ text: String) async throws -> ProjectAgentMessage {
             let identity = LocalAgentChatToolProvider.sendIdentity(
@@ -33,22 +33,27 @@ extension LocalAgentDirectTaskTests {
         } catch AgentGroupChatError.conflict {}
         _ = try await store.completeDelivery(ownerUserID: owner, deliveryID: source.deliveryID,
                                              responseMessageID: first.id, nowUnixMs: 200)
-        let item = try await store.postMessage(ownerUserID: owner, roomID: room, draft: .init(
-            senderKind: .human, senderID: owner, content: "取消旧检查，改为只保留 18362，读文档的任务继续。", selectedProjects: []
-        ))
-        let claimed = try await store.claimNextDelivery(ownerUserID: owner, agentID: agent, nowUnixMs: 300)
-        let delivery = try XCTUnwrap(claimed)
-        let id = UUID()
-        let context = try LocalAgentChatRunContext(
-            ownerUserID: owner, projectID: source.projectID, roomID: room, agentID: agent,
-            deliveryID: delivery.id, triggerMessageID: item.message.id, rootMessageID: item.message.id,
-            runID: id.uuidString.lowercased(), hopCount: 0, selectedProjects: []
-        )
-        var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
-        checkpoint.id = id
-        checkpoint.toolVisibility = AgentToolVisibility(names: LocalAgentCommunicationToolDisclosure.coreNames)
-        try await store.saveRun(.init(id: id, context: context, modelConfigID: "model", policy: .init(),
-                                      checkpoint: checkpoint, createdAtUnixMs: 300, updatedAtUnixMs: 300))
+        func newTurn(_ content: String, at time: Int64) async throws -> LocalAgentChatRunContext {
+            let item = try await store.postMessage(ownerUserID: owner, roomID: room, draft: .init(
+                senderKind: .human, senderID: owner, content: content, selectedProjects: []
+            ))
+            let claimed = try await store.claimNextDelivery(ownerUserID: owner, agentID: agent, nowUnixMs: time)
+            let delivery = try XCTUnwrap(claimed)
+            XCTAssertEqual(delivery.messageID, item.message.id)
+            let id = UUID()
+            let context = try LocalAgentChatRunContext(
+                ownerUserID: owner, projectID: source.projectID, roomID: room, agentID: agent,
+                deliveryID: delivery.id, triggerMessageID: item.message.id, rootMessageID: item.message.id,
+                runID: id.uuidString.lowercased(), hopCount: 0, selectedProjects: []
+            )
+            var checkpoint = AgentRunCheckpoint(scope: LocalAgentGroupChatRun.runtimeScope(for: context), messages: [])
+            checkpoint.id = id
+            checkpoint.toolVisibility = AgentToolVisibility(names: LocalAgentCommunicationToolDisclosure.coreNames)
+            try await store.saveRun(.init(id: id, context: context, modelConfigID: "model", policy: .init(),
+                                          checkpoint: checkpoint, createdAtUnixMs: time, updatedAtUnixMs: time))
+            return context
+        }
+        let context = try await newTurn("取消旧检查，改为只保留 18362，读文档的任务继续。", at: 300)
         let nextReply = try await reply(context, "call-1", "正在核实")
         XCTAssertNotEqual(first.id, nextReply.id)
         let tools = LocalAgentTaskTools(context: context, connector: connector,
@@ -123,5 +128,9 @@ extension LocalAgentDirectTaskTests {
         let history = try await store.listMessages(ownerUserID: owner, roomID: room)
         XCTAssertEqual(history.filter { $0.content == "正在核实" }.count, 2)
         XCTAssertEqual(history.filter { $0.senderKind == .agent && $0.content.contains("已取消") }.count, 4)
+        _ = try await store.completeDelivery(ownerUserID: owner, deliveryID: context.deliveryID,
+                                             responseMessageID: nextReply.id, nowUnixMs: 400)
+        try await tasks.setPaused(false, ownerUserID: owner, roomID: room)
+        return try await newTurn("能上线就上线，有问题你自己修", at: 500)
     }
 }

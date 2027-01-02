@@ -5,6 +5,30 @@ import Foundation
 import XCTest
 
 extension NativeAgentPluginToolProviderTests {
+    func testRemoteSearchRequiresBoundTargetAndPerToolAuthorization() {
+        func tools(_ id: String?, execution: Bool = true, enabled: Bool = true) -> Set<String> {
+            let context = NativeLocalAgentTaskExecutionContext(
+                conversationID: "test", projectID: nil, applicationContext: .device, resolvedPath: nil,
+                executionRootURL: FileManager.default.temporaryDirectory, workspaceScopeID: "test",
+                toolAuthorization: .init(
+                    requiresExecution: execution,
+                    enabledBuiltinKinds: enabled
+                        ? ["RemoteConnectionController", "CodeMaintainerWrite", "TerminalController"] : [],
+                    pluginSelectionIDs: []
+                ),
+                remoteConnectionID: id,
+                toolScope: .init(defaults: [], allowlist: [], remoteTarget: .init(id: "selected", version: 1))
+            )
+            return context.discoverableRemoteTools
+        }
+        XCTAssertTrue(tools(nil).isEmpty)
+        XCTAssertTrue(tools("other").isEmpty)
+        XCTAssertTrue(tools("selected", enabled: false).isEmpty)
+        XCTAssertEqual(tools("selected", execution: false), NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteReadOnlyToolNames)
+        XCTAssertTrue(tools("selected").contains("remote_connection_controller_run_command"))
+        XCTAssertFalse(tools("selected").contains("remote_connection_controller_import_staged_file"))
+    }
+
     func testTaskBuiltinDiscoveryRestoresFrozenSkillsWithoutBrokerExecution() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("task-builtin-skills-\(UUID().uuidString)", isDirectory: true)
@@ -90,6 +114,11 @@ extension NativeAgentPluginToolProviderTests {
         let legacyNames = Set(legacyTools.compactMap { $0.jsonObject?["name"]?.jsonString })
         XCTAssertTrue(legacyNames.contains("read_file"))
         XCTAssertTrue(legacyNames.isDisjoint(with: NativeMCPProjectGitReadTools.toolNames))
+        let unavailableGit = try await legacyBroker.execute(.init(
+            id: "legacy-git", name: "capability_search", arguments: #"{"query":"project_git_snapshot"}"#
+        ))
+        XCTAssertFalse(unavailableGit.content.contains("direct_tools"))
+        XCTAssertFalse(unavailableGit.content.contains("builtin_1"))
 
         let activation = try await broker.execute(.init(
             id: "restored-activation", name: "agent_skill_activate",

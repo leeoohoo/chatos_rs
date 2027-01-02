@@ -2,12 +2,25 @@ import ChatOSAgentRuntime
 import ChatOSCore
 import Foundation
 
+extension NativeLocalAgentTaskExecutionContext {
+    var discoverableRemoteTools: Set<String> {
+        guard let id = remoteConnectionID, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              toolScope == nil || toolScope?.remoteTarget?.id == id else { return [] }
+        return NativeLocalAgentPlatformToolCatalog.taskExecutionRemoteToolNames.filter { name in
+            if name == NativeLocalAgentPlatformToolCatalog.remoteConnectionToolPrefix + "import_staged_file",
+               projectID == nil || resolvedPath == nil { return false }
+            return toolAuthorization.allows(name)
+        }
+    }
+}
+
 actor NativeLocalAgentPluginToolExecutor {
     private struct Session {
         let ownerUserID: String
         let workspaceScopeID: String
         let conversationID: String
         let catalog: [NativeInstalledAgentPlugin]?
+        let remoteTools: Set<String>
         let provider: any AgentToolProvider
     }
 
@@ -117,13 +130,14 @@ actor NativeLocalAgentPluginToolExecutor {
                 )
             }
         } else { catalog = nil }
+        let remoteTools = context.discoverableRemoteTools
         if let session = sessions[runID] {
             guard session.ownerUserID == ownerUserID,
                   session.workspaceScopeID == context.workspaceScopeID,
                   session.conversationID == context.conversationID else {
                 throw NativeLocalAgentPlatformToolError.invalidRunContext
             }
-            if session.catalog == catalog { return session.provider }
+            if session.catalog == catalog, session.remoteTools == remoteTools { return session.provider }
             await release(runID: runID)
         }
         if let sourceRunID = context.sourceRunID, let projectID = context.projectID,
@@ -146,6 +160,7 @@ actor NativeLocalAgentPluginToolExecutor {
             executionRootURL: context.executionRootURL,
             workspaceScopeID: context.workspaceScopeID,
             builtinCapabilities: context.toolAuthorization.brokerBuiltinCapabilities,
+            remoteTools: remoteTools,
             agentCatalog: catalog,
             loginScope: context.toolScope?.loginScope,
             pluginSelectionIDs: context.toolAuthorization.pluginSelectionIDs.sorted(),
@@ -169,6 +184,7 @@ actor NativeLocalAgentPluginToolExecutor {
             workspaceScopeID: context.workspaceScopeID,
             conversationID: context.conversationID,
             catalog: catalog,
+            remoteTools: remoteTools,
             provider: provider
         )
         return provider

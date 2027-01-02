@@ -18,6 +18,30 @@ extension LocalAgentDirectTaskRequest {
 }
 
 extension PostgresAgentGroupChatStore {
+    /// Only a matching, fully observed success can share the completing turn.
+    /// Failed/blocked attempts keep their independent recovery authority.
+    func completeObservedResults(_ turn: ProjectAgentDelivery, receipts: Set<String>, now: Int64) throws {
+        try execute("""
+            UPDATE project_agent_deliveries wake SET status = 'completed', completed_at_unix_ms = ?1
+            FROM project_agent_messages m JOIN local_agent_direct_task_dispatches d
+              ON d.owner_user_id = m.owner_user_id
+             AND m.causation_id = d.graph_id || '-succeeded-v' || d.published_task_version
+             AND d.finished = 1 AND d.published_status = 'succeeded'
+             AND d.request_json::json #>> '{source,runID}' = m.source_run_id
+             AND COALESCE(d.continuation_message_id, m.reply_to_message_id) = ?5
+            WHERE wake.owner_user_id = ?2 AND wake.room_id = ?3 AND wake.target_agent_id = ?4
+              AND wake.message_id = ?5 AND wake.trigger_kind = 'direct_task_result'
+              AND wake.status = 'pending' AND wake.attempt = 0
+              AND wake.deduplication_key = 'direct-task-result:' || d.graph_id || ':' || d.published_task_version
+              AND m.id IN (SELECT json_array_elements_text(?6::json))
+              AND m.owner_user_id = ?2 AND m.room_id = ?3 AND m.sender_id = ?4
+              AND m.sender_kind = 'agent' AND m.reply_to_message_id = ?5 AND m.voice_call_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM local_agent_group_chat_runs r
+                              WHERE r.owner_user_id = wake.owner_user_id AND r.delivery_id = wake.id)
+            """, [.integer(now), .text(turn.ownerUserID), .text(turn.roomID), .text(turn.targetAgentID),
+                  .text(turn.messageID), .text(try encodeStrings(receipts.sorted()))])
+    }
+
     /// Serialize the receipt itself with terminal publication. Protecting only
     /// the cursor allows an older graph read to append progress after a stop.
     func publishDirectProgress(
@@ -34,10 +58,19 @@ extension PostgresAgentGroupChatStore {
                 """, [.text(source.ownerUserID), .text(request.graphID), .integer(Int64(clamping: version)),
                       .integer(Int64(clamping: version))])
             guard allowed == 1 else { return false }
-            return try !postMessageIdempotently(
+            let result = try postMessageIdempotently(
                 ownerUserID: source.ownerUserID, roomID: source.roomID,
                 draft: request.receipt(status: status, content: content)
-            ).deduplicated
+            )
+            // Cursor replay must never move progress back to an earlier event.
+            if !result.deduplicated, request.work != nil {
+                try execute("""
+                    UPDATE local_agent_direct_task_dispatches SET last_progress_id=?, last_progress_version=?
+                    WHERE owner_user_id=? AND graph_id=? AND finished=0
+                    """, [.text(result.message.id), .integer(Int64(clamping: version)),
+                          .text(source.ownerUserID), .text(request.graphID)])
+            }
+            return !result.deduplicated
         }
     }
 
@@ -187,8 +220,9 @@ extension PostgresAgentGroupChatStore {
     }
 
     func directTaskResult(_ context: LocalAgentChatRunContext) throws -> DirectTaskInboxItem? {
-        guard let (request, _, notice) = try currentTaskResult(context) else { return nil }
-        var result = DirectTaskInboxItem(notice)
+        guard let (request, version, notice) = try currentTaskResult(context) else { return nil }
+        var result = DirectTaskInboxItem(notice, detailLimit: 3200)
+        result.taskVersion = version
         result.sameRequest = true
         // An explicit continuation can resume an older graph while dispatching
         // other parts of the same request. Group by that message for reporting
@@ -209,8 +243,11 @@ extension PostgresAgentGroupChatStore {
                        AND sibling.request_json::jsonb #> '{source,selectedProjects}' = '[]'::jsonb
                       ELSE sibling.request_json::json #>> '{project,id}' IN (SELECT value FROM json_array_elements_text(?5::json))
                  END
-             AND COALESCE(sibling.continuation_message_id, sibling.request_json::json #>> '{source,triggerMessageID}') =
-                 COALESCE(current.continuation_message_id, current.request_json::json #>> '{source,triggerMessageID}')
+             AND CASE WHEN current.work_ref IS NOT NULL AND sibling.work_ref IS NOT NULL
+                      THEN sibling.work_ref = current.work_ref
+                      ELSE COALESCE(sibling.continuation_message_id, sibling.request_json::json #>> '{source,triggerMessageID}') =
+                           COALESCE(current.continuation_message_id, current.request_json::json #>> '{source,triggerMessageID}')
+                 END
             WHERE current.owner_user_id = ?1 AND current.graph_id = ?2
             GROUP BY current.graph_id, current.continuation_note, current.continuation_message_id
             """, [.text(context.ownerUserID), .text(request.graphID), .text(context.roomID),
@@ -220,6 +257,8 @@ extension PostgresAgentGroupChatStore {
              refs: try Self.optionalString(row, 4).map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) })
         }.first
         result.reportingMessageID = group?.message
+        let reportID = group?.message ?? context.triggerMessageID
+        result.previousAgentReport = try previousRequestReports(context, messageIDs: [reportID])[reportID]
         // Keep the actual follow-up distinct from an executor's paraphrase,
         // even after it has fallen outside the recent dialogue window.
         if let id = group?.message,
@@ -238,6 +277,10 @@ extension PostgresAgentGroupChatStore {
         result.otherUnresolved = group?.unresolved
         result.unresolvedTaskRefs = group?.refs
         result.bind(request, change: group?.note)
+        if let work = request.work {
+            result.workContext = try workContext(work, context: context, project: request.project,
+                remote: request.remoteTarget, excluding: request.resultKey(version: version))
+        }
         return result
     }
 }

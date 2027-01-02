@@ -554,6 +554,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
                 invocation.toolName
             ) {
                 result = try await executeTerminal(
+                    ownerUserID: ownerUserID,
                     invocation: invocation,
                     arguments: nativeArguments,
                     context: context
@@ -679,6 +680,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
     }
 
     private func executeTerminal(
+        ownerUserID: String,
         invocation: LocalAgentToolInvocationRecord,
         arguments: [String: NativeJSONValue],
         context: NativeLocalAgentTaskExecutionContext
@@ -713,12 +715,33 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             }
         }
         let cwd = try NativeLocalAgentExecutionDirectoryResolver.resolve(
-            Self.string(arguments["path"]) ?? ".",
-            projectRoot: root, allowComputerFiles: context.directFileScope == .computer
+            Self.string(arguments["path"]) ?? context.toolScope?.terminalDirectory ?? ".",
+            projectRoot: root, allowComputerFiles: context.directFileScope == .computer && arguments["path"] != nil
         )
         let duration = Self.number(arguments["timeout_ms"]) ?? Self.number(arguments["timeout"]).map { $0 * 1_000 }
         let timeout = duration.flatMap { Int(exactly: $0.rounded(.towardZero)) }
         if duration != nil && timeout == nil { throw NativeLocalAgentPlatformToolError.invalidField("timeout_ms") }
+        var transport: ProjectCommandTransport?
+        if case let .object(args) = invocation.arguments,
+           let scope = try await ProjectTransportScope.resolve(args, context: context) {
+            var ssh: ProjectCommandTransport.SSH?
+            if let target = scope.target {
+                guard let remoteConnections else { throw NativeLocalAgentPlatformToolError.capabilityNotSelected }
+                do {
+                    let draft = try await remoteConnections.provider.resolvedDraft(id: target.id)
+                    let current = try await remoteClient.get(ownerUserID: ownerUserID, connectionID: target.id)
+                    try target.validate(current, owner: ownerUserID)
+                    guard let current, current.host == draft.host, current.port == draft.port,
+                          current.username == draft.username else {
+                        throw NativeLocalAgentPlatformToolError.capabilityNotSelected
+                    }
+                    ssh = ProjectCommandTransport.remote(draft)
+                } catch is CancellationError { throw CancellationError() }
+                catch { throw NativeLocalAgentPlatformToolError.projectToolRejected("绑定服务器已变更或凭据不可用，命令未执行。") }
+            }
+            transport = .init(git: scope.git, ssh: ssh)
+        }
+        try Task.checkCancellation()
         return try await terminalStore.execute(
             command: command,
             cwd: cwd,
@@ -729,7 +752,7 @@ struct NativeLocalAgentProjectToolExecutor: NativeLocalAgentProjectToolExecuting
             readOnlyProject: context.projectID != nil && !context.toolAuthorization.allowsProjectWrite,
             restrictToWorkspace: context.directFileScope == .workspace,
             projectDocker: context.projectID != nil, composeReadRoots: context.composeReadRoots,
-            purpose: purpose, agentScope: context.toolScope?.terminalScope, serviceName: service
+            purpose: purpose, agentScope: context.toolScope?.terminalScope, serviceName: service, transport: transport
         )
     }
 

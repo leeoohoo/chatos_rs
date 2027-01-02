@@ -10,11 +10,60 @@ enum AgentGroupChatDatabase {
                 schema: DesktopPostgres.schemaResource("AgentGroupChat") + "\n" + DesktopPostgres.schemaResource("DeliveryV5")
                     + "\n" + DesktopPostgres.schemaResource("GroupChatV6") + "\n" + DesktopPostgres.schemaResource("DirectReplyV7")
                     + "\n" + DesktopPostgres.schemaResource("AgentTaskCallsV8") + "\n" + DesktopPostgres.schemaResource("AgentTaskContinuityV9")
-                    + "\n" + DesktopPostgres.schemaResource("AgentTaskResumptionV10"),
-                migrations: [migrateAgentPermissions, migrateDirectTaskResult, migrateDirectPause, migrateDelivery, migrateGroupChat, migrateDirectReply, migrateTaskCalls, migrateTaskContinuity, migrateTaskResumption])
+                    + "\n" + DesktopPostgres.schemaResource("AgentTaskResumptionV10") + "\n" + liveReceiptIndex + "\n" + requestReports
+                    + "\n" + workLinks,
+                migrations: [migrateAgentPermissions, migrateDirectTaskResult, migrateDirectPause, migrateDelivery, migrateGroupChat, migrateDirectReply, migrateTaskCalls, migrateTaskContinuity, migrateTaskResumption, migrateLiveReceipts, migrateRequestReports, migrateWorkLinks])
         } catch {
             throw AgentGroupChatError.storage(error.localizedDescription)
         }
+    }
+
+    // Work is a projection over the authoritative dispatch, message and report records.
+    // Only references to changes are stored here. Removing a dispatch removes its links.
+    private static let workLinks = """
+        ALTER TABLE local_agent_direct_task_dispatches ADD COLUMN IF NOT EXISTS work_ref TEXT;
+        ALTER TABLE local_agent_direct_task_dispatches ADD COLUMN IF NOT EXISTS last_progress_id TEXT;
+        ALTER TABLE local_agent_direct_task_dispatches ADD COLUMN IF NOT EXISTS last_progress_version BIGINT;
+        CREATE INDEX IF NOT EXISTS local_agent_work_dispatches ON local_agent_direct_task_dispatches
+            (owner_user_id, work_ref) WHERE work_ref IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS local_agent_work_messages (
+            owner_user_id TEXT NOT NULL, graph_id TEXT NOT NULL, message_id TEXT NOT NULL,
+            PRIMARY KEY(owner_user_id,graph_id,message_id),
+            FOREIGN KEY(owner_user_id,graph_id) REFERENCES local_agent_direct_task_dispatches ON DELETE CASCADE,
+            FOREIGN KEY(owner_user_id,message_id) REFERENCES project_agent_messages ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS local_agent_work_outbox (
+            owner_user_id TEXT NOT NULL, operation TEXT NOT NULL, graph_id TEXT NOT NULL,
+            command_json TEXT NOT NULL, insertion_order BIGINT GENERATED ALWAYS AS IDENTITY,
+            PRIMARY KEY(owner_user_id,operation),
+            FOREIGN KEY(owner_user_id,graph_id) REFERENCES local_agent_direct_task_dispatches ON DELETE CASCADE
+        );
+        """
+
+    private static func migrateWorkLinks(_ database: DesktopPostgres) throws {
+        try database.run(workLinks)
+    }
+
+    private static let requestReports = """
+        ALTER TABLE project_agent_deliveries ADD COLUMN IF NOT EXISTS request_report_json TEXT;
+        ALTER TABLE project_agent_deliveries ADD COLUMN IF NOT EXISTS request_report_message_id TEXT;
+        CREATE INDEX IF NOT EXISTS project_agent_request_reports
+        ON project_agent_deliveries(owner_user_id, room_id, target_agent_id, request_report_message_id, completed_at_unix_ms DESC)
+        WHERE status = 'completed' AND request_report_json IS NOT NULL;
+        """
+
+    private static func migrateRequestReports(_ database: DesktopPostgres) throws {
+        try database.run(requestReports)
+    }
+
+    private static let liveReceiptIndex = """
+        CREATE INDEX IF NOT EXISTS project_agent_live_task_receipts
+        ON project_agent_messages(owner_user_id, room_id, sender_id, insertion_order)
+        WHERE sender_kind = 'agent' AND voice_call_id IS NULL AND causation_id LIKE 'agent-direct-graph-%';
+        """
+
+    private static func migrateLiveReceipts(_ database: DesktopPostgres) throws {
+        try database.run(liveReceiptIndex)
     }
 
     private static func migrateTaskResumption(_ database: DesktopPostgres) throws {

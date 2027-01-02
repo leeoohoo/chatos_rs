@@ -33,10 +33,13 @@ pub(super) fn memory_plan(
     let agent_id = memory_agent_id(claim)?;
     let agent_name = memory_agent_name(claim, agent_id.as_str())?;
     let project_id = memory_project_id(claim)?;
-    let project_name = memory_project_name(claim)?;
+    let mut project_name = memory_project_name(claim)?;
     let (agent_id, project_id) =
         match chatos_local_agent_protocol::group_memory_identity(&claim.run.input) {
-            Some(partition) => (partition.to_owned(), None),
+            Some(partition) => {
+                project_name = None;
+                (partition.to_owned(), None)
+            }
             None => (agent_id, project_id),
         };
     if project_name.is_some() && project_id.is_none() {
@@ -201,6 +204,7 @@ fn consistent_memory_context_string(
     key: &str,
 ) -> Result<Option<String>, String> {
     let values = [
+        nested_memory_context_string(claim, "agent_identity", key),
         nested_memory_context_string(claim, "agent_execution_context", key),
         optional_input_string(&claim.run.input, key),
         nested_memory_context_string(claim, "agent_team_execution", key),
@@ -261,10 +265,15 @@ fn initial_user_record(
                 .map(Value::to_string)
                 .unwrap_or_default()
         });
+    // A direct task's prompt is an assignment written by the dispatching
+    // agent. Keep it in task memory without copying the private chat into it.
+    let direct = claim.run.profile_key == TASK_EXECUTION_PROFILE_KEY
+        && claim.run.input["agent_direct_message_id"].is_string();
+    let role = if direct { "assistant" } else { "user" };
     let message_id = optional_input_string(&claim.run.input, "message_id")
         .unwrap_or_else(|| format!("{}:user", claim.run.run_id));
     Some(
-        SaveRecordInput::user_message(thread_id, content)
+        SaveRecordInput::message(thread_id, role, content)
             .with_conversation_turn_id(turn_id)
             .with_message_id(message_id)
             .with_message_mode(message_mode)

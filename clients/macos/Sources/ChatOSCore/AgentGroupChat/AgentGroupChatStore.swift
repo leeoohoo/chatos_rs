@@ -275,7 +275,9 @@ public protocol AgentGroupChatStore: Sendable {
         deliveryID: String,
         agentID: String,
         readThroughMessageIDsByRoom: [String: String],
-        nowUnixMs: Int64
+        nowUnixMs: Int64,
+        observedSuccesses: Set<String>,
+        requestReport: AgentRequestReport?
     ) async throws -> ProjectAgentDelivery
     func listAgentTodos(
         ownerUserID: String,

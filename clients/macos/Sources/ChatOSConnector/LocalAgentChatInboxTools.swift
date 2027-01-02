@@ -544,6 +544,18 @@ extension LocalAgentChatToolProvider {
 }
 
 actor LocalAgentManagerInboxSession {
+    private(set) var usesPrivateNotes = false
+    func markPrivate() { usesPrivateNotes = true }
+
+    private(set) var firstReceiptOrder: Int64?
+    private(set) var observedSuccesses = Set<String>()
+
+    func startObserving(after order: Int64) {
+        if firstReceiptOrder == nil { firstReceiptOrder = order }
+    }
+
+    func observeSuccesses(_ receipts: Set<String>) { observedSuccesses = receipts }
+
     private(set) var previousInputs: [ProjectAgentMessage] = []
     func bindPreviousInputs(_ inputs: [ProjectAgentMessage]) { previousInputs = inputs }
     private(set) var usesDeviceHistory = false
